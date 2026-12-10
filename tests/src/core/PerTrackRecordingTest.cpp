@@ -139,6 +139,67 @@ private slots:
 		}
 	}
 
+	//! A mono source declared before device negotiation still maps Right to its only input.
+	void Recording_MonoSourceRightChannelKeepsItsLevel()
+	{
+		auto* engine = Engine::audioEngine();
+		const auto guard = engine->requestChangesGuard();
+		constexpr auto trackInputId = quint64{0x5208};
+		const auto frames = engine->framesPerPeriod();
+		const auto mono = std::vector<float>(frames, 0.375f);
+		const auto pointer = std::array<const float*, 1>{mono.data()};
+		engine->registerTrackInput(trackInputId, QStringLiteral("Mono input"), 1);
+
+		auto track = SampleTrack{Engine::getSong()};
+		track.bindCaptureSource(trackInputId, makeAudioInputSource(
+			QStringLiteral("mono"), QStringLiteral("Mono"), 2, {}, true));
+		track.setRecordChannel(2);
+		QVERIFY(track.openSessionCapture(TimePos{}));
+		track.engageSessionCapture();
+		engine->pushTrackInputFrames(trackInputId, {pointer.data(), 1, frames});
+		engine->renderNextPeriod();
+		track.stopRecording(false);
+
+		auto* clip = dynamic_cast<SampleClip*>(track.getClip(0));
+		QVERIFY(clip);
+		const auto result = clip->sample().buffer();
+		QVERIFY(result && !result->empty());
+		QCOMPARE(result->sample(0, 0), 0.f);
+		QCOMPARE(result->sample(0, 1), 0.375f);
+		engine->unregisterTrackInput(trackInputId);
+	}
+
+	//! All channels on a mono source remains a centered mono take, not left-only stereo.
+	void Recording_MonoSourceAllChannelsRemainsMono()
+	{
+		auto* engine = Engine::audioEngine();
+		const auto guard = engine->requestChangesGuard();
+		constexpr auto trackInputId = quint64{0x5209};
+		const auto frames = engine->framesPerPeriod();
+		const auto mono = std::vector<float>(frames, 0.375f);
+		const auto pointer = std::array<const float*, 1>{mono.data()};
+		engine->registerTrackInput(trackInputId, QStringLiteral("Mono input"), 1);
+		engine->pushTrackInputFrames(trackInputId, {pointer.data(), 1, frames});
+		engine->renderNextPeriod();
+
+		auto track = SampleTrack{Engine::getSong()};
+		auto clip = SampleClip{&track};
+		auto session = std::make_shared<SampleRecordSession>();
+		session->source = makeAudioInputSource(
+			QStringLiteral("mono"), QStringLiteral("Mono"), 1, {});
+		session->trackInputId = trackInputId;
+		session->capture = std::make_shared<SampleCapture>(
+			engine->outputSampleRate(), AudioChannelLayout::mono(), frames, 8);
+		auto handle = SampleRecordHandle{&clip, session};
+		handle.play(nullptr);
+
+		const auto result = session->capture->finish();
+		QVERIFY(result && !result->empty());
+		QCOMPARE(result->channels(), ch_cnt_t{1});
+		QCOMPARE(result->sample(0, 0), 0.375f);
+		engine->unregisterTrackInput(trackInputId);
+	}
+
 	//! An empty period is not a failed capture. Only a reported open/reader failure is.
 	void Recording_EmptySnapshotIsNotUnavailable()
 	{

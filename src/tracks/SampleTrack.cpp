@@ -435,7 +435,7 @@ bool SampleTrack::openSessionCapture(const TimePos& position)
 	if (recordChannel() == 1 || recordChannel() == 2)
 	{
 		firstInputChannel = std::min<ch_cnt_t>(
-			static_cast<ch_cnt_t>(recordChannel() - 1), source->channels - 1);
+			static_cast<ch_cnt_t>(recordChannel() - 1), takeSource.channels - 1);
 		takeSource.channels = 1;
 		takeSource.layout = AudioChannelLayout::mono();
 		captureLayout = AudioChannelLayout::stereo();

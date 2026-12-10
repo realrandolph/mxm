@@ -190,6 +190,12 @@ void AudioEngine::setTrackInputSource(quint64 id, const QString& sourceId)
 		return;
 	}
 	const auto source = inputSource(sourceId);
+	if (source && !source->channelsFollowCapture && trackInputChannels(id) != source->channels)
+	{
+		// Stop the previous capture callback before resizing its queue.
+		m_audioDev->setTrackInputSource(id, {});
+		setTrackInputChannels(id, source->channels);
+	}
 	m_audioDev->setTrackInputSource(id,
 		source ? source->endpointPorts : QStringList{});
 }
