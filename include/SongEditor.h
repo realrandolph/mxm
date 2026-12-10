@@ -31,6 +31,7 @@
 
 class QLabel;
 class QScrollBar;
+class QToolButton;
 
 namespace mxm
 {
@@ -207,6 +208,7 @@ protected slots:
 
 private:
 	QAction* m_sessionRecordAction = nullptr;
+	QToolButton* m_sessionRecordButton = nullptr;
 	QLabel* m_recordingOverlay = nullptr;
 
 signals:

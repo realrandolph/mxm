@@ -296,7 +296,7 @@ InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
 	m_recordButton->setText(tr("ARM"));
 	m_recordButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
 	m_recordButton->setCheckable(true);
-	m_recordButton->setFixedSize(34, 18);
+	m_recordButton->setFixedSize(42, 18);
 	m_recordButton->setAccessibleName(tr("Record MIDI notes"));
 	m_recordButton->setToolTip(tr("Arm this instrument track for recording."));
 	m_recordButton->setStyleSheet(

@@ -97,7 +97,7 @@ SampleTrackView::SampleTrackView( SampleTrack * _t, TrackContainerView* tcv ) :
 	m_recordButton->setText(tr("ARM"));
 	m_recordButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
 	m_recordButton->setCheckable(true);
-	m_recordButton->setFixedSize(30, 18);
+	m_recordButton->setFixedSize(42, 18);
 	m_recordButton->setToolTip(tr("Arm this sample track for recording."));
 	m_recordButton->setStyleSheet(
 		"QToolButton { border: 1px solid palette(mid); border-radius: 2px; padding: 0; font-size: 8px; }"
