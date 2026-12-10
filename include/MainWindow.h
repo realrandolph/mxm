@@ -248,6 +248,7 @@ private:
 	QMenu * m_viewMenu;
 
 	ToolButton * m_metronomeToggle;
+	QAction* m_stopRecordingAction = nullptr;
 
 	SessionState m_session;
 	
@@ -264,6 +265,7 @@ private slots:
 	void onImportProject();
 	void onSongModified();
 	void onProjectFileNameChanged();
+	void updateRecordingStatus();
 
 signals:
 	void periodicUpdate();

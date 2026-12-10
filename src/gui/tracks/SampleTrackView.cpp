@@ -32,7 +32,6 @@
 #include <QMenu>
 #include <QProgressBar>
 #include <QSignalBlocker>
-#include <QTimer>
 #include <QSpacerItem>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -50,6 +49,8 @@
 #include "Knob.h"
 #include "SampleClip.h"
 #include "SampleTrackWindow.h"
+#include "RecordingSession.h"
+#include "Song.h"
 #include "SongEditor.h"
 #include "StringPairDrag.h"
 #include "TrackContainerView.h"
@@ -93,35 +94,15 @@ SampleTrackView::SampleTrackView( SampleTrack * _t, TrackContainerView* tcv ) :
 
 	m_recordButton = new QToolButton(recordControls);
 	m_recordButton->setObjectName("recordButton");
-	m_recordButton->setText(tr("REC"));
+	m_recordButton->setText(tr("ARM"));
 	m_recordButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
 	m_recordButton->setCheckable(true);
 	m_recordButton->setFixedSize(30, 18);
-	m_recordButton->setToolTip(tr("Record audio to this sample track"));
+	m_recordButton->setToolTip(tr("Arm this sample track for recording."));
 	m_recordButton->setStyleSheet(
 		"QToolButton { border: 1px solid palette(mid); border-radius: 2px; padding: 0; font-size: 8px; }"
 		"QToolButton:checked { background-color: #d32f2f; color: white; }");
-	m_recordButton->setContextMenuPolicy(Qt::CustomContextMenu);
-	connect(m_recordButton, &QToolButton::clicked, this, [this] {
-		auto track = model();
-		if (track->isRecording()) { track->stopRecording(); }
-		else if (m_recordStartTimer.isActive() || m_waitingForInput) { cancelArmedRecording(); }
-		else { startRecording(); }
-		updateRecordingControls();
-	});
-	connect(m_recordButton, &QToolButton::customContextMenuRequested, this, [this](const QPoint& pos) {
-		if (model()->isRecording()) { return; }
-		QMenu menu(m_recordButton);
-		auto* delayed = menu.addAction(tr("Start recording in 3 seconds"));
-		auto* onInput = menu.addAction(tr("Start recording when audio is detected"));
-		connect(delayed, &QAction::triggered, this, [this] { armRecording(false); });
-		connect(onInput, &QAction::triggered, this, [this] { armRecording(true); });
-		menu.exec(m_recordButton->mapToGlobal(pos));
-	});
-	m_recordStartTimer.setSingleShot(true);
-	connect(&m_recordStartTimer, &QTimer::timeout, this, [this] {
-		if (!m_waitingForInput) { startRecording(); }
-	});
+	connect(m_recordButton, &QToolButton::clicked, this, [this] { toggleRecordArm(); });
 	recordControlsLayout->addWidget(m_recordButton);
 
 	m_inputLevelMeter = new QProgressBar(recordControls);
@@ -316,60 +297,38 @@ void SampleTrackView::corruptStateUpdate()
 	}
 }
 
+void SampleTrackView::toggleRecordArm()
+{
+	auto* song = Engine::getSong();
+	const auto armed = song->recording().isArmed(model());
+	song->recording().setArmed(model(), !armed);
+	updateRecordingControls();
+}
+
+
 void SampleTrackView::updateRecordingControls()
 {
 	auto track = model();
-	if (m_waitingForInput && track->inputPeak() >= 0.025f)
-	{
-		m_waitingForInput = false;
-		startRecording();
-	}
+	auto* song = Engine::getSong();
 	const bool recording = track->isRecording();
-	const bool armed = m_recordStartTimer.isActive() || m_waitingForInput;
+	const bool armed = song->recording().isArmed(track);
 	track->updateRecordingClipLength();
-	if (m_recordButton->isChecked() != (recording || armed))
+	if (m_recordButton->isChecked() != armed)
 	{
 		const QSignalBlocker blocker(m_recordButton);
-		m_recordButton->setChecked(recording || armed);
+		m_recordButton->setChecked(armed);
 	}
 	const auto audioDevice = Engine::audioEngine()->audioDev();
 	const bool captureAvailable = audioDevice && audioDevice->supportsCapture();
-	m_recordButton->setText(recording ? tr("STOP") : armed ? tr("ARM") : tr("REC"));
+	m_recordButton->setText(recording ? tr("REC") : armed ? tr("ARMED") : tr("ARM"));
 	const auto assignmentStatus = track->inputAssignmentStatus();
-	m_recordButton->setToolTip(recording ? tr("Stop recording this sample track") :
-		(captureAvailable && !assignmentStatus.isEmpty()) ? assignmentStatus : armed ?
-		tr("Recording is armed; click to cancel. Right-click to change start mode.") :
-		(captureAvailable ?
-			tr("Record audio to this sample track. Right-click for delayed or input-triggered start.") :
-			tr("The selected audio device does not support input recording")));
-	m_recordButton->setEnabled(recording || captureAvailable);
+	m_recordButton->setToolTip(!assignmentStatus.isEmpty() && captureAvailable ? assignmentStatus : armed ?
+		tr("Armed. Start recording from the Song Editor Record button.") :
+		tr("Arm this sample track for recording."));
+	m_recordButton->setEnabled(true);
 
 	const auto inputLevel = std::clamp(track->inputPeak(), 0.f, 1.f);
 	m_inputLevelMeter->setValue(static_cast<int>(std::round(inputLevel * 100.f)));
-}
-
-
-void SampleTrackView::armRecording(bool waitForInput)
-{
-	cancelArmedRecording();
-	m_waitingForInput = waitForInput;
-	if (!waitForInput) { m_recordStartTimer.start(3000); }
-	updateRecordingControls();
-}
-
-
-void SampleTrackView::cancelArmedRecording()
-{
-	m_recordStartTimer.stop();
-	m_waitingForInput = false;
-}
-
-
-void SampleTrackView::startRecording()
-{
-	cancelArmedRecording();
-	model()->startRecording();
-	updateRecordingControls();
 }
 
 

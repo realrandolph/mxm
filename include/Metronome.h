@@ -33,7 +33,8 @@ class Metronome
 public:
 	bool active() const { return m_active; }
 	void setActive(bool active) { m_active = active; }
-	void processTick(int currentTick, int ticksPerBar, int beatsPerBar, size_t bufferOffset);
+	void processTick(int currentTick, int ticksPerBar, int beatsPerBar, size_t bufferOffset, bool force = false);
+	void processCountInCue(bool recordingStart, size_t bufferOffset);
 
 private:
 	bool m_active = false;

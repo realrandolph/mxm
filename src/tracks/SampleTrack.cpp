@@ -365,12 +365,32 @@ auto SampleTrack::inputAssignmentStatus() const -> QString
 }
 
 
+void SampleTrack::bindCaptureSource(quint64 id, AudioInputSource source)
+{
+	m_trackInputId = id;
+	m_boundSource = std::move(source);
+}
+
+
 bool SampleTrack::startRecording()
 {
-	if (isRecording()) { return true; }
+	const auto playMode = Engine::getSong()->playMode();
+	const auto position = playMode == Song::PlayMode::None
+		? Engine::getSong()->getPlayPos(Song::PlayMode::None)
+		: Engine::getSong()->getPlayPos(Song::PlayMode::Song);
+	if (!openSessionCapture(position)) { return false; }
+	engageSessionCapture();
+	Engine::getSong()->startTrackRecordingTransport(position);
+	return true;
+}
+
+
+bool SampleTrack::openSessionCapture(const TimePos& position)
+{
+	if (isRecording() || m_recordingSession) { return true; }
 	auto* engine = Engine::audioEngine();
 	auto* audioDevice = engine ? engine->audioDev() : nullptr;
-	if (!audioDevice || !audioDevice->supportsCapture())
+	if (!m_boundSource && (!audioDevice || !audioDevice->supportsCapture()))
 	{
 		if (Engine::getSong())
 		{
@@ -379,7 +399,7 @@ bool SampleTrack::startRecording()
 		return false;
 	}
 
-	const auto source = resolvedInputSource();
+	const auto source = m_boundSource ? m_boundSource : resolvedInputSource();
 	if (!source || engine->trackInputCaptureFailed(m_trackInputId))
 	{
 		if (Engine::getSong())
@@ -436,13 +456,7 @@ bool SampleTrack::startRecording()
 		}
 	}
 
-	auto song = Engine::getSong();
-	const auto playMode = song->playMode();
-	const auto position = playMode == Song::PlayMode::None
-		? song->getPlayPos(Song::PlayMode::None) : song->getPlayPos(Song::PlayMode::Song);
 	auto clip = static_cast<SampleClip*>(createClip(position));
-	if (m_recording.exchange(true, std::memory_order_relaxed)) { delete clip; return true; }
-
 	m_recordingSession = std::make_shared<SampleRecordSession>();
 	m_recordingSession->engineDroppedAtStart = engine->trackInputDroppedFrames(m_trackInputId);
 	m_recordingSession->source = std::move(takeSource);
@@ -453,10 +467,34 @@ bool SampleTrack::startRecording()
 		engine->outputSampleRate(), captureLayout, engine->framesPerPeriod(), 64);
 	m_recordingClip = clip;
 	clip->changeLength(TimePos(1));
-	song->trackRecordingStarted();
 	engine->addPlayHandle(new SampleRecordHandle(clip, m_recordingSession));
-	song->startTrackRecordingTransport(position);
 	return true;
+}
+
+
+void SampleTrack::engageSessionCapture()
+{
+	if (!m_recordingSession || m_recording.exchange(true, std::memory_order_relaxed)) { return; }
+	if (auto* song = Engine::getSong()) { song->trackRecordingStarted(); }
+}
+
+
+void SampleTrack::discardSessionCapture()
+{
+	if (m_recording.load(std::memory_order_relaxed))
+	{
+		stopRecording(false);
+		return;
+	}
+	if (m_recordingSession) { m_recordingSession->active.store(false, std::memory_order_relaxed); }
+	if (auto* engine = Engine::audioEngine())
+	{
+		const auto guard = engine->requestChangesGuard();
+		delete m_recordingClip.data();
+	}
+	else { delete m_recordingClip.data(); }
+	m_recordingClip = nullptr;
+	m_recordingSession.reset();
 }
 
 
@@ -511,12 +549,23 @@ void SampleTrack::stopRecording(bool stopTransport)
 					Engine::getSong()->collectError(tr("Recording on \"%1\": the assigned input became unavailable; no other input was substituted.")
 						.arg(name()));
 				}
+				if (Engine::audioEngine()->trackInputClockGap(m_recordingSession->trackInputId) && Engine::getSong())
+				{
+					Engine::getSong()->collectError(tr("Recording on \"%1\" lost input frames; later audio was not shifted to fill the gap.")
+						.arg(name()));
+				}
 			}
 		}
 
 		if (m_recordingClip)
 		{
-			if (recorded && !recorded->empty()) { m_recordingClip->setSampleBuffer(std::move(recorded)); }
+			if (recorded && !recorded->empty())
+			{
+				const auto frames = recorded->frames();
+				m_recordingClip->setSampleBuffer(std::move(recorded));
+				const auto framesPerTick = Engine::framesPerTick(Engine::audioEngine()->outputSampleRate());
+				m_recordingClip->changeLength(std::max(TimePos(1), TimePos::fromFrames(frames, framesPerTick)));
+			}
 			else { delete m_recordingClip; }
 		}
 		m_recordingClip = nullptr;

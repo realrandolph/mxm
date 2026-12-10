@@ -4341,6 +4341,17 @@ void PianoRoll::play()
 
 void PianoRoll::record()
 {
+	if (hasValidMidiClip() && m_midiClip->getTrack()->trackContainer() == Engine::getSong())
+	{
+		auto* track = m_midiClip->instrumentTrack();
+		auto& session = Engine::getSong()->recording();
+		session.setArmed(track, true);
+		if (session.start())
+		{
+			if (auto* clip = session.midiClip(track)) { setCurrentMidiClip(clip); }
+		}
+		return;
+	}
 	if( Engine::getSong()->isPlaying() )
 	{
 		stop();
@@ -4365,6 +4376,11 @@ void PianoRoll::record()
 
 void PianoRoll::recordAccompany()
 {
+	if (hasValidMidiClip() && m_midiClip->getTrack()->trackContainer() == Engine::getSong())
+	{
+		record();
+		return;
+	}
 	if( Engine::getSong()->isPlaying() )
 	{
 		stop();
@@ -4488,6 +4504,19 @@ bool PianoRoll::toggleStepRecording()
 void PianoRoll::stop()
 {
 	auto song = Engine::getSong();
+	if (song->recording().isActive())
+	{
+		song->stop();
+		m_recordingNotes.clear();
+		m_recording = false;
+		m_recordingTrack = false;
+		auto* songEditor = GuiApplication::instance()->songEditor()->m_editor;
+		songEditor->timeLine()->setRecording(false);
+		songEditor->positionLine()->setRecording(false);
+		m_timeLine->setRecording(false);
+		m_positionLine->setRecording(false);
+		return;
+	}
 	if (m_recordingTrack && hasValidMidiClip()) { updateRecordingClipLength(); }
 	if (m_recording && hasValidMidiClip() && song->playMode() != Song::PlayMode::None)
 	{

@@ -30,11 +30,9 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
-#include <QMenu>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QToolButton>
-#include <QTimer>
 #include <QVBoxLayout>
 
 #include "AutomatableButton.h"
@@ -44,6 +42,7 @@
 #include "EffectRackView.h"
 #include "embed.h"
 #include "Engine.h"
+#include "RecordingSession.h"
 #include "FileBrowser.h"
 #include "FileDialog.h"
 #include "GroupBox.h"
@@ -294,41 +293,16 @@ InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
 
 	m_recordButton = new QToolButton(this);
 	m_recordButton->setObjectName("recordButton");
-	m_recordButton->setText(tr("REC"));
+	m_recordButton->setText(tr("ARM"));
 	m_recordButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
 	m_recordButton->setCheckable(true);
 	m_recordButton->setFixedSize(34, 18);
 	m_recordButton->setAccessibleName(tr("Record MIDI notes"));
-	m_recordButton->setToolTip(tr("Record MIDI notes to this instrument track. Right-click for start options."));
+	m_recordButton->setToolTip(tr("Arm this instrument track for recording."));
 	m_recordButton->setStyleSheet(
 		"QToolButton { border: 1px solid palette(mid); border-radius: 2px; padding: 0; font-size: 8px; }"
 		"QToolButton:checked { background-color: #d32f2f; color: white; }");
-	m_recordButton->setContextMenuPolicy(Qt::CustomContextMenu);
-	connect(m_recordButton, &QToolButton::clicked, this, [this]
-	{
-		if (getGUI()->pianoRoll()->isRecordingTrack(m_track))
-		{
-			cancelArmedRecording();
-			m_recordTriggerNoteKey = -1;
-			m_recordTriggerNoteChannel = -1;
-			getGUI()->pianoRoll()->stop();
-		}
-		else if (m_recordStartTimer.isActive() || m_waitingForInput) { cancelArmedRecording(); }
-		else { startRecording(); }
-		updateRecordingControls();
-	});
-	connect(m_recordButton, &QToolButton::customContextMenuRequested, this, [this](const QPoint& pos)
-	{
-		if (getGUI()->pianoRoll()->isRecording()) { return; }
-		QMenu menu(m_recordButton);
-		auto* delayed = menu.addAction(tr("Start recording in 3 seconds"));
-		auto* onInput = menu.addAction(tr("Start recording when a note is played"));
-		connect(delayed, &QAction::triggered, this, [this] { armRecording(false); });
-		connect(onInput, &QAction::triggered, this, [this] { armRecording(true); });
-		menu.exec(m_recordButton->mapToGlobal(pos));
-	});
-	m_recordStartTimer.setSingleShot(true);
-	connect(&m_recordStartTimer, &QTimer::timeout, this, [this] { startRecording(); });
+	connect(m_recordButton, &QToolButton::clicked, this, [this] { toggleRecordArm(); });
 
 	m_recordChannelComboBox = new QComboBox(this);
 	m_recordChannelComboBox->setObjectName("recordChannelComboBox");
@@ -386,34 +360,7 @@ InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
 	updateRecordingControls();
 	connect(getGUI()->mainWindow(), &MainWindow::periodicUpdate,
 		this, &InstrumentTrackWindow::updateRecordingControls);
-	connect(m_track, &InstrumentTrack::midiNoteOn, this,
-		[this](const Note& note)
-	{
-		if (!m_waitingForInput) { return; }
-		m_waitingForInput = false;
-		m_recordTriggerNoteKey = note.key();
-		m_recordTriggerNoteChannel = note.midiChannel();
-		auto pianoRoll = getGUI()->pianoRoll();
-		if (pianoRoll->recordTrack(m_track))
-		{
-			pianoRoll->recordInputNoteOn(note);
-		}
-		else
-		{
-			m_recordTriggerNoteKey = -1;
-			m_recordTriggerNoteChannel = -1;
-		}
-		updateRecordingControls();
-	}, Qt::QueuedConnection);
-	connect(m_track, &InstrumentTrack::midiNoteOff, this,
-		[this](const Note& note)
-	{
-		if (m_recordTriggerNoteKey != note.key() || m_recordTriggerNoteChannel != note.midiChannel()) { return; }
-		m_recordTriggerNoteKey = -1;
-		m_recordTriggerNoteChannel = -1;
-		auto pianoRoll = getGUI()->pianoRoll();
-		if (pianoRoll->isRecordingTrack(m_track)) { pianoRoll->recordInputNoteOff(note); }
-	}, Qt::QueuedConnection);
+	connect(Engine::getSong(), &Song::recordingStateChanged, this, &InstrumentTrackWindow::updateRecordingControls);
 
 	QMdiSubWindow* subWin = getGUI()->mainWindow()->addWindowedWidget( this );
 
@@ -543,56 +490,35 @@ void InstrumentTrackWindow::setRecordChannel(int channel)
 }
 
 
-void InstrumentTrackWindow::startRecording()
+void InstrumentTrackWindow::toggleRecordArm()
 {
-	cancelArmedRecording();
-	getGUI()->pianoRoll()->recordTrack(m_track);
+	auto* song = Engine::getSong();
+	const auto armed = song->recording().isArmed(m_track);
+	song->recording().setArmed(m_track, !armed);
 	updateRecordingControls();
-}
-
-
-void InstrumentTrackWindow::armRecording(bool waitForInput)
-{
-	cancelArmedRecording();
-	m_waitingForInput = waitForInput;
-	if (!waitForInput) { m_recordStartTimer.start(3000); }
-	updateRecordingControls();
-}
-
-
-void InstrumentTrackWindow::cancelArmedRecording()
-{
-	m_recordStartTimer.stop();
-	m_waitingForInput = false;
 }
 
 
 void InstrumentTrackWindow::updateRecordingControls()
 {
-	auto pianoRoll = getGUI()->pianoRoll();
 	const auto outputChannel = m_track->midiPort()->outputChannel();
 	if (m_recordChannelComboBox->currentIndex() != outputChannel)
 	{
 		const QSignalBlocker blocker(m_recordChannelComboBox);
 		m_recordChannelComboBox->setCurrentIndex(outputChannel);
 	}
-	const bool recording = pianoRoll->isRecordingTrack(m_track);
-	const bool armed = m_recordStartTimer.isActive() || m_waitingForInput;
-	if (!recording && !m_waitingForInput)
-	{
-		m_recordTriggerNoteKey = -1;
-		m_recordTriggerNoteChannel = -1;
-	}
-	if (m_recordButton->isChecked() != (recording || armed))
+	auto* song = Engine::getSong();
+	const bool armed = song->recording().isArmed(m_track);
+	const bool capturing = song->recording().isCapturing() && armed;
+	if (m_recordButton->isChecked() != armed)
 	{
 		const QSignalBlocker blocker(m_recordButton);
-		m_recordButton->setChecked(recording || armed);
+		m_recordButton->setChecked(armed);
 	}
-	m_recordButton->setText(recording ? tr("STOP") : armed ? tr("ARM") : tr("REC"));
-	m_recordButton->setToolTip(recording ? tr("Stop recording this instrument track") : armed ?
-		tr("Recording is armed; click to cancel. Right-click to change start mode.") :
-		tr("Record MIDI notes to this instrument track. Right-click for delayed or input-triggered start."));
-	m_recordButton->setEnabled(recording || !pianoRoll->isRecording());
+	m_recordButton->setText(capturing ? tr("REC") : armed ? tr("ARMED") : tr("ARM"));
+	m_recordButton->setToolTip(armed ? tr("Armed. Start recording from the Song Editor Record button.") :
+		tr("Arm this instrument track for recording."));
+	m_recordButton->setEnabled(true);
 }
 
 

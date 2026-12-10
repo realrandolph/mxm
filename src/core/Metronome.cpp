@@ -24,17 +24,27 @@
 
 #include "Metronome.h"
 
+#include <algorithm>
+
 #include "Engine.h"
 #include "SamplePlayHandle.h"
 
 namespace mxm {
-void Metronome::processTick(int currentTick, int ticksPerBar, int beatsPerBar, size_t bufferOffset)
+void Metronome::processTick(int currentTick, int ticksPerBar, int beatsPerBar, size_t bufferOffset, bool force)
 {
-	const auto ticksPerBeat = ticksPerBar / beatsPerBar;
-	if (currentTick % ticksPerBeat != 0 || !m_active) { return; }
+	const auto ticksPerBeat = std::max(1, ticksPerBar / std::max(1, beatsPerBar));
+	if (currentTick % ticksPerBeat != 0 || (!m_active && !force)) { return; }
 
 	const auto handle = currentTick % ticksPerBar == 0 ? new SamplePlayHandle("misc/metronome02.ogg")
 													   : new SamplePlayHandle("misc/metronome01.ogg");
+	handle->setOffset(bufferOffset);
+	Engine::audioEngine()->addPlayHandle(handle);
+}
+
+
+void Metronome::processCountInCue(bool recordingStart, size_t bufferOffset)
+{
+	auto* handle = new SamplePlayHandle(recordingStart ? "misc/electric_ping01.ogg" : "misc/dong02.ogg");
 	handle->setOffset(bufferOffset);
 	Engine::audioEngine()->addPlayHandle(handle);
 }

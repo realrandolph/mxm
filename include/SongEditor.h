@@ -194,6 +194,7 @@ public:
 protected:
 	void resizeEvent( QResizeEvent * event ) override;
 	void changeEvent( QEvent * ) override;
+	void updateRecordingStatus();
 
 protected slots:
 	void play() override;
@@ -203,6 +204,10 @@ protected slots:
 	void adjustUiAfterProjectLoad();
 
 	void updateSnapLabel();
+
+private:
+	QAction* m_sessionRecordAction = nullptr;
+	QLabel* m_recordingOverlay = nullptr;
 
 signals:
 	void playTriggered();

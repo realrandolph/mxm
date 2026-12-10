@@ -272,14 +272,22 @@ public:
 
 	//! Publishes backend track-port audio. Real-time safe in normal use.
 	void pushTrackInputFrames(quint64 id, PlanarBufferView<const float> frames);
+	void pushTrackInputFrames(quint64 id, PlanarBufferView<const float> frames, std::uint64_t startSample);
 	void pushTrackInputFrames(quint64 id, InterleavedBufferView<const float> frames);
+	void pushTrackInputFrames(quint64 id, InterleavedBufferView<const float> frames, std::uint64_t startSample);
 	//! Changes the active source channel count at a backend-controlled safe boundary.
 	void setTrackInputChannels(quint64 id, ch_cnt_t channels);
 	auto trackInputChannels(quint64 id) const -> ch_cnt_t;
 
 	//! @returns the last drained block for a track input port.
 	auto trackInputBuffer(quint64 id) const -> PlanarBufferView<const float>;
+	auto trackInputStartSample(quint64 id) const -> std::uint64_t;
 	auto trackInputDroppedFrames(quint64 id) const -> std::uint64_t;
+	auto trackInputClockGap(quint64 id) const -> bool;
+	void setInputBlockStamp(std::uint64_t sample) { m_inputBlockStamp.store(sample, std::memory_order_relaxed); }
+	auto inputBlockStamp() const -> std::uint64_t { return m_inputBlockStamp.load(std::memory_order_relaxed); }
+	//! Drains queued capture blocks into the snapshot the record handle reads.
+	void drainTrackInputFrames();
 	//! Records that an assigned capture failed to open or its reader exited.
 	void setTrackInputCaptureFailed(quint64 id, bool failed);
 	auto trackInputCaptureFailed(quint64 id) const -> bool;
@@ -441,7 +449,6 @@ private:
 	AudioDevice * tryAudioDevices();
 	MidiClient * tryMidiClients();
 
-	void drainTrackInputFrames();
 	void renderStageNoteSetup();
 	void renderStageInstruments();
 	void renderStageEffects();
@@ -471,8 +478,11 @@ private:
 		std::unique_ptr<AudioBuffer> queue;
 		std::unique_ptr<AudioBuffer> snapshot;
 		std::vector<f_cnt_t> blockFrames;
+		std::array<std::uint64_t, InputCaptureBlocks> blockStartSample{};
 		f_cnt_t queueBlockFrames = 0;
 		f_cnt_t snapshotFrames = 0;
+		std::uint64_t snapshotStartSample = 0;
+		std::atomic_bool clockGap{false};
 		std::atomic<std::uint32_t> readIndex{0};
 		std::atomic<std::uint32_t> writeIndex{0};
 		std::atomic<std::uint64_t> droppedFrames{0};
@@ -480,6 +490,7 @@ private:
 	};
 
 	std::array<TrackInputSlot, MaxTrackInputs> m_trackInputs;
+	std::atomic<std::uint64_t> m_inputBlockStamp{0};
 	mutable std::mutex m_trackInputMutex;
 
 	std::unique_ptr<SampleFrame[]> m_outputBufferRead;

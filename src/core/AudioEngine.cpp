@@ -353,7 +353,8 @@ namespace
 {
 
 template<typename Slot, typename Copy>
-void enqueueTrackInputBlocks(Slot& slot, f_cnt_t frames, std::uint32_t blockCount, Copy&& copy)
+void enqueueTrackInputBlocks(Slot& slot, f_cnt_t frames, std::uint32_t blockCount,
+	std::uint64_t startSample, Copy&& copy)
 {
 	f_cnt_t frameOffset = 0;
 	while (frameOffset < frames)
@@ -369,6 +370,7 @@ void enqueueTrackInputBlocks(Slot& slot, f_cnt_t frames, std::uint32_t blockCoun
 		const auto copied = std::min(frames - frameOffset, slot.queueBlockFrames);
 		copy(write, frameOffset, copied);
 		slot.blockFrames[write] = copied;
+		slot.blockStartSample[write] = startSample + frameOffset;
 		slot.writeIndex.store(next, std::memory_order_release);
 		frameOffset += copied;
 	}
@@ -377,6 +379,12 @@ void enqueueTrackInputBlocks(Slot& slot, f_cnt_t frames, std::uint32_t blockCoun
 } // namespace
 
 void AudioEngine::pushTrackInputFrames(quint64 id, PlanarBufferView<const float> frames)
+{
+	pushTrackInputFrames(id, frames, inputBlockStamp());
+}
+
+
+void AudioEngine::pushTrackInputFrames(quint64 id, PlanarBufferView<const float> frames, std::uint64_t startSample)
 {
 	if (id == 0 || frames.empty() || frames.channels() == 0) { return; }
 
@@ -394,7 +402,7 @@ void AudioEngine::pushTrackInputFrames(quint64 id, PlanarBufferView<const float>
 		return;
 	}
 
-	enqueueTrackInputBlocks(*slot, frames.frames(), InputCaptureBlocks,
+	enqueueTrackInputBlocks(*slot, frames.frames(), InputCaptureBlocks, startSample,
 		[&](std::uint32_t write, f_cnt_t frameOffset, f_cnt_t copied) {
 			for (ch_cnt_t channel = 0; channel < slot->channels; ++channel)
 			{
@@ -405,6 +413,12 @@ void AudioEngine::pushTrackInputFrames(quint64 id, PlanarBufferView<const float>
 }
 
 void AudioEngine::pushTrackInputFrames(quint64 id, InterleavedBufferView<const float> frames)
+{
+	pushTrackInputFrames(id, frames, inputBlockStamp());
+}
+
+
+void AudioEngine::pushTrackInputFrames(quint64 id, InterleavedBufferView<const float> frames, std::uint64_t startSample)
 {
 	if (id == 0 || frames.empty() || frames.channels() == 0) { return; }
 
@@ -418,7 +432,7 @@ void AudioEngine::pushTrackInputFrames(quint64 id, InterleavedBufferView<const f
 		return;
 	}
 
-	enqueueTrackInputBlocks(*found, frames.frames(), InputCaptureBlocks,
+	enqueueTrackInputBlocks(*found, frames.frames(), InputCaptureBlocks, startSample,
 		[&](std::uint32_t write, f_cnt_t frameOffset, f_cnt_t copied) {
 			for (ch_cnt_t channel = 0; channel < found->channels; ++channel)
 			{
@@ -445,6 +459,33 @@ auto AudioEngine::trackInputBuffer(quint64 id) const -> PlanarBufferView<const f
 	}
 	return {};
 }
+
+auto AudioEngine::trackInputStartSample(quint64 id) const -> std::uint64_t
+{
+	if (id == 0) { return 0; }
+	const auto lock = std::lock_guard{m_trackInputMutex};
+	for (const auto& slot : m_trackInputs)
+	{
+		if (slot.id.load(std::memory_order_acquire) == id) { return slot.snapshotStartSample; }
+	}
+	return 0;
+}
+
+
+auto AudioEngine::trackInputClockGap(quint64 id) const -> bool
+{
+	if (id == 0) { return false; }
+	const auto lock = std::lock_guard{m_trackInputMutex};
+	for (const auto& slot : m_trackInputs)
+	{
+		if (slot.id.load(std::memory_order_acquire) == id)
+		{
+			return slot.clockGap.load(std::memory_order_relaxed);
+		}
+	}
+	return false;
+}
+
 
 auto AudioEngine::trackInputDroppedFrames(quint64 id) const -> std::uint64_t
 {
@@ -502,10 +543,24 @@ void AudioEngine::drainTrackInputFrames()
 		const auto write = slot.writeIndex.load(std::memory_order_acquire);
 		f_cnt_t outputFrames = 0;
 		const auto capacity = slot.queueBlockFrames * InputCaptureBlocks;
+		auto expected = std::uint64_t{0};
+		auto haveStamp = false;
 
 		while (read != write && outputFrames < capacity)
 		{
 			const auto frames = slot.blockFrames[read];
+			const auto stamp = slot.blockStartSample[read];
+			if (!haveStamp)
+			{
+				slot.snapshotStartSample = stamp;
+				expected = stamp;
+				haveStamp = true;
+			}
+			else if (stamp != expected)
+			{
+				slot.clockGap.store(true, std::memory_order_relaxed);
+				break;
+			}
 			const auto copied = std::min(frames, capacity - outputFrames);
 			for (ch_cnt_t channel = 0; channel < slot.channels; ++channel)
 			{
@@ -513,7 +568,9 @@ void AudioEngine::drainTrackInputFrames()
 				auto* destination = slot.snapshot->buffer(channel).data() + outputFrames;
 				std::copy_n(source, copied, destination);
 			}
+			if (copied < frames) { slot.clockGap.store(true, std::memory_order_relaxed); }
 			outputFrames += copied;
+			expected += frames;
 			read = (read + 1) % static_cast<std::uint32_t>(InputCaptureBlocks);
 		}
 		slot.readIndex.store(read, std::memory_order_release);
@@ -529,6 +586,12 @@ void AudioEngine::renderStageNoteSetup()
 	AudioEngineProfiler::Probe profilerProbe(m_profiler, AudioEngineProfiler::DetailType::NoteSetup);
 
 	drainTrackInputFrames();
+	if (auto* song = Engine::getSong())
+	{
+		song->recording().pollInputTriggers();
+		song->recording().advance(m_framesPerPeriod);
+		if (song->recording().isActive()) { setInputBlockStamp(song->recording().sampleClock()); }
+	}
 
 	if( m_clearSignal )
 	{
@@ -727,6 +790,12 @@ void AudioEngine::clearInternal()
 	// TODO: m_midiClient->noteOffAll();
 	for (auto ph : m_playHandles)
 	{
+		// A transport clear must not delete a capture that was armed after the
+		// clear was requested, or one that is still writing.
+		if (ph->type() == PlayHandle::Type::SampleRecordPlayHandle && !ph->isFinished())
+		{
+			continue;
+		}
 		if (ph->type() != PlayHandle::Type::InstrumentPlayHandle)
 		{
 			m_playHandlesToRemove.push_back(ph);
