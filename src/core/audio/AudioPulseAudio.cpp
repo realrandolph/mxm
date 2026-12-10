@@ -64,9 +64,14 @@ auto sourceChannelCount(const pa_source_info* info) -> ch_cnt_t
 
 void serverInfoCallback(pa_context*, const pa_server_info* info, void* userdata)
 {
-	if (!info || !info->default_source_name) { return; }
-	static_cast<SourceEnumeration*>(userdata)->defaultSourceName =
-		QString::fromUtf8(info->default_source_name);
+	auto& enumeration = *static_cast<SourceEnumeration*>(userdata);
+	if (info && info->default_source_name)
+	{
+		enumeration.defaultSourceName = QString::fromUtf8(info->default_source_name);
+	}
+	// Every callback that can complete the operation must wake the waiter,
+	// otherwise the thread waiting on the operation state blocks forever.
+	pa_threaded_mainloop_signal(enumeration.loop, 0);
 }
 
 void enumerationStateCallback(pa_context* context, void* userdata)
@@ -78,12 +83,25 @@ void enumerationStateCallback(pa_context* context, void* userdata)
 	}
 }
 
+//! Waits for an operation while the caller holds the mainloop lock. Callbacks
+//! run once the wait releases the lock and must signal on completion.
+void waitForOperation(pa_threaded_mainloop* loop, pa_context* context, pa_operation* operation)
+{
+	while (pa_operation_get_state(operation) == PA_OPERATION_RUNNING
+		&& PA_CONTEXT_IS_GOOD(pa_context_get_state(context)))
+	{
+		pa_threaded_mainloop_wait(loop);
+	}
+}
+
 void sourceInfoCallback(pa_context*, const pa_source_info* info, int eol, void* userdata)
 {
 	auto& enumeration = *static_cast<SourceEnumeration*>(userdata);
 	if (eol != 0)
 	{
-		if (eol > 0) { pa_threaded_mainloop_signal(enumeration.loop, 0); }
+		// A negative end-of-list value reports an error; wake the waiter for
+		// both successful and failed enumeration, or the wait never returns.
+		pa_threaded_mainloop_signal(enumeration.loop, 0);
 		return;
 	}
 	if (!info || !info->name) { return; }
@@ -144,20 +162,12 @@ auto enumeratePulseSources() -> SourceEnumeration
 		auto enumeration = SourceEnumeration{loop, {}, {}, 0};
 		if (auto* operation = pa_context_get_server_info(context, serverInfoCallback, &enumeration))
 		{
-			while (pa_operation_get_state(operation) == PA_OPERATION_RUNNING
-				&& PA_CONTEXT_IS_GOOD(pa_context_get_state(context)))
-			{
-				pa_threaded_mainloop_wait(loop);
-			}
+			waitForOperation(loop, context, operation);
 			pa_operation_unref(operation);
 		}
 		if (auto* operation = pa_context_get_source_info_list(context, sourceInfoCallback, &enumeration))
 		{
-			while (pa_operation_get_state(operation) == PA_OPERATION_RUNNING
-				&& PA_CONTEXT_IS_GOOD(pa_context_get_state(context)))
-			{
-				pa_threaded_mainloop_wait(loop);
-			}
+			waitForOperation(loop, context, operation);
 			pa_operation_unref(operation);
 		}
 		result = std::move(enumeration);

@@ -25,6 +25,7 @@
 
 #include <QtTest>
 
+#include <algorithm>
 #include <memory>
 #include <array>
 #include <vector>
@@ -139,21 +140,72 @@ private slots:
 		}
 	}
 
-	//! A mono source declared before device negotiation still maps Right to its only input.
-	void Recording_MonoSourceRightChannelKeepsItsLevel()
+	//! A negotiated mono source feeds Left and Right destinations at the same level.
+	void Recording_MonoSourceLeftAndRightDestinationsKeepTheirLevels()
 	{
 		auto* engine = Engine::audioEngine();
 		const auto guard = engine->requestChangesGuard();
 		constexpr auto trackInputId = quint64{0x5208};
 		const auto frames = engine->framesPerPeriod();
-		const auto mono = std::vector<float>(frames, 0.375f);
+		constexpr auto level = 0.375f;
+		const auto mono = std::vector<float>(frames, level);
+		const auto pointer = std::array<const float*, 1>{mono.data()};
+		engine->registerTrackInput(trackInputId, QStringLiteral("Mono input"), 1);
+
+		auto leftTrack = SampleTrack{Engine::getSong()};
+		leftTrack.bindCaptureSource(trackInputId, makeAudioInputSource(
+			QStringLiteral("mono"), QStringLiteral("Mono"), 2, {}, true));
+		leftTrack.setRecordChannel(1);
+		QVERIFY(leftTrack.openSessionCapture(TimePos{}));
+		leftTrack.engageSessionCapture();
+
+		auto rightTrack = SampleTrack{Engine::getSong()};
+		rightTrack.bindCaptureSource(trackInputId, makeAudioInputSource(
+			QStringLiteral("mono"), QStringLiteral("Mono"), 2, {}, true));
+		rightTrack.setRecordChannel(2);
+		QVERIFY(rightTrack.openSessionCapture(TimePos{}));
+		rightTrack.engageSessionCapture();
+
+		engine->pushTrackInputFrames(trackInputId, {pointer.data(), 1, frames});
+		engine->renderNextPeriod();
+		leftTrack.stopRecording(false);
+		rightTrack.stopRecording(false);
+
+		auto* leftClip = dynamic_cast<SampleClip*>(leftTrack.getClip(0));
+		auto* rightClip = dynamic_cast<SampleClip*>(rightTrack.getClip(0));
+		QVERIFY(leftClip);
+		QVERIFY(rightClip);
+		const auto left = leftClip->sample().buffer();
+		const auto right = rightClip->sample().buffer();
+		QVERIFY(left && !left->empty());
+		QVERIFY(right && !right->empty());
+		QCOMPARE(left->channels(), ch_cnt_t{2});
+		QCOMPARE(right->channels(), ch_cnt_t{2});
+		for (f_cnt_t frame = 0; frame < frames; ++frame)
+		{
+			QCOMPARE(left->sample(frame, 0), level);
+			QCOMPARE(left->sample(frame, 1), 0.f);
+			QCOMPARE(right->sample(frame, 0), 0.f);
+			QCOMPARE(right->sample(frame, 1), level);
+		}
+		engine->unregisterTrackInput(trackInputId);
+	}
+
+	//! All channels on a mono source is a centered mono take that plays back equally on L/R.
+	void Recording_MonoSourceAllChannelsCentersPlayback()
+	{
+		auto* engine = Engine::audioEngine();
+		const auto guard = engine->requestChangesGuard();
+		constexpr auto trackInputId = quint64{0x5209};
+		const auto frames = engine->framesPerPeriod();
+		constexpr auto level = 0.375f;
+		const auto mono = std::vector<float>(frames, level);
 		const auto pointer = std::array<const float*, 1>{mono.data()};
 		engine->registerTrackInput(trackInputId, QStringLiteral("Mono input"), 1);
 
 		auto track = SampleTrack{Engine::getSong()};
 		track.bindCaptureSource(trackInputId, makeAudioInputSource(
 			QStringLiteral("mono"), QStringLiteral("Mono"), 2, {}, true));
-		track.setRecordChannel(2);
 		QVERIFY(track.openSessionCapture(TimePos{}));
 		track.engageSessionCapture();
 		engine->pushTrackInputFrames(trackInputId, {pointer.data(), 1, frames});
@@ -162,41 +214,63 @@ private slots:
 
 		auto* clip = dynamic_cast<SampleClip*>(track.getClip(0));
 		QVERIFY(clip);
-		const auto result = clip->sample().buffer();
-		QVERIFY(result && !result->empty());
-		QCOMPARE(result->sample(0, 0), 0.f);
-		QCOMPARE(result->sample(0, 1), 0.375f);
+		const auto recorded = clip->sample().buffer();
+		QVERIFY(recorded && !recorded->empty());
+		QCOMPARE(recorded->channels(), ch_cnt_t{1});
+		QVERIFY(recorded->layout() == AudioChannelLayout::mono());
+		for (f_cnt_t frame = 0; frame < frames; ++frame)
+		{
+			QCOMPARE(recorded->sample(frame, 0), level);
+		}
+
+		const auto playbackFrames = std::min<f_cnt_t>(frames, DEFAULT_BUFFER_SIZE);
+		auto left = std::vector<float>(playbackFrames, 0.f);
+		auto right = std::vector<float>(playbackFrames, 0.f);
+		auto destination = std::array<float*, 2>{left.data(), right.data()};
+		auto playback = Sample::PlaybackState{};
+		clip->sample().play(PlanarBufferView<float>{destination.data(), 2, playbackFrames},
+			AudioChannelLayout::stereo(), &playback, playbackFrames);
+		for (f_cnt_t frame = 0; frame < playbackFrames; ++frame)
+		{
+			QCOMPARE(left[frame], level);
+			QCOMPARE(right[frame], level);
+		}
 		engine->unregisterTrackInput(trackInputId);
 	}
 
-	//! All channels on a mono source remains a centered mono take, not left-only stereo.
-	void Recording_MonoSourceAllChannelsRemainsMono()
+	//! A stereo source keeps both channels even when only the left side carries a signal.
+	void Recording_StereoSourceWithLeftOnlyInputRemainsStereo()
 	{
 		auto* engine = Engine::audioEngine();
 		const auto guard = engine->requestChangesGuard();
-		constexpr auto trackInputId = quint64{0x5209};
+		constexpr auto trackInputId = quint64{0x520a};
 		const auto frames = engine->framesPerPeriod();
-		const auto mono = std::vector<float>(frames, 0.375f);
-		const auto pointer = std::array<const float*, 1>{mono.data()};
-		engine->registerTrackInput(trackInputId, QStringLiteral("Mono input"), 1);
-		engine->pushTrackInputFrames(trackInputId, {pointer.data(), 1, frames});
-		engine->renderNextPeriod();
+		constexpr auto level = 0.625f;
+		const auto left = std::vector<float>(frames, level);
+		const auto right = std::vector<float>(frames, 0.f);
+		const auto pointers = std::array<const float*, 2>{left.data(), right.data()};
+		engine->registerTrackInput(trackInputId, QStringLiteral("Stereo input"), 2);
 
 		auto track = SampleTrack{Engine::getSong()};
-		auto clip = SampleClip{&track};
-		auto session = std::make_shared<SampleRecordSession>();
-		session->source = makeAudioInputSource(
-			QStringLiteral("mono"), QStringLiteral("Mono"), 1, {});
-		session->trackInputId = trackInputId;
-		session->capture = std::make_shared<SampleCapture>(
-			engine->outputSampleRate(), AudioChannelLayout::mono(), frames, 8);
-		auto handle = SampleRecordHandle{&clip, session};
-		handle.play(nullptr);
+		track.bindCaptureSource(trackInputId, makeAudioInputSource(
+			QStringLiteral("stereo"), QStringLiteral("Stereo"), 2, {}, true));
+		QVERIFY(track.openSessionCapture(TimePos{}));
+		track.engageSessionCapture();
+		engine->pushTrackInputFrames(trackInputId, {pointers.data(), 2, frames});
+		engine->renderNextPeriod();
+		track.stopRecording(false);
 
-		const auto result = session->capture->finish();
-		QVERIFY(result && !result->empty());
-		QCOMPARE(result->channels(), ch_cnt_t{1});
-		QCOMPARE(result->sample(0, 0), 0.375f);
+		auto* clip = dynamic_cast<SampleClip*>(track.getClip(0));
+		QVERIFY(clip);
+		const auto recorded = clip->sample().buffer();
+		QVERIFY(recorded && !recorded->empty());
+		QCOMPARE(recorded->channels(), ch_cnt_t{2});
+		QVERIFY(recorded->layout() == AudioChannelLayout::stereo());
+		for (f_cnt_t frame = 0; frame < frames; ++frame)
+		{
+			QCOMPARE(recorded->sample(frame, 0), level);
+			QCOMPARE(recorded->sample(frame, 1), 0.f);
+		}
 		engine->unregisterTrackInput(trackInputId);
 	}
 
