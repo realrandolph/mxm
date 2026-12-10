@@ -26,6 +26,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <mutex>
 #include <vector>
 
 #include <QPointer>
@@ -52,7 +53,7 @@ class Track;
 class MXM_EXPORT RecordingSession
 {
 public:
-	enum class Phase { Idle, CountingIn, WaitingForTrigger, Capturing };
+	enum class Phase { Idle, Ready, CountingIn, WaitingForTrigger, Starting, Capturing };
 	enum class ArmMode { Immediate, CountIn, InputTrigger };
 
 	static constexpr int DefaultCountInSeconds = 3;
@@ -151,6 +152,7 @@ private:
 	std::vector<Target> m_targets;
 	std::vector<OpenNote> m_openNotes;
 	std::vector<PendingNote> m_pendingNotes;
+	mutable std::mutex m_armMutex;
 
 	std::atomic<Phase> m_phase{Phase::Idle};
 	std::atomic<std::uint64_t> m_clock{0};
@@ -160,6 +162,8 @@ private:
 	std::atomic<int> m_latencyFrames{0};
 	std::atomic_bool m_gated{false};
 	std::atomic_bool m_loopError{false};
+	std::atomic_bool m_loopErrorReported{false};
+	std::atomic_bool m_stateDirty{false};
 	f_cnt_t m_playbackFrame = 0;
 	bool m_prepared = false;
 };

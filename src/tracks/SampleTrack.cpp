@@ -459,6 +459,7 @@ bool SampleTrack::openSessionCapture(const TimePos& position)
 	auto clip = static_cast<SampleClip*>(createClip(position));
 	m_recordingSession = std::make_shared<SampleRecordSession>();
 	m_recordingSession->engineDroppedAtStart = engine->trackInputDroppedFrames(m_trackInputId);
+	engine->resetTrackInputClockGap(m_trackInputId);
 	m_recordingSession->source = std::move(takeSource);
 	m_recordingSession->destinationChannels = std::move(destinationChannels);
 	m_recordingSession->trackInputId = m_trackInputId;

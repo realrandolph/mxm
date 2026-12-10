@@ -198,7 +198,7 @@ void SampleRecordHandle::writeBuffer(PlanarBufferView<const float> frames, std::
 	const auto window = Engine::getSong()->recording().slice(blockStart, frames.frames());
 	if (window.count == 0) { return; }
 
-	auto sliced = std::vector<const float*>(frames.channels());
+	auto sliced = std::array<const float*, MaxChannelsPerAudioBuffer>{};
 	for (ch_cnt_t channel = 0; channel < frames.channels(); ++channel)
 	{
 		sliced[channel] = frames.bufferPtr(channel) + window.skip;

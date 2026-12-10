@@ -427,12 +427,12 @@ private:
 	bool m_loadOnLaunch;
 
 	std::atomic_int m_recordingTracks{0};
-	bool m_recordingOnly = false;
+	std::atomic_bool m_recordingOnly = false;
 	volatile bool m_exporting;
 	volatile bool m_exportLoop;
 	volatile bool m_renderBetweenMarkers;
-	volatile bool m_playing;
-	volatile bool m_paused;
+	std::atomic_bool m_playing;
+	std::atomic_bool m_paused;
 
 	bool m_savingProject;
 	bool m_loadingProject;
@@ -444,7 +444,7 @@ private:
 
 	std::array<Timeline, PlayModeCount> m_timelines;
 
-	PlayMode m_playMode;
+	std::atomic<PlayMode> m_playMode;
 	bar_t m_length;
 
 	const MidiClip* m_midiClipToPlay;
@@ -467,7 +467,7 @@ private:
 
 	Metronome m_metronome;
 	RecordingSession m_recording{this};
-	f_cnt_t m_recordingSkipFrames = 0;
+	std::atomic<f_cnt_t> m_recordingSkipFrames{0};
 
 	friend class Engine;
 	friend class gui::SongEditor;

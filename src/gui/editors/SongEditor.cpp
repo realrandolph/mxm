@@ -949,7 +949,8 @@ SongEditorWindow::SongEditorWindow(Song* song) :
 	{
 		m_sessionRecordButton->setContextMenuPolicy(Qt::CustomContextMenu);
 		m_sessionRecordButton->setStyleSheet(QStringLiteral(
-			"QToolButton[armed=\"true\"] { background: #9f2929; color: white; border: 1px solid #d32f2f; }"));
+			"QToolButton[armed=\"true\"] { border: 2px solid #d32f2f; }"
+			"QToolButton[recording=\"true\"] { background: #9f2929; color: white; border: 2px solid #d32f2f; }"));
 		connect(m_sessionRecordButton, &QToolButton::customContextMenuRequested, this, [this](const QPoint& pos) {
 			QMenu menu(m_sessionRecordButton);
 			menu.addAction(tr("Record after countdown"), this, [] {
@@ -1153,12 +1154,19 @@ void SongEditorWindow::updateRecordingStatus()
 	song->recording().service();
 	const auto armed = song->recording().armedCount() > 0;
 	const auto active = song->recording().isActive();
+	const auto recording = song->recording().isCapturing();
 	m_sessionRecordAction->setEnabled(armed || active);
-	if (m_sessionRecordButton && m_sessionRecordButton->property("armed").toBool() != armed)
+	if (m_sessionRecordButton)
 	{
-		m_sessionRecordButton->setProperty("armed", armed);
-		m_sessionRecordButton->style()->unpolish(m_sessionRecordButton);
-		m_sessionRecordButton->style()->polish(m_sessionRecordButton);
+		if (m_sessionRecordButton->property("armed").toBool() != armed
+			|| m_sessionRecordButton->property("recording").toBool() != recording)
+		{
+			m_sessionRecordButton->setProperty("armed", armed);
+			m_sessionRecordButton->setProperty("recording", recording);
+			m_sessionRecordButton->style()->unpolish(m_sessionRecordButton);
+			m_sessionRecordButton->style()->polish(m_sessionRecordButton);
+		}
+		m_sessionRecordButton->setDown(recording);
 	}
 	m_sessionRecordAction->setToolTip(active ? tr("Stop recording") : armed ?
 		tr("Record armed tracks now. Right-click for countdown or input-trigger options.") :

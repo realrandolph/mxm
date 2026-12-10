@@ -28,8 +28,6 @@
 #include <limits>
 #include <mutex>
 
-#include <QCoreApplication>
-#include <QMetaObject>
 #include <QThread>
 
 #include "AudioEngine.h"
@@ -74,14 +72,18 @@ RecordingSession::~RecordingSession() = default;
 void RecordingSession::setArmed(Track* track, bool armed)
 {
 	if (!track || (!isSample(track) && !isInstrument(track))) { return; }
-	std::erase_if(m_arms, [track](const Target& target) { return target.track == track; });
-	if (armed) { m_arms.push_back({track, nullptr}); }
+	{
+		const auto lock = std::lock_guard{m_armMutex};
+		std::erase_if(m_arms, [track](const Target& target) { return target.track == track; });
+		if (armed) { m_arms.push_back({track, nullptr}); }
+	}
 	m_song->notifyRecordingState();
 }
 
 
 auto RecordingSession::isArmed(const Track* track) const -> bool
 {
+	const auto lock = std::lock_guard{m_armMutex};
 	return std::any_of(m_arms.begin(), m_arms.end(), [track](const Target& target) {
 		return target.track == track;
 	});
@@ -90,6 +92,7 @@ auto RecordingSession::isArmed(const Track* track) const -> bool
 
 auto RecordingSession::armedCount() const -> int
 {
+	const auto lock = std::lock_guard{m_armMutex};
 	return static_cast<int>(std::count_if(m_arms.begin(), m_arms.end(), [](const Target& target) {
 		return !target.track.isNull();
 	}));
@@ -168,6 +171,7 @@ auto RecordingSession::slice(std::uint64_t blockStart, f_cnt_t frames) const -> 
 
 auto RecordingSession::armedTargets() const -> std::vector<Target>
 {
+	const auto lock = std::lock_guard{m_armMutex};
 	std::vector<Target> targets;
 	for (const auto& arm : m_arms)
 	{
@@ -180,6 +184,9 @@ auto RecordingSession::armedTargets() const -> std::vector<Target>
 auto RecordingSession::start(ArmMode mode) -> bool
 {
 	if (isActive()) { return true; }
+	if (mode == ArmMode::CountIn) { m_song->metronome().prepareCountInCues(); }
+	auto* engine = Engine::audioEngine();
+	const auto guard = engine ? engine->requestChangesGuard() : AudioEngine::RequestChangesGuard{};
 	m_targets = armedTargets();
 	if (m_targets.empty()) { return false; }
 
@@ -188,6 +195,8 @@ auto RecordingSession::start(ArmMode mode) -> bool
 	m_captureStop.store(0, std::memory_order_relaxed);
 	m_gated.store(true, std::memory_order_release);
 	m_loopError.store(false, std::memory_order_relaxed);
+	m_loopErrorReported.store(false, std::memory_order_relaxed);
+	m_stateDirty.store(false, std::memory_order_relaxed);
 	m_openNotes.clear();
 	m_playbackFrame = m_song->getFrames();
 	m_prepared = false;
@@ -209,7 +218,7 @@ auto RecordingSession::start(ArmMode mode) -> bool
 		}
 	}
 	m_prepared = true;
-	if (auto* engine = Engine::audioEngine()) { engine->setInputBlockStamp(0); }
+	if (engine) { engine->setInputBlockStamp(0); }
 
 	if (trigger)
 	{
@@ -220,19 +229,28 @@ auto RecordingSession::start(ArmMode mode) -> bool
 		m_countInRemaining.store(countInFrames(), std::memory_order_relaxed);
 		m_phase.store(Phase::CountingIn, std::memory_order_release);
 	}
-	else { beginCapture(0, 0); }
-	QMetaObject::invokeMethod(m_song, [song = m_song] { song->notifyRecordingState(); }, Qt::QueuedConnection);
+	else
+	{
+		m_phase.store(Phase::Ready, std::memory_order_release);
+		beginCapture(0, 0);
+	}
+	m_song->notifyRecordingState();
 	return true;
 }
 
 
 void RecordingSession::beginCapture(std::uint64_t sample, f_cnt_t playbackSkip)
 {
-	if (m_phase.load(std::memory_order_relaxed) == Phase::Capturing) { return; }
+	auto phase = m_phase.load(std::memory_order_acquire);
+	while (phase != Phase::Idle && phase != Phase::Capturing && phase != Phase::Starting)
+	{
+		if (m_phase.compare_exchange_weak(phase, Phase::Starting, std::memory_order_acq_rel)) { break; }
+	}
+	if (phase == Phase::Idle || phase == Phase::Capturing || phase == Phase::Starting) { return; }
 	m_captureStart.store(sample, std::memory_order_relaxed);
 	m_captureStop.store(std::numeric_limits<std::uint64_t>::max(), std::memory_order_release);
-	m_phase.store(Phase::Capturing, std::memory_order_release);
 	engagePrepared(playbackSkip);
+	m_phase.store(Phase::Capturing, std::memory_order_release);
 }
 
 
@@ -246,12 +264,14 @@ void RecordingSession::engagePrepared(f_cnt_t playbackSkip)
 		}
 	}
 	m_song->engageRecordingPlayback(playbackSkip);
-	QMetaObject::invokeMethod(m_song, [song = m_song] { song->notifyRecordingState(); }, Qt::QueuedConnection);
+	m_stateDirty.store(true, std::memory_order_release);
 }
 
 
 void RecordingSession::discardPrepared()
 {
+	auto* engine = Engine::audioEngine();
+	const auto guard = engine ? engine->requestChangesGuard() : AudioEngine::RequestChangesGuard{};
 	for (auto& target : m_targets)
 	{
 		if (auto* sampleTrack = dynamic_cast<SampleTrack*>(target.track.data()))
@@ -275,15 +295,16 @@ void RecordingSession::discardPrepared()
 
 void RecordingSession::cancel()
 {
-	if (m_phase.load(std::memory_order_acquire) == Phase::Capturing)
+	auto phase = m_phase.load(std::memory_order_acquire);
+	for (;;)
 	{
-		stop();
-		return;
+		if (phase == Phase::Starting) { QThread::yieldCurrentThread(); phase = m_phase.load(std::memory_order_acquire); continue; }
+		if (phase == Phase::Capturing) { stop(); return; }
+		if (phase == Phase::Idle && !m_prepared) { return; }
+		if (m_phase.compare_exchange_weak(phase, Phase::Idle, std::memory_order_acq_rel)) { break; }
 	}
-	if (!isActive() && !m_prepared) { return; }
-	m_phase.store(Phase::Idle, std::memory_order_release);
 	discardPrepared();
-	QMetaObject::invokeMethod(m_song, [song = m_song] { song->notifyRecordingState(); }, Qt::QueuedConnection);
+	m_song->notifyRecordingState();
 }
 
 
@@ -296,37 +317,48 @@ void RecordingSession::finalize()
 	const auto frames = endSample > start ? endSample - start : 0;
 	const auto length = std::max(TimePos(1), TimePos::fromFrames(frames, Engine::framesPerTick(sampleRate())));
 
-	for (const auto& open : m_openNotes)
+	std::vector<Target> targets;
 	{
-		if (!open.clip) { continue; }
-		Note note(TimePos(std::max(length - open.pos, 1)), open.pos, open.key, open.volume, open.panning);
-		note.setMidiChannel(open.channel);
-		open.clip->addNote(note, false);
+		auto* engine = Engine::audioEngine();
+		const auto guard = engine ? engine->requestChangesGuard() : AudioEngine::RequestChangesGuard{};
+		for (const auto& open : m_openNotes)
+		{
+			if (!open.clip) { continue; }
+			Note note(TimePos(std::max(length - open.pos, 1)), open.pos, open.key, open.volume, open.panning);
+			note.setMidiChannel(open.channel);
+			open.clip->addNote(note, false);
+		}
+		m_openNotes.clear();
+		targets = std::move(m_targets);
+		m_targets.clear();
+		for (auto& target : targets)
+		{
+			if (target.midiClip)
+			{
+				target.midiClip->changeLength(length);
+				if (target.midiClip->notes().empty()) { delete target.midiClip.data(); }
+			}
+			target.midiClip = nullptr;
+		}
+		m_prepared = false;
 	}
-	m_openNotes.clear();
 
-	for (auto& target : m_targets)
+	for (auto& target : targets)
 	{
 		if (auto* sampleTrack = dynamic_cast<SampleTrack*>(target.track.data()))
 		{
 			sampleTrack->stopRecording(false);
 		}
-		else if (target.midiClip)
-		{
-			target.midiClip->changeLength(length);
-			if (target.midiClip->notes().empty()) { delete target.midiClip.data(); }
-		}
-		target.midiClip = nullptr;
 	}
-	m_targets.clear();
-	m_prepared = false;
 	m_gated.store(false, std::memory_order_release);
 }
 
 
 void RecordingSession::stop()
 {
-	if (m_phase.load(std::memory_order_acquire) != Phase::Capturing)
+	auto phase = m_phase.load(std::memory_order_acquire);
+	while (phase == Phase::Starting) { QThread::yieldCurrentThread(); phase = m_phase.load(std::memory_order_acquire); }
+	if (phase != Phase::Capturing)
 	{
 		cancel();
 		return;
@@ -337,7 +369,7 @@ void RecordingSession::stop()
 	}
 	m_phase.store(Phase::Idle, std::memory_order_release);
 	finalize();
-	QMetaObject::invokeMethod(m_song, [song = m_song] { song->notifyRecordingState(); }, Qt::QueuedConnection);
+	m_song->notifyRecordingState();
 }
 
 
@@ -401,7 +433,10 @@ void RecordingSession::pollInputTriggers()
 			}
 			if (peak >= InputTriggerThreshold)
 			{
-				beginCapture(stamp + frame, 0);
+				const auto sample = stamp + frame;
+				const auto clock = m_clock.load(std::memory_order_acquire);
+				const auto skip = sample > clock ? std::min<f_cnt_t>(sample - clock, engine->framesPerPeriod()) : 0;
+				beginCapture(sample, skip);
 				return;
 			}
 		}
@@ -415,10 +450,11 @@ void RecordingSession::noteOn(InstrumentTrack* track, const Note& note, f_cnt_t 
 	const auto sample = m_clock.load(std::memory_order_acquire) + sampleOffset;
 	if (m_phase.load(std::memory_order_acquire) == Phase::WaitingForTrigger)
 	{
-		beginCapture(sample, 0);
+		const auto period = Engine::audioEngine()->framesPerPeriod();
+		beginCapture(sample, std::min(sampleOffset, period));
 	}
 	PendingNote pending{track, note.key(), note.midiChannel(), note.getVolume(), note.getPanning(), true, sample};
-	if (QCoreApplication::instance() && QThread::currentThread() != QCoreApplication::instance()->thread())
+	if (QThread::currentThread() != m_song->thread())
 	{
 		const auto lock = std::lock_guard{s_noteMutex};
 		m_pendingNotes.push_back(pending);
@@ -433,7 +469,7 @@ void RecordingSession::noteOff(InstrumentTrack* track, const Note& note, f_cnt_t
 	if (!track || !isArmed(track)) { return; }
 	PendingNote pending{track, note.key(), note.midiChannel(), note.getVolume(), note.getPanning(), false,
 		m_clock.load(std::memory_order_acquire) + sampleOffset};
-	if (QCoreApplication::instance() && QThread::currentThread() != QCoreApplication::instance()->thread())
+	if (QThread::currentThread() != m_song->thread())
 	{
 		const auto lock = std::lock_guard{s_noteMutex};
 		m_pendingNotes.push_back(pending);
@@ -482,6 +518,11 @@ void RecordingSession::service()
 		pending.swap(m_pendingNotes);
 	}
 	for (const auto& note : pending) { commitNote(note); }
+	if (m_stateDirty.exchange(false, std::memory_order_acq_rel)) { m_song->notifyRecordingState(); }
+	if (m_loopError.load(std::memory_order_acquire) && !m_loopErrorReported.exchange(true))
+	{
+		m_song->collectError(Song::tr("Loop wrapped during recording; the capture clock was not rewound."));
+	}
 }
 
 
@@ -491,6 +532,7 @@ auto RecordingSession::midiClip(const InstrumentTrack* track) const -> MidiClip*
 	{
 		if (target.track == track) { return target.midiClip; }
 	}
+	const auto lock = std::lock_guard{m_armMutex};
 	for (const auto& target : m_arms)
 	{
 		if (target.track == track) { return target.midiClip; }
@@ -501,8 +543,7 @@ auto RecordingSession::midiClip(const InstrumentTrack* track) const -> MidiClip*
 
 void RecordingSession::notifyLoopWrap()
 {
-	if (!isCapturing() || m_loopError.exchange(true, std::memory_order_relaxed)) { return; }
-	m_song->collectError(Song::tr("Loop wrapped during recording; the capture clock was not rewound."));
+	if (isCapturing()) { m_loopError.store(true, std::memory_order_release); }
 }
 
 

@@ -31,8 +31,8 @@
 #include <QHBoxLayout>
 #include <QMenu>
 #include <QProgressBar>
-#include <QSignalBlocker>
 #include <QSpacerItem>
+#include <QStyle>
 #include <QToolButton>
 #include <QVBoxLayout>
 
@@ -96,12 +96,13 @@ SampleTrackView::SampleTrackView( SampleTrack * _t, TrackContainerView* tcv ) :
 	m_recordButton->setObjectName("recordButton");
 	m_recordButton->setText(tr("ARM"));
 	m_recordButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
-	m_recordButton->setCheckable(true);
+	m_recordButton->setCheckable(false);
 	m_recordButton->setFixedSize(42, 18);
 	m_recordButton->setToolTip(tr("Arm this sample track for recording."));
 	m_recordButton->setStyleSheet(
 		"QToolButton { border: 1px solid palette(mid); border-radius: 2px; padding: 0; font-size: 8px; }"
-		"QToolButton:checked { background-color: #d32f2f; color: white; }");
+		"QToolButton[armed=\"true\"] { border: 2px solid #d32f2f; }"
+		"QToolButton[recording=\"true\"] { background-color: #d32f2f; color: white; border: 2px solid #d32f2f; }");
 	connect(m_recordButton, &QToolButton::clicked, this, [this] { toggleRecordArm(); });
 	recordControlsLayout->addWidget(m_recordButton);
 
@@ -313,11 +314,15 @@ void SampleTrackView::updateRecordingControls()
 	const bool recording = track->isRecording();
 	const bool armed = song->recording().isArmed(track);
 	track->updateRecordingClipLength();
-	if (m_recordButton->isChecked() != armed)
+	if (m_recordButton->property("armed").toBool() != armed
+		|| m_recordButton->property("recording").toBool() != recording)
 	{
-		const QSignalBlocker blocker(m_recordButton);
-		m_recordButton->setChecked(armed);
+		m_recordButton->setProperty("armed", armed);
+		m_recordButton->setProperty("recording", recording);
+		m_recordButton->style()->unpolish(m_recordButton);
+		m_recordButton->style()->polish(m_recordButton);
 	}
+	m_recordButton->setDown(recording);
 	const auto audioDevice = Engine::audioEngine()->audioDev();
 	const bool captureAvailable = audioDevice && audioDevice->supportsCapture();
 	m_recordButton->setText(recording ? tr("REC") : armed ? tr("ARMED") : tr("ARM"));

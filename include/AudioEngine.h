@@ -284,6 +284,7 @@ public:
 	auto trackInputStartSample(quint64 id) const -> std::uint64_t;
 	auto trackInputDroppedFrames(quint64 id) const -> std::uint64_t;
 	auto trackInputClockGap(quint64 id) const -> bool;
+	void resetTrackInputClockGap(quint64 id);
 	void setInputBlockStamp(std::uint64_t sample) { m_inputBlockStamp.store(sample, std::memory_order_relaxed); }
 	auto inputBlockStamp() const -> std::uint64_t { return m_inputBlockStamp.load(std::memory_order_relaxed); }
 	//! Drains queued capture blocks into the snapshot the record handle reads.

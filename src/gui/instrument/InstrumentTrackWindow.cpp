@@ -32,6 +32,7 @@
 #include <QLineEdit>
 #include <QPushButton>
 #include <QSignalBlocker>
+#include <QStyle>
 #include <QToolButton>
 #include <QVBoxLayout>
 
@@ -295,13 +296,14 @@ InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
 	m_recordButton->setObjectName("recordButton");
 	m_recordButton->setText(tr("ARM"));
 	m_recordButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
-	m_recordButton->setCheckable(true);
+	m_recordButton->setCheckable(false);
 	m_recordButton->setFixedSize(42, 18);
 	m_recordButton->setAccessibleName(tr("Record MIDI notes"));
 	m_recordButton->setToolTip(tr("Arm this instrument track for recording."));
 	m_recordButton->setStyleSheet(
 		"QToolButton { border: 1px solid palette(mid); border-radius: 2px; padding: 0; font-size: 8px; }"
-		"QToolButton:checked { background-color: #d32f2f; color: white; }");
+		"QToolButton[armed=\"true\"] { border: 2px solid #d32f2f; }"
+		"QToolButton[recording=\"true\"] { background-color: #d32f2f; color: white; border: 2px solid #d32f2f; }");
 	connect(m_recordButton, &QToolButton::clicked, this, [this] { toggleRecordArm(); });
 
 	m_recordChannelComboBox = new QComboBox(this);
@@ -510,11 +512,15 @@ void InstrumentTrackWindow::updateRecordingControls()
 	auto* song = Engine::getSong();
 	const bool armed = song->recording().isArmed(m_track);
 	const bool capturing = song->recording().isCapturing() && armed;
-	if (m_recordButton->isChecked() != armed)
+	if (m_recordButton->property("armed").toBool() != armed
+		|| m_recordButton->property("recording").toBool() != capturing)
 	{
-		const QSignalBlocker blocker(m_recordButton);
-		m_recordButton->setChecked(armed);
+		m_recordButton->setProperty("armed", armed);
+		m_recordButton->setProperty("recording", capturing);
+		m_recordButton->style()->unpolish(m_recordButton);
+		m_recordButton->style()->polish(m_recordButton);
 	}
+	m_recordButton->setDown(capturing);
 	m_recordButton->setText(capturing ? tr("REC") : armed ? tr("ARMED") : tr("ARM"));
 	m_recordButton->setToolTip(armed ? tr("Armed. Start recording from the Song Editor Record button.") :
 		tr("Arm this instrument track for recording."));

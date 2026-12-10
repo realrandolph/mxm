@@ -221,6 +221,9 @@ void AudioEngine::registerTrackInput(quint64 id, const QString& name, ch_cnt_t c
 			slot.blockFrames.assign(InputCaptureBlocks, 0);
 			slot.queueBlockFrames = blockFrames;
 			slot.snapshotFrames = 0;
+			slot.snapshotStartSample = 0;
+			slot.blockStartSample.fill(0);
+			slot.clockGap.store(false, std::memory_order_relaxed);
 			slot.readIndex.store(0, std::memory_order_relaxed);
 			slot.writeIndex.store(0, std::memory_order_relaxed);
 			slot.droppedFrames.store(0, std::memory_order_relaxed);
@@ -256,6 +259,9 @@ void AudioEngine::unregisterTrackInput(quint64 id)
 			slot.channels = 0;
 			slot.queueBlockFrames = 0;
 			slot.snapshotFrames = 0;
+			slot.snapshotStartSample = 0;
+			slot.blockStartSample.fill(0);
+			slot.clockGap.store(false, std::memory_order_relaxed);
 			break;
 		}
 	}
@@ -289,6 +295,9 @@ void AudioEngine::setTrackInputChannels(quint64 id, ch_cnt_t channels)
 		slot.blockFrames = std::move(blockFrameCounts);
 		slot.channels = channels;
 		slot.snapshotFrames = 0;
+		slot.snapshotStartSample = 0;
+		slot.blockStartSample.fill(0);
+		slot.clockGap.store(false, std::memory_order_relaxed);
 		slot.readIndex.store(0, std::memory_order_relaxed);
 		slot.writeIndex.store(0, std::memory_order_relaxed);
 		return;
@@ -487,6 +496,20 @@ auto AudioEngine::trackInputClockGap(quint64 id) const -> bool
 }
 
 
+void AudioEngine::resetTrackInputClockGap(quint64 id)
+{
+	const auto lock = std::lock_guard{m_trackInputMutex};
+	for (auto& slot : m_trackInputs)
+	{
+		if (slot.id.load(std::memory_order_acquire) == id)
+		{
+			slot.clockGap.store(false, std::memory_order_relaxed);
+			return;
+		}
+	}
+}
+
+
 auto AudioEngine::trackInputDroppedFrames(quint64 id) const -> std::uint64_t
 {
 	const auto lock = std::lock_guard{m_trackInputMutex};
@@ -559,7 +582,7 @@ void AudioEngine::drainTrackInputFrames()
 			else if (stamp != expected)
 			{
 				slot.clockGap.store(true, std::memory_order_relaxed);
-				break;
+				expected = stamp;
 			}
 			const auto copied = std::min(frames, capacity - outputFrames);
 			for (ch_cnt_t channel = 0; channel < slot.channels; ++channel)
@@ -590,7 +613,7 @@ void AudioEngine::renderStageNoteSetup()
 	{
 		song->recording().pollInputTriggers();
 		song->recording().advance(m_framesPerPeriod);
-		if (song->recording().isActive()) { setInputBlockStamp(song->recording().sampleClock()); }
+		setInputBlockStamp(song->recording().sampleClock());
 	}
 
 	if( m_clearSignal )

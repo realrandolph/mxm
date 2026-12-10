@@ -301,6 +301,9 @@ private slots:
 		song->recording().pollInputTriggers();
 		QCOMPARE(song->recording().phase(), RecordingSession::Phase::Capturing);
 		QCOMPARE(song->recording().captureStartSample(), std::uint64_t{83});
+		const auto playbackStart = song->getFrames();
+		song->processNextBuffer();
+		QCOMPARE(song->getFrames() - playbackStart, engine->framesPerPeriod() - 3);
 		song->recording().advance(3);
 		Note note(TimePos(1), TimePos(), 72, 100);
 		song->recording().noteOn(&midi, note, 0);
@@ -397,6 +400,7 @@ private slots:
 		timeline.setLoopEnabled(true);
 		song->setPlayPos(2, Song::PlayMode::Song);
 		song->processNextBuffer();
+		song->recording().service();
 		QVERIFY(song->errorSummary().contains(QStringLiteral("capture clock")));
 		QCOMPARE(song->recording().sampleClock(), clock);
 		timeline.setLoopEnabled(false);
