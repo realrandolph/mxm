@@ -512,15 +512,15 @@ void InstrumentTrackWindow::updateRecordingControls()
 	auto* song = Engine::getSong();
 	const bool armed = song->recording().isArmed(m_track);
 	const bool capturing = song->recording().isCapturing() && armed;
-	if (m_recordButton->property("armed").toBool() != armed
-		|| m_recordButton->property("recording").toBool() != capturing)
+	const bool recordingChanged = m_recordButton->property("recording").toBool() != capturing;
+	if (m_recordButton->property("armed").toBool() != armed || recordingChanged)
 	{
 		m_recordButton->setProperty("armed", armed);
 		m_recordButton->setProperty("recording", capturing);
 		m_recordButton->style()->unpolish(m_recordButton);
 		m_recordButton->style()->polish(m_recordButton);
+		m_recordButton->setDown(capturing);
 	}
-	m_recordButton->setDown(capturing);
 	m_recordButton->setText(capturing ? tr("REC") : armed ? tr("ARMED") : tr("ARM"));
 	m_recordButton->setToolTip(armed ? tr("Armed. Start recording from the Song Editor Record button.") :
 		tr("Arm this instrument track for recording."));

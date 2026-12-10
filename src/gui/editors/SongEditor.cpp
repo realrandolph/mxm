@@ -1155,18 +1155,20 @@ void SongEditorWindow::updateRecordingStatus()
 	const auto armed = song->recording().armedCount() > 0;
 	const auto active = song->recording().isActive();
 	const auto recording = song->recording().isCapturing();
-	m_sessionRecordAction->setEnabled(armed || active);
+	const auto canRecordOrStop = armed || active;
+	m_sessionRecordAction->setEnabled(canRecordOrStop);
 	if (m_sessionRecordButton)
 	{
-		if (m_sessionRecordButton->property("armed").toBool() != armed
-			|| m_sessionRecordButton->property("recording").toBool() != recording)
+		m_sessionRecordButton->setEnabled(canRecordOrStop);
+		const bool recordingChanged = m_sessionRecordButton->property("recording").toBool() != recording;
+		if (m_sessionRecordButton->property("armed").toBool() != armed || recordingChanged)
 		{
 			m_sessionRecordButton->setProperty("armed", armed);
 			m_sessionRecordButton->setProperty("recording", recording);
 			m_sessionRecordButton->style()->unpolish(m_sessionRecordButton);
 			m_sessionRecordButton->style()->polish(m_sessionRecordButton);
+			m_sessionRecordButton->setDown(recording);
 		}
-		m_sessionRecordButton->setDown(recording);
 	}
 	m_sessionRecordAction->setToolTip(active ? tr("Stop recording") : armed ?
 		tr("Record armed tracks now. Right-click for countdown or input-trigger options.") :

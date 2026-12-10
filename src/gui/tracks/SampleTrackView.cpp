@@ -314,15 +314,17 @@ void SampleTrackView::updateRecordingControls()
 	const bool recording = track->isRecording();
 	const bool armed = song->recording().isArmed(track);
 	track->updateRecordingClipLength();
-	if (m_recordButton->property("armed").toBool() != armed
-		|| m_recordButton->property("recording").toBool() != recording)
+	const bool recordingChanged = m_recordButton->property("recording").toBool() != recording;
+	if (m_recordButton->property("armed").toBool() != armed || recordingChanged)
 	{
 		m_recordButton->setProperty("armed", armed);
 		m_recordButton->setProperty("recording", recording);
 		m_recordButton->style()->unpolish(m_recordButton);
 		m_recordButton->style()->polish(m_recordButton);
+		// Do not call setDown(false) on every periodic refresh: it cancels an
+		// in-progress mouse press before QToolButton can emit clicked().
+		m_recordButton->setDown(recording);
 	}
-	m_recordButton->setDown(recording);
 	const auto audioDevice = Engine::audioEngine()->audioDev();
 	const bool captureAvailable = audioDevice && audioDevice->supportsCapture();
 	m_recordButton->setText(recording ? tr("REC") : armed ? tr("ARMED") : tr("ARM"));

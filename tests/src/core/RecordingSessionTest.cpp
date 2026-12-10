@@ -108,10 +108,13 @@ private slots:
 		auto* song = Engine::getSong();
 		auto track = SampleTrack{song};
 		song->recording().setArmed(&track, true);
+		QCOMPARE(song->recording().armedCount(), 1);
+		QVERIFY(song->recording().isArmed(&track));
 		QCOMPARE(song->recording().phase(), RecordingSession::Phase::Idle);
 		QCOMPARE(song->recording().isCapturing(), false);
 		QCOMPARE(song->recording().countInFramesRemaining(), f_cnt_t{0});
 		song->recording().setArmed(&track, false);
+		QCOMPARE(song->recording().armedCount(), 0);
 	}
 
 	void ImmediateStart_SkipsCountIn()
