@@ -27,6 +27,8 @@
 
 #include <QStaticText>
 
+#include <vector>
+
 #include "ClipView.h"
 
 namespace mxm
@@ -72,8 +74,13 @@ protected:
 private:
 	AutomationClip * m_clip;
 	QPixmap m_paintPixmap;
+	QString m_precedenceBadge;
+	QString m_precedenceToolTip;
+	std::vector<AutomationClip*> m_precedencePeers;
 	
 	QStaticText m_staticTextName;
+
+	void refreshPrecedenceHint(bool updatePeerViews = true);
 
 	//! @brief Preserves the auto points over different scale
 	void scaleTimemapToFit( float oldMin, float oldMax );

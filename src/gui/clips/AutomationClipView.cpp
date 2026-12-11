@@ -23,13 +23,19 @@
  */
 #include "AutomationClipView.h"
 
+#include <algorithm>
+
 #include <QApplication>
+#include <QFontMetrics>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>  // IWYU pragma: keep
 #include <QMenu>
+#include <QSet>
+#include <QStringList>
 
 #include "AutomationEditor.h"
+#include "AutomationTrack.h"
 #include "embed.h"
 #include "GuiApplication.h"
 #include "ProjectJournal.h"
@@ -52,12 +58,16 @@ AutomationClipView::AutomationClipView( AutomationClip * _clip,
 	m_clip( _clip ),
 	m_paintPixmap()
 {
-	connect( m_clip, SIGNAL(dataChanged()),
-			this, SLOT(update()));
+	connect(m_clip, &AutomationClip::dataChanged, this, [this] { refreshPrecedenceHint(); });
+	connect(m_clip, &Clip::positionChanged, this, [this] { refreshPrecedenceHint(); });
 	connect( getGUI()->automationEditor(), SIGNAL(currentClipChanged()),
 			this, SLOT(update()));
+	if (auto* track = dynamic_cast<AutomationTrack*>(m_clip->getTrack()))
+	{
+		connect(track, &AutomationTrack::dataChanged, this, [this] { refreshPrecedenceHint(); });
+	}
 
-	setToolTip(m_clip->name());
+	refreshPrecedenceHint();
 	setStyle( QApplication::style() );
 	update();
 }
@@ -74,8 +84,106 @@ void AutomationClipView::openInAutomationEditor()
 
 void AutomationClipView::update()
 {
-	setToolTip(m_clip->name());
+	setToolTip(m_precedenceToolTip.isEmpty() ? m_clip->name()
+		: QStringLiteral("%1\n%2").arg(m_clip->name(), m_precedenceToolTip));
+	ClipView::update();
+}
 
+
+void AutomationClipView::refreshPrecedenceHint(bool updatePeerViews)
+{
+	const auto oldBadge = m_precedenceBadge;
+	const auto oldTip = m_precedenceToolTip;
+	m_precedenceBadge.clear();
+	m_precedenceToolTip.clear();
+	QStringList overriddenBy;
+	QStringList overrides;
+	QSet<AutomationClip*> seenPeers;
+	QSet<AutomationClip*> relatedClips;
+	relatedClips.insert(m_clip);
+	for (auto* peer : m_precedencePeers) { relatedClips.insert(peer); }
+
+	auto targets = m_clip->objects();
+	if (targets.empty())
+	{
+		if (auto* track = dynamic_cast<AutomationTrack*>(m_clip->getTrack()))
+		{
+			if (auto* model = track->automatableModel()) { targets.push_back(model); }
+		}
+	}
+
+	for (const auto& targetPointer : targets)
+	{
+		AutomatableModel* target = targetPointer.data();
+		if (!target) { continue; }
+		const auto peers = AutomationClip::clipsForModel(target);
+		const auto ownOrder = std::find(peers.begin(), peers.end(), m_clip);
+		if (ownOrder == peers.end()) { continue; }
+
+		for (auto* peer : peers)
+		{
+			if (peer == m_clip || peer->getTrack()->trackContainer() != m_clip->getTrack()->trackContainer())
+			{
+				continue;
+			}
+			relatedClips.insert(peer);
+			if (seenPeers.contains(peer))
+			{
+				continue;
+			}
+			if (m_clip->startPosition() > peer->endPosition() ||
+				peer->startPosition() > m_clip->endPosition())
+			{
+				continue;
+			}
+
+			seenPeers.insert(peer);
+			const auto peerOrder = std::find(peers.begin(), peers.end(), peer);
+			const bool peerWins = peer->startPosition() > m_clip->startPosition() ||
+				(peer->startPosition() == m_clip->startPosition() && ownOrder < peerOrder);
+			(peerWins ? overriddenBy : overrides).push_back(peer->name());
+		}
+	}
+	m_precedencePeers.assign(relatedClips.begin(), relatedClips.end());
+
+	if (overriddenBy.isEmpty() && overrides.isEmpty())
+	{
+		setToolTip(m_clip->name());
+	}
+	else
+	{
+		if (!overriddenBy.isEmpty() && !overrides.isEmpty()) { m_precedenceBadge = tr("MIX"); }
+		else if (!overriddenBy.isEmpty()) { m_precedenceBadge = tr("LOSE"); }
+		else { m_precedenceBadge = tr("WIN"); }
+
+		QStringList details;
+		if (!overriddenBy.isEmpty())
+		{
+			details << tr("Overridden by: %1").arg(overriddenBy.join(", "));
+		}
+		if (!overrides.isEmpty())
+		{
+			details << tr("Takes precedence over: %1").arg(overrides.join(", "));
+		}
+		details << tr("Later-starting clips take precedence; clips starting together follow track and clip order.");
+		m_precedenceToolTip = details.join(QLatin1Char('\n'));
+		setToolTip(QStringLiteral("%1\n%2").arg(m_clip->name(), m_precedenceToolTip));
+	}
+
+	if (updatePeerViews && (oldBadge != m_precedenceBadge || oldTip != m_precedenceToolTip))
+	{
+		for (auto* trackView : m_trackView->trackContainerView()->trackViews())
+		{
+			for (auto* peerView : trackView->findChildren<AutomationClipView*>())
+			{
+				if (peerView != this && relatedClips.contains(peerView->m_clip))
+				{
+					peerView->refreshPrecedenceHint(false);
+					peerView->ClipView::update();
+				}
+			}
+		}
+	}
 	ClipView::update();
 }
 
@@ -376,7 +484,25 @@ void AutomationClipView::paintEvent( QPaintEvent * )
 	}
 
 	// clip name
-	paintTextLabel(m_clip->name(), p);
+	int labelOffset = 0;
+	if (!m_precedenceBadge.isEmpty() && width() >= 30)
+	{
+		QFont badgeFont = p.font();
+		badgeFont.setBold(true);
+		badgeFont.setPointSizeF(std::max(6.0, badgeFont.pointSizeF() - 1.0));
+		p.setFont(badgeFont);
+		const QFontMetrics badgeMetrics(badgeFont);
+		labelOffset = badgeMetrics.horizontalAdvance(m_precedenceBadge) + 10;
+		const QRect badgeRect(3, 3, labelOffset, badgeMetrics.height() + 2);
+		const QColor badgeColor = m_precedenceBadge == tr("WIN") ? QColor(35, 115, 69)
+			: m_precedenceBadge == tr("LOSE") ? QColor(153, 48, 48) : QColor(155, 111, 28);
+		p.setPen(Qt::NoPen);
+		p.setBrush(badgeColor);
+		p.drawRoundedRect(badgeRect, 3, 3);
+		p.setPen(Qt::white);
+		p.drawText(badgeRect, Qt::AlignCenter, m_precedenceBadge);
+	}
+	paintTextLabel(m_clip->name(), p, labelOffset);
 
 	// inner border
 	p.setPen( c.lighter( current ? 160 : 130 ) );
