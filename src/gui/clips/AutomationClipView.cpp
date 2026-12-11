@@ -98,6 +98,8 @@ void AutomationClipView::refreshPrecedenceHint(bool updatePeerViews)
 	QStringList overrides;
 	QSet<AutomationClip*> seenPeers;
 	QSet<AutomationClip*> relatedClips;
+	QSet<AutomationClip*> higherPrecedenceClips;
+	QSet<AutomationClip*> lowerPrecedenceClips;
 	relatedClips.insert(m_clip);
 	for (auto* peer : m_precedencePeers) { relatedClips.insert(peer); }
 
@@ -139,7 +141,16 @@ void AutomationClipView::refreshPrecedenceHint(bool updatePeerViews)
 			const auto peerOrder = std::find(peers.begin(), peers.end(), peer);
 			const bool peerWins = peer->startPosition() > m_clip->startPosition() ||
 				(peer->startPosition() == m_clip->startPosition() && ownOrder < peerOrder);
-			(peerWins ? overriddenBy : overrides).push_back(peer->name());
+			if (peerWins)
+			{
+				higherPrecedenceClips.insert(peer);
+				overriddenBy.push_back(peer->name());
+			}
+			else
+			{
+				lowerPrecedenceClips.insert(peer);
+				overrides.push_back(peer->name());
+			}
 		}
 	}
 	m_precedencePeers.assign(relatedClips.begin(), relatedClips.end());
@@ -181,6 +192,16 @@ void AutomationClipView::refreshPrecedenceHint(bool updatePeerViews)
 				}
 			}
 		}
+	}
+
+	// Place a losing clip behind each competing winner when they share a track
+	// row. Cross-track clips occupy separate widgets and are visually separated
+	// by their rows already.
+	for (auto* peerView : parentWidget()->findChildren<AutomationClipView*>())
+	{
+		if (peerView == this) { continue; }
+		if (higherPrecedenceClips.contains(peerView->m_clip)) { stackUnder(peerView); }
+		else if (lowerPrecedenceClips.contains(peerView->m_clip)) { peerView->stackUnder(this); }
 	}
 	ClipView::update();
 }
