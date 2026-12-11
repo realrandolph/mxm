@@ -23,6 +23,7 @@
  */
 
 #include <QtTest>
+#include <QDomDocument>
 
 
 #include "AutomationClip.h"
@@ -146,6 +147,51 @@ private slots:
 		QCOMPARE(song->automatedValuesAt(  0)[&model], 0.0f);
 		QCOMPARE(song->automatedValuesAt( 50)[&model], 0.5f);
 		QCOMPARE(song->automatedValuesAt(100)[&model], 0.5f);
+	}
+
+	void testTrackTarget()
+	{
+		using namespace mxm;
+
+		FloatModel target;
+		FloatModel legacyTarget;
+
+		auto song = Engine::getSong();
+		AutomationTrack track(song);
+		AutomationClip c(&track);
+
+		track.setAutomatableModel(&target);
+		c.setProgressionType(AutomationClip::ProgressionType::Linear);
+		c.putValue(0, 0.0, false);
+		c.putValue(100, 1.0, false);
+		// A track target takes precedence over legacy per-clip objects.
+		c.addObject(&legacyTarget);
+
+		QCOMPARE(c.firstObject(), static_cast<const AutomatableModel*>(&target));
+
+		auto values = song->automatedValuesAt(50);
+		QCOMPARE(values[&target], 0.5f);
+		QVERIFY(!values.contains(&legacyTarget));
+	}
+
+	void testTrackTargetSettings()
+	{
+		using namespace mxm;
+
+		FloatModel target;
+
+		auto song = Engine::getSong();
+		AutomationTrack track(song);
+		track.setAutomatableModel(&target);
+
+		QDomDocument doc;
+		QDomElement element = doc.createElement("automationtrack");
+		track.saveTrackSpecificSettings(doc, element, false);
+		QVERIFY(element.hasAttribute("automatableModelId"));
+
+		AutomationTrack loadedTrack(song);
+		loadedTrack.loadTrackSpecificSettings(element);
+		QCOMPARE(loadedTrack.automatableModel(), &target);
 	}
 
 	void testInlineAutomation()

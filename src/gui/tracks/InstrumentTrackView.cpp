@@ -34,6 +34,8 @@
 #include <QMdiSubWindow>
 #include <QMenu>
 #include <QSpacerItem>
+#include <QStyle>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 #include "AudioEngine.h"
@@ -51,6 +53,7 @@
 #include "Mixer.h"
 #include "MixerChannelLcdSpinBox.h"
 #include "MixerView.h"
+#include "Song.h"
 #include "TrackLabelButton.h"
 
 
@@ -139,12 +142,28 @@ InstrumentTrackView::InstrumentTrackView( InstrumentTrack * _it, TrackContainerV
 	m_activityIndicator->setFixedSize(8, 28);
 	m_activityIndicator->show();
 
+	m_recordButton = new QToolButton(getTrackSettingsWidget());
+	m_recordButton->setObjectName("recordButton");
+	m_recordButton->setText(tr("ARM"));
+	m_recordButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+	m_recordButton->setCheckable(false);
+	m_recordButton->setFixedSize(42, 18);
+	m_recordButton->setAccessibleName(tr("Record MIDI notes"));
+	m_recordButton->setToolTip(tr("Arm this instrument track for recording."));
+	m_recordButton->setStyleSheet(
+		"QToolButton { border: 1px solid palette(mid); border-radius: 2px; padding: 0; font-size: 8px; }"
+		"QToolButton[armed=\"true\"] { border: 2px solid #d32f2f; }"
+		"QToolButton[recording=\"true\"] { background-color: #d32f2f; color: white; border: 2px solid #d32f2f; }");
+	connect(m_recordButton, &QToolButton::clicked, this, &InstrumentTrackView::toggleRecordArm);
+	m_recordButton->show();
+
 	auto masterLayout = new QVBoxLayout(getTrackSettingsWidget());
 	masterLayout->setContentsMargins(0, 1, 0, 0);
 	auto layout = new QHBoxLayout();
 	layout->setContentsMargins(0, 0, 0, 0);
 	layout->setSpacing(0);
 	layout->addWidget(m_tlb);
+	layout->addWidget(m_recordButton, 0, Qt::AlignVCenter);
 	layout->addWidget(m_mixerChannelNumber);
 	layout->addWidget(m_activityIndicator);
 	layout->addWidget(m_volumeKnob);
@@ -161,10 +180,13 @@ InstrumentTrackView::InstrumentTrackView( InstrumentTrack * _it, TrackContainerV
 	connect( _it, SIGNAL(endNote()),
 	 		m_activityIndicator, SLOT(noteEnd()));
 	connect(getGUI()->mainWindow(), &MainWindow::periodicUpdate, this, &InstrumentTrackView::corruptStateUpdate);
+	connect(getGUI()->mainWindow(), &MainWindow::periodicUpdate, this, &InstrumentTrackView::updateRecordingControls);
+	connect(Engine::getSong(), &Song::recordingStateChanged, this, &InstrumentTrackView::updateRecordingControls);
 
 	setModel( _it );
 
 	onInstrumentChanged();
+	updateRecordingControls();
 }
 
 
@@ -364,6 +386,42 @@ void InstrumentTrackView::midiConfigChanged()
 {
 	m_midiInputAction->setChecked( model()->m_midiPort.isReadable() );
 	m_midiOutputAction->setChecked( model()->m_midiPort.isWritable() );
+}
+
+
+
+
+void InstrumentTrackView::toggleRecordArm()
+{
+	auto* song = Engine::getSong();
+	const auto armed = song->recording().isArmed(model());
+	song->recording().setArmed(model(), !armed);
+	updateRecordingControls();
+}
+
+
+
+
+void InstrumentTrackView::updateRecordingControls()
+{
+	auto* song = Engine::getSong();
+	const bool armed = song->recording().isArmed(model());
+	const bool capturing = song->recording().isCapturing() && armed;
+	const bool recordingChanged = m_recordButton->property("recording").toBool() != capturing;
+	if (m_recordButton->property("armed").toBool() != armed || recordingChanged)
+	{
+		m_recordButton->setProperty("armed", armed);
+		m_recordButton->setProperty("recording", capturing);
+		m_recordButton->style()->unpolish(m_recordButton);
+		m_recordButton->style()->polish(m_recordButton);
+		// Do not call setDown(false) on every periodic refresh: it cancels an
+		// in-progress mouse press before QToolButton can emit clicked().
+		m_recordButton->setDown(capturing);
+	}
+	m_recordButton->setText(capturing ? tr("REC") : armed ? tr("ARMED") : tr("ARM"));
+	m_recordButton->setToolTip(armed ? tr("Armed. Start recording from the Song Editor Record button.") :
+		tr("Arm this instrument track for recording."));
+	m_recordButton->setEnabled(true);
 }
 
 

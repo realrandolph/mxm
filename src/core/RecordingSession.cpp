@@ -31,6 +31,8 @@
 #include <QThread>
 
 #include "AudioEngine.h"
+#include "AutomationClip.h"
+#include "AutomationTrack.h"
 #include "Engine.h"
 #include "InstrumentTrack.h"
 #include "Metronome.h"
@@ -57,6 +59,11 @@ auto isInstrument(const Track* track) -> bool
 	return track && track->type() == Track::Type::Instrument;
 }
 
+auto isAutomation(const Track* track) -> bool
+{
+	return track && track->type() == Track::Type::Automation;
+}
+
 } // namespace
 
 
@@ -71,11 +78,15 @@ RecordingSession::~RecordingSession() = default;
 
 void RecordingSession::setArmed(Track* track, bool armed)
 {
-	if (!track || (!isSample(track) && !isInstrument(track))) { return; }
+	if (!track || (!isSample(track) && !isInstrument(track)
+		&& (!isAutomation(track) || (armed && !static_cast<AutomationTrack*>(track)->automatableModel()))))
+	{
+		return;
+	}
 	{
 		const auto lock = std::lock_guard{m_armMutex};
 		std::erase_if(m_arms, [track](const Target& target) { return target.track == track; });
-		if (armed) { m_arms.push_back({track, nullptr}); }
+		if (armed) { m_arms.push_back({track, nullptr, nullptr}); }
 	}
 	m_song->notifyRecordingState();
 }
@@ -188,11 +199,16 @@ auto RecordingSession::start(ArmMode mode) -> bool
 	auto* engine = Engine::audioEngine();
 	const auto guard = engine ? engine->requestChangesGuard() : AudioEngine::RequestChangesGuard{};
 	m_targets = armedTargets();
+	std::erase_if(m_targets, [](const Target& target) {
+		auto* automationTrack = dynamic_cast<AutomationTrack*>(target.track.data());
+		return automationTrack && !automationTrack->automatableModel();
+	});
 	if (m_targets.empty()) { return false; }
 
 	m_clock.store(0, std::memory_order_relaxed);
 	m_captureStart.store(0, std::memory_order_relaxed);
 	m_captureStop.store(0, std::memory_order_relaxed);
+	m_captureLead.store(0, std::memory_order_relaxed);
 	m_gated.store(true, std::memory_order_release);
 	m_loopError.store(false, std::memory_order_relaxed);
 	m_loopErrorReported.store(false, std::memory_order_relaxed);
@@ -201,7 +217,15 @@ auto RecordingSession::start(ArmMode mode) -> bool
 	m_playbackFrame = m_song->getFrames();
 	m_prepared = false;
 
-	const auto position = TimePos::fromFrames(clipStartFrame(), Engine::framesPerTick(sampleRate()));
+	const auto framesPerTick = Engine::framesPerTick(sampleRate());
+	const auto position = TimePos::fromFrames(clipStartFrame(), framesPerTick);
+	// Automation clips are sampled on the audio thread by Song::processAutomations,
+	// which clips recording to the clip's current length. Start with a lookahead so
+	// the take stays eligible until the main thread extends the clip in service().
+	const auto periodFrames = engine ? engine->framesPerPeriod() : f_cnt_t{0};
+	const auto automationLength = TimePos(TimePos::ticksPerBar()
+		+ TimePos::fromFrames(static_cast<f_cnt_t>(hardwareLatencyFrames()) + periodFrames,
+			framesPerTick).getTicks() + 1);
 	const auto trigger = mode == ArmMode::InputTrigger;
 
 	for (auto& target : m_targets)
@@ -215,6 +239,16 @@ auto RecordingSession::start(ArmMode mode) -> bool
 			target.midiClip = static_cast<MidiClip*>(instrumentTrack->createClip(position));
 			target.midiClip->setAutoResize(false);
 			target.midiClip->changeLength(TimePos(1));
+		}
+		else if (auto* automationTrack = dynamic_cast<AutomationTrack*>(target.track.data()))
+		{
+			auto* model = automationTrack->automatableModel();
+			if (!model) { continue; }
+			target.automationClip = static_cast<AutomationClip*>(automationTrack->createClip(position));
+			target.automationClip->setAutoResize(false);
+			target.automationClip->putValue(TimePos(0),
+				model->inverseScaledValue(model->value<float>()), false);
+			target.automationClip->changeLength(automationLength);
 		}
 	}
 	m_prepared = true;
@@ -249,6 +283,18 @@ void RecordingSession::beginCapture(std::uint64_t sample, f_cnt_t playbackSkip)
 	if (phase == Phase::Idle || phase == Phase::Capturing || phase == Phase::Starting) { return; }
 	m_captureStart.store(sample, std::memory_order_relaxed);
 	m_captureStop.store(std::numeric_limits<std::uint64_t>::max(), std::memory_order_release);
+	// Song::engageRecordingPlayback() clamps the transport skip to one period.
+	const auto period = Engine::audioEngine() ? Engine::audioEngine()->framesPerPeriod() : playbackSkip;
+	const auto transportStart = m_playbackFrame + std::min(playbackSkip, static_cast<f_cnt_t>(period));
+	const auto clipStart = static_cast<f_cnt_t>(clipStartFrame());
+	m_captureLead.store(transportStart > clipStart ? transportStart - clipStart : 0,
+		std::memory_order_release);
+	for (auto& target : m_targets)
+	{
+		// Automation values are sampled by Song::processAutomations only while the
+		// clip is marked recording. Playback/count-in must never sample a take.
+		if (target.automationClip) { target.automationClip->setRecording(true); }
+	}
 	engagePrepared(playbackSkip);
 	m_phase.store(Phase::Capturing, std::memory_order_release);
 }
@@ -282,7 +328,9 @@ void RecordingSession::discardPrepared()
 		{
 			delete target.midiClip.data();
 		}
+		if (target.automationClip) { delete target.automationClip.data(); }
 		target.midiClip = nullptr;
+		target.automationClip = nullptr;
 	}
 	m_targets.clear();
 	m_openNotes.clear();
@@ -290,6 +338,7 @@ void RecordingSession::discardPrepared()
 	m_gated.store(false, std::memory_order_release);
 	m_captureStart.store(0, std::memory_order_relaxed);
 	m_captureStop.store(0, std::memory_order_relaxed);
+	m_captureLead.store(0, std::memory_order_relaxed);
 }
 
 
@@ -315,7 +364,10 @@ void RecordingSession::finalize()
 		m_captureStop.load(std::memory_order_acquire));
 	const auto start = m_captureStart.load(std::memory_order_acquire);
 	const auto frames = endSample > start ? endSample - start : 0;
-	const auto length = std::max(TimePos(1), TimePos::fromFrames(frames, Engine::framesPerTick(sampleRate())));
+	const auto framesPerTick = Engine::framesPerTick(sampleRate());
+	const auto length = std::max(TimePos(1), TimePos::fromFrames(frames, framesPerTick));
+	const auto automationLength = std::max(TimePos(1),
+		TimePos::fromFrames(frames + m_captureLead.load(std::memory_order_acquire), framesPerTick));
 
 	std::vector<Target> targets;
 	{
@@ -338,7 +390,23 @@ void RecordingSession::finalize()
 				target.midiClip->changeLength(length);
 				if (target.midiClip->notes().empty()) { delete target.midiClip.data(); }
 			}
+			if (target.automationClip)
+			{
+				target.automationClip->setRecording(false);
+				if (frames == 0) { delete target.automationClip.data(); }
+				else
+				{
+					auto clipLength = automationLength;
+					const auto& nodes = target.automationClip->getTimeMap();
+					if (!nodes.isEmpty())
+					{
+						clipLength = std::max(clipLength, TimePos(nodes.lastKey() + 1));
+					}
+					target.automationClip->changeLength(clipLength);
+				}
+			}
 			target.midiClip = nullptr;
+			target.automationClip = nullptr;
 		}
 		m_prepared = false;
 	}
@@ -351,6 +419,7 @@ void RecordingSession::finalize()
 		}
 	}
 	m_gated.store(false, std::memory_order_release);
+	m_captureLead.store(0, std::memory_order_relaxed);
 }
 
 
@@ -510,6 +579,36 @@ void RecordingSession::commitNote(const PendingNote& pending)
 }
 
 
+void RecordingSession::updateTargets()
+{
+	if (!isCapturing()) { return; }
+	const auto start = m_captureStart.load(std::memory_order_acquire);
+	const auto end = m_clock.load(std::memory_order_acquire);
+	if (end <= start) { return; }
+	const auto framesPerTick = Engine::framesPerTick(sampleRate());
+	const auto elapsed = end - start;
+	const auto midiLength = std::max(TimePos(1), TimePos::fromFrames(elapsed, framesPerTick));
+	// Keep at least one bar of automation ahead of the audio thread so a stalled
+	// service timer can never make Song::processAutomations drop samples.
+	const auto automationTicks = TimePos::fromFrames(
+		elapsed + m_captureLead.load(std::memory_order_acquire), framesPerTick).getTicks()
+		+ TimePos::ticksPerBar();
+	const auto automationLength = TimePos(std::max<tick_t>(1, automationTicks));
+
+	for (const auto& target : m_targets)
+	{
+		if (target.midiClip)
+		{
+			target.midiClip->changeLength(std::max(target.midiClip->length(), midiLength));
+		}
+		if (target.automationClip)
+		{
+			target.automationClip->changeLength(std::max(target.automationClip->length(), automationLength));
+		}
+	}
+}
+
+
 void RecordingSession::service()
 {
 	std::vector<PendingNote> pending;
@@ -518,6 +617,7 @@ void RecordingSession::service()
 		pending.swap(m_pendingNotes);
 	}
 	for (const auto& note : pending) { commitNote(note); }
+	updateTargets();
 	if (m_stateDirty.exchange(false, std::memory_order_acq_rel)) { m_song->notifyRecordingState(); }
 	if (m_loopError.load(std::memory_order_acquire) && !m_loopErrorReported.exchange(true))
 	{

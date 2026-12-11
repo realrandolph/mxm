@@ -28,6 +28,8 @@
 
 #include "TrackView.h"
 
+class QToolButton;
+
 namespace mxm
 {
 
@@ -39,12 +41,20 @@ namespace gui
 
 class AutomationTrackView : public TrackView
 {
+	Q_OBJECT
 public:
 	AutomationTrackView( AutomationTrack* at, TrackContainerView* tcv );
 	~AutomationTrackView() override = default;
 
 	void dragEnterEvent( QDragEnterEvent * _dee ) override;
 	void dropEvent( QDropEvent * _de ) override;
+
+private slots:
+	void updateRecordingControls();
+	void toggleRecordArm();
+
+private:
+	QToolButton* m_recordButton;
 } ;
 
 

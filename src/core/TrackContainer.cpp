@@ -30,6 +30,7 @@
 #include <QWriteLocker>
 
 #include "AutomationClip.h"
+#include "AutomationTrack.h"
 #include "embed.h"
 #include "TrackContainer.h"
 #include "PatternClip.h"
@@ -311,9 +312,22 @@ AutomatedValueMap TrackContainer::automatedValuesFromTracks(const TrackList &tra
 			}
 			float value = p->valueAt(relTime);
 
-			for (AutomatableModel* model : p->objects())
+			AutomatableModel* trackTarget = nullptr;
+			if (auto* automationTrack = dynamic_cast<AutomationTrack*>(p->getTrack()))
 			{
-				valueMap[model] = value;
+				trackTarget = automationTrack->automatableModel();
+			}
+
+			if (trackTarget != nullptr)
+			{
+				valueMap[trackTarget] = value;
+			}
+			else
+			{
+				for (AutomatableModel* model : p->objects())
+				{
+					valueMap[model] = value;
+				}
 			}
 		}
 		else if (auto* pattern = dynamic_cast<PatternClip*>(clip))

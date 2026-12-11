@@ -32,6 +32,9 @@
 #include "AudioChannelLayout.h"
 #include "AudioEngine.h"
 #include "AudioInputSource.h"
+#include "AutomatableModel.h"
+#include "AutomationClip.h"
+#include "AutomationTrack.h"
 #include "Engine.h"
 #include "InstrumentTrack.h"
 #include "MidiClip.h"
@@ -272,6 +275,109 @@ private slots:
 		song->recording().stop();
 		song->recording().setArmed(&first, false);
 		song->recording().setArmed(&second, false);
+	}
+
+	void Automation_StartCreatesTargetedClip()
+	{
+		auto* song = Engine::getSong();
+		auto* engine = Engine::audioEngine();
+		auto model = FloatModel{0.f, 0.f, 1.f, 0.001f};
+		auto track = AutomationTrack{song};
+		track.setAutomatableModel(&model);
+		song->recording().setArmed(&track, true);
+		QVERIFY(song->recording().start(RecordingSession::ArmMode::CountIn));
+
+		QCOMPARE(track.numOfClips(), 1);
+		auto* clip = dynamic_cast<AutomationClip*>(track.getClip(0));
+		QVERIFY(clip);
+		QCOMPARE(clip->isRecording(), false);
+		QCOMPARE(clip->objects().size(), 0u);
+		QCOMPARE(clip->firstObject(), static_cast<const AutomatableModel*>(&model));
+		const auto expected = TimePos::fromFrames(song->recording().clipStartFrame(),
+			Engine::framesPerTick(engine->outputSampleRate()));
+		QCOMPARE(clip->startPosition().getTicks(), expected.getTicks());
+
+		song->recording().advance(song->recording().countInFrames());
+		QCOMPARE(clip->isRecording(), true);
+		song->recording().advance(engine->framesPerPeriod());
+		song->recording().cancel();
+		QCOMPARE(song->recording().phase(), RecordingSession::Phase::Idle);
+		QCOMPARE(clip->isRecording(), false);
+		QCOMPARE(track.numOfClips(), 1);
+		song->recording().setArmed(&track, false);
+	}
+
+	void Automation_CaptureSamplesAndGrowsLive()
+	{
+		auto* song = Engine::getSong();
+		auto* engine = Engine::audioEngine();
+		song->setPlayPos(0, Song::PlayMode::None);
+		song->setPlayPos(0, Song::PlayMode::Song);
+		auto model = FloatModel{0.f, 0.f, 1.f, 0.001f};
+		auto track = AutomationTrack{song};
+		track.setAutomatableModel(&model);
+		song->recording().setArmed(&track, true);
+		QVERIFY(song->recording().start());
+		auto* clip = dynamic_cast<AutomationClip*>(track.getClip(0));
+		QVERIFY(clip);
+		QVERIFY(clip->isRecording());
+		const auto initialLength = clip->length().getTicks();
+
+		model.setValue(0.25f);
+		song->processNextBuffer();
+		QCOMPARE(clip->valueAt(TimePos(0)), 0.25f);
+
+		model.setValue(0.75f);
+		for (auto period = 0; period < 4; ++period)
+		{
+			song->recording().advance(engine->framesPerPeriod());
+			song->processNextBuffer();
+		}
+		auto sampled = false;
+		for (auto it = clip->getTimeMap().cbegin(); it != clip->getTimeMap().cend(); ++it)
+		{
+			if (it.value().getInValue() == 0.75f) { sampled = true; break; }
+		}
+		QVERIFY(sampled);
+
+		const auto barFrames = static_cast<f_cnt_t>(TimePos::ticksPerBar()
+			* Engine::framesPerTick(engine->outputSampleRate()));
+		song->recording().advance(barFrames);
+		song->recording().service();
+		QVERIFY(clip->length().getTicks() > initialLength);
+
+		song->recording().stop();
+		QCOMPARE(clip->isRecording(), false);
+		QVERIFY(!clip->getTimeMap().isEmpty());
+		QVERIFY(clip->length().getTicks() > clip->getTimeMap().lastKey());
+		QCOMPARE(track.numOfClips(), 1);
+		song->recording().setArmed(&track, false);
+		song->stop();
+	}
+
+	void Midi_CaptureGrowsClipLive()
+	{
+		auto* song = Engine::getSong();
+		auto* engine = Engine::audioEngine();
+		auto track = InstrumentTrack{song};
+		song->recording().setArmed(&track, true);
+		QVERIFY(song->recording().start(RecordingSession::ArmMode::CountIn));
+		auto* clip = song->recording().midiClip(&track);
+		QVERIFY(clip);
+		QCOMPARE(clip->length().getTicks(), 1);
+		song->recording().advance(song->recording().countInFrames());
+		QCOMPARE(song->recording().isCapturing(), true);
+		const auto initialLength = clip->length().getTicks();
+
+		const auto barFrames = static_cast<f_cnt_t>(TimePos::ticksPerBar()
+			* Engine::framesPerTick(engine->outputSampleRate()));
+		song->recording().advance(barFrames);
+		song->recording().service();
+		QVERIFY(clip->length().getTicks() > initialLength);
+		QVERIFY(clip->length().getTicks() <= TimePos::ticksPerBar() + 1);
+		song->recording().stop();
+		QCOMPARE(track.numOfClips(), 0);
+		song->recording().setArmed(&track, false);
 	}
 
 	void Trigger_StartsTheGroupTogether()

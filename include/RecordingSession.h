@@ -40,6 +40,7 @@ class QString;
 namespace mxm
 {
 
+class AutomationClip;
 class InstrumentTrack;
 class MidiClip;
 class Note;
@@ -47,9 +48,9 @@ class SampleTrack;
 class Song;
 class Track;
 
-//! Shared arming, count-in and sample-clock capture for MIDI and audio.
-//! Arming is persistent and does not start a take. One transport start runs
-//! every armed target on the same sample clock.
+//! Shared arming, count-in and sample-clock capture for MIDI, audio and
+//! automation. Arming is persistent and does not start a take. One transport
+//! start runs every armed target on the same sample clock.
 class MXM_EXPORT RecordingSession
 {
 public:
@@ -118,6 +119,7 @@ private:
 	{
 		QPointer<Track> track;
 		QPointer<MidiClip> midiClip;
+		QPointer<AutomationClip> automationClip;
 	};
 	struct OpenNote
 	{
@@ -142,6 +144,7 @@ private:
 	void beginCapture(std::uint64_t sample, f_cnt_t playbackSkip);
 	void engagePrepared(f_cnt_t playbackSkip);
 	void discardPrepared();
+	void updateTargets();
 	void finalize();
 	void commitNote(const PendingNote& note);
 	auto sampleRate() const -> sample_rate_t;
@@ -159,6 +162,8 @@ private:
 	std::atomic<std::uint64_t> m_captureStart{0};
 	std::atomic<std::uint64_t> m_captureStop{0};
 	std::atomic<f_cnt_t> m_countInRemaining{0};
+	//! Frames between the take's clip origin and the transport at capture start.
+	std::atomic<f_cnt_t> m_captureLead{0};
 	std::atomic<int> m_latencyFrames{0};
 	std::atomic_bool m_gated{false};
 	std::atomic_bool m_loopError{false};

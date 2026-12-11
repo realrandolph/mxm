@@ -24,12 +24,19 @@
  */
  
 #include "AutomationTrackView.h"
-#include "AutomationClip.h"
+
+#include <QStyle>
+#include <QToolButton>
+
 #include "AutomationTrack.h"
+#include "AutomatableModel.h"
 #include "DeprecationHelper.h"
 #include "embed.h"
 #include "Engine.h"
+#include "GuiApplication.h"
+#include "MainWindow.h"
 #include "ProjectJournal.h"
+#include "Song.h"
 #include "StringPairDrag.h"
 #include "TrackContainerView.h"
 #include "TrackLabelButton.h"
@@ -45,7 +52,28 @@ AutomationTrackView::AutomationTrackView( AutomationTrack * _at, TrackContainerV
 		tlb->setIcon(embed::getIconPixmap("automation_track"));
 		tlb->move(3, 1);
 		tlb->show();
+
+		m_recordButton = new QToolButton(getTrackSettingsWidget());
+		m_recordButton->setObjectName("recordButton");
+		m_recordButton->setText(tr("ARM"));
+		m_recordButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+		m_recordButton->setCheckable(false);
+		m_recordButton->setFixedSize(42, 18);
+		m_recordButton->setAccessibleName(tr("Record automation"));
+		m_recordButton->setToolTip(tr("Arm this automation track for recording."));
+		m_recordButton->setStyleSheet(
+			"QToolButton { border: 1px solid palette(mid); border-radius: 2px; padding: 0; font-size: 8px; }"
+			"QToolButton[armed=\"true\"] { border: 2px solid #d32f2f; }"
+			"QToolButton[recording=\"true\"] { background-color: #d32f2f; color: white; border: 2px solid #d32f2f; }");
+		m_recordButton->move(tlb->width() + 6, 6);
+		m_recordButton->show();
+		connect(m_recordButton, &QToolButton::clicked, this, &AutomationTrackView::toggleRecordArm);
+
 		setModel(_at);
+
+		connect(getGUI()->mainWindow(), &MainWindow::periodicUpdate, this, &AutomationTrackView::updateRecordingControls);
+		connect(Engine::getSong(), &Song::recordingStateChanged, this, &AutomationTrackView::updateRecordingControls);
+		updateRecordingControls();
 }
 
 void AutomationTrackView::dragEnterEvent( QDragEnterEvent * _dee )
@@ -65,6 +93,8 @@ void AutomationTrackView::dropEvent( QDropEvent * _de )
 		auto mod = dynamic_cast<AutomatableModel*>(Engine::projectJournal()->journallingObject(val.toInt()));
 		if( mod != nullptr )
 		{
+			static_cast<AutomationTrack*>(getTrack())->setAutomatableModel(mod);
+
 			const int deX = position(_de).x();
 			TimePos pos = TimePos(trackContainerView()->currentPosition()
 				+ (deX - getTrackContentWidget()->x()) * TimePos::ticksPerBar()
@@ -75,13 +105,50 @@ void AutomationTrackView::dropEvent( QDropEvent * _de )
 				pos.setTicks( 0 );
 			}
 
-			Clip * clip = getTrack()->createClip( pos );
-			auto autoClip = dynamic_cast<AutomationClip*>(clip);
-			autoClip->addObject( mod );
+			getTrack()->createClip(pos);
 		}
 	}
 
 	update();
+}
+
+
+
+
+void AutomationTrackView::toggleRecordArm()
+{
+	auto* song = Engine::getSong();
+	const auto armed = song->recording().isArmed(getTrack());
+	song->recording().setArmed(getTrack(), !armed);
+	updateRecordingControls();
+}
+
+
+
+
+void AutomationTrackView::updateRecordingControls()
+{
+	auto* song = Engine::getSong();
+	const bool armed = song->recording().isArmed(getTrack());
+	const bool capturing = song->recording().isCapturing() && armed;
+	const bool hasTarget = static_cast<AutomationTrack*>(getTrack())->automatableModel() != nullptr;
+	const bool recordingChanged = m_recordButton->property("recording").toBool() != capturing;
+	if (m_recordButton->property("armed").toBool() != armed || recordingChanged)
+	{
+		m_recordButton->setProperty("armed", armed);
+		m_recordButton->setProperty("recording", capturing);
+		m_recordButton->style()->unpolish(m_recordButton);
+		m_recordButton->style()->polish(m_recordButton);
+		// Do not call setDown(false) on every periodic refresh: it cancels an
+		// in-progress mouse press before QToolButton can emit clicked().
+		m_recordButton->setDown(capturing);
+	}
+	m_recordButton->setText(capturing ? tr("REC") : armed ? tr("ARMED") : tr("ARM"));
+	m_recordButton->setToolTip(!hasTarget
+		? tr("Drag an automatable parameter onto this track before arming it.")
+		: armed ? tr("Armed. Start recording from the Song Editor Record button.")
+			: tr("Arm this automation track for recording."));
+	m_recordButton->setEnabled(hasTarget);
 }
 
 

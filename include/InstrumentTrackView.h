@@ -29,6 +29,8 @@
 
 #include "InstrumentTrack.h"
 
+class QToolButton;
+
 
 namespace mxm::gui
 {
@@ -99,6 +101,9 @@ private slots:
 	
 	void corruptStateUpdate();
 
+	void updateRecordingControls();
+	void toggleRecordArm();
+
 private:
 	static QPixmap determinePixmap(InstrumentTrack* instrumentTrack);
 
@@ -111,6 +116,7 @@ private:
 	Knob * m_volumeKnob;
 	Knob * m_panningKnob;
 	FadeButton * m_activityIndicator;
+	QToolButton * m_recordButton;
 
 	QMenu * m_midiMenu;
 
