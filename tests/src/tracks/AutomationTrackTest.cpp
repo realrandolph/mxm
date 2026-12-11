@@ -164,14 +164,24 @@ private slots:
 		c.setProgressionType(AutomationClip::ProgressionType::Linear);
 		c.putValue(0, 0.0, false);
 		c.putValue(100, 1.0, false);
-		// A track target takes precedence over legacy per-clip objects.
+		// An explicit clip target takes precedence over the track fallback.
 		c.addObject(&legacyTarget);
 
-		QCOMPARE(c.firstObject(), static_cast<const AutomatableModel*>(&target));
+		QCOMPARE(c.firstObject(), static_cast<const AutomatableModel*>(&legacyTarget));
 
 		auto values = song->automatedValuesAt(50);
+		QCOMPARE(values[&legacyTarget], 0.5f);
+		QVERIFY(!values.contains(&target));
+
+		AutomationClip fallbackClip(&track);
+		fallbackClip.setProgressionType(AutomationClip::ProgressionType::Linear);
+		fallbackClip.putValue(0, 0.0, false);
+		fallbackClip.putValue(100, 1.0, false);
+		fallbackClip.movePosition(1000);
+		QCOMPARE(fallbackClip.firstObject(), static_cast<const AutomatableModel*>(&target));
+
+		values = song->automatedValuesAt(1050);
 		QCOMPARE(values[&target], 0.5f);
-		QVERIFY(!values.contains(&legacyTarget));
 	}
 
 	void testTrackTargetSettings()

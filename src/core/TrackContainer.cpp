@@ -312,21 +312,25 @@ AutomatedValueMap TrackContainer::automatedValuesFromTracks(const TrackList &tra
 			}
 			float value = p->valueAt(relTime);
 
-			AutomatableModel* trackTarget = nullptr;
-			if (auto* automationTrack = dynamic_cast<AutomationTrack*>(p->getTrack()))
+			// Explicit clip targets (including legacy project links) override the
+			// track fallback. New/unlinked clips inherit the track-level target.
+			const auto& clipTargets = p->objects();
+			if (!clipTargets.empty())
 			{
-				trackTarget = automationTrack->automatableModel();
-			}
-
-			if (trackTarget != nullptr)
-			{
-				valueMap[trackTarget] = value;
+				for (AutomatableModel* model : clipTargets)
+				{
+					valueMap[model] = value;
+				}
 			}
 			else
 			{
-				for (AutomatableModel* model : p->objects())
+				auto* automationTrack = dynamic_cast<AutomationTrack*>(p->getTrack());
+				if (automationTrack != nullptr)
 				{
-					valueMap[model] = value;
+					if (auto* model = automationTrack->automatableModel())
+					{
+						valueMap[model] = value;
+					}
 				}
 			}
 		}

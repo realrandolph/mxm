@@ -151,20 +151,21 @@ void AutomationClip::setTension( QString _new_tension )
 
 const AutomatableModel * AutomationClip::firstObject() const
 {
-	if( m_autoTrack != nullptr )
-	{
-		if( AutomatableModel* model = m_autoTrack->automatableModel() )
-		{
-			return model;
-		}
-	}
-
 	QMutexLocker m(&m_clipMutex);
 
 	AutomatableModel* model;
 	if (!m_objects.empty() && (model = m_objects.front()) != nullptr)
 	{
 		return model;
+	}
+	m.unlock();
+
+	if (m_autoTrack != nullptr)
+	{
+		if (AutomatableModel* trackModel = m_autoTrack->automatableModel())
+		{
+			return trackModel;
+		}
 	}
 
 	static FloatModel fm(0, DEFAULT_MIN_VALUE, DEFAULT_MAX_VALUE, 0.001f);
@@ -879,19 +880,20 @@ QString AutomationClip::name() const
 	{
 		return Clip::name();
 	}
-	if( m_autoTrack != nullptr )
-	{
-		if( AutomatableModel* model = m_autoTrack->automatableModel() )
-		{
-			return model->fullDisplayName();
-		}
-	}
-
 	QMutexLocker m(&m_clipMutex);
 
 	if (!m_objects.empty() && m_objects.front() != nullptr)
 	{
 		return m_objects.front()->fullDisplayName();
+	}
+	m.unlock();
+
+	if (m_autoTrack != nullptr)
+	{
+		if (AutomatableModel* model = m_autoTrack->automatableModel())
+		{
+			return model->fullDisplayName();
+		}
 	}
 	return tr( "Drag a control while pressing <%1>" ).arg(UI_COPY_KEY);
 }
@@ -918,16 +920,16 @@ bool AutomationClip::isAutomated( const AutomatableModel * _m )
 		if (track->type() == Track::Type::Automation || track->type() == Track::Type::HiddenAutomation)
 		{
 			auto automationTrack = dynamic_cast<AutomationTrack*>(track);
-			if (automationTrack != nullptr && automationTrack->automatableModel() == _m)
-			{
-				return true;
-			}
-
 			for (const auto& clip : track->getClips())
 			{
 				const auto a = dynamic_cast<const AutomationClip*>(clip);
 				if( a && a->hasAutomation() )
 				{
+					if (a->m_objects.empty() && automationTrack != nullptr &&
+						automationTrack->automatableModel() == _m)
+					{
+						return true;
+					}
 					for (const auto& object : a->m_objects)
 					{
 						if (object == _m)
@@ -967,7 +969,7 @@ std::vector<AutomationClip *> AutomationClip::clipsForModel(const AutomatableMod
 				// check that the clip has automation
 				if( a && a->hasAutomation() )
 				{
-					if (trackTargetsModel)
+					if (a->m_objects.empty() && trackTargetsModel)
 					{
 						clips.push_back(a);
 						continue;
@@ -1004,7 +1006,7 @@ AutomationClip * AutomationClip::globalAutomationClip(
 		auto a = dynamic_cast<AutomationClip*>(clip);
 		if( a )
 		{
-			if (trackTargetsModel) { return a; }
+			if (a->m_objects.empty() && trackTargetsModel) { return a; }
 			for (const auto& object : a->m_objects)
 			{
 				if (object == _m) { return a; }
