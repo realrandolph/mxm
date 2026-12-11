@@ -66,15 +66,13 @@ AutomationTrackView::AutomationTrackView( AutomationTrack * _at, TrackContainerV
 		m_recordButton->setFixedSize(42, 18);
 		m_recordButton->setAccessibleName(tr("Record automation"));
 		m_recordButton->setToolTip(tr("Arm this automation track for recording."));
-		// The disabled rule is the fallback appearance. Armed only applies
-		// while the button is enabled, so an armed track with no target still
-		// looks disabled instead of looking like it can record. Recording comes
-		// last with the same specificity as armed so it stays visually distinct.
+		// Keep armed/recording colors consistent with the Sample and Instrument
+		// track controls; the disabled appearance is reserved for unassigned tracks.
 		m_recordButton->setStyleSheet(
-			"QToolButton { border: 1px solid palette(mid); border-radius: 2px; padding: 0; font-size: 8px; color: palette(button-text); }"
+			"QToolButton { border: 1px solid palette(mid); border-radius: 3px; padding: 0; font-size: 8px; }"
 			"QToolButton:disabled { background-color: transparent; color: palette(mid); border: 1px solid palette(dark); }"
-			"QToolButton[armed=\"true\"]:enabled { background-color: #3d2426; color: #f2b8b8; border: 1px solid #7a3a3d; }"
-			"QToolButton[recording=\"true\"], QToolButton[recording=\"true\"]:enabled { background-color: #9e3a3a; color: white; border: 1px solid #c96a6a; }");
+			"QToolButton[armed=\"true\"] { background-color: rgba(211, 47, 47, 22%); border: 1px solid rgba(211, 47, 47, 55%); }"
+			"QToolButton[recording=\"true\"] { background-color: #9e3a3a; color: white; border: 1px solid #c96a6a; }");
 		m_recordButton->move(tlb->width() + 6, 6);
 		m_recordButton->show();
 		connect(m_recordButton, &QToolButton::clicked, this, &AutomationTrackView::toggleRecordArm);
