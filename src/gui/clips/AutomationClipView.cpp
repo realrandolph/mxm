@@ -26,7 +26,6 @@
 #include <algorithm>
 
 #include <QApplication>
-#include <QFontMetrics>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>  // IWYU pragma: keep
@@ -92,9 +91,8 @@ void AutomationClipView::update()
 
 void AutomationClipView::refreshPrecedenceHint(bool updatePeerViews)
 {
-	const auto oldBadge = m_precedenceBadge;
+	const auto oldOverridden = m_isOverridden;
 	const auto oldTip = m_precedenceToolTip;
-	m_precedenceBadge.clear();
 	m_precedenceToolTip.clear();
 	QStringList overriddenBy;
 	QStringList overrides;
@@ -152,9 +150,7 @@ void AutomationClipView::refreshPrecedenceHint(bool updatePeerViews)
 	}
 	else
 	{
-		if (!overriddenBy.isEmpty() && !overrides.isEmpty()) { m_precedenceBadge = tr("BOTH"); }
-		else if (!overriddenBy.isEmpty()) { m_precedenceBadge = tr("LOSE"); }
-		else { m_precedenceBadge = tr("WIN"); }
+		m_isOverridden = !overriddenBy.isEmpty();
 
 		QStringList details;
 		if (!overriddenBy.isEmpty())
@@ -170,7 +166,9 @@ void AutomationClipView::refreshPrecedenceHint(bool updatePeerViews)
 		setToolTip(QStringLiteral("%1\n%2").arg(m_clip->name(), m_precedenceToolTip));
 	}
 
-	if (updatePeerViews && (oldBadge != m_precedenceBadge || oldTip != m_precedenceToolTip))
+	if (overriddenBy.isEmpty()) { m_isOverridden = false; }
+
+	if (updatePeerViews && (oldOverridden != m_isOverridden || oldTip != m_precedenceToolTip))
 	{
 		for (auto* trackView : m_trackView->trackContainerView()->trackViews())
 		{
@@ -476,6 +474,14 @@ void AutomationClipView::paintEvent( QPaintEvent * )
 		p.drawLine(bx + offset, rect().bottom() - (lineSize + BORDER_WIDTH), bx + offset, rect().bottom() - BORDER_WIDTH);
 	}
 
+	// Make clips that lose automation precedence visibly inactive.
+	if (m_isOverridden)
+	{
+		const QRect contentRect = rect().adjusted(1, 1, -1, -1);
+		p.fillRect(contentRect, QColor(0, 0, 0, 90));
+		p.fillRect(contentRect, QBrush(QColor(255, 255, 255, 45), Qt::BDiagPattern));
+	}
+
 	// recording icon for when recording automation
 	if( m_clip->isRecording() )
 	{
@@ -484,25 +490,7 @@ void AutomationClipView::paintEvent( QPaintEvent * )
 	}
 
 	// clip name
-	int labelOffset = 0;
-	if (!m_precedenceBadge.isEmpty() && width() >= 30)
-	{
-		QFont badgeFont = p.font();
-		badgeFont.setBold(true);
-		badgeFont.setPointSizeF(std::max(6.0, badgeFont.pointSizeF() - 1.0));
-		p.setFont(badgeFont);
-		const QFontMetrics badgeMetrics(badgeFont);
-		labelOffset = badgeMetrics.horizontalAdvance(m_precedenceBadge) + 10;
-		const QRect badgeRect(3, 3, labelOffset, badgeMetrics.height() + 2);
-		const QColor badgeColor = m_precedenceBadge == tr("WIN") ? QColor(35, 115, 69)
-			: m_precedenceBadge == tr("LOSE") ? QColor(153, 48, 48) : QColor(155, 111, 28);
-		p.setPen(Qt::NoPen);
-		p.setBrush(badgeColor);
-		p.drawRoundedRect(badgeRect, 3, 3);
-		p.setPen(Qt::white);
-		p.drawText(badgeRect, Qt::AlignCenter, m_precedenceBadge);
-	}
-	paintTextLabel(m_clip->name(), p, labelOffset);
+	paintTextLabel(m_clip->name(), p);
 
 	// inner border
 	p.setPen( c.lighter( current ? 160 : 130 ) );

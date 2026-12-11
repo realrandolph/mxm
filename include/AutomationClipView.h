@@ -74,9 +74,9 @@ protected:
 private:
 	AutomationClip * m_clip;
 	QPixmap m_paintPixmap;
-	QString m_precedenceBadge;
 	QString m_precedenceToolTip;
 	std::vector<AutomationClip*> m_precedencePeers;
+	bool m_isOverridden = false;
 	
 	QStaticText m_staticTextName;
 
