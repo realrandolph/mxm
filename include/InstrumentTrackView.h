@@ -78,6 +78,7 @@ protected:
 	void modelChanged() override;
 	void dragEnterEvent( QDragEnterEvent * _dee ) override;
 	void dropEvent( QDropEvent * _de ) override;
+	void resizeEvent( QResizeEvent * _re ) override;
 
 
 private slots:
@@ -107,6 +108,10 @@ private slots:
 private:
 	static QPixmap determinePixmap(InstrumentTrack* instrumentTrack);
 
+	//! Fit the track label and record controls into the current (compact or
+	//! normal) settings-widget width so they can never overlap each other.
+	void updateRowWidths();
+
 private:
 	InstrumentTrackWindow * m_window;
 
@@ -126,6 +131,7 @@ private:
 	std::unique_ptr<MidiCCRackView> m_midiCCRackView;
 
 	QPoint m_lastPos;
+	bool m_rowReady;
 
 	FadeButton * getActivityIndicator() override
 	{

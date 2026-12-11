@@ -301,9 +301,9 @@ InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
 	m_recordButton->setAccessibleName(tr("Record MIDI notes"));
 	m_recordButton->setToolTip(tr("Arm this instrument track for recording."));
 	m_recordButton->setStyleSheet(
-		"QToolButton { border: 1px solid palette(mid); border-radius: 2px; padding: 0; font-size: 8px; }"
-		"QToolButton[armed=\"true\"] { border: 2px solid #d32f2f; }"
-		"QToolButton[recording=\"true\"] { background-color: #d32f2f; color: white; border: 2px solid #d32f2f; }");
+		"QToolButton { border: 1px solid palette(mid); border-radius: 3px; padding: 0; font-size: 8px; }"
+		"QToolButton[armed=\"true\"] { background-color: rgba(211, 47, 47, 22%); border: 1px solid rgba(211, 47, 47, 55%); }"
+		"QToolButton[recording=\"true\"] { background-color: #9e3a3a; color: white; border: 1px solid #c96a6a; }");
 	connect(m_recordButton, &QToolButton::clicked, this, [this] { toggleRecordArm(); });
 
 	m_recordChannelComboBox = new QComboBox(this);

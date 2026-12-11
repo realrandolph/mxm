@@ -100,9 +100,9 @@ SampleTrackView::SampleTrackView( SampleTrack * _t, TrackContainerView* tcv ) :
 	m_recordButton->setFixedSize(42, 18);
 	m_recordButton->setToolTip(tr("Arm this sample track for recording."));
 	m_recordButton->setStyleSheet(
-		"QToolButton { border: 1px solid palette(mid); border-radius: 2px; padding: 0; font-size: 8px; }"
-		"QToolButton[armed=\"true\"] { border: 2px solid #d32f2f; }"
-		"QToolButton[recording=\"true\"] { background-color: #d32f2f; color: white; border: 2px solid #d32f2f; }");
+		"QToolButton { border: 1px solid palette(mid); border-radius: 3px; padding: 0; font-size: 8px; }"
+		"QToolButton[armed=\"true\"] { background-color: rgba(211, 47, 47, 22%); border: 1px solid rgba(211, 47, 47, 55%); }"
+		"QToolButton[recording=\"true\"] { background-color: #9e3a3a; color: white; border: 1px solid #c96a6a; }");
 	connect(m_recordButton, &QToolButton::clicked, this, [this] { toggleRecordArm(); });
 	recordControlsLayout->addWidget(m_recordButton);
 
@@ -111,7 +111,7 @@ SampleTrackView::SampleTrackView( SampleTrack * _t, TrackContainerView* tcv ) :
 	m_inputLevelMeter->setRange(0, 100);
 	m_inputLevelMeter->setValue(0);
 	m_inputLevelMeter->setTextVisible(false);
-	m_inputLevelMeter->setFixedSize(30, 7);
+	m_inputLevelMeter->setFixedSize(m_recordButton->width(), 7);
 	m_inputLevelMeter->setToolTip(tr("Audio input level"));
 	m_inputLevelMeter->setAccessibleName(tr("Audio input level"));
 	m_inputLevelMeter->setStyleSheet(

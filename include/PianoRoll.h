@@ -136,7 +136,7 @@ public:
 
 	inline bool isRecording() const
 	{
-		return m_recording;
+		return m_recording || m_sessionRecording;
 	}
 
 	inline bool isStepRecording() const
@@ -213,6 +213,7 @@ protected slots:
 
 	void startRecordNote( const mxm::Note & n );
 	void finishRecordNote( const mxm::Note & n );
+	void updateRecordingState();
 
 	void horScrolled( int new_pos );
 	void verScrolled( int new_pos );
@@ -397,6 +398,7 @@ private:
 	TimePos m_currentPosition;
 	bool m_recording;
 	bool m_recordingTrack;
+	bool m_sessionRecording{false};
 	bool m_doAutoQuantization{false};
 	QList<Note> m_recordingNotes;
 

@@ -388,7 +388,9 @@ void RecordingSession::finalize()
 			if (target.midiClip)
 			{
 				target.midiClip->changeLength(length);
-				if (target.midiClip->notes().empty()) { delete target.midiClip.data(); }
+				// A started MIDI take owns its automatically created clip even
+				// when no notes were captured. Only cancel-before-capture
+				// (discardPrepared) may remove it.
 			}
 			if (target.automationClip)
 			{

@@ -949,8 +949,18 @@ SongEditorWindow::SongEditorWindow(Song* song) :
 	{
 		m_sessionRecordButton->setContextMenuPolicy(Qt::CustomContextMenu);
 		m_sessionRecordButton->setStyleSheet(QStringLiteral(
-			"QToolButton[armed=\"true\"] { border: 2px solid #d32f2f; }"
-			"QToolButton[recording=\"true\"] { background: #9f2929; color: white; border: 2px solid #d32f2f; }"));
+			"QToolButton[armed=\"true\"] {"
+			" border: 1px solid rgba(198, 40, 40, 45%);"
+			" border-radius: 4px;"
+			" background: qradialgradient(cx:0.5, cy:0.5, radius:0.85, fx:0.5, fy:0.5,"
+			" stop:0 rgba(198, 40, 40, 34%), stop:0.55 rgba(198, 40, 40, 16%),"
+			" stop:1 rgba(198, 40, 40, 0%)); }"
+			"QToolButton[recording=\"true\"] {"
+			" border: 1px solid rgba(198, 40, 40, 80%);"
+			" border-radius: 4px;"
+			" background: qradialgradient(cx:0.5, cy:0.5, radius:0.85, fx:0.5, fy:0.5,"
+			" stop:0 rgba(158, 58, 58, 90%), stop:0.6 rgba(158, 58, 58, 55%),"
+			" stop:1 rgba(158, 58, 58, 12%)); }"));
 		connect(m_sessionRecordButton, &QToolButton::customContextMenuRequested, this, [this](const QPoint& pos) {
 			QMenu menu(m_sessionRecordButton);
 			menu.addAction(tr("Record after countdown"), this, [] {

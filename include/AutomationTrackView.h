@@ -28,6 +28,7 @@
 
 #include "TrackView.h"
 
+class QLabel;
 class QToolButton;
 
 namespace mxm
@@ -37,6 +38,8 @@ class AutomationTrack;
 
 namespace gui
 {
+
+class Knob;
 
 
 class AutomationTrackView : public TrackView
@@ -51,10 +54,15 @@ public:
 
 private slots:
 	void updateRecordingControls();
+	void updateTargetDisplay();
 	void toggleRecordArm();
 
 private:
 	QToolButton* m_recordButton;
+	Knob* m_targetKnob;
+	QLabel* m_targetHint;
+	bool m_targetAssigned = false;
+	bool m_targetKnobBound = false;
 } ;
 
 

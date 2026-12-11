@@ -38,6 +38,8 @@
 #include "Engine.h"
 #include "InstrumentTrack.h"
 #include "MidiClip.h"
+#include "MidiEvent.h"
+#include "MidiPort.h"
 #include "Note.h"
 #include "SampleClip.h"
 #include "SampleTrack.h"
@@ -376,6 +378,58 @@ private slots:
 		QVERIFY(clip->length().getTicks() > initialLength);
 		QVERIFY(clip->length().getTicks() <= TimePos::ticksPerBar() + 1);
 		song->recording().stop();
+		// A started MIDI take keeps its automatically created clip even when
+		// no notes were captured.
+		QCOMPARE(track.numOfClips(), 1);
+		QCOMPARE(static_cast<MidiClip*>(track.getClip(0)), clip);
+		QCOMPARE(clip->notes().size(), 0u);
+		song->recording().setArmed(&track, false);
+	}
+
+	void Midi_InputEventRecordsAcrossOutputChannel()
+	{
+		auto* song = Engine::getSong();
+		auto track = InstrumentTrack{song};
+		auto* port = track.midiPort();
+		// Keep the test note outside the instrument's playback range. The real
+		// input event still reaches recording, without requiring an audio voice.
+		track.firstKeyModel()->setValue(65);
+		port->setMode(MidiPort::Mode::Input);
+		port->setInputChannel(0);
+		port->setOutputChannel(2);
+		song->recording().setArmed(&track, true);
+		QVERIFY(song->recording().start(RecordingSession::ArmMode::CountIn));
+		auto* clip = song->recording().midiClip(&track);
+		QVERIFY(clip);
+		song->recording().advance(song->recording().countInFrames());
+		QCOMPARE(song->recording().isCapturing(), true);
+
+		// The incoming channel deliberately differs from the track's output
+		// channel. MidiPort already accepted it through the input channel
+		// filter, so the take must record it and keep its MIDI channel.
+		constexpr auto channel = 4;
+		port->processInEvent(MidiEvent(MidiNoteOn, channel, 64, 100), TimePos());
+		port->processInEvent(MidiEvent(MidiNoteOff, channel, 64, 0), TimePos());
+		song->recording().service();
+
+		QCOMPARE(clip->notes().size(), 1u);
+		QCOMPARE(clip->notes().front()->key(), 64);
+		QCOMPARE(clip->notes().front()->midiChannel(), channel);
+		song->recording().stop();
+		QCOMPARE(track.numOfClips(), 1);
+		QCOMPARE(static_cast<MidiClip*>(track.getClip(0)), clip);
+		song->recording().setArmed(&track, false);
+	}
+
+	void Midi_CancelBeforeCaptureDiscardsEmptyClip()
+	{
+		auto* song = Engine::getSong();
+		auto track = InstrumentTrack{song};
+		song->recording().setArmed(&track, true);
+		QVERIFY(song->recording().start(RecordingSession::ArmMode::CountIn));
+		QCOMPARE(track.numOfClips(), 1);
+		song->recording().cancel();
+		QCOMPARE(song->recording().phase(), RecordingSession::Phase::Idle);
 		QCOMPARE(track.numOfClips(), 0);
 		song->recording().setArmed(&track, false);
 	}

@@ -295,6 +295,7 @@ PianoRoll::PianoRoll() :
 	m_positionLine = new PositionLine(this, Song::PlayMode::MidiClip);
 
 	connect(Engine::getSong(), &Song::playbackStateChanged, m_positionLine, qOverload<>(&QWidget::update));
+	connect(Engine::getSong(), &Song::recordingStateChanged, this, &PianoRoll::updateRecordingState);
 
 	//update timeline when in step-recording mode
 	connect( &m_stepRecorderWidget, SIGNAL( positionChanged( const mxm::TimePos& ) ),
@@ -870,6 +871,8 @@ void PianoRoll::setCurrentMidiClip( MidiClip* newMidiClip )
 	m_startKey = INITIAL_START_KEY;
 
 	m_stepRecorder.setCurrentMidiClip(newMidiClip);
+
+	updateRecordingState();
 
 	if( ! hasValidMidiClip() )
 	{
@@ -4341,14 +4344,23 @@ void PianoRoll::play()
 
 void PianoRoll::record()
 {
-	if (hasValidMidiClip() && m_midiClip->getTrack()->trackContainer() == Engine::getSong())
+	auto* song = Engine::getSong();
+	auto& session = song->recording();
+	if (session.isActive())
+	{
+		// The round Record button toggles the shared session: an active take
+		// (started here or from the Song-Editor) is stopped, not restarted.
+		stop();
+		return;
+	}
+	if (hasValidMidiClip() && m_midiClip->getTrack()->trackContainer() == song)
 	{
 		auto* track = m_midiClip->instrumentTrack();
-		auto& session = Engine::getSong()->recording();
 		session.setArmed(track, true);
 		if (session.start())
 		{
 			if (auto* clip = session.midiClip(track)) { setCurrentMidiClip(clip); }
+			updateRecordingState();
 		}
 		return;
 	}
@@ -4513,8 +4525,7 @@ void PianoRoll::stop()
 		auto* songEditor = GuiApplication::instance()->songEditor()->m_editor;
 		songEditor->timeLine()->setRecording(false);
 		songEditor->positionLine()->setRecording(false);
-		m_timeLine->setRecording(false);
-		m_positionLine->setRecording(false);
+		updateRecordingState();
 		return;
 	}
 	if (m_recordingTrack && hasValidMidiClip()) { updateRecordingClipLength(); }
@@ -4546,6 +4557,7 @@ void PianoRoll::stop()
 	song->stop();
 	m_recording = false;
 	m_recordingTrack = false;
+	m_sessionRecording = false;
 	m_scrollBack = m_timeLine->autoScroll() != TimeLineWidget::AutoScrollState::Disabled;
 
 	auto* songEditor = GuiApplication::instance()->songEditor()->m_editor;
@@ -4567,7 +4579,24 @@ void PianoRoll::stopRecording()
 	}
 	m_recordingTrack = false;
 	m_recording = false;
+	m_sessionRecording = false;
 }
+
+
+
+
+void PianoRoll::updateRecordingState()
+{
+	const auto& session = Engine::getSong()->recording();
+	const bool sessionRecording = hasValidMidiClip()
+		&& m_midiClip->getTrack()->trackContainer() == Engine::getSong()
+		&& session.isCapturing()
+		&& session.midiClip(m_midiClip->instrumentTrack()) != nullptr;
+	m_sessionRecording = sessionRecording;
+	m_timeLine->setRecording(m_recording || sessionRecording);
+	m_positionLine->setRecording(m_recording || sessionRecording);
+}
+
 
 
 
@@ -5739,7 +5768,7 @@ void PianoRollWindow::recordAccompany()
 
 void PianoRollWindow::toggleStepRecording()
 {
-	if(isRecording())
+	if(isRecording() || Engine::getSong()->recording().isActive())
 	{
 		// step recording mode is mutually exclusive with other record modes
 		// stop them before starting step recording

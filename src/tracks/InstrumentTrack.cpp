@@ -356,14 +356,13 @@ void InstrumentTrack::processInEvent( const MidiEvent& event, const TimePos& tim
 			{
 				if (auto* song = Engine::getSong())
 				{
-					const auto recordChannel = midiPort()->outputChannel();
-					if (recordChannel == 0 || event.channel() == midiPort()->realOutputChannel())
-					{
-						Note recorded(TimePos(1), TimePos(), event.key(),
-							event.volume(midiPort()->baseVelocity()));
-						recorded.setMidiChannel(event.channel());
-						song->recording().noteOn(this, recorded, offset);
-					}
+					// MidiPort has already applied the input channel filter. The
+					// output channel routes outgoing events and must not decide
+					// whether an incoming note is recorded.
+					Note recorded(TimePos(1), TimePos(), event.key(),
+						event.volume(midiPort()->baseVelocity()));
+					recorded.setMidiChannel(event.channel());
+					song->recording().noteOn(this, recorded, offset);
 				}
 				// A pitch can be active on several MIDI channels at once.
 				if (findMidiInputNote(event.key()) == nullptr &&
@@ -390,14 +389,12 @@ void InstrumentTrack::processInEvent( const MidiEvent& event, const TimePos& tim
 		case MidiNoteOff:
 			if (auto* song = Engine::getSong())
 			{
-				const auto recordChannel = midiPort()->outputChannel();
-				if (recordChannel == 0 || event.channel() == midiPort()->realOutputChannel())
-				{
-					Note recorded(TimePos(1), TimePos(), event.key(),
-						event.volume(midiPort()->baseVelocity()));
-					recorded.setMidiChannel(event.channel());
-					song->recording().noteOff(this, recorded, offset);
-				}
+				// See the MidiNoteOn case: routing was decided by the input
+				// channel filter in MidiPort, not by the output channel.
+				Note recorded(TimePos(1), TimePos(), event.key(),
+					event.volume(midiPort()->baseVelocity()));
+				recorded.setMidiChannel(event.channel());
+				song->recording().noteOff(this, recorded, offset);
 			}
 			if (auto* note = findMidiInputNote(event.key()))
 			{

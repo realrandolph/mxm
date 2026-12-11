@@ -25,6 +25,7 @@
  
 #include "AutomationTrackView.h"
 
+#include <QLabel>
 #include <QStyle>
 #include <QToolButton>
 
@@ -34,6 +35,7 @@
 #include "embed.h"
 #include "Engine.h"
 #include "GuiApplication.h"
+#include "Knob.h"
 #include "MainWindow.h"
 #include "ProjectJournal.h"
 #include "Song.h"
@@ -63,14 +65,36 @@ AutomationTrackView::AutomationTrackView( AutomationTrack * _at, TrackContainerV
 		m_recordButton->setToolTip(tr("Arm this automation track for recording."));
 		m_recordButton->setStyleSheet(
 			"QToolButton { border: 1px solid palette(mid); border-radius: 2px; padding: 0; font-size: 8px; }"
-			"QToolButton[armed=\"true\"] { border: 2px solid #d32f2f; }"
-			"QToolButton[recording=\"true\"] { background-color: #d32f2f; color: white; border: 2px solid #d32f2f; }");
+			"QToolButton[armed=\"true\"] { background-color: #3d2426; color: #f2b8b8; border: 1px solid #7a3a3d; }"
+			"QToolButton[recording=\"true\"] { background-color: #9e3a3a; color: white; border: 1px solid #c96a6a; }"
+			"QToolButton:disabled { background-color: transparent; color: palette(mid); border: 1px solid palette(dark); }");
 		m_recordButton->move(tlb->width() + 6, 6);
 		m_recordButton->show();
 		connect(m_recordButton, &QToolButton::clicked, this, &AutomationTrackView::toggleRecordArm);
 
+		const int targetX = m_recordButton->x() + m_recordButton->width() + 4;
+
+		// A small knob bound to the assigned parameter shows its live value.
+		m_targetKnob = new Knob(KnobType::Small17, getTrackSettingsWidget(), tr("Assigned automation parameter"));
+		m_targetKnob->setFocusPolicy(Qt::NoFocus);
+		m_targetKnob->setAcceptDrops(false);
+		m_targetKnob->setAccessibleName(tr("Assigned automation parameter"));
+		m_targetKnob->move(targetX, qMax(0, (getTrackSettingsWidget()->height() - m_targetKnob->height()) / 2));
+		m_targetKnob->hide();
+
+		m_targetHint = new QLabel(tr("Drop a\nparameter"), getTrackSettingsWidget());
+		m_targetHint->setAlignment(Qt::AlignCenter);
+		m_targetHint->setAcceptDrops(false);
+		m_targetHint->setStyleSheet("QLabel { color: palette(mid); font-size: 8px; }");
+		m_targetHint->setAccessibleName(tr("Automation target assignment hint"));
+		m_targetHint->setToolTip(tr("Drag an automatable parameter from any track or plugin onto this automation track to assign it."));
+		m_targetHint->setGeometry(targetX, 3,
+			qMax(0, getTrackSettingsWidget()->width() - targetX - 4), 24);
+		m_targetHint->show();
+
 		setModel(_at);
 
+		connect(_at, &AutomationTrack::dataChanged, this, &AutomationTrackView::updateRecordingControls);
 		connect(getGUI()->mainWindow(), &MainWindow::periodicUpdate, this, &AutomationTrackView::updateRecordingControls);
 		connect(Engine::getSong(), &Song::recordingStateChanged, this, &AutomationTrackView::updateRecordingControls);
 		updateRecordingControls();
@@ -128,10 +152,12 @@ void AutomationTrackView::toggleRecordArm()
 
 void AutomationTrackView::updateRecordingControls()
 {
+	updateTargetDisplay();
+
 	auto* song = Engine::getSong();
 	const bool armed = song->recording().isArmed(getTrack());
 	const bool capturing = song->recording().isCapturing() && armed;
-	const bool hasTarget = static_cast<AutomationTrack*>(getTrack())->automatableModel() != nullptr;
+	const bool hasTarget = m_targetAssigned;
 	const bool recordingChanged = m_recordButton->property("recording").toBool() != capturing;
 	if (m_recordButton->property("armed").toBool() != armed || recordingChanged)
 	{
@@ -145,10 +171,63 @@ void AutomationTrackView::updateRecordingControls()
 	}
 	m_recordButton->setText(capturing ? tr("REC") : armed ? tr("ARMED") : tr("ARM"));
 	m_recordButton->setToolTip(!hasTarget
-		? tr("Drag an automatable parameter onto this track before arming it.")
+		? tr("ARM is disabled until a parameter is assigned. Drag an automatable parameter onto this track.")
 		: armed ? tr("Armed. Start recording from the Song Editor Record button.")
 			: tr("Arm this automation track for recording."));
 	m_recordButton->setEnabled(hasTarget);
+}
+
+
+
+
+void AutomationTrackView::updateTargetDisplay()
+{
+	AutomatableModel* model = static_cast<AutomationTrack*>(getTrack())->automatableModel();
+	const bool hasTarget = model != nullptr;
+	// Knob is a FloatModelView; automation can also target integer and boolean
+	// models, so only bind the graphical control when the target is float-based.
+	const bool canShowKnob = dynamic_cast<FloatModel*>(model) != nullptr;
+
+	if (canShowKnob && (!m_targetKnobBound || m_targetKnob->modelUntyped() != model))
+	{
+		m_targetKnob->setModel(model);
+		m_targetKnobBound = true;
+	}
+	else if (!canShowKnob && m_targetKnobBound)
+	{
+		m_targetKnob->unsetModel();
+		m_targetKnobBound = false;
+	}
+	m_targetAssigned = hasTarget;
+
+	m_targetKnob->setVisible(canShowKnob);
+	m_targetHint->setVisible(!canShowKnob);
+
+	if (hasTarget)
+	{
+		QString path = model->fullDisplayName().trimmed();
+		if (path.isEmpty())
+		{
+			path = tr("Unnamed parameter");
+		}
+		const QString value = model->displayValue(model->value<float>());
+		const QString tip = tr("Assigned parameter: %1\nCurrent value: %2").arg(path, value);
+		if (canShowKnob && m_targetKnob->toolTip() != tip)
+		{
+			m_targetKnob->setToolTip(tip);
+		}
+		if (canShowKnob && m_targetKnob->accessibleDescription() != path)
+		{
+			m_targetKnob->setAccessibleDescription(path);
+		}
+		m_targetHint->setText(tr("Assigned"));
+		m_targetHint->setToolTip(tip);
+	}
+	else
+	{
+		m_targetHint->setText(tr("Drop a\nparameter"));
+		m_targetHint->setToolTip(tr("Drag an automatable parameter from any track or plugin onto this automation track to assign it."));
+	}
 }
 
 
