@@ -1709,6 +1709,16 @@ MainWindow::MovableQMdiArea::MovableQMdiArea(QWidget* parent) :
 
 void MainWindow::MovableQMdiArea::mousePressEvent(QMouseEvent* event)
 {
+	// Only the left button pans the workspace. Other buttons must not enter
+	// drag mode: a right-click opens a context menu (e.g. on the Song Editor
+	// record button), and the menu's mouse grab means the matching release
+	// never reaches this widget. Starting a drag here would therefore leave
+	// the closed-hand cursor and m_isBeingMoved stuck.
+	if (event->button() != Qt::LeftButton)
+	{
+		return;
+	}
+
 	const auto pos = position(event);
 	m_lastX = pos.x();
 	m_lastY = pos.y();
@@ -1719,6 +1729,16 @@ void MainWindow::MovableQMdiArea::mousePressEvent(QMouseEvent* event)
 void MainWindow::MovableQMdiArea::mouseMoveEvent(QMouseEvent* event)
 {
 	if (m_isBeingMoved == false) { return; }
+
+	// Self-heal if the release was never delivered to this widget, for
+	// example because a popup grabbed the mouse during the drag. Without
+	// this, the workspace would keep panning on plain mouse movement.
+	if ((event->buttons() & Qt::LeftButton) == 0)
+	{
+		unsetCursor();
+		m_isBeingMoved = false;
+		return;
+	}
 
 	int minXBoundary = window()->width() - 100;
 	int maxXBoundary = 100;
@@ -1767,7 +1787,14 @@ void MainWindow::MovableQMdiArea::mouseMoveEvent(QMouseEvent* event)
 
 void MainWindow::MovableQMdiArea::mouseReleaseEvent(QMouseEvent* event)
 {
-	setCursor(Qt::ArrowCursor);
+	if (event->button() != Qt::LeftButton)
+	{
+		return;
+	}
+
+	// Relinquish ownership of the drag cursor rather than forcing an arrow,
+	// so the widget falls back to its inherited/default cursor.
+	unsetCursor();
 	m_isBeingMoved = false;
 }
 

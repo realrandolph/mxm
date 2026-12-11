@@ -28,7 +28,9 @@
 
 #include "TrackView.h"
 
+class QContextMenuEvent;
 class QLabel;
+class QMouseEvent;
 class QToolButton;
 
 namespace mxm
@@ -52,10 +54,15 @@ public:
 	void dragEnterEvent( QDragEnterEvent * _dee ) override;
 	void dropEvent( QDropEvent * _de ) override;
 
+protected:
+	void contextMenuEvent( QContextMenuEvent * ce ) override;
+	void mousePressEvent( QMouseEvent * me ) override;
+
 private slots:
 	void updateRecordingControls();
 	void updateTargetDisplay();
 	void toggleRecordArm();
+	void unassignTarget();
 
 private:
 	QToolButton* m_recordButton;
