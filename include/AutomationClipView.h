@@ -84,6 +84,7 @@ private:
 	//! @brief Recomputes the song-timeline ranges shared with other active
 	//! clips that automate at least one of this clip's resolved targets.
 	void refreshOverlapRanges(bool updatePeerViews = true);
+	void paintTextLabel(QString const & text, QPainter & painter, int leftOffset = 0) override;
 
 	//! @brief Preserves the auto points over different scale
 	void scaleTimemapToFit( float oldMin, float oldMax );

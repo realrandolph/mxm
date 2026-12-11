@@ -26,6 +26,7 @@
 #include <algorithm>
 
 #include <QApplication>
+#include <QFontMetrics>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>  // IWYU pragma: keep
@@ -72,6 +73,9 @@ AutomationClipView::AutomationClipView( AutomationClip * _clip,
 	m_clip( _clip ),
 	m_paintPixmap()
 {
+	setAttribute(Qt::WA_TranslucentBackground);
+	setAttribute(Qt::WA_NoSystemBackground);
+
 	connect(m_clip, &AutomationClip::dataChanged, this, [this] { refreshOverlapRanges(); });
 	connect(m_clip, &Clip::positionChanged, this, [this] { refreshOverlapRanges(); });
 	connect(m_clip, &Clip::lengthChanged, this, [this] { refreshOverlapRanges(); });
@@ -201,6 +205,34 @@ void AutomationClipView::refreshOverlapRanges(bool updatePeerViews)
 	}
 }
 
+
+
+void AutomationClipView::paintTextLabel(QString const & text, QPainter & painter, int leftOffset)
+{
+	if (text.trimmed().isEmpty()) { return; }
+
+	painter.setRenderHint(QPainter::TextAntialiasing);
+	QFont labelFont = font();
+	labelFont.setHintingPreference(QFont::PreferFullHinting);
+	painter.setFont(labelFont);
+
+	const int textTop = BORDER_WIDTH + 1;
+	const int textLeft = BORDER_WIDTH + 3 + leftOffset;
+	const QFontMetrics fontMetrics(labelFont);
+	QString label = fontMetrics.elidedText(text, Qt::ElideMiddle, width() - 2 * textLeft);
+	if (label.length() < 2) { label = text.trimmed(); }
+
+	QColor background = textBackgroundColor();
+	background.setAlpha(32);
+	painter.fillRect(QRect(0, 0, fontMetrics.horizontalAdvance(label) + 8 + leftOffset,
+		fontMetrics.height() + 2 * textTop), background);
+
+	const int textY = textTop + fontMetrics.ascent();
+	painter.setPen(textShadowColor());
+	painter.drawText(textLeft + 1, textY + 1, label);
+	painter.setPen(textColor());
+	painter.drawText(textLeft, textY, label);
+}
 
 
 void AutomationClipView::resetName()
@@ -372,16 +404,27 @@ void AutomationClipView::paintEvent( QPaintEvent * )
 	lingrad.setColorAt( 1, c.darker( 300 ) );
 	lingrad.setColorAt( 0, c );
 
-	// paint a black rectangle under the clip to prevent glitches with transparent backgrounds
-	p.fillRect( rect(), QColor( 0, 0, 0 ) );
+	// Clear the cached image to transparency so lower clips remain visible and
+	// stale pixels from the previous paint are removed as well.
+	p.setCompositionMode(QPainter::CompositionMode_Clear);
+	p.fillRect(rect(), Qt::transparent);
+	p.setCompositionMode(QPainter::CompositionMode_SourceOver);
 
 	if( gradient() )
 	{
+		QColor topColor = c;
+		topColor.setAlpha(150);
+		QColor bottomColor = c.darker(300);
+		bottomColor.setAlpha(150);
+		lingrad.setColorAt(0, topColor);
+		lingrad.setColorAt(1, bottomColor);
 		p.fillRect( rect(), lingrad );
 	}
 	else
 	{
-		p.fillRect( rect(), c );
+		QColor backgroundColor = c;
+		backgroundColor.setAlpha(150);
+		p.fillRect(rect(), backgroundColor);
 	}
 
 	// pixels per bar
@@ -405,6 +448,7 @@ void AutomationClipView::paintEvent( QPaintEvent * )
 	QColor col;
 
 	col = !muted ? painter.pen().brush().color() : mutedColor();
+	col.setAlpha(185);
 
 	lin2grad.setColorAt( 1, col.lighter( 150 ) );
 	lin2grad.setColorAt( 0.5, col );
