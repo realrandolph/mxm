@@ -74,7 +74,6 @@ AutomationClipView::AutomationClipView( AutomationClip * _clip,
 	m_paintPixmap()
 {
 	setAttribute(Qt::WA_TranslucentBackground);
-	setAttribute(Qt::WA_NoSystemBackground);
 
 	connect(m_clip, &AutomationClip::dataChanged, this, [this] { refreshOverlapRanges(); });
 	connect(m_clip, &Clip::positionChanged, this, [this] { refreshOverlapRanges(); });
@@ -393,6 +392,7 @@ void AutomationClipView::paintEvent( QPaintEvent * )
 	{
 		m_paintPixmap = QPixmap(size());
 	}
+	m_paintPixmap.fill(Qt::transparent);
 
 	QPainter p( &m_paintPixmap );
 
@@ -403,12 +403,6 @@ void AutomationClipView::paintEvent( QPaintEvent * )
 
 	lingrad.setColorAt( 1, c.darker( 300 ) );
 	lingrad.setColorAt( 0, c );
-
-	// Clear the cached image to transparency so lower clips remain visible and
-	// stale pixels from the previous paint are removed as well.
-	p.setCompositionMode(QPainter::CompositionMode_Clear);
-	p.fillRect(rect(), Qt::transparent);
-	p.setCompositionMode(QPainter::CompositionMode_SourceOver);
 
 	if( gradient() )
 	{
