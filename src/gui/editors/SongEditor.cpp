@@ -24,6 +24,7 @@
 
 #include "SongEditor.h"
 
+#include <algorithm>
 #include <cmath>
 
 #include <QAction>
@@ -975,9 +976,10 @@ SongEditorWindow::SongEditorWindow(Song* song) :
 	m_recordingOverlay = new QLabel(m_editor);
 	m_recordingOverlay->setObjectName(QStringLiteral("recordingCountdown"));
 	m_recordingOverlay->setAlignment(Qt::AlignCenter);
+	m_recordingOverlay->setTextFormat(Qt::RichText);
 	m_recordingOverlay->setStyleSheet(QStringLiteral(
 		"QLabel#recordingCountdown { color: white; background: rgba(18,18,18,210); "
-		"border: 2px solid #d32f2f; border-radius: 12px; padding: 16px 32px; font-size: 64pt; font-weight: bold; }"));
+		"border: 2px solid #d32f2f; border-radius: 12px; padding: 16px 32px; }"));
 	m_recordingOverlay->hide();
 	connect(song, &Song::recordingStateChanged, this, &SongEditorWindow::updateRecordingStatus);
 	connect(getGUI()->mainWindow(), &MainWindow::periodicUpdate, this, &SongEditorWindow::updateRecordingStatus);
@@ -1188,14 +1190,41 @@ void SongEditorWindow::updateRecordingStatus()
 
 	const auto& session = song->recording();
 	QString text;
-	if (session.phase() == RecordingSession::Phase::CountingIn)
+	const auto phase = session.phase();
+	if (phase == RecordingSession::Phase::CountingIn)
 	{
 		text = QString::number(session.countInSecondsRemaining());
 	}
-	else if (session.phase() == RecordingSession::Phase::WaitingForTrigger) { text = tr("WAIT"); }
-	else if (session.sampleClock() - session.captureStartSample() < session.countInFrames() / 10) { text = QStringLiteral("0"); }
+	else if (phase == RecordingSession::Phase::WaitingForTrigger) { text = tr("WAIT"); }
 	else { text = tr("REC"); }
-	m_recordingOverlay->setText(text);
+
+	// Show a visual metronome pulse alongside the state. During count-in its
+	// pulse follows the once-per-second audio cues; while waiting for input or
+	// capturing it follows the song tempo.
+	const auto rate = std::max<sample_rate_t>(Engine::audioEngine()->outputSampleRate(), 1);
+	const auto clock = session.sampleClock();
+	bool tick = false;
+	if (phase == RecordingSession::Phase::CountingIn)
+	{
+		tick = clock % rate < rate / 8;
+	}
+	else if (phase == RecordingSession::Phase::WaitingForTrigger || session.isCapturing())
+	{
+		const auto tempo = std::max<bpm_t>(song->getTempo(), 1);
+		const auto beatFrames = std::max<f_cnt_t>(1, static_cast<f_cnt_t>(rate) * 60 / tempo);
+		const auto elapsed = session.isCapturing() ? clock - session.captureStartSample() : clock;
+		tick = elapsed % beatFrames < std::max<f_cnt_t>(1, beatFrames / 8);
+	}
+
+	const auto escapedText = text.toHtmlEscaped();
+	const auto tickColor = tick ? QStringLiteral("#ff5252") : QStringLiteral("#858585");
+	const auto tickGlyph = tick ? QStringLiteral("●") : QStringLiteral("○");
+	m_recordingOverlay->setText(QStringLiteral(
+		"<div style='font-size:64pt;font-weight:bold;color:white'>%1 "
+		"<span style='font-size:42pt;color:%2'>%3</span></div>"
+		"<div style='font-size:11pt;font-weight:normal;color:#dddddd;margin-top:8px'>"
+		"%4&nbsp;&nbsp;&nbsp; %5</div>")
+		.arg(escapedText, tickColor, tickGlyph, tr("METRONOME"), tr("SPACE: STOP")));
 	m_recordingOverlay->adjustSize();
 	m_recordingOverlay->move(m_editor->rect().center() - m_recordingOverlay->rect().center());
 	m_recordingOverlay->raise();

@@ -303,7 +303,10 @@ void MixerChannel::doProcessing()
 		m_peaks.resize(m_channelLayout.channels());
 		for (ch_cnt_t ch = 0; ch < m_channelLayout.channels(); ++ch)
 		{
-			m_peaks[ch] = std::max(m_peaks[ch], m_buffer->absPeakValue(ch) * v);
+			// This is the peak for the last processed period. The Fader owns
+			// peak hold/falloff; retaining a max here made old peaks persist after
+			// the GUI consumed them (notably after count-in cues).
+			m_peaks[ch] = m_buffer->absPeakValue(ch) * v;
 		}
 		m_peakLeft = m_peaks.size() > 0 ? m_peaks[0] : 0.f;
 		m_peakRight = m_peaks.size() > 1 ? m_peaks[1] : m_peakLeft;
