@@ -80,7 +80,7 @@ public:
 	auto multichannelLayout() const -> AudioChannelLayout override { return m_multichannelLayout; }
 
 private:
-	void writeBuffer(PlanarBufferView<const float> frames);
+	void writeBuffer(PlanarBufferView<const float> frames, std::uint64_t blockStart);
 	void monitor(PlanarBufferView<const float> frames, SampleFrame* workingBuffer,
 		f_cnt_t outputFrames);
 

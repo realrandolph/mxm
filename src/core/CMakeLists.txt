@@ -76,6 +76,7 @@ set(MXM_SRCS
 	core/SampleDecoder.cpp
 	core/SamplePlayHandle.cpp
 	core/SampleRecordHandle.cpp
+	core/RecordingSession.cpp
 	core/Scale.cpp
 	core/MxmSemaphore.cpp
 	core/SerializingObject.cpp

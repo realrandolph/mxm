@@ -139,9 +139,7 @@ private:
 
 	QMdiSubWindow* findSubWindowInParents();
 	void updateSubWindow();
-	void startRecording();
-	void armRecording(bool waitForInput);
-	void cancelArmedRecording();
+	void toggleRecordArm();
 	void setRecordChannel(int channel);
 
 	InstrumentTrack * m_track;
@@ -162,10 +160,6 @@ private:
 	ComboBox* m_channelLayoutComboBox;
 	QToolButton* m_recordButton;
 	QComboBox* m_recordChannelComboBox;
-	QTimer m_recordStartTimer;
-	bool m_waitingForInput{false};
-	int m_recordTriggerNoteKey{-1};
-	int m_recordTriggerNoteChannel{-1};
 
 
 

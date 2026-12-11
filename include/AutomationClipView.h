@@ -25,7 +25,11 @@
 #ifndef MXM_GUI_AUTOMATION_CLIP_VIEW_H
 #define MXM_GUI_AUTOMATION_CLIP_VIEW_H
 
+#include <QSet>
 #include <QStaticText>
+
+#include <utility>
+#include <vector>
 
 #include "ClipView.h"
 
@@ -72,8 +76,15 @@ protected:
 private:
 	AutomationClip * m_clip;
 	QPixmap m_paintPixmap;
-	
+	QSet<AutomationClip*> m_overlapPeers;
+	std::vector<std::pair<int, int>> m_overlapRanges;
+
 	QStaticText m_staticTextName;
+
+	//! @brief Recomputes the song-timeline ranges shared with other active
+	//! clips that automate at least one of this clip's resolved targets.
+	void refreshOverlapRanges(bool updatePeerViews = true);
+	void paintTextLabel(QString const & text, QPainter & painter, int leftOffset = 0) override;
 
 	//! @brief Preserves the auto points over different scale
 	void scaleTimemapToFit( float oldMin, float oldMax );

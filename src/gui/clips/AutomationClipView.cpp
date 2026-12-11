@@ -23,13 +23,18 @@
  */
 #include "AutomationClipView.h"
 
+#include <algorithm>
+
 #include <QApplication>
+#include <QFontMetrics>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>  // IWYU pragma: keep
 #include <QMenu>
+#include <QSet>
 
 #include "AutomationEditor.h"
+#include "AutomationTrack.h"
 #include "embed.h"
 #include "GuiApplication.h"
 #include "ProjectJournal.h"
@@ -46,18 +51,46 @@
 namespace mxm::gui
 {
 
+namespace
+{
+
+bool isActiveAutomationClip(const AutomationClip* clip)
+{
+	if (clip == nullptr || !clip->hasAutomation() || clip->isMuted())
+	{
+		return false;
+	}
+	const Track* track = clip->getTrack();
+	return track != nullptr && !track->isMuted();
+}
+
+} // namespace
+
+
 AutomationClipView::AutomationClipView( AutomationClip * _clip,
 						TrackView * _parent ) :
 	ClipView( _clip, _parent ),
 	m_clip( _clip ),
 	m_paintPixmap()
 {
-	connect( m_clip, SIGNAL(dataChanged()),
-			this, SLOT(update()));
+	setAttribute(Qt::WA_TranslucentBackground);
+
+	connect(m_clip, &AutomationClip::dataChanged, this, [this] { refreshOverlapRanges(); });
+	connect(m_clip, &Clip::positionChanged, this, [this] { refreshOverlapRanges(); });
+	connect(m_clip, &Clip::lengthChanged, this, [this] { refreshOverlapRanges(); });
 	connect( getGUI()->automationEditor(), SIGNAL(currentClipChanged()),
 			this, SLOT(update()));
+	if (auto* track = dynamic_cast<AutomationTrack*>(m_clip->getTrack()))
+	{
+		connect(track, &AutomationTrack::dataChanged, this, [this] { refreshOverlapRanges(); });
+	}
+	if (auto* track = m_clip->getTrack())
+	{
+		connect(track->getMutedModel(), &AutomatableModel::dataChanged,
+			this, [this] { refreshOverlapRanges(); });
+	}
 
-	setToolTip(m_clip->name());
+	refreshOverlapRanges();
 	setStyle( QApplication::style() );
 	update();
 }
@@ -75,10 +108,130 @@ void AutomationClipView::openInAutomationEditor()
 void AutomationClipView::update()
 {
 	setToolTip(m_clip->name());
-
 	ClipView::update();
 }
 
+
+void AutomationClipView::refreshOverlapRanges(bool updatePeerViews)
+{
+	const QSet<AutomationClip*> oldPeers = m_overlapPeers;
+	const std::vector<std::pair<int, int>> oldRanges = m_overlapRanges;
+
+	std::vector<std::pair<int, int>> ranges;
+	QSet<AutomationClip*> peers;
+
+	Track* ownTrack = m_clip->getTrack();
+	TrackContainer* container = ownTrack != nullptr ? ownTrack->trackContainer() : nullptr;
+	if (container != nullptr && isActiveAutomationClip(m_clip))
+	{
+		// Resolve targets exactly like playback does: explicit clip targets take
+		// precedence over the automation track's fallback target.
+		const auto& clipTargets = m_clip->objects();
+		std::vector<AutomatableModel*> targets;
+		if (!clipTargets.empty())
+		{
+			for (const auto& target : clipTargets)
+			{
+				if (target) { targets.push_back(target.data()); }
+			}
+		}
+		else if (auto* automationTrack = dynamic_cast<AutomationTrack*>(ownTrack))
+		{
+			if (auto* model = automationTrack->automatableModel()) { targets.push_back(model); }
+		}
+
+		for (auto* target : targets)
+		{
+			for (auto* peer : AutomationClip::clipsForModel(target))
+			{
+				if (peer == m_clip || !isActiveAutomationClip(peer)) { continue; }
+				Track* peerTrack = peer->getTrack();
+				if (peerTrack == nullptr || peerTrack->trackContainer() != container) { continue; }
+				peers.insert(peer);
+			}
+		}
+
+		for (auto* peer : peers)
+		{
+			const int start = std::max(static_cast<int>(m_clip->startPosition()),
+				static_cast<int>(peer->startPosition()));
+			const int end = std::min(static_cast<int>(m_clip->endPosition()),
+				static_cast<int>(peer->endPosition()));
+			if (start < end) { ranges.emplace_back(start, end); }
+		}
+
+		std::sort(ranges.begin(), ranges.end());
+		std::vector<std::pair<int, int>> merged;
+		for (const auto& range : ranges)
+		{
+			if (!merged.empty() && range.first <= merged.back().second)
+			{
+				merged.back().second = std::max(merged.back().second, range.second);
+			}
+			else
+			{
+				merged.push_back(range);
+			}
+		}
+		ranges.swap(merged);
+
+		m_overlapRanges = std::move(ranges);
+		m_overlapPeers = peers;
+	}
+	else
+	{
+		m_overlapRanges.clear();
+		m_overlapPeers.clear();
+	}
+
+	const bool changed = m_overlapRanges != oldRanges || m_overlapPeers != oldPeers;
+	ClipView::update();
+
+	if (updatePeerViews && changed)
+	{
+		QSet<AutomationClip*> affected = oldPeers;
+		for (auto* peer : m_overlapPeers) { affected.insert(peer); }
+		for (auto* trackView : m_trackView->trackContainerView()->trackViews())
+		{
+			for (auto* peerView : trackView->findChildren<AutomationClipView*>())
+			{
+				if (peerView != this && affected.contains(peerView->m_clip))
+				{
+					peerView->refreshOverlapRanges(false);
+				}
+			}
+		}
+	}
+}
+
+
+
+void AutomationClipView::paintTextLabel(QString const & text, QPainter & painter, int leftOffset)
+{
+	if (text.trimmed().isEmpty()) { return; }
+
+	painter.setRenderHint(QPainter::TextAntialiasing);
+	QFont labelFont = font();
+	labelFont.setHintingPreference(QFont::PreferFullHinting);
+	painter.setFont(labelFont);
+
+	const int textTop = BORDER_WIDTH + 1;
+	const int textLeft = BORDER_WIDTH + 3 + leftOffset;
+	const QFontMetrics fontMetrics(labelFont);
+	QString label = fontMetrics.elidedText(text, Qt::ElideMiddle, width() - 2 * textLeft);
+	if (label.length() < 2) { label = text.trimmed(); }
+
+	QColor background = textBackgroundColor();
+	background.setAlpha(32);
+	painter.fillRect(QRect(0, 0, fontMetrics.horizontalAdvance(label) + 8 + leftOffset,
+		fontMetrics.height() + 2 * textTop), background);
+
+	const int textY = textTop + fontMetrics.ascent();
+	painter.setPen(textShadowColor());
+	painter.drawText(textLeft + 1, textY + 1, label);
+	painter.setPen(textColor());
+	painter.drawText(textLeft, textY, label);
+}
 
 
 void AutomationClipView::resetName()
@@ -113,7 +266,7 @@ void AutomationClipView::disconnectObject( QAction * _a )
 		m_clip->m_objects.erase( std::find( m_clip->m_objects.begin(),
 					m_clip->m_objects.end(),
 				dynamic_cast<AutomatableModel *>( j ) ) );
-		update();
+		refreshOverlapRanges();
 
 		//If automation editor is opened, update its display after disconnection
 		if( getGUI()->automationEditor() )
@@ -239,6 +392,7 @@ void AutomationClipView::paintEvent( QPaintEvent * )
 	{
 		m_paintPixmap = QPixmap(size());
 	}
+	m_paintPixmap.fill(Qt::transparent);
 
 	QPainter p( &m_paintPixmap );
 
@@ -250,16 +404,21 @@ void AutomationClipView::paintEvent( QPaintEvent * )
 	lingrad.setColorAt( 1, c.darker( 300 ) );
 	lingrad.setColorAt( 0, c );
 
-	// paint a black rectangle under the clip to prevent glitches with transparent backgrounds
-	p.fillRect( rect(), QColor( 0, 0, 0 ) );
-
 	if( gradient() )
 	{
+		QColor topColor = c;
+		topColor.setAlpha(150);
+		QColor bottomColor = c.darker(300);
+		bottomColor.setAlpha(150);
+		lingrad.setColorAt(0, topColor);
+		lingrad.setColorAt(1, bottomColor);
 		p.fillRect( rect(), lingrad );
 	}
 	else
 	{
-		p.fillRect( rect(), c );
+		QColor backgroundColor = c;
+		backgroundColor.setAlpha(150);
+		p.fillRect(rect(), backgroundColor);
 	}
 
 	// pixels per bar
@@ -283,6 +442,7 @@ void AutomationClipView::paintEvent( QPaintEvent * )
 	QColor col;
 
 	col = !muted ? painter.pen().brush().color() : mutedColor();
+	col.setAlpha(185);
 
 	lin2grad.setColorAt( 1, col.lighter( 150 ) );
 	lin2grad.setColorAt( 0.5, col );
@@ -366,6 +526,29 @@ void AutomationClipView::paintEvent( QPaintEvent * )
 
 		//bottom line
 		p.drawLine(bx + offset, rect().bottom() - (lineSize + BORDER_WIDTH), bx + offset, rect().bottom() - BORDER_WIDTH);
+	}
+
+	// Sparse hatch over only the timeline ranges shared with other active
+	// clips that automate one of this clip's resolved targets. These are the
+	// portions whose values are combined instead of one clip hiding another.
+	if (!m_overlapRanges.empty())
+	{
+		const QRect contentRect = rect().adjusted(1, 1, -1, -1);
+		const int clipStart = m_clip->startPosition();
+		const QBrush hatch(QColor(255, 255, 255, 64), Qt::BDiagPattern);
+
+		p.save();
+		p.setClipRect(contentRect);
+		for (const auto& range : m_overlapRanges)
+		{
+			const int x0 = std::max(contentRect.left(),
+				static_cast<int>((range.first - clipStart) * ppTick));
+			const int x1 = std::min(contentRect.right() + 1,
+				static_cast<int>((range.second - clipStart) * ppTick));
+			if (x1 <= x0) { continue; }
+			p.fillRect(x0, contentRect.top(), x1 - x0, contentRect.height(), hatch);
+		}
+		p.restore();
 	}
 
 	// recording icon for when recording automation

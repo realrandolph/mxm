@@ -24,8 +24,12 @@
 
 #include "MainWindow.h"
 
+#include <algorithm>
+
 #include <QApplication>
 #include <QCloseEvent>
+#include <QHBoxLayout>
+#include <QKeyEvent>
 #include <QDesktopServices>
 #include <QDomElement>
 #include <QFileInfo>
@@ -47,6 +51,7 @@
 #include "FileBrowser.h"
 #include "FileDialog.h"
 #include "Metronome.h"
+#include "Song.h"
 #include "MixerView.h"
 #include "GuiApplication.h"
 #include "ImportFilter.h"
@@ -246,6 +251,19 @@ MainWindow::MainWindow() :
 
 	connect(Engine::getSong(), SIGNAL(modified()), SLOT(onSongModified()));
 	connect(Engine::getSong(), SIGNAL(projectFileNameChanged()), SLOT(onProjectFileNameChanged()));
+	connect(Engine::getSong(), &Song::recordingStateChanged, this, &MainWindow::updateRecordingStatus);
+	connect(this, &MainWindow::periodicUpdate, this, &MainWindow::updateRecordingStatus);
+
+	m_stopRecordingAction = new QAction(tr("Stop recording"), this);
+	m_stopRecordingAction->setObjectName(QStringLiteral("stopRecordingAction"));
+	m_stopRecordingAction->setShortcut(Qt::Key_Space);
+	m_stopRecordingAction->setShortcutContext(Qt::WidgetShortcut);
+	m_stopRecordingAction->setEnabled(false);
+	connect(m_stopRecordingAction, &QAction::triggered, this, [] {
+		auto* song = Engine::getSong();
+		if (song && song->recording().isActive()) { song->stop(); }
+	});
+	addAction(m_stopRecordingAction);
 
 	maximized = isMaximized();
 	new QShortcut(QKeySequence(Qt::Key_F11), this, SLOT(toggleFullscreen()));
@@ -1322,6 +1340,18 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event)
 		return QObject::eventFilter(watched, event);
 	}
 
+	if (event->type() == QEvent::KeyPress && m_stopRecordingAction && m_stopRecordingAction->isEnabled())
+	{
+		auto* keyEvent = static_cast<QKeyEvent*>(event);
+		const auto pressed = QKeySequence(keyEvent->modifiers() | keyEvent->key());
+		if (!keyEvent->isAutoRepeat()
+			&& m_stopRecordingAction->shortcut().matches(pressed) == QKeySequence::ExactMatch)
+		{
+			m_stopRecordingAction->trigger();
+			return true;
+		}
+	}
+
 	// Block tooltips globally (install event filter on QApplication instance)
 	if (event->type() == QEvent::ToolTip) { return true; }
 
@@ -1340,6 +1370,12 @@ void MainWindow::keyPressEvent( QKeyEvent * _ke )
 		case Qt::Key_Alt: m_keyMods.m_alt = true; break;
 		case Qt::Key_Space:
 		{
+			if (m_stopRecordingAction && m_stopRecordingAction->isEnabled()
+				&& Engine::getSong()->recording().isActive())
+			{
+				m_stopRecordingAction->trigger();
+				break;
+			}
 			if (Editor::lastPlayedEditor() != nullptr)
 			{
 				if (m_keyMods.m_shift) { Editor::lastPlayedEditor()->togglePause(); }
@@ -1392,6 +1428,15 @@ void MainWindow::keyReleaseEvent( QKeyEvent * _ke )
 void MainWindow::timerEvent( QTimerEvent * _te)
 {
 	emit periodicUpdate();
+}
+
+
+void MainWindow::updateRecordingStatus()
+{
+	auto* song = Engine::getSong();
+	if (!song || !m_stopRecordingAction) { return; }
+	song->recording().service();
+	m_stopRecordingAction->setEnabled(song->recording().isActive());
 }
 
 
@@ -1664,6 +1709,16 @@ MainWindow::MovableQMdiArea::MovableQMdiArea(QWidget* parent) :
 
 void MainWindow::MovableQMdiArea::mousePressEvent(QMouseEvent* event)
 {
+	// Only the left button pans the workspace. Other buttons must not enter
+	// drag mode: a right-click opens a context menu (e.g. on the Song Editor
+	// record button), and the menu's mouse grab means the matching release
+	// never reaches this widget. Starting a drag here would therefore leave
+	// the closed-hand cursor and m_isBeingMoved stuck.
+	if (event->button() != Qt::LeftButton)
+	{
+		return;
+	}
+
 	const auto pos = position(event);
 	m_lastX = pos.x();
 	m_lastY = pos.y();
@@ -1674,6 +1729,16 @@ void MainWindow::MovableQMdiArea::mousePressEvent(QMouseEvent* event)
 void MainWindow::MovableQMdiArea::mouseMoveEvent(QMouseEvent* event)
 {
 	if (m_isBeingMoved == false) { return; }
+
+	// Self-heal if the release was never delivered to this widget, for
+	// example because a popup grabbed the mouse during the drag. Without
+	// this, the workspace would keep panning on plain mouse movement.
+	if ((event->buttons() & Qt::LeftButton) == 0)
+	{
+		unsetCursor();
+		m_isBeingMoved = false;
+		return;
+	}
 
 	int minXBoundary = window()->width() - 100;
 	int maxXBoundary = 100;
@@ -1722,7 +1787,14 @@ void MainWindow::MovableQMdiArea::mouseMoveEvent(QMouseEvent* event)
 
 void MainWindow::MovableQMdiArea::mouseReleaseEvent(QMouseEvent* event)
 {
-	setCursor(Qt::ArrowCursor);
+	if (event->button() != Qt::LeftButton)
+	{
+		return;
+	}
+
+	// Relinquish ownership of the drag cursor rather than forcing an arrow,
+	// so the widget falls back to its inherited/default cursor.
+	unsetCursor();
 	m_isBeingMoved = false;
 }
 

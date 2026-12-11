@@ -15,6 +15,7 @@ set(MXM_TESTS
 	src/core/NoteTest.cpp
 	src/core/PerTrackRecordingTest.cpp
 	src/core/ProjectVersionTest.cpp
+	src/core/RecordingSessionTest.cpp
 	src/core/RelativePathsTest.cpp
 	src/core/SampleBufferTest.cpp
 	src/core/SampleCaptureTest.cpp

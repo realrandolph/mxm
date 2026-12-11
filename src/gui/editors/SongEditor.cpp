@@ -24,6 +24,7 @@
 
 #include "SongEditor.h"
 
+#include <algorithm>
 #include <cmath>
 
 #include <QAction>
@@ -32,7 +33,10 @@
 #include <QMdiArea>
 #include <QScrollBar>
 #include <QSlider>
+#include <QStyle>
+#include <QToolButton>
 #include <QTimeLine>
+#include <QMenu>
 
 #include "ActionGroup.h"
 #include "AudioDevice.h"
@@ -931,6 +935,60 @@ SongEditorWindow::SongEditorWindow(Song* song) :
 	// Set up buttons
 	m_playAction->setToolTip(tr("Play song (Space)"));
 	m_stopAction->setToolTip(tr( "Stop song (Space)" ));
+	m_sessionRecordAction = new QAction(embed::getIconPixmap("record"), tr("Record"), this);
+	m_sessionRecordAction->setObjectName(QStringLiteral("sessionRecordButton"));
+	m_sessionRecordAction->setCheckable(false);
+	m_sessionRecordAction->setToolTip(tr("Arm tracks before recording"));
+	m_toolBar->insertAction(m_stopAction, m_sessionRecordAction);
+	connect(m_sessionRecordAction, &QAction::triggered, this, [this] {
+		auto* song = Engine::getSong();
+		if (song->recording().isActive()) { song->stop(); }
+		else { song->recording().start(RecordingSession::ArmMode::Immediate); }
+	});
+	m_sessionRecordButton = qobject_cast<QToolButton*>(m_toolBar->widgetForAction(m_sessionRecordAction));
+	if (m_sessionRecordButton)
+	{
+		m_sessionRecordButton->setContextMenuPolicy(Qt::CustomContextMenu);
+		m_sessionRecordButton->setStyleSheet(QStringLiteral(
+			"QToolButton[armed=\"true\"] {"
+			" border: 1px solid rgba(198, 40, 40, 45%);"
+			" border-radius: 4px;"
+			" background: qradialgradient(cx:0.5, cy:0.5, radius:0.85, fx:0.5, fy:0.5,"
+			" stop:0 rgba(198, 40, 40, 34%), stop:0.55 rgba(198, 40, 40, 16%),"
+			" stop:1 rgba(198, 40, 40, 0%)); }"
+			"QToolButton[recording=\"true\"] {"
+			" border: 1px solid rgba(198, 40, 40, 80%);"
+			" border-radius: 4px;"
+			" background: qradialgradient(cx:0.5, cy:0.5, radius:0.85, fx:0.5, fy:0.5,"
+			" stop:0 rgba(158, 58, 58, 90%), stop:0.6 rgba(158, 58, 58, 55%),"
+			" stop:1 rgba(158, 58, 58, 12%)); }"));
+		connect(m_sessionRecordButton, &QToolButton::customContextMenuRequested, this, [this](const QPoint& pos) {
+			QMenu menu(m_sessionRecordButton);
+			menu.addAction(tr("Record after countdown"), this, [] {
+				Engine::getSong()->recording().start(RecordingSession::ArmMode::CountIn);
+			});
+			menu.addAction(tr("Record upon detected input"), this, [] {
+				Engine::getSong()->recording().start(RecordingSession::ArmMode::InputTrigger);
+			});
+			menu.exec(m_sessionRecordButton->mapToGlobal(pos));
+		});
+	}
+	m_recordingOverlay = new QLabel(m_editor);
+	m_recordingOverlay->setObjectName(QStringLiteral("recordingCountdown"));
+	m_recordingOverlay->setAlignment(Qt::AlignCenter);
+	m_recordingOverlay->setTextFormat(Qt::RichText);
+	m_recordingOverlay->setStyleSheet(QStringLiteral(
+		"QLabel#recordingCountdown { color: white; background: rgba(18,18,18,210); "
+		"border: 2px solid #d32f2f; border-radius: 12px; padding: 16px 32px; }"));
+	m_recordingOverlay->hide();
+	connect(song, &Song::recordingStateChanged, this, &SongEditorWindow::updateRecordingStatus);
+	connect(getGUI()->mainWindow(), &MainWindow::periodicUpdate, this, &SongEditorWindow::updateRecordingStatus);
+	updateRecordingStatus();
+	connect(song, &Song::recordingStateChanged, this, [this] {
+		const auto capturing = Engine::getSong()->recording().isCapturing();
+		m_editor->timeLine()->setRecording(capturing);
+		m_editor->positionLine()->setRecording(capturing);
+	});
 
 
 	// Track actions
@@ -1062,6 +1120,7 @@ void SongEditorWindow::syncEditMode(){
 void SongEditorWindow::resizeEvent(QResizeEvent *event)
 {
 	emit resized();
+	updateRecordingStatus();
 }
 
 
@@ -1092,10 +1151,83 @@ void SongEditorWindow::play()
 void SongEditorWindow::stop()
 {
 	auto pianoRoll = getGUI()->pianoRoll();
-	if (pianoRoll->isRecording()) { pianoRoll->stop(); }
+	if (Engine::getSong()->recording().isActive()) { Engine::getSong()->stop(); }
+	else if (pianoRoll->isRecording()) { pianoRoll->stop(); }
 	else { m_editor->m_song->stop(); }
 	m_editor->m_timeLine->setRecording(false);
 	m_editor->m_positionLine->setRecording(false);
+}
+
+
+void SongEditorWindow::updateRecordingStatus()
+{
+	auto* song = Engine::getSong();
+	if (!song || !m_recordingOverlay || !m_sessionRecordAction) { return; }
+	song->recording().service();
+	const auto armed = song->recording().armedCount() > 0;
+	const auto active = song->recording().isActive();
+	const auto recording = song->recording().isCapturing();
+	const auto canRecordOrStop = armed || active;
+	m_sessionRecordAction->setEnabled(canRecordOrStop);
+	if (m_sessionRecordButton)
+	{
+		m_sessionRecordButton->setEnabled(canRecordOrStop);
+		const bool recordingChanged = m_sessionRecordButton->property("recording").toBool() != recording;
+		if (m_sessionRecordButton->property("armed").toBool() != armed || recordingChanged)
+		{
+			m_sessionRecordButton->setProperty("armed", armed);
+			m_sessionRecordButton->setProperty("recording", recording);
+			m_sessionRecordButton->style()->unpolish(m_sessionRecordButton);
+			m_sessionRecordButton->style()->polish(m_sessionRecordButton);
+			m_sessionRecordButton->setDown(recording);
+		}
+	}
+	m_sessionRecordAction->setToolTip(active ? tr("Stop recording") : armed ?
+		tr("Record armed tracks now. Right-click for countdown or input-trigger options.") :
+		tr("Arm one or more tracks before recording."));
+	m_recordingOverlay->setVisible(active);
+	if (!active) { return; }
+
+	const auto& session = song->recording();
+	QString text;
+	const auto phase = session.phase();
+	if (phase == RecordingSession::Phase::CountingIn)
+	{
+		text = QString::number(session.countInSecondsRemaining());
+	}
+	else if (phase == RecordingSession::Phase::WaitingForTrigger) { text = tr("WAIT"); }
+	else { text = tr("REC"); }
+
+	// Show a visual metronome pulse alongside the state. During count-in its
+	// pulse follows the once-per-second audio cues; while waiting for input or
+	// capturing it follows the song tempo.
+	const auto rate = std::max<sample_rate_t>(Engine::audioEngine()->outputSampleRate(), 1);
+	const auto clock = session.sampleClock();
+	bool tick = false;
+	if (phase == RecordingSession::Phase::CountingIn)
+	{
+		tick = clock % rate < rate / 8;
+	}
+	else if (phase == RecordingSession::Phase::WaitingForTrigger || session.isCapturing())
+	{
+		const auto tempo = std::max<bpm_t>(song->getTempo(), 1);
+		const auto beatFrames = std::max<f_cnt_t>(1, static_cast<f_cnt_t>(rate) * 60 / tempo);
+		const auto elapsed = session.isCapturing() ? clock - session.captureStartSample() : clock;
+		tick = elapsed % beatFrames < std::max<f_cnt_t>(1, beatFrames / 8);
+	}
+
+	const auto escapedText = text.toHtmlEscaped();
+	const auto tickColor = tick ? QStringLiteral("#ff5252") : QStringLiteral("#858585");
+	const auto tickGlyph = tick ? QStringLiteral("●") : QStringLiteral("○");
+	m_recordingOverlay->setText(QStringLiteral(
+		"<div style='font-size:64pt;font-weight:bold;color:white'>%1 "
+		"<span style='font-size:42pt;color:%2'>%3</span></div>"
+		"<div style='font-size:11pt;font-weight:normal;color:#dddddd;margin-top:8px'>"
+		"%4&nbsp;&nbsp;&nbsp; %5</div>")
+		.arg(escapedText, tickColor, tickGlyph, tr("METRONOME"), tr("SPACE: STOP")));
+	m_recordingOverlay->adjustSize();
+	m_recordingOverlay->move(m_editor->rect().center() - m_recordingOverlay->rect().center());
+	m_recordingOverlay->raise();
 }
 
 

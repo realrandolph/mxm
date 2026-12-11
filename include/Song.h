@@ -35,6 +35,7 @@
 #include "AudioEngine.h"
 #include "Controller.h"
 #include "Metronome.h"
+#include "RecordingSession.h"
 #include "mxm_constants.h"
 #include "MeterModel.h"
 #include "Timeline.h"
@@ -325,6 +326,10 @@ public:
 	const std::string& syncKey() const noexcept { return m_vstSyncController.sharedMemoryKey(); }
 
 	Metronome& metronome() { return m_metronome; }
+	auto recording() -> RecordingSession& { return m_recording; }
+	auto recording() const -> const RecordingSession& { return m_recording; }
+	void engageRecordingPlayback(f_cnt_t skipFrames);
+	void notifyRecordingState();
 
 public slots:
 	void playSong();
@@ -422,12 +427,12 @@ private:
 	bool m_loadOnLaunch;
 
 	std::atomic_int m_recordingTracks{0};
-	bool m_recordingOnly = false;
+	std::atomic_bool m_recordingOnly = false;
 	volatile bool m_exporting;
 	volatile bool m_exportLoop;
 	volatile bool m_renderBetweenMarkers;
-	volatile bool m_playing;
-	volatile bool m_paused;
+	std::atomic_bool m_playing;
+	std::atomic_bool m_paused;
 
 	bool m_savingProject;
 	bool m_loadingProject;
@@ -439,7 +444,7 @@ private:
 
 	std::array<Timeline, PlayModeCount> m_timelines;
 
-	PlayMode m_playMode;
+	std::atomic<PlayMode> m_playMode;
 	bar_t m_length;
 
 	const MidiClip* m_midiClipToPlay;
@@ -461,6 +466,8 @@ private:
 	AutomatedValueMap m_oldAutomatedValues;
 
 	Metronome m_metronome;
+	RecordingSession m_recording{this};
+	std::atomic<f_cnt_t> m_recordingSkipFrames{0};
 
 	friend class Engine;
 	friend class gui::SongEditor;
@@ -477,6 +484,7 @@ signals:
 	void controllerAdded( mxm::Controller * );
 	void controllerRemoved( mxm::Controller * );
 	void stopped();
+	void recordingStateChanged();
 	void modified();
 	void projectFileNameChanged();
 	void scaleListChanged(int index);

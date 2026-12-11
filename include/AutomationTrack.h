@@ -27,6 +27,9 @@
 #ifndef MXM_AUTOMATION_TRACK_H
 #define MXM_AUTOMATION_TRACK_H
 
+#include <QPointer>
+#include <optional>
+
 #include "Track.h"
 
 namespace mxm
@@ -38,6 +41,12 @@ class MXM_EXPORT AutomationTrack : public Track
 public:
 	AutomationTrack( TrackContainer* tc, bool _hidden = false );
 	~AutomationTrack() override = default;
+
+	//! The model automated by this track, or nullptr if this track still uses
+	//! legacy per-clip targets. Resolves a target loaded from a project file
+	//! once the model becomes available in the project journal.
+	AutomatableModel* automatableModel();
+	void setAutomatableModel( AutomatableModel* model );
 
 	bool play( const TimePos & _start, const f_cnt_t _frames,
 						const f_cnt_t _frame_base, int _clip_num = -1 ) override;
@@ -54,6 +63,11 @@ public:
 	void loadTrackSpecificSettings( const QDomElement & _this ) override;
 
 private:
+	void automatableModelDestroyed( mxm::jo_id_t id );
+
+	QPointer<AutomatableModel> m_automatableModel;
+	std::optional<jo_id_t> m_pendingAutomatableModelId;
+
 	friend class AutomationTrackView;
 
 } ;

@@ -26,17 +26,23 @@
 #define MXM_METRONOME_H
 
 #include <cstddef>
+#include <memory>
 
 namespace mxm {
+class SampleBuffer;
 class Metronome
 {
 public:
 	bool active() const { return m_active; }
 	void setActive(bool active) { m_active = active; }
-	void processTick(int currentTick, int ticksPerBar, int beatsPerBar, size_t bufferOffset);
+	void processTick(int currentTick, int ticksPerBar, int beatsPerBar, size_t bufferOffset, bool force = false);
+	void prepareCountInCues();
+	void processCountInCue(bool recordingStart, size_t bufferOffset);
 
 private:
 	bool m_active = false;
+	std::shared_ptr<const SampleBuffer> m_countInCue;
+	std::shared_ptr<const SampleBuffer> m_recordingStartCue;
 };
 } // namespace mxm
 

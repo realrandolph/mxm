@@ -354,6 +354,16 @@ void InstrumentTrack::processInEvent( const MidiEvent& event, const TimePos& tim
 		case MidiNoteOn:
 			if( event.velocity() > 0 )
 			{
+				if (auto* song = Engine::getSong())
+				{
+					// MidiPort has already applied the input channel filter. The
+					// output channel routes outgoing events and must not decide
+					// whether an incoming note is recorded.
+					Note recorded(TimePos(1), TimePos(), event.key(),
+						event.volume(midiPort()->baseVelocity()));
+					recorded.setMidiChannel(event.channel());
+					song->recording().noteOn(this, recorded, offset);
+				}
 				// A pitch can be active on several MIDI channels at once.
 				if (findMidiInputNote(event.key()) == nullptr &&
 					event.key() >= firstKey() && event.key() <= lastKey())
@@ -377,6 +387,15 @@ void InstrumentTrack::processInEvent( const MidiEvent& event, const TimePos& tim
 			}
 
 		case MidiNoteOff:
+			if (auto* song = Engine::getSong())
+			{
+				// See the MidiNoteOn case: routing was decided by the input
+				// channel filter in MidiPort, not by the output channel.
+				Note recorded(TimePos(1), TimePos(), event.key(),
+					event.volume(midiPort()->baseVelocity()));
+				recorded.setMidiChannel(event.channel());
+				song->recording().noteOff(this, recorded, offset);
+			}
 			if (auto* note = findMidiInputNote(event.key()))
 			{
 				// do actual note off and remove internal reference to NotePlayHandle (which itself will

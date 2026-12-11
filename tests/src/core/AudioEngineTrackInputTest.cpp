@@ -156,6 +156,28 @@ private slots:
 		engine->unregisterTrackInput(id);
 	}
 
+	void TrackInput_ConsumesRepeatedTimestampsAndResetsGapState()
+	{
+		auto* engine = Engine::audioEngine();
+		constexpr auto id = quint64{0x51a7};
+		const auto guard = engine->requestChangesGuard();
+		engine->registerTrackInput(id, QStringLiteral("Repeated timestamp"), 1);
+		const auto samples = std::array<float, 8>{0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f, 0.7f, 0.8f};
+		const auto pointer = std::array<const float*, 1>{samples.data()};
+		const auto nextPointer = std::array<const float*, 1>{samples.data() + 4};
+		engine->pushTrackInputFrames(id, {pointer.data(), 1, 4}, 100);
+		engine->pushTrackInputFrames(id, {nextPointer.data(), 1, 4}, 100);
+		engine->drainTrackInputFrames();
+		QVERIFY(engine->trackInputClockGap(id));
+		const auto input = engine->trackInputBuffer(id);
+		QCOMPARE(input.frames(), f_cnt_t{8});
+		QCOMPARE(input.bufferPtr(0)[4], 0.5f);
+		engine->unregisterTrackInput(id);
+		engine->registerTrackInput(id, QStringLiteral("Repeated timestamp"), 1);
+		QVERIFY(!engine->trackInputClockGap(id));
+		engine->unregisterTrackInput(id);
+	}
+
 	void TrackInput_ChannelCountCanFollowOpenedDevice()
 	{
 		auto* engine = Engine::audioEngine();

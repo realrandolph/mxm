@@ -158,6 +158,15 @@ const AutomatableModel * AutomationClip::firstObject() const
 	{
 		return model;
 	}
+	m.unlock();
+
+	if (m_autoTrack != nullptr)
+	{
+		if (AutomatableModel* trackModel = m_autoTrack->automatableModel())
+		{
+			return trackModel;
+		}
+	}
 
 	static FloatModel fm(0, DEFAULT_MIN_VALUE, DEFAULT_MAX_VALUE, 0.001f);
 	return &fm;
@@ -867,15 +876,24 @@ void AutomationClip::loadSettings( const QDomElement & _this )
 
 QString AutomationClip::name() const
 {
-	QMutexLocker m(&m_clipMutex);
-
 	if( !Clip::name().isEmpty() )
 	{
 		return Clip::name();
 	}
+	QMutexLocker m(&m_clipMutex);
+
 	if (!m_objects.empty() && m_objects.front() != nullptr)
 	{
 		return m_objects.front()->fullDisplayName();
+	}
+	m.unlock();
+
+	if (m_autoTrack != nullptr)
+	{
+		if (AutomatableModel* model = m_autoTrack->automatableModel())
+		{
+			return model->fullDisplayName();
+		}
 	}
 	return tr( "Drag a control while pressing <%1>" ).arg(UI_COPY_KEY);
 }
@@ -901,11 +919,17 @@ bool AutomationClip::isAutomated( const AutomatableModel * _m )
 	{
 		if (track->type() == Track::Type::Automation || track->type() == Track::Type::HiddenAutomation)
 		{
+			auto automationTrack = dynamic_cast<AutomationTrack*>(track);
 			for (const auto& clip : track->getClips())
 			{
 				const auto a = dynamic_cast<const AutomationClip*>(clip);
 				if( a && a->hasAutomation() )
 				{
+					if (a->m_objects.empty() && automationTrack != nullptr &&
+						automationTrack->automatableModel() == _m)
+					{
+						return true;
+					}
 					for (const auto& object : a->m_objects)
 					{
 						if (object == _m)
@@ -934,6 +958,10 @@ std::vector<AutomationClip *> AutomationClip::clipsForModel(const AutomatableMod
 		// we want only automation tracks...
 		if (track->type() == Track::Type::Automation || track->type() == Track::Type::HiddenAutomation )
 		{
+			auto automationTrack = dynamic_cast<AutomationTrack*>(track);
+			const bool trackTargetsModel =
+				automationTrack != nullptr && automationTrack->automatableModel() == _m;
+
 			// go through all the clips...
 			for (const auto& trackClip : track->getClips())
 			{
@@ -941,6 +969,12 @@ std::vector<AutomationClip *> AutomationClip::clipsForModel(const AutomatableMod
 				// check that the clip has automation
 				if( a && a->hasAutomation() )
 				{
+					if (a->m_objects.empty() && trackTargetsModel)
+					{
+						clips.push_back(a);
+						continue;
+					}
+
 					// now check is the clip is connected to the model we want by going through all the connections
 					// of the clip
 					bool has_object = false;
@@ -966,11 +1000,13 @@ AutomationClip * AutomationClip::globalAutomationClip(
 							AutomatableModel * _m )
 {
 	AutomationTrack * t = Engine::getSong()->globalAutomationTrack();
+	const bool trackTargetsModel = t->automatableModel() == _m;
 	for (const auto& clip : t->getClips())
 	{
 		auto a = dynamic_cast<AutomationClip*>(clip);
 		if( a )
 		{
+			if (a->m_objects.empty() && trackTargetsModel) { return a; }
 			for (const auto& object : a->m_objects)
 			{
 				if (object == _m) { return a; }
@@ -979,7 +1015,10 @@ AutomationClip * AutomationClip::globalAutomationClip(
 	}
 
 	auto a = new AutomationClip(t);
-	a->addObject( _m, false );
+	if (!trackTargetsModel)
+	{
+		a->addObject( _m, false );
+	}
 	return a;
 }
 
@@ -993,6 +1032,12 @@ void AutomationClip::resolveAllIDs()
 	{
 		if (track->type() == Track::Type::Automation || track->type() == Track::Type::HiddenAutomation)
 		{
+			if (auto automationTrack = dynamic_cast<AutomationTrack*>(track))
+			{
+				// Trigger deferred resolution of a track-level target.
+				automationTrack->automatableModel();
+			}
+
 			for (const auto& clip : track->getClips())
 			{
 				auto a = dynamic_cast<AutomationClip*>(clip);

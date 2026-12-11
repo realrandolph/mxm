@@ -25,11 +25,13 @@
 
 
 #include <QCoreApplication>
+#include <QHash>
 #include <QProgressDialog>
 #include <QDomElement>
 #include <QWriteLocker>
 
 #include "AutomationClip.h"
+#include "AutomationTrack.h"
 #include "embed.h"
 #include "TrackContainer.h"
 #include "PatternClip.h"
@@ -290,7 +292,48 @@ AutomatedValueMap TrackContainer::automatedValuesFromTracks(const TrackList &tra
 		}
 	}
 
-	AutomatedValueMap valueMap;
+	// Compact per-target blend state. Active sources accumulate into
+	// sum/count; a source that has already ended only supplies the value it
+	// held at its end, and only when no source is active for that target.
+	// Because active contributions are summed rather than assigned, the
+	// order in which clips are visited no longer changes blended outputs.
+	struct BlendState
+	{
+		double activeSum = 0.0;
+		int activeCount = 0;
+		double heldSum = 0.0;
+		int heldCount = 0;
+		tick_t heldEnd = -1;
+	};
+	QHash<AutomatableModel*, BlendState> blends;
+
+	const auto addContribution = [&blends](
+		AutomatableModel* model, float value, bool active, tick_t endPosition)
+	{
+		if (model == nullptr) { return; }
+		BlendState& state = blends[model];
+		if (active)
+		{
+			state.activeSum += value;
+			++state.activeCount;
+			return;
+		}
+
+		// Ended clips never enter the active average. Remember the held value
+		// of the clip(s) that stopped last so a single source keeps its old
+		// held result; a later-starting clip simply replaces an older hold.
+		if (endPosition > state.heldEnd)
+		{
+			state.heldEnd = endPosition;
+			state.heldSum = value;
+			state.heldCount = 1;
+		}
+		else if (endPosition == state.heldEnd)
+		{
+			state.heldSum += value;
+			++state.heldCount;
+		}
+	};
 
 	Q_ASSERT(std::is_sorted(clips.begin(), clips.end(), Clip::comparePosition));
 
@@ -299,6 +342,11 @@ AutomatedValueMap TrackContainer::automatedValuesFromTracks(const TrackList &tra
 		if (clip->isMuted() || clip->startPosition() > time) {
 			continue;
 		}
+
+		// A clip contributes only inside [startPosition, endPosition). At its
+		// end the clip stops contributing; the model keeps whatever value was
+		// last written, so that value is not blended into future clips.
+		const bool active = time < clip->endPosition();
 
 		if (auto* p = dynamic_cast<AutomationClip *>(clip))
 		{
@@ -311,13 +359,38 @@ AutomatedValueMap TrackContainer::automatedValuesFromTracks(const TrackList &tra
 			}
 			float value = p->valueAt(relTime);
 
-			for (AutomatableModel* model : p->objects())
+			// Explicit clip targets (including legacy project links) override the
+			// track fallback. New/unlinked clips inherit the track-level target.
+			const auto& clipTargets = p->objects();
+			if (!clipTargets.empty())
 			{
-				valueMap[model] = value;
+				for (AutomatableModel* model : clipTargets)
+				{
+					addContribution(model, value, active, clip->endPosition());
+				}
+			}
+			else
+			{
+				auto* automationTrack = dynamic_cast<AutomationTrack*>(p->getTrack());
+				if (automationTrack != nullptr)
+				{
+					if (auto* model = automationTrack->automatableModel())
+					{
+						addContribution(model, value, active, clip->endPosition());
+					}
+				}
 			}
 		}
 		else if (auto* pattern = dynamic_cast<PatternClip*>(clip))
 		{
+			// A PatternClip only participates while it is playing. Its value is
+			// the PatternStore's own equal-weight blend, contributed as one
+			// source to the Song-level blend; overlapping pattern clips are no
+			// longer resolved by track index.
+			if (!active) {
+				continue;
+			}
+
 			auto patIndex = dynamic_cast<class PatternTrack*>(pattern->getTrack())->patternIndex();
 			auto patStore = Engine::patternStore();
 
@@ -328,13 +401,28 @@ AutomatedValueMap TrackContainer::automatedValuesFromTracks(const TrackList &tra
 			auto patValues = patStore->automatedValuesAt(patTime, patIndex);
 			for (auto it=patValues.begin(); it != patValues.end(); it++)
 			{
-				// override old values, pattern track with the highest index takes precedence
-				valueMap[it.key()] = it.value();
+				addContribution(it.key(), it.value(), true, clip->endPosition());
 			}
 		}
 		else
 		{
 			continue;
+		}
+	}
+
+	AutomatedValueMap valueMap;
+	for (auto it = blends.cbegin(); it != blends.cend(); ++it)
+	{
+		const BlendState& state = it.value();
+		if (state.activeCount > 0)
+		{
+			valueMap.insert(it.key(),
+				static_cast<float>(state.activeSum / state.activeCount));
+		}
+		else if (state.heldCount > 0)
+		{
+			valueMap.insert(it.key(),
+				static_cast<float>(state.heldSum / state.heldCount));
 		}
 	}
 

@@ -259,6 +259,7 @@ void Song::processNextBuffer()
 	{
 		if (getPlayPos() < begin || getPlayPos() >= end)
 		{
+			if (m_recording.isCapturing()) { m_recording.notifyLoopWrap(); }
 			getTimeline().setTicks(begin.getTicks());
 			return true;
 		}
@@ -273,7 +274,8 @@ void Song::processNextBuffer()
 	const auto framesPerTick = Engine::framesPerTick();
 	const auto framesPerPeriod = Engine::audioEngine()->framesPerPeriod();
 
-	f_cnt_t frameOffsetInPeriod = 0;
+	f_cnt_t frameOffsetInPeriod = m_recordingSkipFrames;
+	m_recordingSkipFrames = 0;
 
 	while (frameOffsetInPeriod < framesPerPeriod)
 	{
@@ -665,8 +667,29 @@ void Song::stop()
 }
 
 
+void Song::engageRecordingPlayback(f_cnt_t skipFrames)
+{
+	const auto period = Engine::audioEngine() ? Engine::audioEngine()->framesPerPeriod() : skipFrames;
+	m_recordingSkipFrames = std::min(skipFrames, period);
+	if (m_playMode != PlayMode::Song) { m_playMode = PlayMode::Song; }
+	m_recordingOnly = false;
+	m_playing = true;
+	m_paused = false;
+	m_vstSyncController.setPlaybackState(true);
+}
+
+
+void Song::notifyRecordingState()
+{
+	emit recordingStateChanged();
+}
+
+
 void Song::stopImpl(bool preserveRecordingPosition)
 {
+	if (m_recording.isCapturing()) { m_recording.stop(); }
+	else if (m_recording.isActive()) { m_recording.cancel(); }
+
 	if (m_playMode == PlayMode::None)
 	{
 		const bool wasRecording = isRecording();
@@ -919,6 +942,7 @@ AutomatedValueMap Song::automatedValuesAt(TimePos time, int clipNum) const
 void Song::clearProject()
 {
 	using gui::getGUI;
+	if (m_recording.isActive()) { stop(); }
 
 	Engine::projectJournal()->setJournalling( false );
 
