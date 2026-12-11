@@ -118,8 +118,10 @@ private slots:
 		QCOMPARE(song->automatedValuesAt(  5)[&model], 0.5f);
 		QCOMPARE(song->automatedValuesAt( 10)[&model], 1.0f);
 		QCOMPARE(song->automatedValuesAt( 50)[&model], 1.0f);
-		QCOMPARE(song->automatedValuesAt(100)[&model], 0.0f);
-		QCOMPARE(song->automatedValuesAt(150)[&model], 0.5f);
+		// c1 remains inside its visible clip range and holds its final value,
+		// so it averages with c2 until c1's clip end.
+		QCOMPARE(song->automatedValuesAt(100)[&model], 0.5f);
+		QCOMPARE(song->automatedValuesAt(150)[&model], 0.75f);
 	}
 
 	void testLengthRespected()
@@ -147,6 +149,140 @@ private slots:
 		QCOMPARE(song->automatedValuesAt(  0)[&model], 0.0f);
 		QCOMPARE(song->automatedValuesAt( 50)[&model], 0.5f);
 		QCOMPARE(song->automatedValuesAt(100)[&model], 0.5f);
+	}
+
+	void testOverlappingClipsAreAveraged()
+	{
+		using namespace mxm;
+
+		FloatModel model;
+
+		auto song = Engine::getSong();
+		AutomationTrack track(song);
+
+		AutomationClip c1(&track);
+		c1.setProgressionType(AutomationClip::ProgressionType::Linear);
+		c1.addObject(&model);
+		c1.putValue(0, 0.0f, false);
+		c1.putValue(100, 1.0f, false);
+		c1.movePosition(0);
+
+		AutomationClip c2(&track);
+		c2.setProgressionType(AutomationClip::ProgressionType::Linear);
+		c2.addObject(&model);
+		c2.putValue(0, 0.0f, false);
+		c2.putValue(100, 1.0f, false);
+		c2.movePosition(50);
+
+		// c1 is 0.75 and c2 is 0.25 at tick 75, so the shared target gets 0.5.
+		QCOMPARE(song->automatedValuesAt(75)[&model], 0.5f);
+	}
+
+	void testClipTargetOverridesTrackFallbackContribution()
+	{
+		using namespace mxm;
+
+		FloatModel clipTarget;
+		FloatModel trackTarget;
+
+		auto song = Engine::getSong();
+		AutomationTrack track(song);
+		track.setAutomatableModel(&trackTarget);
+
+		AutomationClip c(&track);
+		c.setProgressionType(AutomationClip::ProgressionType::Linear);
+		c.addObject(&clipTarget);
+		c.putValue(0, 0.25f, false);
+		c.putValue(100, 0.75f, false);
+
+		QCOMPARE(c.firstObject(), static_cast<const AutomatableModel*>(&clipTarget));
+
+		auto values = song->automatedValuesAt(50);
+		QCOMPARE(values[&clipTarget], 0.5f);
+		QVERIFY(!values.contains(&trackTarget));
+	}
+
+	void testTrackTargetIsFallbackForUnlinkedClips()
+	{
+		using namespace mxm;
+
+		FloatModel fallbackTarget;
+
+		auto song = Engine::getSong();
+		AutomationTrack track(song);
+		track.setAutomatableModel(&fallbackTarget);
+
+		AutomationClip c(&track);
+		c.setProgressionType(AutomationClip::ProgressionType::Linear);
+		c.putValue(0, 0.25f, false);
+		c.putValue(100, 0.75f, false);
+
+		QVERIFY(c.objects().empty());
+		QCOMPARE(c.firstObject(), static_cast<const AutomatableModel*>(&fallbackTarget));
+
+		auto values = song->automatedValuesAt(50);
+		QCOMPARE(values[&fallbackTarget], 0.5f);
+	}
+
+	void testEndedClipIsHeldButExcludedFromAveraging()
+	{
+		using namespace mxm;
+
+		FloatModel model;
+
+		auto song = Engine::getSong();
+		AutomationTrack track(song);
+
+		AutomationClip ended(&track);
+		ended.setProgressionType(AutomationClip::ProgressionType::Linear);
+		ended.addObject(&model);
+		ended.putValue(0, 0.0f, false);
+		ended.putValue(100, 1.0f, false);
+		ended.changeLength(100);
+		ended.movePosition(0);
+
+		AutomationClip later(&track);
+		later.setProgressionType(AutomationClip::ProgressionType::Linear);
+		later.addObject(&model);
+		later.putValue(0, 0.0f, false);
+		later.putValue(100, 1.0f, false);
+		later.movePosition(150);
+
+		// The ended clip still reports its held final value...
+		QCOMPARE(ended.valueAt(200), 1.0f);
+
+		// ...but only the later clip contributes to the average at tick 200.
+		QCOMPARE(song->automatedValuesAt(200)[&model], 0.5f);
+	}
+
+	void testThreeOverlappingClipsAreAveragedEqually()
+	{
+		using namespace mxm;
+
+		FloatModel model;
+
+		auto song = Engine::getSong();
+		AutomationTrack track(song);
+
+		AutomationClip c1(&track);
+		c1.setProgressionType(AutomationClip::ProgressionType::Linear);
+		c1.addObject(&model);
+		c1.putValue(0, 0.25f, false);
+		c1.putValue(100, 0.25f, false);
+
+		AutomationClip c2(&track);
+		c2.setProgressionType(AutomationClip::ProgressionType::Linear);
+		c2.addObject(&model);
+		c2.putValue(0, 0.5f, false);
+		c2.putValue(100, 0.5f, false);
+
+		AutomationClip c3(&track);
+		c3.setProgressionType(AutomationClip::ProgressionType::Linear);
+		c3.addObject(&model);
+		c3.putValue(0, 0.75f, false);
+		c3.putValue(100, 0.75f, false);
+
+		QCOMPARE(song->automatedValuesAt(50)[&model], 0.5f);
 	}
 
 	void testTrackTarget()
@@ -272,8 +408,8 @@ private slots:
 	{
 		using namespace mxm;
 
-		// Global automation should not have priority, see https://github.com/LMMS/lmms/issues/4268
-		// Tests regression caused by 75077f6200a5aee3a5821aae48a3b8466ed8714a
+		// Global automation contributes equally with local automation rather
+		// than being overwritten by track iteration order.
 		auto song = Engine::getSong();
 
 		auto globalTrack = song->globalAutomationTrack();
@@ -290,7 +426,7 @@ private slots:
 		globalClip.putValue(0, 100.0f, false);
 		localClip.putValue(0, 50.0f, false);
 
-		QCOMPARE(song->automatedValuesAt(0)[&model], 50.0f);
+		QCOMPARE(song->automatedValuesAt(0)[&model], 75.0f);
 	}
 
 };

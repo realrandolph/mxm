@@ -31,7 +31,6 @@
 #include <QPainterPath>  // IWYU pragma: keep
 #include <QMenu>
 #include <QSet>
-#include <QStringList>
 
 #include "AutomationEditor.h"
 #include "AutomationTrack.h"
@@ -51,22 +50,44 @@
 namespace mxm::gui
 {
 
+namespace
+{
+
+bool isActiveAutomationClip(const AutomationClip* clip)
+{
+	if (clip == nullptr || !clip->hasAutomation() || clip->isMuted())
+	{
+		return false;
+	}
+	const Track* track = clip->getTrack();
+	return track != nullptr && !track->isMuted();
+}
+
+} // namespace
+
+
 AutomationClipView::AutomationClipView( AutomationClip * _clip,
 						TrackView * _parent ) :
 	ClipView( _clip, _parent ),
 	m_clip( _clip ),
 	m_paintPixmap()
 {
-	connect(m_clip, &AutomationClip::dataChanged, this, [this] { refreshPrecedenceHint(); });
-	connect(m_clip, &Clip::positionChanged, this, [this] { refreshPrecedenceHint(); });
+	connect(m_clip, &AutomationClip::dataChanged, this, [this] { refreshOverlapRanges(); });
+	connect(m_clip, &Clip::positionChanged, this, [this] { refreshOverlapRanges(); });
+	connect(m_clip, &Clip::lengthChanged, this, [this] { refreshOverlapRanges(); });
 	connect( getGUI()->automationEditor(), SIGNAL(currentClipChanged()),
 			this, SLOT(update()));
 	if (auto* track = dynamic_cast<AutomationTrack*>(m_clip->getTrack()))
 	{
-		connect(track, &AutomationTrack::dataChanged, this, [this] { refreshPrecedenceHint(); });
+		connect(track, &AutomationTrack::dataChanged, this, [this] { refreshOverlapRanges(); });
+	}
+	if (auto* track = m_clip->getTrack())
+	{
+		connect(track->getMutedModel(), &AutomatableModel::dataChanged,
+			this, [this] { refreshOverlapRanges(); });
 	}
 
-	refreshPrecedenceHint();
+	refreshOverlapRanges();
 	setStyle( QApplication::style() );
 	update();
 }
@@ -83,127 +104,101 @@ void AutomationClipView::openInAutomationEditor()
 
 void AutomationClipView::update()
 {
-	setToolTip(m_precedenceToolTip.isEmpty() ? m_clip->name()
-		: QStringLiteral("%1\n%2").arg(m_clip->name(), m_precedenceToolTip));
+	setToolTip(m_clip->name());
 	ClipView::update();
 }
 
 
-void AutomationClipView::refreshPrecedenceHint(bool updatePeerViews)
+void AutomationClipView::refreshOverlapRanges(bool updatePeerViews)
 {
-	const auto oldOverridden = m_isOverridden;
-	const auto oldTip = m_precedenceToolTip;
-	m_precedenceToolTip.clear();
-	QStringList overriddenBy;
-	QStringList overrides;
-	QSet<AutomationClip*> seenPeers;
-	QSet<AutomationClip*> relatedClips;
-	QSet<AutomationClip*> higherPrecedenceClips;
-	QSet<AutomationClip*> lowerPrecedenceClips;
-	relatedClips.insert(m_clip);
-	for (auto* peer : m_precedencePeers) { relatedClips.insert(peer); }
+	const QSet<AutomationClip*> oldPeers = m_overlapPeers;
+	const std::vector<std::pair<int, int>> oldRanges = m_overlapRanges;
 
-	auto targets = m_clip->objects();
-	if (targets.empty())
+	std::vector<std::pair<int, int>> ranges;
+	QSet<AutomationClip*> peers;
+
+	Track* ownTrack = m_clip->getTrack();
+	TrackContainer* container = ownTrack != nullptr ? ownTrack->trackContainer() : nullptr;
+	if (container != nullptr && isActiveAutomationClip(m_clip))
 	{
-		if (auto* track = dynamic_cast<AutomationTrack*>(m_clip->getTrack()))
+		// Resolve targets exactly like playback does: explicit clip targets take
+		// precedence over the automation track's fallback target.
+		const auto& clipTargets = m_clip->objects();
+		std::vector<AutomatableModel*> targets;
+		if (!clipTargets.empty())
 		{
-			if (auto* model = track->automatableModel()) { targets.push_back(model); }
+			for (const auto& target : clipTargets)
+			{
+				if (target) { targets.push_back(target.data()); }
+			}
 		}
-	}
+		else if (auto* automationTrack = dynamic_cast<AutomationTrack*>(ownTrack))
+		{
+			if (auto* model = automationTrack->automatableModel()) { targets.push_back(model); }
+		}
 
-	for (const auto& targetPointer : targets)
-	{
-		AutomatableModel* target = targetPointer.data();
-		if (!target) { continue; }
-		const auto peers = AutomationClip::clipsForModel(target);
-		const auto ownOrder = std::find(peers.begin(), peers.end(), m_clip);
-		if (ownOrder == peers.end()) { continue; }
+		for (auto* target : targets)
+		{
+			for (auto* peer : AutomationClip::clipsForModel(target))
+			{
+				if (peer == m_clip || !isActiveAutomationClip(peer)) { continue; }
+				Track* peerTrack = peer->getTrack();
+				if (peerTrack == nullptr || peerTrack->trackContainer() != container) { continue; }
+				peers.insert(peer);
+			}
+		}
 
 		for (auto* peer : peers)
 		{
-			if (peer == m_clip || peer->getTrack()->trackContainer() != m_clip->getTrack()->trackContainer())
-			{
-				continue;
-			}
-			relatedClips.insert(peer);
-			if (seenPeers.contains(peer))
-			{
-				continue;
-			}
-			if (m_clip->startPosition() > peer->endPosition() ||
-				peer->startPosition() > m_clip->endPosition())
-			{
-				continue;
-			}
+			const int start = std::max(static_cast<int>(m_clip->startPosition()),
+				static_cast<int>(peer->startPosition()));
+			const int end = std::min(static_cast<int>(m_clip->endPosition()),
+				static_cast<int>(peer->endPosition()));
+			if (start < end) { ranges.emplace_back(start, end); }
+		}
 
-			seenPeers.insert(peer);
-			const auto peerOrder = std::find(peers.begin(), peers.end(), peer);
-			const bool peerWins = peer->startPosition() > m_clip->startPosition() ||
-				(peer->startPosition() == m_clip->startPosition() && ownOrder < peerOrder);
-			if (peerWins)
+		std::sort(ranges.begin(), ranges.end());
+		std::vector<std::pair<int, int>> merged;
+		for (const auto& range : ranges)
+		{
+			if (!merged.empty() && range.first <= merged.back().second)
 			{
-				higherPrecedenceClips.insert(peer);
-				overriddenBy.push_back(peer->name());
+				merged.back().second = std::max(merged.back().second, range.second);
 			}
 			else
 			{
-				lowerPrecedenceClips.insert(peer);
-				overrides.push_back(peer->name());
+				merged.push_back(range);
 			}
 		}
-	}
-	m_precedencePeers.assign(relatedClips.begin(), relatedClips.end());
+		ranges.swap(merged);
 
-	if (overriddenBy.isEmpty() && overrides.isEmpty())
-	{
-		setToolTip(m_clip->name());
+		m_overlapRanges = std::move(ranges);
+		m_overlapPeers = peers;
 	}
 	else
 	{
-		m_isOverridden = !overriddenBy.isEmpty();
-
-		QStringList details;
-		if (!overriddenBy.isEmpty())
-		{
-			details << tr("Overridden by: %1").arg(overriddenBy.join(", "));
-		}
-		if (!overrides.isEmpty())
-		{
-			details << tr("Takes precedence over: %1").arg(overrides.join(", "));
-		}
-		details << tr("Later-starting clips take precedence; clips starting together follow track and clip order.");
-		m_precedenceToolTip = details.join(QLatin1Char('\n'));
-		setToolTip(QStringLiteral("%1\n%2").arg(m_clip->name(), m_precedenceToolTip));
+		m_overlapRanges.clear();
+		m_overlapPeers.clear();
 	}
 
-	if (overriddenBy.isEmpty()) { m_isOverridden = false; }
+	const bool changed = m_overlapRanges != oldRanges || m_overlapPeers != oldPeers;
+	ClipView::update();
 
-	if (updatePeerViews && (oldOverridden != m_isOverridden || oldTip != m_precedenceToolTip))
+	if (updatePeerViews && changed)
 	{
+		QSet<AutomationClip*> affected = oldPeers;
+		for (auto* peer : m_overlapPeers) { affected.insert(peer); }
 		for (auto* trackView : m_trackView->trackContainerView()->trackViews())
 		{
 			for (auto* peerView : trackView->findChildren<AutomationClipView*>())
 			{
-				if (peerView != this && relatedClips.contains(peerView->m_clip))
+				if (peerView != this && affected.contains(peerView->m_clip))
 				{
-					peerView->refreshPrecedenceHint(false);
-					peerView->ClipView::update();
+					peerView->refreshOverlapRanges(false);
 				}
 			}
 		}
 	}
-
-	// Place a losing clip behind each competing winner when they share a track
-	// row. Cross-track clips occupy separate widgets and are visually separated
-	// by their rows already.
-	for (auto* peerView : parentWidget()->findChildren<AutomationClipView*>())
-	{
-		if (peerView == this) { continue; }
-		if (higherPrecedenceClips.contains(peerView->m_clip)) { stackUnder(peerView); }
-		else if (lowerPrecedenceClips.contains(peerView->m_clip)) { peerView->stackUnder(this); }
-	}
-	ClipView::update();
 }
 
 
@@ -240,7 +235,7 @@ void AutomationClipView::disconnectObject( QAction * _a )
 		m_clip->m_objects.erase( std::find( m_clip->m_objects.begin(),
 					m_clip->m_objects.end(),
 				dynamic_cast<AutomatableModel *>( j ) ) );
-		update();
+		refreshOverlapRanges();
 
 		//If automation editor is opened, update its display after disconnection
 		if( getGUI()->automationEditor() )
@@ -495,12 +490,27 @@ void AutomationClipView::paintEvent( QPaintEvent * )
 		p.drawLine(bx + offset, rect().bottom() - (lineSize + BORDER_WIDTH), bx + offset, rect().bottom() - BORDER_WIDTH);
 	}
 
-	// Make clips that lose automation precedence visibly inactive.
-	if (m_isOverridden)
+	// Sparse hatch over only the timeline ranges shared with other active
+	// clips that automate one of this clip's resolved targets. These are the
+	// portions whose values are combined instead of one clip hiding another.
+	if (!m_overlapRanges.empty())
 	{
 		const QRect contentRect = rect().adjusted(1, 1, -1, -1);
-		p.fillRect(contentRect, QColor(0, 0, 0, 90));
-		p.fillRect(contentRect, QBrush(QColor(255, 255, 255, 45), Qt::BDiagPattern));
+		const int clipStart = m_clip->startPosition();
+		const QBrush hatch(QColor(255, 255, 255, 64), Qt::BDiagPattern);
+
+		p.save();
+		p.setClipRect(contentRect);
+		for (const auto& range : m_overlapRanges)
+		{
+			const int x0 = std::max(contentRect.left(),
+				static_cast<int>((range.first - clipStart) * ppTick));
+			const int x1 = std::min(contentRect.right() + 1,
+				static_cast<int>((range.second - clipStart) * ppTick));
+			if (x1 <= x0) { continue; }
+			p.fillRect(x0, contentRect.top(), x1 - x0, contentRect.height(), hatch);
+		}
+		p.restore();
 	}
 
 	// recording icon for when recording automation
