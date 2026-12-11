@@ -152,7 +152,7 @@ void AutomationClipView::refreshPrecedenceHint(bool updatePeerViews)
 	}
 	else
 	{
-		if (!overriddenBy.isEmpty() && !overrides.isEmpty()) { m_precedenceBadge = tr("MIX"); }
+		if (!overriddenBy.isEmpty() && !overrides.isEmpty()) { m_precedenceBadge = tr("BOTH"); }
 		else if (!overriddenBy.isEmpty()) { m_precedenceBadge = tr("LOSE"); }
 		else { m_precedenceBadge = tr("WIN"); }
 
