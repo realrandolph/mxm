@@ -57,6 +57,10 @@ class MXM_EXPORT RecordingSession
 public:
 	enum class Phase { Idle, Ready, CountingIn, WaitingForTrigger, Starting, Capturing };
 	enum class ArmMode { Immediate, CountIn, InputTrigger };
+	//! Transport that plays the material being recorded into. Song is the
+	//! full song, Pattern plays the current pattern in the Pattern-Editor and
+	//! MidiClip plays one clip in the Piano-Roll.
+	enum class Transport { Song, Pattern, MidiClip };
 
 	static constexpr int DefaultCountInSeconds = 3;
 	static constexpr float InputTriggerThreshold = 0.025f;
@@ -82,6 +86,18 @@ public:
 
 	//! Starts the armed group immediately, after a count-in, or on an input trigger.
 	auto start(ArmMode mode = ArmMode::Immediate) -> bool;
+	//! Records into an existing clip instead of creating a clip for the armed
+	//! track. @a transport selects the playback that accompanies the take; the
+	//! clip itself stays selected and is never replaced or removed by cancel.
+	//! @a quantizeTicks applies the Piano-Roll's automatic quantization to the
+	//! captured notes when non-zero.
+	auto start(MidiClip* clip, Transport transport, ArmMode mode = ArmMode::Immediate,
+		tick_t quantizeTicks = 0) -> bool;
+	auto start(ArmMode mode, MidiClip* clip, Transport transport,
+		tick_t quantizeTicks = 0) -> bool
+	{
+		return start(clip, transport, mode, quantizeTicks);
+	}
 	void cancel();
 	void stop();
 
@@ -118,6 +134,10 @@ public:
 	void noteOff(InstrumentTrack* track, const Note& note, f_cnt_t sampleOffset,
 		MidiEvent::InputTimestamp inputTimestamp = {});
 	auto midiClip(const InstrumentTrack* track) const -> MidiClip*;
+	//! Observes the transport loop currently used by Song::processNextBuffer().
+	//! Called from the audio thread with atomics only so loop changes during a
+	//! take cannot leave captured notes folded into a stale window.
+	void observeTransportLoop(tick_t loopStart, tick_t loopEnd);
 	void notifyLoopWrap();
 
 private:
@@ -126,15 +146,39 @@ private:
 		QPointer<Track> track;
 		QPointer<MidiClip> midiClip;
 		QPointer<AutomationClip> automationClip;
+		//! False when the target is an existing Piano-Roll clip. Only clips
+		//! created by the session may be resized, removed or discarded.
+		bool ownsMidiClip = true;
+		//! Existing clips are grown only after the take. Their auto-resize,
+		//! length and start offset are restored so adding notes cannot reset a
+		//! manually trimmed clip.
+		bool existingMidiAutoResize = true;
+		TimePos existingMidiLength;
+		TimePos existingMidiStartOffset;
+		tick_t existingMidiContentEnd = 0;
+		//! Clip-local origin and loop-folding state for this target. New clips
+		//! created by the session use tick zero as their origin.
+		tick_t captureBaseTicks = 0;
+		bool foldTransportLoop = false;
 	};
 	struct OpenNote
 	{
 		QPointer<MidiClip> clip;
 		int key = 0;
 		int channel = 0;
-		TimePos pos;
+		tick_t pos = 0;
+		//! Capture-clock position before transport looping is applied.
+		tick_t absolutePos = 0;
 		volume_t volume = 0;
 		panning_t panning = 0;
+	};
+	struct ClosedNote
+	{
+		QPointer<MidiClip> clip;
+		int key = 0;
+		int channel = 0;
+		//! Capture-clock position before transport looping is applied.
+		tick_t absolutePos = 0;
 	};
 	struct PendingNote
 	{
@@ -144,10 +188,10 @@ private:
 		volume_t volume = 0;
 		panning_t panning = 0;
 		bool on = true;
-		//! Session sample from the arrival sample clock and offset, used when
-		//! the event carries no input timestamp.
-		std::uint64_t arrivalSample = 0;
-		MidiEvent::InputTimestamp inputTimestamp{};
+		//! Session sample resolved once on arrival. Mapping the input timestamp
+		//! at enqueue time keeps ordering and window checks stable across the
+		//! producer/service boundary.
+		std::uint64_t sample = 0;
 	};
 
 	void beginCapture(std::uint64_t sample, f_cnt_t playbackSkip);
@@ -155,7 +199,16 @@ private:
 	void discardPrepared();
 	void updateTargets();
 	void finalize();
-	void commitNote(const PendingNote& note);
+	auto startTargets(ArmMode mode, MidiClip* clip, Transport transport,
+		tick_t quantizeTicks) -> bool;
+	auto clipPosition(tick_t absoluteTick, bool foldTransportLoop) const -> tick_t;
+	//! Sorts a drained producer batch and commits it outside the queue lock.
+	//! @a allowFrozenWindow lets stop commit after transitioning to Idle while
+	//! still bounding notes by the frozen capture window.
+	void commitNotes(std::vector<PendingNote>& notes, bool allowFrozenWindow);
+	void commitNote(const PendingNote& note, bool allowFrozenWindow);
+	void addCapturedNote(MidiClip* clip, tick_t pos, tick_t length, int key, int channel,
+		volume_t volume, panning_t panning);
 	auto inputSample(MidiEvent::InputTimestamp timestamp, std::uint64_t fallback) const -> std::uint64_t;
 	auto sampleRate() const -> sample_rate_t;
 	auto armedTargets() const -> std::vector<Target>;
@@ -164,7 +217,9 @@ private:
 	std::vector<Target> m_arms;
 	std::vector<Target> m_targets;
 	std::vector<OpenNote> m_openNotes;
+	std::vector<ClosedNote> m_closedNotes;
 	std::vector<PendingNote> m_pendingNotes;
+	mutable std::mutex m_noteMutex;
 	mutable std::mutex m_armMutex;
 
 	std::atomic<Phase> m_phase{Phase::Idle};
@@ -180,6 +235,19 @@ private:
 	std::atomic_bool m_loopErrorReported{false};
 	std::atomic_bool m_stateDirty{false};
 	f_cnt_t m_playbackFrame = 0;
+	//! Transport mode and clip that accompany an existing-clip take.
+	Transport m_transport = Transport::Song;
+	QPointer<MidiClip> m_transportClip;
+	//! Clip-local origin used to translate Song loop points into clip ticks.
+	std::atomic<tick_t> m_transportClipOriginTicks{0};
+	//! Clip tick that corresponds to capture start for an existing clip.
+	tick_t m_captureBaseTicks = 0;
+	//! Live transport loop observed on the audio thread. Folded take positions
+	//! use this window; zero length means the transport is not looping.
+	std::atomic<tick_t> m_transportLoopStart{0};
+	std::atomic<tick_t> m_transportLoopLength{0};
+	std::atomic_bool m_foldTransportLoop{false};
+	tick_t m_quantizeTicks = 0;
 	bool m_prepared = false;
 };
 

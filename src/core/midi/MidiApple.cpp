@@ -46,10 +46,22 @@ namespace mxm
 const unsigned int SYSEX_LENGTH=1024;
 
 
+namespace
+{
+
+//! A packet stamped further behind the callback than this cannot be a real
+//! input backlog; treat the stamp as unusable instead of moving the event to
+//! an arbitrary point in the past.
+constexpr auto MaxInputBacklog = std::chrono::seconds( 5 );
+
+} // namespace
+
+
+
 // CoreMIDI stamps every packet with a mach_absolute_time() host time. Only the
 // age of the packet relative to the current host time is used and applied to
-// the steady clock, so no shared epoch or clock rate is assumed. A zero stamp
-// means the packet was not timestamped by the driver.
+// the steady clock, so neither a shared epoch nor a shared time origin is
+// assumed. A zero stamp means the packet was not timestamped by the driver.
 static MidiEvent::InputTimestamp packetInputTimestamp( UInt64 _packetTime )
 {
 	const auto receiptTime = std::chrono::steady_clock::now();
@@ -76,7 +88,13 @@ static MidiEvent::InputTimestamp packetInputTimestamp( UInt64 _packetTime )
 	const UInt64 nanoseconds = ( ticks / timebase.denom ) * timebase.numer +
 			( ticks % timebase.denom ) * timebase.numer / timebase.denom;
 
-	return receiptTime - std::chrono::nanoseconds( nanoseconds );
+	const auto age = std::chrono::nanoseconds( nanoseconds );
+	if( age > MaxInputBacklog )
+	{
+		return receiptTime;
+	}
+
+	return receiptTime - age;
 }
 
 

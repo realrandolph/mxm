@@ -26,10 +26,13 @@
 
 #include <algorithm>
 
+#include <QAction>
 #include <QApplication>
 #include <QCloseEvent>
 #include <QHBoxLayout>
 #include <QKeyEvent>
+#include <QKeySequence>
+#include <QLabel>
 #include <QDesktopServices>
 #include <QDomElement>
 #include <QFileInfo>
@@ -257,7 +260,8 @@ MainWindow::MainWindow() :
 	m_stopRecordingAction = new QAction(tr("Stop recording"), this);
 	m_stopRecordingAction->setObjectName(QStringLiteral("stopRecordingAction"));
 	m_stopRecordingAction->setShortcut(Qt::Key_Space);
-	m_stopRecordingAction->setShortcutContext(Qt::WidgetShortcut);
+	// The take can be running while any editor has focus, not only this window.
+	m_stopRecordingAction->setShortcutContext(Qt::ApplicationShortcut);
 	m_stopRecordingAction->setEnabled(false);
 	connect(m_stopRecordingAction, &QAction::triggered, this, [] {
 		auto* song = Engine::getSong();
@@ -1340,18 +1344,6 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event)
 		return QObject::eventFilter(watched, event);
 	}
 
-	if (event->type() == QEvent::KeyPress && m_stopRecordingAction && m_stopRecordingAction->isEnabled())
-	{
-		auto* keyEvent = static_cast<QKeyEvent*>(event);
-		const auto pressed = QKeySequence(keyEvent->modifiers() | keyEvent->key());
-		if (!keyEvent->isAutoRepeat()
-			&& m_stopRecordingAction->shortcut().matches(pressed) == QKeySequence::ExactMatch)
-		{
-			m_stopRecordingAction->trigger();
-			return true;
-		}
-	}
-
 	// Block tooltips globally (install event filter on QApplication instance)
 	if (event->type() == QEvent::ToolTip) { return true; }
 
@@ -1370,12 +1362,6 @@ void MainWindow::keyPressEvent( QKeyEvent * _ke )
 		case Qt::Key_Alt: m_keyMods.m_alt = true; break;
 		case Qt::Key_Space:
 		{
-			if (m_stopRecordingAction && m_stopRecordingAction->isEnabled()
-				&& Engine::getSong()->recording().isActive())
-			{
-				m_stopRecordingAction->trigger();
-				break;
-			}
 			if (Editor::lastPlayedEditor() != nullptr)
 			{
 				if (m_keyMods.m_shift) { Editor::lastPlayedEditor()->togglePause(); }
@@ -1428,6 +1414,73 @@ void MainWindow::keyReleaseEvent( QKeyEvent * _ke )
 void MainWindow::timerEvent( QTimerEvent * _te)
 {
 	emit periodicUpdate();
+}
+
+
+QLabel* MainWindow::createRecordingStatusOverlay(QWidget* parent)
+{
+	auto* overlay = new QLabel(parent);
+	overlay->setObjectName(QStringLiteral("recordingCountdown"));
+	overlay->setAlignment(Qt::AlignCenter);
+	overlay->setTextFormat(Qt::RichText);
+	overlay->setStyleSheet(QStringLiteral(
+		"QLabel#recordingCountdown { color: white; background: rgba(18,18,18,210); "
+		"border: 2px solid #d32f2f; border-radius: 12px; padding: 16px 32px; }"));
+	overlay->hide();
+	return overlay;
+}
+
+
+QString MainWindow::recordingStatusText() const
+{
+	auto* song = Engine::getSong();
+	if (!song) { return {}; }
+
+	const auto& session = song->recording();
+	QString text;
+	const auto phase = session.phase();
+	if (phase == RecordingSession::Phase::CountingIn)
+	{
+		text = QString::number(session.countInSecondsRemaining());
+	}
+	else if (phase == RecordingSession::Phase::WaitingForTrigger) { text = tr("WAIT"); }
+	else { text = tr("REC"); }
+
+	// Show a visual metronome pulse alongside the state. During count-in its
+	// pulse follows the once-per-second audio cues; while waiting for input or
+	// capturing it follows the song tempo.
+	const auto rate = std::max<sample_rate_t>(Engine::audioEngine()->outputSampleRate(), 1);
+	const auto clock = session.sampleClock();
+	bool tick = false;
+	if (phase == RecordingSession::Phase::CountingIn)
+	{
+		tick = clock % rate < rate / 8;
+	}
+	else if (phase == RecordingSession::Phase::WaitingForTrigger || session.isCapturing())
+	{
+		const auto tempo = std::max<bpm_t>(song->getTempo(), 1);
+		const auto beatFrames = std::max<f_cnt_t>(1, static_cast<f_cnt_t>(rate) * 60 / tempo);
+		const auto elapsed = session.isCapturing() ? clock - session.captureStartSample() : clock;
+		tick = elapsed % beatFrames < std::max<f_cnt_t>(1, beatFrames / 8);
+	}
+
+	QString stopHint;
+	if (m_stopRecordingAction)
+	{
+		const auto binding = m_stopRecordingAction->shortcut().toString(QKeySequence::NativeText);
+		if (!binding.isEmpty()) { stopHint = tr("%1: STOP").arg(binding); }
+	}
+	if (stopHint.isEmpty()) { stopHint = tr("STOP"); }
+
+	const auto escapedText = text.toHtmlEscaped();
+	const auto tickColor = tick ? QStringLiteral("#ff5252") : QStringLiteral("#858585");
+	const auto tickGlyph = tick ? QStringLiteral("●") : QStringLiteral("○");
+	return QStringLiteral(
+		"<div style='font-size:64pt;font-weight:bold;color:white'>%1 "
+		"<span style='font-size:42pt;color:%2'>%3</span></div>"
+		"<div style='font-size:11pt;font-weight:normal;color:#dddddd;margin-top:8px'>"
+		"%4&nbsp;&nbsp;&nbsp; %5</div>")
+		.arg(escapedText, tickColor, tickGlyph, tr("METRONOME"), stopHint);
 }
 
 

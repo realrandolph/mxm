@@ -614,9 +614,10 @@ void AudioEngine::drainTrackInputFrames()
 
 void AudioEngine::setInputClockAnchor(std::uint64_t sample, InputClockTime time)
 {
-	// Capture start publishes the anchor from whichever thread starts the take;
-	// phase transitions serialize those publishers. Readers may run on an input
-	// callback thread, hence the seqlock.
+	// The render thread publishes one anchor per audio block. Resets publish
+	// from the model thread while holding the change guard, which excludes the
+	// render thread. Readers may run on an input callback thread, hence the
+	// seqlock.
 	const auto generation = m_inputClockGeneration.load(std::memory_order_relaxed);
 	m_inputClockGeneration.store(generation + 1, std::memory_order_relaxed);
 	m_inputClockSample.store(sample, std::memory_order_relaxed);
@@ -624,6 +625,17 @@ void AudioEngine::setInputClockAnchor(std::uint64_t sample, InputClockTime time)
 		std::chrono::duration_cast<std::chrono::nanoseconds>(time.time_since_epoch()).count(),
 		std::memory_order_relaxed);
 	m_inputClockRate.store(outputSampleRate(), std::memory_order_relaxed);
+	m_inputClockGeneration.store(generation + 2, std::memory_order_release);
+}
+
+
+void AudioEngine::resetInputClockAnchor()
+{
+	const auto generation = m_inputClockGeneration.load(std::memory_order_relaxed);
+	m_inputClockGeneration.store(generation + 1, std::memory_order_relaxed);
+	m_inputClockSample.store(0, std::memory_order_relaxed);
+	m_inputClockTime.store(0, std::memory_order_relaxed);
+	m_inputClockRate.store(0, std::memory_order_relaxed);
 	m_inputClockGeneration.store(generation + 2, std::memory_order_release);
 }
 
@@ -646,8 +658,14 @@ auto AudioEngine::inputSampleForTime(InputClockTime time) const -> std::optional
 		if (m_inputClockGeneration.load(std::memory_order_acquire) != generation) { continue; }
 		if (rate == 0) { return std::nullopt; }
 
-		const auto frames = static_cast<std::int64_t>(std::llround(
-			static_cast<double>(nanos - anchor) * rate / 1'000'000'000.0));
+		// Split whole seconds from the remainder so the multiply stays in
+		// 64 bits and sub-frame rounding is independent of the session age.
+		const auto elapsed = nanos - anchor;
+		const auto seconds = elapsed / 1'000'000'000;
+		const auto remainder = elapsed % 1'000'000'000;
+		const auto frames = seconds * static_cast<std::int64_t>(rate)
+			+ static_cast<std::int64_t>(std::llround(
+				static_cast<double>(remainder) * rate / 1'000'000'000.0));
 		if (frames >= 0) { return sample + static_cast<std::uint64_t>(frames); }
 		const auto before = static_cast<std::uint64_t>(-frames);
 		return sample > before ? sample - before : std::uint64_t{0};
@@ -658,16 +676,25 @@ auto AudioEngine::inputSampleForTime(InputClockTime time) const -> std::optional
 
 
 
-void AudioEngine::renderStageNoteSetup()
+void AudioEngine::renderStageNoteSetup(InputClockTime blockStartTime)
 {
 	AudioEngineProfiler::Probe profilerProbe(m_profiler, AudioEngineProfiler::DetailType::NoteSetup);
 
 	drainTrackInputFrames();
 	if (auto* song = Engine::getSong())
 	{
-		song->recording().pollInputTriggers();
-		song->recording().advance(m_framesPerPeriod);
-		setInputBlockStamp(song->recording().sampleClock());
+		auto& recording = song->recording();
+		// Correlate this audio block's first frame before trigger polling and
+		// count-in advancement, which can start capture partway through it.
+		// Only device callbacks define an arrival-time domain; offline and dummy
+		// renders have no real input timeline to correlate with.
+		if (recording.isActive() && m_renderCallbackActive)
+		{
+			setInputClockAnchor(recording.sampleClock(), blockStartTime);
+		}
+		recording.pollInputTriggers();
+		recording.advance(m_framesPerPeriod);
+		setInputBlockStamp(recording.sampleClock());
 	}
 
 	if( m_clearSignal )
@@ -797,14 +824,46 @@ void AudioEngine::renderStageMix()
 
 
 
+void AudioEngine::beginRenderCallback()
+{
+	// Device callbacks are the only boundary where the engine observes the
+	// audio timeline. Periods rendered from one callback advance by frames, not
+	// by their (possibly much shorter) processing time.
+	m_renderCallbackStart = std::chrono::steady_clock::now();
+	m_renderCallbackRate = outputSampleRate();
+	m_renderCallbackFrame = 0;
+	m_renderCallbackActive = true;
+}
+
+void AudioEngine::endRenderCallback()
+{
+	m_renderCallbackActive = false;
+}
+
+auto AudioEngine::audioBlockStartTime() const -> InputClockTime
+{
+	if (!m_renderCallbackActive)
+	{
+		// Direct renderNextPeriod() callers (offline rendering and tests) have
+		// no device callback, so each period is its own block.
+		return std::chrono::steady_clock::now();
+	}
+	const auto rate = std::max<sample_rate_t>(m_renderCallbackRate, 1);
+	const auto offset = std::chrono::nanoseconds{std::llround(
+		static_cast<double>(m_renderCallbackFrame) * 1'000'000'000.0 / rate)};
+	return m_renderCallbackStart
+		+ std::chrono::duration_cast<InputClockTime::duration>(offset);
+}
+
 std::span<const SampleFrame> AudioEngine::renderNextPeriod()
 {
 	const auto lock = std::lock_guard{m_changeMutex};
+	const auto blockStartTime = audioBlockStartTime();
 
 	m_profiler.startPeriod();
 	s_renderingThread = true;
 
-	renderStageNoteSetup();     // STAGE 0: clear old play handles and buffers, setup new play handles
+	renderStageNoteSetup(blockStartTime);     // STAGE 0: clear old play handles and buffers, setup new play handles
 	renderStageInstruments();   // STAGE 1: run and render all play handles
 	renderStageEffects();       // STAGE 2: process effects of all instrument- and sampletracks
 	renderStageMix();           // STAGE 3: do master mix in mixer

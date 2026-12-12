@@ -23,7 +23,6 @@
  */
 
 #include <chrono>
-#include <time.h>
 
 #include "MidiAlsaSeq.h"
 #include "ConfigManager.h"
@@ -39,43 +38,6 @@ namespace mxm
 {
 
 const int EventPollTimeOut = 250;
-
-
-// Translate the sequencer's real-time event stamp to the steady clock. ALSA
-// real-time stamps are wall-clock (gettimeofday) based, so the event's age is
-// measured against CLOCK_REALTIME and subtracted from the receipt time. The
-// epoch difference is never assumed, which keeps the result monotonic even if
-// the wall clock is adjusted. Tick stamps depend on the tempo of the queue the
-// event belongs to and cannot be mapped reliably, so those events keep the
-// receipt time.
-static MidiEvent::InputTimestamp inputTimestamp(
-		const snd_seq_event_t * _ev,
-		MidiEvent::InputTimestamp _receiptTime )
-{
-	if( !snd_seq_ev_is_real( _ev ) || _ev->time.time.tv_sec == 0 )
-	{
-		return _receiptTime;
-	}
-
-	timespec wallNow;
-	clock_gettime( CLOCK_REALTIME, &wallNow );
-
-	const auto eventWall = std::chrono::seconds( _ev->time.time.tv_sec ) +
-				std::chrono::nanoseconds( _ev->time.time.tv_nsec );
-	const auto wall = std::chrono::seconds( wallNow.tv_sec ) +
-				std::chrono::nanoseconds( wallNow.tv_nsec );
-
-	// Reject stamps from the future (e.g. senders scheduling ahead) and
-	// stamps older than any meaningful backlog.
-	if( eventWall > wall || wall - eventWall > std::chrono::seconds( 5 ) )
-	{
-		return _receiptTime;
-	}
-
-	return _receiptTime - std::chrono::duration_cast<
-			std::chrono::steady_clock::duration>( wall - eventWall );
-}
-
 
 
 // static helper functions
@@ -543,8 +505,13 @@ void MidiAlsaSeq::run()
 			}
 			m_seqMutex.unlock();
 
-			const MidiEvent::InputTimestamp inputTime = inputTimestamp(
-					ev, std::chrono::steady_clock::now() );
+			// ALSA sequencer stamps cannot be mapped onto the steady clock:
+			// tick stamps depend on the tempo of the sender's queue, and the
+			// sequencer's "real-time" stamps are the queue timer's position
+			// since it started, not epoch time. The time the input thread
+			// reads the event is therefore the reliable arrival time.
+			const MidiEvent::InputTimestamp inputTime =
+					std::chrono::steady_clock::now();
 
 			snd_seq_addr_t * source = nullptr;
 			MidiPort * dest = nullptr;

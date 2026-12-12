@@ -292,10 +292,15 @@ public:
 	//! Monotonic arrival time of an input event (steady clock domain).
 	using InputClockTime = std::chrono::steady_clock::time_point;
 
-	//! Publishes the session sample clock at @a time. Capture start publishes
-	//! the anchor; phase transitions serialize publishers, so the seqlock stays
-	//! consistent while input callbacks read it.
+	//! Publishes the session sample at the first frame of an audio block, and
+	//! the monotonic time at which that frame is rendered. The engine publishes
+	//! this at every rendered period; a capture start inside the block is
+	//! derived from the same mapping, so count-in and trigger transitions do not
+	//! shift it by an intra-block offset.
 	void setInputClockAnchor(std::uint64_t sample, InputClockTime time);
+	//! Invalidates the arrival-time mapping. Called when a recording session
+	//! restarts its sample clock at zero.
+	void resetInputClockAnchor();
 	//! @returns the session sample for an input arrival time, or std::nullopt
 	//! before the first anchor is published. Does not allocate or block, so
 	//! input callbacks can call it.
@@ -350,10 +355,20 @@ public:
 	 *
 	 * @param dst An audio buffer view to write into. Both interleaved and planar overloads are provided.
 	 */
-	void renderNextBuffer(InterleavedBufferView<float> dst) { renderNextBuffer<InterleavedBufferView<float>>(dst); }
+	void renderNextBuffer(InterleavedBufferView<float> dst)
+	{
+		beginRenderCallback();
+		renderNextBuffer<InterleavedBufferView<float>>(dst);
+		endRenderCallback();
+	}
 
 	//! @copydoc renderNextBuffer(InterleavedBufferView<float>)
-	void renderNextBuffer(PlanarBufferView<float> dst) { renderNextBuffer<PlanarBufferView<float>>(dst); }
+	void renderNextBuffer(PlanarBufferView<float> dst)
+	{
+		beginRenderCallback();
+		renderNextBuffer<PlanarBufferView<float>>(dst);
+		endRenderCallback();
+	}
 
 	/**
 	 * @brief Changes the master bus layout used for rendering and export.
@@ -412,7 +427,14 @@ private:
 		for (auto frame = f_cnt_t{0}; frame < dst.frames(); ++frame)
 		{
 			if (m_outputBufferReadIndex >= m_framesPerPeriod) { m_outputBufferReadIndex = 0; }
-			if (m_outputBufferReadIndex == 0) { renderNextPeriod(); }
+			if (m_outputBufferReadIndex == 0)
+			{
+				// A period starts at this offset in the device callback. Keep
+				// that offset so its sample/time correlation is not compressed
+				// when several periods are rendered in one callback.
+				if (m_renderCallbackActive) { m_renderCallbackFrame = frame; }
+				renderNextPeriod();
+			}
 
 			for (ch_cnt_t channel = 0; channel < sourceChannels; ++channel)
 			{
@@ -463,7 +485,12 @@ private:
 	AudioDevice * tryAudioDevices();
 	MidiClient * tryMidiClients();
 
-	void renderStageNoteSetup();
+	void beginRenderCallback();
+	void endRenderCallback();
+	//! Monotonic time of the first frame of the block being rendered.
+	auto audioBlockStartTime() const -> InputClockTime;
+
+	void renderStageNoteSetup(InputClockTime blockStartTime);
 	void renderStageInstruments();
 	void renderStageEffects();
 	void renderStageMix();
@@ -506,11 +533,19 @@ private:
 	std::array<TrackInputSlot, MaxTrackInputs> m_trackInputs;
 	std::atomic<std::uint64_t> m_inputBlockStamp{0};
 	//! Seqlock-protected anchor from a steady-clock arrival time to the session
-	//! sample clock. Published at capture start, so sample, time and rate agree.
+	//! sample clock. Published at audio block boundaries, so sample, time and
+	//! rate agree for the block being rendered.
 	std::atomic<std::uint32_t> m_inputClockGeneration{0};
 	std::atomic<std::uint64_t> m_inputClockSample{0};
 	std::atomic<std::int64_t> m_inputClockTime{0};
 	std::atomic<sample_rate_t> m_inputClockRate{0};
+	//! Audio-thread-only state for the current device callback. A callback can
+	//! render several engine periods; their block times advance by elapsed
+	//! frames rather than by however long each period took to render.
+	bool m_renderCallbackActive = false;
+	InputClockTime m_renderCallbackStart{};
+	sample_rate_t m_renderCallbackRate = 0;
+	f_cnt_t m_renderCallbackFrame = 0;
 	mutable std::mutex m_trackInputMutex;
 
 	std::unique_ptr<SampleFrame[]> m_outputBufferRead;
