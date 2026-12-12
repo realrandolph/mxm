@@ -66,6 +66,7 @@
 #include "PatternStore.h"
 #include "PianoView.h"
 #include "PositionLine.h"
+#include "RecordingSession.h"
 #include "SimpleTextFloat.h"
 #include "SongEditor.h"
 #include "StepRecorderWidget.h"
@@ -168,8 +169,6 @@ PianoRoll::PianoRoll() :
 	m_chordModel(),
 	m_midiClip( nullptr ),
 	m_currentPosition(),
-	m_recording( false ),
-	m_recordingTrack(false),
 	m_doAutoQuantization(ConfigManager::inst()->value("midi", "autoquantize").toInt() != 0),
 	m_currentNote( nullptr ),
 	m_action( Action::None ),
@@ -295,6 +294,7 @@ PianoRoll::PianoRoll() :
 	m_positionLine = new PositionLine(this, Song::PlayMode::MidiClip);
 
 	connect(Engine::getSong(), &Song::playbackStateChanged, m_positionLine, qOverload<>(&QWidget::update));
+	connect(Engine::getSong(), &Song::recordingStateChanged, this, &PianoRoll::updateRecordingState);
 
 	//update timeline when in step-recording mode
 	connect( &m_stepRecorderWidget, SIGNAL( positionChanged( const mxm::TimePos& ) ),
@@ -302,6 +302,7 @@ PianoRoll::PianoRoll() :
 
 	// update timeline when in record-accompany mode
 	connect(&Engine::getSong()->getTimeline(Song::PlayMode::Song), &Timeline::positionChanged, this, &PianoRoll::updatePositionAccompany);
+	connect(&Engine::getSong()->getTimeline(Song::PlayMode::Pattern), &Timeline::positionChanged, this, &PianoRoll::updatePositionAccompany);
 	// TODO
 /*	connect( engine::getSong()->getPlayPos( Song::PlayMode::Pattern ).m_timeLine,
 				SIGNAL( positionChanged( const mxm::TimePos& ) ),
@@ -871,6 +872,8 @@ void PianoRoll::setCurrentMidiClip( MidiClip* newMidiClip )
 
 	m_stepRecorder.setCurrentMidiClip(newMidiClip);
 
+	updateRecordingState();
+
 	if( ! hasValidMidiClip() )
 	{
 		//resizeEvent( NULL );
@@ -915,8 +918,10 @@ void PianoRoll::setCurrentMidiClip( MidiClip* newMidiClip )
 	// make sure to always get informed about the MIDI clip being destroyed
 	connect( m_midiClip, SIGNAL(destroyedMidiClip(mxm::MidiClip*)), this, SLOT(hideMidiClip(mxm::MidiClip*)));
 
-	connect( m_midiClip->instrumentTrack(), SIGNAL( midiNoteOn( const mxm::Note& ) ), this, SLOT( startRecordNote( const mxm::Note& ) ) );
-	connect( m_midiClip->instrumentTrack(), SIGNAL( midiNoteOff( const mxm::Note& ) ), this, SLOT( finishRecordNote( const mxm::Note& ) ) );
+	connect(m_midiClip->instrumentTrack(), &InstrumentTrack::midiNoteOn, this,
+		[this](const Note& note) { if (m_stepRecorder.isRecording()) { m_stepRecorder.notePressed(note); } });
+	connect(m_midiClip->instrumentTrack(), &InstrumentTrack::midiNoteOff, this,
+		[this](const Note& note) { if (m_stepRecorder.isRecording()) { m_stepRecorder.noteReleased(note); } });
 	connect( m_midiClip, SIGNAL(dataChanged()), this, SLOT(update()));
 	connect( m_midiClip->instrumentTrack()->pianoModel(), SIGNAL(dataChanged()), this, SLOT(update()));
 
@@ -2149,7 +2154,7 @@ void PianoRoll::testPlayNote( Note * n )
 {
 	m_lastKey = n->key();
 
-	if( ! n->isPlaying() && ! m_recording && ! m_stepRecorder.isRecording())
+	if( ! n->isPlaying() && ! isRecording() && ! m_stepRecorder.isRecording())
 	{
 		n->setIsPlaying( true );
 
@@ -4307,15 +4312,6 @@ QList<int> PianoRoll::getAllOctavesForKey( int keyToMirror ) const
 	return keys;
 }
 
-Song::PlayMode PianoRoll::desiredPlayModeForAccompany() const
-{
-	if (m_midiClip->getTrack()->trackContainer() ==	Engine::patternStore())
-	{
-		return Song::PlayMode::Pattern;
-	}
-	return Song::PlayMode::Song;
-}
-
 
 
 
@@ -4339,25 +4335,71 @@ void PianoRoll::play()
 
 
 
-void PianoRoll::record()
+bool PianoRoll::isSharedSessionRecording() const
 {
-	if( Engine::getSong()->isPlaying() )
+	auto* song = Engine::getSong();
+	return song && hasValidMidiClip() && song->recording().isActive()
+		&& song->recording().midiClip(m_midiClip->instrumentTrack()) == m_midiClip;
+}
+
+
+void PianoRoll::startClipRecording(RecordingSession::Transport transport,
+	RecordingSession::ArmMode mode)
+{
+	auto* song = Engine::getSong();
+	auto& session = song->recording();
+	if (session.isActive())
 	{
+		// The round Record button toggles the shared session: an active take
+		// (started here or from the Song-Editor) is stopped, not restarted.
 		stop();
-	}
-	if( m_recording || ! hasValidMidiClip() )
-	{
 		return;
 	}
+	if (!hasValidMidiClip()) { return; }
 
+	auto* track = m_midiClip->instrumentTrack();
+	auto* container = m_midiClip->getTrack()->trackContainer();
+	if (container != song && container != Engine::patternStore()) { return; }
+	if (transport == RecordingSession::Transport::Song && container != song) { return; }
+	if (transport == RecordingSession::Transport::Pattern && container != Engine::patternStore()) { return; }
+
+	if (song->isPlaying()) { stop(); }
 	m_midiClip->addJournalCheckPoint();
-	m_recording = true;
-	m_recordingTrack = false;
+	session.setArmed(track, true);
+	if (session.start(m_midiClip, transport, mode,
+		m_doAutoQuantization ? quantization() : 0))
+	{
+		if (transport != RecordingSession::Transport::MidiClip)
+		{
+			auto* songEditor = GuiApplication::instance()->songEditor()->m_editor;
+			songEditor->timeLine()->setRecording(true);
+			songEditor->positionLine()->setRecording(true);
+		}
+		updateRecordingState();
+	}
+}
 
-	Engine::getSong()->playMidiClip( m_midiClip, false );
 
-	m_timeLine->setRecording(true);
-	m_positionLine->setRecording(true);
+void PianoRoll::record()
+{
+	// Record plays the selected clip itself and overdubs it. The clip stays
+	// selected; the session only borrows it as the capture target.
+	startClipRecording(RecordingSession::Transport::MidiClip,
+		RecordingSession::ArmMode::Immediate);
+}
+
+
+void PianoRoll::recordAfterCountIn()
+{
+	startClipRecording(RecordingSession::Transport::MidiClip,
+		RecordingSession::ArmMode::CountIn);
+}
+
+
+void PianoRoll::recordOnInput()
+{
+	startClipRecording(RecordingSession::Transport::MidiClip,
+		RecordingSession::ArmMode::InputTrigger);
 }
 
 
@@ -4365,92 +4407,13 @@ void PianoRoll::record()
 
 void PianoRoll::recordAccompany()
 {
-	if( Engine::getSong()->isPlaying() )
-	{
-		stop();
-	}
-	if( m_recording || ! hasValidMidiClip() )
-	{
-		return;
-	}
-
-	m_midiClip->addJournalCheckPoint();
-	m_recording = true;
-	m_recordingTrack = false;
-
-	if( m_midiClip->getTrack()->trackContainer() == Engine::getSong() )
-	{
-		Engine::getSong()->playSong();
-	}
-	else
-	{
-		Engine::getSong()->playPattern();
-	}
-
-	auto* songEditor = GuiApplication::instance()->songEditor()->m_editor;
-
-	songEditor->timeLine()->setRecording(true);
-	songEditor->positionLine()->setRecording(true);
-}
-
-
-
-
-bool PianoRoll::recordTrack(InstrumentTrack* track)
-{
-	if (!track || m_recording || track->trackContainer() != Engine::getSong()) { return false; }
-	if (m_stepRecorder.isRecording()) { m_stepRecorder.stop(); }
-
-	auto song = Engine::getSong();
-	const auto position = song->playMode() == Song::PlayMode::Song
-		? song->getPlayPos(Song::PlayMode::Song) : song->getPlayPos(Song::PlayMode::None);
-	if (song->playMode() != Song::PlayMode::None && song->playMode() != Song::PlayMode::Song)
-	{
-		song->stop();
-	}
-
-	auto clip = static_cast<MidiClip*>(track->createClip(position));
-	clip->setAutoResize(false);
-	clip->changeLength(TimePos(1));
-	setCurrentMidiClip(clip);
-	clip->addJournalCheckPoint();
-	m_recordingNotes.clear();
-	m_recording = true;
-	m_recordingTrack = true;
-	if (song->playMode() != Song::PlayMode::Song)
-	{
-		song->setPlayPos(position.getTicks(), Song::PlayMode::Song);
-	}
-	if (song->playMode() == Song::PlayMode::Song)
-	{
-		if (song->isPaused()) { song->togglePause(); }
-		else if (!song->isPlaying()) { song->playSong(); }
-	}
-	else { song->playSong(); }
-
-	auto* songEditor = GuiApplication::instance()->songEditor()->m_editor;
-	songEditor->timeLine()->setRecording(true);
-	songEditor->positionLine()->setRecording(true);
-	m_timeLine->setRecording(true);
-	m_positionLine->setRecording(true);
-	return true;
-}
-
-
-bool PianoRoll::isRecordingTrack(const InstrumentTrack* track) const
-{
-	return m_recording && m_recordingTrack && hasValidMidiClip() && m_midiClip->instrumentTrack() == track;
-}
-
-
-void PianoRoll::updateRecordingClipLength()
-{
-	if (!m_recording || !m_recordingTrack || !hasValidMidiClip()) { return; }
-	auto song = Engine::getSong();
-	if (song->playMode() != Song::PlayMode::Song) { return; }
-	const auto ticks = std::max(song->getPlayPos(Song::PlayMode::Song).getTicks() -
-		m_midiClip->startPosition().getTicks(), 1);
-	m_midiClip->changeLength(TimePos(ticks));
+	if (!hasValidMidiClip()) { return; }
+	auto* container = m_midiClip->getTrack()->trackContainer();
+	const auto transport = container == Engine::patternStore()
+		? RecordingSession::Transport::Pattern : RecordingSession::Transport::Song;
+	// Accompany keeps the container transport: the Song for Song clips and
+	// the selected pattern (Beat/Bassline) for Pattern-Editor clips.
+	startClipRecording(transport, RecordingSession::ArmMode::Immediate);
 }
 
 
@@ -4487,36 +4450,9 @@ bool PianoRoll::toggleStepRecording()
 
 void PianoRoll::stop()
 {
-	auto song = Engine::getSong();
-	if (m_recordingTrack && hasValidMidiClip()) { updateRecordingClipLength(); }
-	if (m_recording && hasValidMidiClip() && song->playMode() != Song::PlayMode::None)
-	{
-		auto endPosition = song->getPlayPos(song->playMode());
-		if (song->playMode() == Song::PlayMode::Song)
-		{
-			endPosition -= m_midiClip->startPosition();
-		}
-		for (const auto& startedNote : m_recordingNotes)
-		{
-			const auto length = TimePos(std::max(endPosition.getTicks() - startedNote.pos().getTicks(), 1));
-			Note recordedNote(length, startedNote.pos(),
-				startedNote.key(), startedNote.getVolume(), startedNote.getPanning());
-			const auto* midiPort = m_midiClip->instrumentTrack()->midiPort();
-			recordedNote.setMidiChannel(midiPort->outputChannel() == 0
-				? startedNote.midiChannel() : midiPort->realOutputChannel());
-			if (m_doAutoQuantization)
-			{
-				recordedNote.quantizeLength(quantization());
-				recordedNote.quantizePos(quantization());
-			}
-			recordedNote.setLength(std::max(recordedNote.length(), TimePos(1)));
-			m_midiClip->addNote(recordedNote, false);
-		}
-	}
-	m_recordingNotes.clear();
+	auto* song = Engine::getSong();
 	song->stop();
-	m_recording = false;
-	m_recordingTrack = false;
+	m_sessionRecording = false;
 	m_scrollBack = m_timeLine->autoScroll() != TimeLineWidget::AutoScrollState::Disabled;
 
 	auto* songEditor = GuiApplication::instance()->songEditor()->m_editor;
@@ -4530,94 +4466,14 @@ void PianoRoll::stop()
 
 
 
-void PianoRoll::stopRecording()
+void PianoRoll::updateRecordingState()
 {
-	if (m_recordingTrack && hasValidMidiClip())
-	{
-		updateRecordingClipLength();
-	}
-	m_recordingTrack = false;
-	m_recording = false;
+	m_sessionRecording = isSharedSessionRecording();
+	m_timeLine->setRecording(m_sessionRecording);
+	m_positionLine->setRecording(m_sessionRecording);
 }
 
 
-
-
-void PianoRoll::startRecordNote(const Note & n )
-{
-	if(hasValidMidiClip())
-	{
-		if( m_recording &&
-			Engine::getSong()->isPlaying() &&
-			(Engine::getSong()->playMode() == desiredPlayModeForAccompany() ||
-			Engine::getSong()->playMode() == Song::PlayMode::MidiClip ))
-		{
-			TimePos sub;
-			if( Engine::getSong()->playMode() == Song::PlayMode::Song )
-			{
-				sub = m_midiClip->startPosition();
-			}
-			Note n1( 1, Engine::getSong()->getPlayPos(
-						Engine::getSong()->playMode() ) - sub,
-					n.key(), n.getVolume(), n.getPanning() );
-			n1.setMidiChannel(n.midiChannel());
-			if( n1.pos() >= 0 )
-			{
-				m_recordingNotes << n1;
-			}
-		}
-		else if (m_stepRecorder.isRecording())
-		{
-			m_stepRecorder.notePressed(n);
-		}
-	}
-}
-
-
-
-
-void PianoRoll::finishRecordNote(const Note & n )
-{
-	if(hasValidMidiClip())
-	{
-		if( m_recording &&
-			Engine::getSong()->isPlaying() &&
-				( Engine::getSong()->playMode() ==
-						desiredPlayModeForAccompany() ||
-					Engine::getSong()->playMode() ==
-						Song::PlayMode::MidiClip ) )
-		{
-			for( QList<Note>::Iterator it = m_recordingNotes.begin();
-						it != m_recordingNotes.end(); ++it )
-			{
-				if (it->key() == n.key() && it->midiChannel() == n.midiChannel())
-				{
-					Note n1(n.length(), it->pos(),
-							it->key(), it->getVolume(),
-							it->getPanning(), n.detuning());
-					const auto* midiPort = m_midiClip->instrumentTrack()->midiPort();
-					n1.setMidiChannel(midiPort->outputChannel() == 0
-						? it->midiChannel() : midiPort->realOutputChannel());
-
-					if (m_doAutoQuantization)
-					{
-						n1.quantizeLength(quantization());
-						n1.quantizePos(quantization());
-					}
-					n1.setLength(std::max(n1.length(), TimePos(1)));
-					m_midiClip->addNote(n1, false);
-					update();
-					m_recordingNotes.erase( it );
-					break;
-				}
-			}
-		}
-		else if (m_stepRecorder.isRecording())
-		{
-			m_stepRecorder.noteReleased(n);
-		}
-	}
-}
 
 
 
@@ -5015,24 +4871,29 @@ void PianoRoll::updatePositionLineHeight()
 
 void PianoRoll::updatePositionAccompany()
 {
-	const TimePos& t = Engine::getSong()->getPlayPos(Song::PlayMode::Song);
-	Song * s = Engine::getSong();
+	auto* song = Engine::getSong();
+	if (!isRecording() || !hasValidMidiClip()) { return; }
 
-	if( m_recording && hasValidMidiClip() &&
-					s->playMode() != Song::PlayMode::MidiClip )
+	TimePos pos;
+	switch (song->playMode())
 	{
-		TimePos pos = t;
-		if (s->playMode() != Song::PlayMode::Pattern)
-		{
-			pos -= m_midiClip->startPosition() + m_midiClip->startTimeOffset();
-		}
-		if( (int) pos > 0 )
-		{
-			// Passing false to prevent any `positionJumped` signals from being emitted, since this movement is supposed
-			// to be smoothly tracking the Song's timeline, not the from user forcefully dragging it.
-			m_timeLine->timeline()->setTicks(pos, false);
-			autoScroll( pos );
-		}
+	case Song::PlayMode::Song:
+		pos = song->getPlayPos(Song::PlayMode::Song)
+			- m_midiClip->startPosition() - m_midiClip->startTimeOffset();
+		break;
+	case Song::PlayMode::Pattern:
+		pos = song->getPlayPos(Song::PlayMode::Pattern);
+		break;
+	default:
+		// MidiClip transport already advances this Piano-Roll's timeline.
+		return;
+	}
+	if (pos.getTicks() >= 0)
+	{
+		// Passing false to prevent any `positionJumped` signals from being emitted, since this movement is supposed
+		// to be smoothly tracking the Song's timeline, not the from user forcefully dragging it.
+		m_timeLine->timeline()->setTicks(pos, false);
+		autoScroll(pos);
 	}
 }
 
@@ -5288,14 +5149,32 @@ PianoRollWindow::PianoRollWindow() :
 	m_editor(new PianoRoll())
 {
 	setCentralWidget( m_editor );
-	connect(getGUI()->mainWindow(), &MainWindow::periodicUpdate,
-		m_editor, &PianoRoll::updateRecordingClipLength);
 
 	m_playAction->setToolTip(tr( "Play/pause current clip (Space)" ) );
-	m_recordAction->setToolTip(tr( "Record notes from MIDI-device/channel-piano" ) );
+	m_recordAction->setToolTip(tr( "Record notes now from MIDI-device/channel-piano. Right-click for countdown or input-trigger options." ) );
 	m_recordAccompanyAction->setToolTip( tr( "Record notes from MIDI-device/channel-piano while playing song or pattern track" ) );
 	m_toggleStepRecordingAction->setToolTip( tr( "Record notes from MIDI-device/channel-piano, one step at the time" ) );
 	m_stopAction->setToolTip( tr( "Stop playing of current clip (Space)" ) );
+
+	m_recordingOverlay = MainWindow::createRecordingStatusOverlay(m_editor);
+	auto* song = Engine::getSong();
+	connect(song, &Song::recordingStateChanged, this, &PianoRollWindow::updateRecordingStatus);
+	connect(getGUI()->mainWindow(), &MainWindow::periodicUpdate, this, &PianoRollWindow::updateRecordingStatus);
+	updateRecordingStatus();
+
+	// The record button keeps the selected clip and exposes the same pre-roll
+	// choices as the shared Song-Editor session.
+	if (auto* recordButton = qobject_cast<QToolButton*>(m_toolBar->widgetForAction(m_recordAction)))
+	{
+		recordButton->setContextMenuPolicy(Qt::CustomContextMenu);
+		connect(recordButton, &QToolButton::customContextMenuRequested, this,
+			[this, recordButton](const QPoint& pos) {
+				QMenu menu(recordButton);
+				menu.addAction(tr("Record after countdown"), this, &PianoRollWindow::recordAfterCountIn);
+				menu.addAction(tr("Record upon detected input"), this, &PianoRollWindow::recordOnInput);
+				menu.exec(recordButton->mapToGlobal(pos));
+			});
+	}
 
 	DropToolBar *notesActionsToolBar = addDropToolBarToTop( tr( "Edit actions" ) );
 
@@ -5673,33 +5552,6 @@ void PianoRollWindow::record()
 
 
 
-bool PianoRollWindow::recordTrack(InstrumentTrack* track)
-{
-	stopStepRecording();
-	return m_editor->recordTrack(track);
-}
-
-
-bool PianoRollWindow::isRecordingTrack(const InstrumentTrack* track) const
-{
-	return m_editor->isRecordingTrack(track);
-}
-
-
-void PianoRollWindow::recordInputNoteOn(const Note& note)
-{
-	m_editor->recordInputNoteOn(note);
-}
-
-
-void PianoRollWindow::recordInputNoteOff(const Note& note)
-{
-	m_editor->recordInputNoteOff(note);
-}
-
-
-
-
 void PianoRollWindow::recordAccompany()
 {
 	stopStepRecording(); //step recording mode is mutually exclusive with other record modes
@@ -5708,9 +5560,23 @@ void PianoRollWindow::recordAccompany()
 }
 
 
+void PianoRollWindow::recordAfterCountIn()
+{
+	stopStepRecording();
+	m_editor->recordAfterCountIn();
+}
+
+
+void PianoRollWindow::recordOnInput()
+{
+	stopStepRecording();
+	m_editor->recordOnInput();
+}
+
+
 void PianoRollWindow::toggleStepRecording()
 {
-	if(isRecording())
+	if(isRecording() || Engine::getSong()->recording().isActive())
 	{
 		// step recording mode is mutually exclusive with other record modes
 		// stop them before starting step recording
@@ -5721,14 +5587,6 @@ void PianoRollWindow::toggleStepRecording()
 
 	updateStepRecordingIcon();
 }
-
-void PianoRollWindow::stopRecording()
-{
-	m_editor->stopRecording();
-}
-
-
-
 
 void PianoRollWindow::reset()
 {
@@ -6025,6 +5883,22 @@ void PianoRollWindow::updateStepRecordingIcon()
 	{
 		m_toggleStepRecordingAction->setIcon(embed::getIconPixmap("record_step_off"));
 	}
+}
+
+
+void PianoRollWindow::updateRecordingStatus()
+{
+	auto* song = Engine::getSong();
+	if (!song || !m_recordingOverlay) { return; }
+	song->recording().service();
+	const auto active = song->recording().isActive();
+	m_recordingOverlay->setVisible(active);
+	if (!active) { return; }
+
+	m_recordingOverlay->setText(getGUI()->mainWindow()->recordingStatusText());
+	m_recordingOverlay->adjustSize();
+	m_recordingOverlay->move(m_editor->rect().center() - m_recordingOverlay->rect().center());
+	m_recordingOverlay->raise();
 }
 
 

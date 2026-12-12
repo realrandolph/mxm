@@ -386,7 +386,7 @@ void MxmPluginBridge::run(f_cnt_t frames)
 		ctx.timeSigNumerator = song->getTimeSigModel().getNumerator();
 		ctx.timeSigDenominator = song->getTimeSigModel().getDenominator();
 		ctx.playing = song->isPlaying() || song->isExporting();
-		ctx.recording = song->isRecording();
+		ctx.recording = song->recording().isCapturing();
 	}
 
 	m_plugin->process(m_inputPtrs.empty() ? nullptr : m_inputPtrs.data(),

@@ -32,6 +32,7 @@
 #include <samplerate.h>
 
 #include <array>
+#include <chrono>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -272,14 +273,40 @@ public:
 
 	//! Publishes backend track-port audio. Real-time safe in normal use.
 	void pushTrackInputFrames(quint64 id, PlanarBufferView<const float> frames);
+	void pushTrackInputFrames(quint64 id, PlanarBufferView<const float> frames, std::uint64_t startSample);
 	void pushTrackInputFrames(quint64 id, InterleavedBufferView<const float> frames);
+	void pushTrackInputFrames(quint64 id, InterleavedBufferView<const float> frames, std::uint64_t startSample);
 	//! Changes the active source channel count at a backend-controlled safe boundary.
 	void setTrackInputChannels(quint64 id, ch_cnt_t channels);
 	auto trackInputChannels(quint64 id) const -> ch_cnt_t;
 
 	//! @returns the last drained block for a track input port.
 	auto trackInputBuffer(quint64 id) const -> PlanarBufferView<const float>;
+	auto trackInputStartSample(quint64 id) const -> std::uint64_t;
 	auto trackInputDroppedFrames(quint64 id) const -> std::uint64_t;
+	auto trackInputClockGap(quint64 id) const -> bool;
+	void resetTrackInputClockGap(quint64 id);
+	void setInputBlockStamp(std::uint64_t sample) { m_inputBlockStamp.store(sample, std::memory_order_relaxed); }
+	auto inputBlockStamp() const -> std::uint64_t { return m_inputBlockStamp.load(std::memory_order_relaxed); }
+
+	//! Monotonic arrival time of an input event (steady clock domain).
+	using InputClockTime = std::chrono::steady_clock::time_point;
+
+	//! Publishes the session sample at the first frame of an audio block, and
+	//! the monotonic time at which that frame is rendered. The engine publishes
+	//! this at every rendered period; a capture start inside the block is
+	//! derived from the same mapping, so count-in and trigger transitions do not
+	//! shift it by an intra-block offset.
+	void setInputClockAnchor(std::uint64_t sample, InputClockTime time);
+	//! Invalidates the arrival-time mapping. Called when a recording session
+	//! restarts its sample clock at zero.
+	void resetInputClockAnchor();
+	//! @returns the session sample for an input arrival time, or std::nullopt
+	//! before the first anchor is published. Does not allocate or block, so
+	//! input callbacks can call it.
+	auto inputSampleForTime(InputClockTime time) const -> std::optional<std::uint64_t>;
+	//! Drains queued capture blocks into the snapshot the record handle reads.
+	void drainTrackInputFrames();
 	//! Records that an assigned capture failed to open or its reader exited.
 	void setTrackInputCaptureFailed(quint64 id, bool failed);
 	auto trackInputCaptureFailed(quint64 id) const -> bool;
@@ -379,9 +406,13 @@ signals:
 
 
 private:
+	template<typename Buffer>
+	void pushTrackInputFramesImpl(quint64 id, Buffer frames, std::uint64_t startSample);
+
 	void renderNextBuffer(AudioBufferView<float> auto dst)
 	{
 		if (!m_masterBufferRead || dst.channels() == 0) { return; }
+		beginRenderCallback();
 
 		const auto source = logicalBuffers(*m_masterBufferRead, m_masterLayout);
 		const auto sourceChannels = source.channels();
@@ -390,7 +421,14 @@ private:
 		for (auto frame = f_cnt_t{0}; frame < dst.frames(); ++frame)
 		{
 			if (m_outputBufferReadIndex >= m_framesPerPeriod) { m_outputBufferReadIndex = 0; }
-			if (m_outputBufferReadIndex == 0) { renderNextPeriod(); }
+			if (m_outputBufferReadIndex == 0)
+			{
+				// A period starts at this offset in the device callback. Keep
+				// that offset so its sample/time correlation is not compressed
+				// when several periods are rendered in one callback.
+				m_renderCallbackFrame = frame;
+				renderNextPeriod();
+			}
 
 			for (ch_cnt_t channel = 0; channel < sourceChannels; ++channel)
 			{
@@ -429,6 +467,7 @@ private:
 
 			++m_outputBufferReadIndex;
 		}
+		endRenderCallback();
 	}
 
 	AudioEngine( bool renderOnly );
@@ -441,8 +480,12 @@ private:
 	AudioDevice * tryAudioDevices();
 	MidiClient * tryMidiClients();
 
-	void drainTrackInputFrames();
-	void renderStageNoteSetup();
+	void beginRenderCallback();
+	void endRenderCallback();
+	//! Monotonic time of the first frame of the block being rendered.
+	auto audioBlockStartTime() const -> InputClockTime;
+
+	void renderStageNoteSetup(InputClockTime blockStartTime);
 	void renderStageInstruments();
 	void renderStageEffects();
 	void renderStageMix();
@@ -471,8 +514,11 @@ private:
 		std::unique_ptr<AudioBuffer> queue;
 		std::unique_ptr<AudioBuffer> snapshot;
 		std::vector<f_cnt_t> blockFrames;
+		std::array<std::uint64_t, InputCaptureBlocks> blockStartSample{};
 		f_cnt_t queueBlockFrames = 0;
 		f_cnt_t snapshotFrames = 0;
+		std::uint64_t snapshotStartSample = 0;
+		std::atomic_bool clockGap{false};
 		std::atomic<std::uint32_t> readIndex{0};
 		std::atomic<std::uint32_t> writeIndex{0};
 		std::atomic<std::uint64_t> droppedFrames{0};
@@ -480,6 +526,21 @@ private:
 	};
 
 	std::array<TrackInputSlot, MaxTrackInputs> m_trackInputs;
+	std::atomic<std::uint64_t> m_inputBlockStamp{0};
+	//! Seqlock-protected anchor from a steady-clock arrival time to the session
+	//! sample clock. Published at audio block boundaries, so sample, time and
+	//! rate agree for the block being rendered.
+	std::atomic<std::uint32_t> m_inputClockGeneration{0};
+	std::atomic<std::uint64_t> m_inputClockSample{0};
+	std::atomic<std::int64_t> m_inputClockTime{0};
+	std::atomic<sample_rate_t> m_inputClockRate{0};
+	//! Audio-thread-only state for the current device callback. A callback can
+	//! render several engine periods; their block times advance by elapsed
+	//! frames rather than by however long each period took to render.
+	bool m_renderCallbackActive = false;
+	InputClockTime m_renderCallbackStart{};
+	sample_rate_t m_renderCallbackRate = 0;
+	f_cnt_t m_renderCallbackFrame = 0;
 	mutable std::mutex m_trackInputMutex;
 
 	std::unique_ptr<SampleFrame[]> m_outputBufferRead;

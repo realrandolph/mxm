@@ -76,6 +76,43 @@ auto resolveSdlDeviceName(const QString& selectedDevice, int capture) -> QString
 	// than treating device index zero as the default.
 	return {};
 }
+
+auto preferredCaptureChannels(const QString& deviceName, bool useDefault) -> ch_cnt_t
+{
+	SDL_AudioSpec preferred{};
+#if SDL_VERSION_ATLEAST(2, 24, 0)
+	if (useDefault)
+	{
+		if (SDL_GetDefaultAudioInfo(nullptr, &preferred, 1) == 0
+			&& (preferred.channels == 1 || preferred.channels == 2))
+		{
+			return preferred.channels;
+		}
+	}
+#endif
+#if SDL_VERSION_ATLEAST(2, 0, 16)
+	if (!useDefault)
+	{
+		for (int index = 0; index < SDL_GetNumAudioDevices(1); ++index)
+		{
+			const auto* name = SDL_GetAudioDeviceName(index, 1);
+			if (!name || deviceName != QString::fromUtf8(name)) { continue; }
+			if (SDL_GetAudioDeviceSpec(index, 1, &preferred) == 0
+				&& (preferred.channels == 1 || preferred.channels == 2))
+			{
+				return preferred.channels;
+			}
+			break;
+		}
+	}
+#else
+	Q_UNUSED(deviceName);
+	Q_UNUSED(useDefault);
+#endif
+	// Unknown metadata is treated as stereo. SDL will convert a mono device to
+	// the requested layout instead of exposing a guessed left-only channel map.
+	return 2;
+}
 } // namespace
 
 AudioSdl::AudioSdl(bool& _success_ful, AudioEngine* _audioEngine)
@@ -218,9 +255,10 @@ auto AudioSdl::inputSources() const -> std::vector<AudioInputSource>
 	auto sources = std::vector<AudioInputSource>{};
 	if (m_supportsCapture)
 	{
+		const auto channels = preferredCaptureChannels({}, true);
 		sources.push_back(makeAudioInputSource(
-			QString::fromLatin1(SystemDefaultInputSourceId), QObject::tr("System Default"), 2,
-			{QString::fromLatin1(SystemDefaultInputSourceId)}, true));
+			QString::fromLatin1(SystemDefaultInputSourceId), QObject::tr("System Default"), channels,
+			{QString::fromLatin1(SystemDefaultInputSourceId)}));
 	}
 	const auto count = SDL_GetNumAudioDevices(1);
 	for (int index = 0; index < count; ++index)
@@ -228,11 +266,12 @@ auto AudioSdl::inputSources() const -> std::vector<AudioInputSource>
 		const auto* name = SDL_GetAudioDeviceName(index, 1);
 		if (!name || !*name) { continue; }
 		const auto deviceName = QString::fromUtf8(name);
+		const auto channels = preferredCaptureChannels(deviceName, false);
 		sources.push_back(makeAudioInputSource(
 			QStringLiteral("sdl:") + deviceName,
 			deviceName,
-			2,
-			{deviceName}, true));
+			channels,
+			{deviceName}));
 	}
 	return sources;
 }
@@ -273,15 +312,17 @@ void AudioSdl::setTrackInputSource(quint64 id, const QStringList& endpointPorts)
 	SDL_AudioSpec desired{};
 	desired.freq = sampleRate();
 	desired.format = AUDIO_F32SYS;
-	desired.channels = 2;
+	desired.channels = static_cast<Uint8>(audioEngine()->trackInputChannels(id));
 	desired.samples = static_cast<Uint16>(audioEngine()->framesPerAudioBuffer());
 	desired.callback = sdlTrackInputCallback;
 	desired.userdata = &capture;
 	const auto useDefault = endpointPorts.front() == QLatin1String(SystemDefaultInputSourceId);
 	const auto deviceName = endpointPorts.front().toUtf8();
 	SDL_AudioSpec actual{};
-	capture.device = SDL_OpenAudioDevice(useDefault ? nullptr : deviceName.constData(), 1, &desired, &actual,
-		SDL_AUDIO_ALLOW_CHANNELS_CHANGE);
+	// Keep the requested channel layout. SDL converts the device's native
+	// format/channels rather than allowing a mono endpoint to surface as an
+	// ambiguous two-channel stream.
+	capture.device = SDL_OpenAudioDevice(useDefault ? nullptr : deviceName.constData(), 1, &desired, &actual, 0);
 	if (capture.device == 0 || actual.format != AUDIO_F32SYS || actual.channels == 0
 		|| actual.channels > MaxChannelsPerAudioBuffer)
 	{

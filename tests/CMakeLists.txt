@@ -8,6 +8,7 @@ set(MXM_TESTS
 	src/core/AudioBufferTest.cpp
 	src/core/AudioChannelLayoutTest.cpp
 	src/core/AudioEngineCaptureTest.cpp
+	src/core/AudioEngineClockCorrelationTest.cpp
 	src/core/AudioEngineTrackInputTest.cpp
 	src/core/AutomatableModelTest.cpp
 	src/core/MathTest.cpp
@@ -15,6 +16,7 @@ set(MXM_TESTS
 	src/core/NoteTest.cpp
 	src/core/PerTrackRecordingTest.cpp
 	src/core/ProjectVersionTest.cpp
+	src/core/RecordingSessionTest.cpp
 	src/core/RelativePathsTest.cpp
 	src/core/SampleBufferTest.cpp
 	src/core/SampleCaptureTest.cpp

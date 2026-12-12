@@ -26,6 +26,7 @@
 #define MXM_MIDI_EVENT_H
 
 #include <cstdlib>
+#include <chrono>
 #include "Midi.h"
 #include "panning.h"
 #include "volume.h"
@@ -37,6 +38,7 @@ class MidiEvent
 {
 public:
 	enum class Source { Internal, External };
+	using InputTimestamp = std::chrono::steady_clock::time_point;
 
 	MidiEvent(MidiEventTypes type = MidiActiveSensing,
 				int8_t channel = 0,
@@ -72,6 +74,11 @@ public:
 	{
 		return m_type;
 	}
+
+	//! Input arrival time in the monotonic clock domain, if supplied by the backend.
+	InputTimestamp inputTimestamp() const { return m_inputTimestamp; }
+	bool hasInputTimestamp() const { return m_inputTimestamp != InputTimestamp{}; }
+	void setInputTimestamp(InputTimestamp timestamp) { m_inputTimestamp = timestamp; }
 
 	void setType( MidiEventTypes type )
 	{
@@ -219,6 +226,7 @@ private:
 
 	// Stores the source of the MidiEvent: Internal or External (hardware controllers).
 	Source m_source;
+	InputTimestamp m_inputTimestamp{};
 } ;
 
 } // namespace mxm

@@ -24,14 +24,25 @@
  */
  
 #include "AutomationTrackView.h"
-#include "AutomationClip.h"
+
+#include <QAction>
+#include <QContextMenuEvent>
+#include <QLabel>
+#include <QMenu>
+#include <QMouseEvent>
+
 #include "AutomationTrack.h"
-#include "DeprecationHelper.h"
+#include "AutomatableModel.h"
 #include "embed.h"
 #include "Engine.h"
+#include "GuiApplication.h"
+#include "KeyboardShortcuts.h"
+#include "Knob.h"
+#include "MainWindow.h"
 #include "ProjectJournal.h"
+#include "RecordButton.h"
+#include "Song.h"
 #include "StringPairDrag.h"
-#include "TrackContainerView.h"
 #include "TrackLabelButton.h"
 
 namespace mxm::gui
@@ -45,7 +56,39 @@ AutomationTrackView::AutomationTrackView( AutomationTrack * _at, TrackContainerV
 		tlb->setIcon(embed::getIconPixmap("automation_track"));
 		tlb->move(3, 1);
 		tlb->show();
+
+		m_recordButton = createRecordButton(_at, getTrackSettingsWidget(),
+			tr("Record automation"), tr("Arm this automation track for recording."),
+			[this] { updateRecordingControls(); });
+		m_recordButton->move(tlb->width() + 6, 6);
+		m_recordButton->show();
+
+		const int targetX = m_recordButton->x() + m_recordButton->width() + 4;
+
+		// A small knob bound to the assigned parameter shows its live value.
+		m_targetKnob = new Knob(KnobType::Small17, getTrackSettingsWidget(), tr("Assigned automation parameter"));
+		m_targetKnob->setFocusPolicy(Qt::NoFocus);
+		m_targetKnob->setAcceptDrops(false);
+		m_targetKnob->setAccessibleName(tr("Assigned automation parameter"));
+		m_targetKnob->move(targetX, qMax(0, (getTrackSettingsWidget()->height() - m_targetKnob->height()) / 2));
+		m_targetKnob->hide();
+
+		m_targetHint = new QLabel(tr("Drop a\nparameter"), getTrackSettingsWidget());
+		m_targetHint->setAlignment(Qt::AlignCenter);
+		m_targetHint->setAcceptDrops(false);
+		m_targetHint->setStyleSheet("QLabel { color: palette(mid); font-size: 8px; }");
+		m_targetHint->setAccessibleName(tr("Automation target assignment hint"));
+		m_targetHint->setToolTip(tr("Hold %1 and drag an automatable parameter from any track or plugin onto this automation track to assign it.").arg(UI_COPY_KEY));
+		m_targetHint->setGeometry(targetX, 3,
+			qMax(0, getTrackSettingsWidget()->width() - targetX - 4), 24);
+		m_targetHint->show();
+
 		setModel(_at);
+
+		connect(_at, &AutomationTrack::dataChanged, this, &AutomationTrackView::updateRecordingControls);
+		connect(getGUI()->mainWindow(), &MainWindow::periodicUpdate, this, &AutomationTrackView::updateRecordingControls);
+		connect(Engine::getSong(), &Song::recordingStateChanged, this, &AutomationTrackView::updateRecordingControls);
+		updateRecordingControls();
 }
 
 void AutomationTrackView::dragEnterEvent( QDragEnterEvent * _dee )
@@ -65,23 +108,136 @@ void AutomationTrackView::dropEvent( QDropEvent * _de )
 		auto mod = dynamic_cast<AutomatableModel*>(Engine::projectJournal()->journallingObject(val.toInt()));
 		if( mod != nullptr )
 		{
-			const int deX = position(_de).x();
-			TimePos pos = TimePos(trackContainerView()->currentPosition()
-				+ (deX - getTrackContentWidget()->x()) * TimePos::ticksPerBar()
-				/ static_cast<int>(trackContainerView()->pixelsPerBar())).toAbsoluteBar();
-
-			if( pos.getTicks() < 0 )
-			{
-				pos.setTicks( 0 );
-			}
-
-			Clip * clip = getTrack()->createClip( pos );
-			auto autoClip = dynamic_cast<AutomationClip*>(clip);
-			autoClip->addObject( mod );
+			// Dropping a parameter only assigns it. Automation data is created
+			// explicitly by the user, not implicitly on assignment.
+			static_cast<AutomationTrack*>(getTrack())->setAutomatableModel(mod);
+			// StringPairDrag proposes a copy action; keep accepting that action
+			// regardless of whether a modifier was held during the drop.
+			_de->acceptProposedAction();
 		}
 	}
 
 	update();
+}
+
+
+
+
+void AutomationTrackView::contextMenuEvent( QContextMenuEvent * ce )
+{
+	auto* track = static_cast<AutomationTrack*>(getTrack());
+	QMenu menu(this);
+	QAction* unassign = menu.addAction(tr("Unassign parameter"));
+	unassign->setEnabled(track->automatableModel() != nullptr);
+	if (menu.exec(ce->globalPos()) == unassign)
+	{
+		unassignTarget();
+	}
+	ce->accept();
+}
+
+
+
+
+void AutomationTrackView::mousePressEvent( QMouseEvent * me )
+{
+	// Middle-clicking the track header clears the assignment. Middle clicks on
+	// controls such as the target knob are still handled by those widgets.
+	if (me->button() == Qt::MiddleButton &&
+		static_cast<AutomationTrack*>(getTrack())->automatableModel() != nullptr)
+	{
+		unassignTarget();
+		me->accept();
+		return;
+	}
+
+	TrackView::mousePressEvent(me);
+}
+
+
+
+
+void AutomationTrackView::unassignTarget()
+{
+	auto* track = static_cast<AutomationTrack*>(getTrack());
+	if (track->automatableModel() == nullptr)
+	{
+		return;
+	}
+
+	// Never leave the track armed without a target to record.
+	auto& recording = Engine::getSong()->recording();
+	if (recording.isArmed(track))
+	{
+		recording.setArmed(track, false);
+	}
+
+	track->setAutomatableModel(nullptr);
+	updateRecordingControls();
+}
+
+
+
+
+void AutomationTrackView::updateRecordingControls()
+{
+	updateTargetDisplay();
+	updateRecordButton(m_recordButton, getTrack(), m_targetAssigned,
+		m_targetAssigned ? QString{} :
+		tr("ARM is disabled until a parameter is assigned. Hold %1 and drag an automatable parameter from any track or plugin onto this track to assign it.").arg(UI_COPY_KEY));
+}
+
+
+
+
+void AutomationTrackView::updateTargetDisplay()
+{
+	AutomatableModel* model = static_cast<AutomationTrack*>(getTrack())->automatableModel();
+	const bool hasTarget = model != nullptr;
+	// Knob is a FloatModelView; automation can also target integer and boolean
+	// models, so only bind the graphical control when the target is float-based.
+	const bool canShowKnob = dynamic_cast<FloatModel*>(model) != nullptr;
+
+	if (canShowKnob && (!m_targetKnobBound || m_targetKnob->modelUntyped() != model))
+	{
+		m_targetKnob->setModel(model);
+		m_targetKnobBound = true;
+	}
+	else if (!canShowKnob && m_targetKnobBound)
+	{
+		m_targetKnob->unsetModel();
+		m_targetKnobBound = false;
+	}
+	m_targetAssigned = hasTarget;
+
+	m_targetKnob->setVisible(canShowKnob);
+	m_targetHint->setVisible(!canShowKnob);
+
+	if (hasTarget)
+	{
+		QString path = model->fullDisplayName().trimmed();
+		if (path.isEmpty())
+		{
+			path = tr("Unnamed parameter");
+		}
+		const QString value = model->displayValue(model->value<float>());
+		const QString tip = tr("Assigned parameter: %1\nCurrent value: %2").arg(path, value);
+		if (canShowKnob && m_targetKnob->toolTip() != tip)
+		{
+			m_targetKnob->setToolTip(tip);
+		}
+		if (canShowKnob && m_targetKnob->accessibleDescription() != path)
+		{
+			m_targetKnob->setAccessibleDescription(path);
+		}
+		m_targetHint->setText(tr("Assigned"));
+		m_targetHint->setToolTip(tip);
+	}
+	else
+	{
+		m_targetHint->setText(tr("Drop a\nparameter"));
+		m_targetHint->setToolTip(tr("Hold %1 and drag an automatable parameter from any track or plugin onto this automation track to assign it.").arg(UI_COPY_KEY));
+	}
 }
 
 

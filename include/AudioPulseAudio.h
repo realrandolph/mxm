@@ -112,6 +112,7 @@ private:
 		AudioEngine* engine = nullptr;
 		quint64 trackId = 0;
 		pa_stream* stream = nullptr;
+		ch_cnt_t channels = 2;
 	};
 
 	void startProcessingImpl() override;

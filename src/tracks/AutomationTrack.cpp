@@ -28,6 +28,8 @@
 
 #include "AutomationTrackView.h"
 #include "AutomationClip.h"
+#include "Engine.h"
+#include "ProjectJournal.h"
 
 namespace mxm
 {
@@ -37,6 +39,75 @@ AutomationTrack::AutomationTrack( TrackContainer* tc, bool _hidden ) :
 	Track( _hidden ? Type::HiddenAutomation : Type::Automation, tc )
 {
 	setName( tr( "Automation track" ) );
+}
+
+
+
+AutomatableModel* AutomationTrack::automatableModel()
+{
+	if( m_automatableModel.isNull() && m_pendingAutomatableModelId.has_value() )
+	{
+		const jo_id_t id = *m_pendingAutomatableModelId;
+		ProjectJournal* journal = Engine::projectJournal();
+		auto lookup = [journal]( jo_id_t id ) -> AutomatableModel*
+		{
+			return journal == nullptr ? nullptr : dynamic_cast<AutomatableModel*>(
+				journal->journallingObject( id ) );
+		};
+
+		// Same ID fallbacks as AutomationClip::resolveAllIDs().
+		AutomatableModel* model = lookup( id );
+		if( model == nullptr )
+		{
+			model = lookup( ProjectJournal::idFromSave( id ) );
+		}
+		if( model == nullptr )
+		{
+			model = lookup( ProjectJournal::idToSave( id ) );
+		}
+		if( model != nullptr )
+		{
+			setAutomatableModel( model );
+		}
+	}
+	return m_automatableModel;
+}
+
+
+
+void AutomationTrack::setAutomatableModel( AutomatableModel* model )
+{
+	if( m_automatableModel == model )
+	{
+		m_pendingAutomatableModelId.reset();
+		return;
+	}
+
+	if( m_automatableModel != nullptr )
+	{
+		disconnect( m_automatableModel.data(), nullptr, this, nullptr );
+	}
+
+	m_automatableModel = model;
+	m_pendingAutomatableModelId.reset();
+
+	if( model != nullptr )
+	{
+		connect( model, &AutomatableModel::destroyed,
+				this, &AutomationTrack::automatableModelDestroyed,
+				Qt::DirectConnection );
+	}
+
+	emit dataChanged();
+}
+
+
+
+void AutomationTrack::automatableModelDestroyed( jo_id_t id )
+{
+	m_automatableModel = nullptr;
+	m_pendingAutomatableModelId = id;
+	emit dataChanged();
 }
 
 bool AutomationTrack::play( const TimePos & time_start, const f_cnt_t _frames,
@@ -68,6 +139,19 @@ Clip* AutomationTrack::createClip(const TimePos & pos)
 
 void AutomationTrack::saveTrackSpecificSettings(QDomDocument& doc, QDomElement& _this, bool presetMode)
 {
+	AutomatableModel* model = automatableModel();
+	if( model != nullptr )
+	{
+		_this.setAttribute( "automatableModelId",
+			QString::number( ProjectJournal::idToSave( model->id() ) ) );
+	}
+	else if( m_pendingAutomatableModelId.has_value() )
+	{
+		// Keep the reference alive across a save while the target is only
+		// temporarily unavailable (e.g. a plugin being reloaded).
+		_this.setAttribute( "automatableModelId", QString::number(
+			ProjectJournal::idToSave( *m_pendingAutomatableModelId ) ) );
+	}
 }
 
 
@@ -79,6 +163,16 @@ void AutomationTrack::loadTrackSpecificSettings( const QDomElement & _this )
 	if( type() == Type::HiddenAutomation )
 	{
 		setMuted( false );
+	}
+
+	setAutomatableModel( nullptr );
+
+	if( _this.hasAttribute( "automatableModelId" ) )
+	{
+		m_pendingAutomatableModelId = static_cast<jo_id_t>(
+			_this.attribute( "automatableModelId" ).toUInt() );
+		// Try to resolve immediately; otherwise firstObject()/playback retries.
+		automatableModel();
 	}
 }
 

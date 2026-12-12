@@ -31,10 +31,12 @@
 
 #include <QString>
 #include <QHash>  // IWYU pragma: keep
+#include <QPointer>
 
 #include "AudioEngine.h"
 #include "Controller.h"
 #include "Metronome.h"
+#include "RecordingSession.h"
 #include "mxm_constants.h"
 #include "MeterModel.h"
 #include "Timeline.h"
@@ -325,6 +327,16 @@ public:
 	const std::string& syncKey() const noexcept { return m_vstSyncController.sharedMemoryKey(); }
 
 	Metronome& metronome() { return m_metronome; }
+	auto recording() -> RecordingSession& { return m_recording; }
+	auto recording() const -> const RecordingSession& { return m_recording; }
+	void engageRecordingPlayback(f_cnt_t skipFrames);
+	//! Starts or continues the transport selected by a shared recording take.
+	//! @a midiClip is used when @a mode is PlayMode::MidiClip.
+	void engageRecordingPlayback(PlayMode mode, f_cnt_t skipFrames,
+		const MidiClip* midiClip = nullptr, bool loopMidiClip = false);
+	void notifyRecordingState();
+	//! Emits a playback-state change queued by an audio-thread recording start.
+	void flushPlaybackStateNotification();
 
 public slots:
 	void playSong();
@@ -422,12 +434,12 @@ private:
 	bool m_loadOnLaunch;
 
 	std::atomic_int m_recordingTracks{0};
-	bool m_recordingOnly = false;
+	std::atomic_bool m_recordingOnly = false;
 	volatile bool m_exporting;
 	volatile bool m_exportLoop;
 	volatile bool m_renderBetweenMarkers;
-	volatile bool m_playing;
-	volatile bool m_paused;
+	std::atomic_bool m_playing;
+	std::atomic_bool m_paused;
 
 	bool m_savingProject;
 	bool m_loadingProject;
@@ -439,10 +451,11 @@ private:
 
 	std::array<Timeline, PlayModeCount> m_timelines;
 
-	PlayMode m_playMode;
+	std::atomic<PlayMode> m_playMode;
+	std::atomic_bool m_playbackStateNotificationPending{false};
 	bar_t m_length;
 
-	const MidiClip* m_midiClipToPlay;
+	QPointer<const MidiClip> m_midiClipToPlay;
 	bool m_loopMidiClip;
 
 	VstSyncController m_vstSyncController;
@@ -461,6 +474,8 @@ private:
 	AutomatedValueMap m_oldAutomatedValues;
 
 	Metronome m_metronome;
+	RecordingSession m_recording{this};
+	std::atomic<f_cnt_t> m_recordingSkipFrames{0};
 
 	friend class Engine;
 	friend class gui::SongEditor;
@@ -477,6 +492,7 @@ signals:
 	void controllerAdded( mxm::Controller * );
 	void controllerRemoved( mxm::Controller * );
 	void stopped();
+	void recordingStateChanged();
 	void modified();
 	void projectFileNameChanged();
 	void scaleListChanged(int index);

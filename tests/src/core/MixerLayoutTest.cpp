@@ -27,6 +27,7 @@
 #include <QTemporaryDir>
 #include <QtTest>
 
+#include <algorithm>
 #include <cmath>
 #include <vector>
 
@@ -86,6 +87,27 @@ private slots:
 		QCOMPARE(master->channelLayout().channels(), ch_cnt_t{6});
 		QCOMPARE(Engine::audioEngine()->masterLayout().channels(), ch_cnt_t{6});
 		QCOMPARE(Engine::audioEngine()->renderedMasterBuffer().channels(), ch_cnt_t{6});
+	}
+
+	//! Mixer channel peak reads describe the current processed period, not history.
+	void ChannelPeak_TracksLatestPeriod()
+	{
+		const auto guard = Engine::audioEngine()->requestChangesGuard();
+		auto* master = Engine::mixer()->mixerChannel(0);
+		master->setChannelLayout(AudioChannelLayout::stereo());
+		master->m_muted = false;
+		master->m_buffer->silenceAllChannels();
+		auto left = master->m_buffer->buffer(0);
+		std::fill(left.begin(), left.end(), 0.8f);
+
+		master->queue();
+		master->process();
+		QVERIFY(master->peak(0) >= 0.8f);
+
+		master->m_buffer->silenceAllChannels();
+		master->queue();
+		master->process();
+		QCOMPARE(master->peak(0), 0.f);
 	}
 
 	//! A 5.1 bus feeding a 5.1 mixer channel preserves every channel.

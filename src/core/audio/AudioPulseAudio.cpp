@@ -50,7 +50,29 @@ struct SourceEnumeration
 {
 	pa_threaded_mainloop* loop = nullptr;
 	std::vector<AudioInputSource> sources;
+	QString defaultSourceName;
+	ch_cnt_t defaultSourceChannels = 0;
 };
+
+auto sourceChannelCount(const pa_source_info* info) -> ch_cnt_t
+{
+	const auto channels = info->sample_spec.channels > 0
+		? info->sample_spec.channels : info->channel_map.channels;
+	if (channels == 0) { return CaptureChannels; }
+	return std::clamp<ch_cnt_t>(channels, 1, CaptureChannels);
+}
+
+void serverInfoCallback(pa_context*, const pa_server_info* info, void* userdata)
+{
+	auto& enumeration = *static_cast<SourceEnumeration*>(userdata);
+	if (info && info->default_source_name)
+	{
+		enumeration.defaultSourceName = QString::fromUtf8(info->default_source_name);
+	}
+	// Every callback that can complete the operation must wake the waiter,
+	// otherwise the thread waiting on the operation state blocks forever.
+	pa_threaded_mainloop_signal(enumeration.loop, 0);
+}
 
 void enumerationStateCallback(pa_context* context, void* userdata)
 {
@@ -61,12 +83,25 @@ void enumerationStateCallback(pa_context* context, void* userdata)
 	}
 }
 
+//! Waits for an operation while the caller holds the mainloop lock. Callbacks
+//! run once the wait releases the lock and must signal on completion.
+void waitForOperation(pa_threaded_mainloop* loop, pa_context* context, pa_operation* operation)
+{
+	while (pa_operation_get_state(operation) == PA_OPERATION_RUNNING
+		&& PA_CONTEXT_IS_GOOD(pa_context_get_state(context)))
+	{
+		pa_threaded_mainloop_wait(loop);
+	}
+}
+
 void sourceInfoCallback(pa_context*, const pa_source_info* info, int eol, void* userdata)
 {
 	auto& enumeration = *static_cast<SourceEnumeration*>(userdata);
 	if (eol != 0)
 	{
-		if (eol > 0) { pa_threaded_mainloop_signal(enumeration.loop, 0); }
+		// A negative end-of-list value reports an error; wake the waiter for
+		// both successful and failed enumeration, or the wait never returns.
+		pa_threaded_mainloop_signal(enumeration.loop, 0);
 		return;
 	}
 	if (!info || !info->name) { return; }
@@ -80,24 +115,26 @@ void sourceInfoCallback(pa_context*, const pa_source_info* info, int eol, void* 
 			? QString::fromUtf8(info->monitor_of_sink_name) : name;
 		description += QObject::tr(" (monitor of %1)").arg(sink);
 	}
+	const auto channels = sourceChannelCount(info);
+	if (name == enumeration.defaultSourceName) { enumeration.defaultSourceChannels = channels; }
 	enumeration.sources.push_back(makeAudioInputSource(
 		QStringLiteral("pulse-source:") + name,
 		description.isEmpty() ? name : description,
-		CaptureChannels,
+		channels,
 		{name}));
 }
 
 //! Enumerates capture sources with a temporary connection so that device
 //! discovery never interferes with the playback or track-input mainloops.
-auto enumeratePulseSources() -> std::vector<AudioInputSource>
+auto enumeratePulseSources() -> SourceEnumeration
 {
-	auto sources = std::vector<AudioInputSource>{};
+	auto result = SourceEnumeration{};
 	auto* loop = pa_threaded_mainloop_new();
-	if (!loop) { return sources; }
+	if (!loop) { return result; }
 	if (pa_threaded_mainloop_start(loop) < 0)
 	{
 		pa_threaded_mainloop_free(loop);
-		return sources;
+		return result;
 	}
 
 	pa_threaded_mainloop_lock(loop);
@@ -107,7 +144,7 @@ auto enumeratePulseSources() -> std::vector<AudioInputSource>
 		pa_threaded_mainloop_unlock(loop);
 		pa_threaded_mainloop_stop(loop);
 		pa_threaded_mainloop_free(loop);
-		return sources;
+		return result;
 	}
 
 	pa_context_set_state_callback(context, enumerationStateCallback, loop);
@@ -122,17 +159,18 @@ auto enumeratePulseSources() -> std::vector<AudioInputSource>
 
 	if (connected)
 	{
-		auto enumeration = SourceEnumeration{loop, {}};
-		if (auto* operation = pa_context_get_source_info_list(context, sourceInfoCallback, &enumeration))
+		auto enumeration = SourceEnumeration{loop, {}, {}, 0};
+		if (auto* operation = pa_context_get_server_info(context, serverInfoCallback, &enumeration))
 		{
-			while (pa_operation_get_state(operation) == PA_OPERATION_RUNNING
-				&& PA_CONTEXT_IS_GOOD(pa_context_get_state(context)))
-			{
-				pa_threaded_mainloop_wait(loop);
-			}
+			waitForOperation(loop, context, operation);
 			pa_operation_unref(operation);
 		}
-		sources = std::move(enumeration.sources);
+		if (auto* operation = pa_context_get_source_info_list(context, sourceInfoCallback, &enumeration))
+		{
+			waitForOperation(loop, context, operation);
+			pa_operation_unref(operation);
+		}
+		result = std::move(enumeration);
 	}
 
 	pa_context_disconnect(context);
@@ -140,7 +178,7 @@ auto enumeratePulseSources() -> std::vector<AudioInputSource>
 	pa_threaded_mainloop_unlock(loop);
 	pa_threaded_mainloop_stop(loop);
 	pa_threaded_mainloop_free(loop);
-	return sources;
+	return result;
 }
 
 } // namespace
@@ -455,15 +493,17 @@ void AudioPulseAudio::signalConnected( bool connected )
 
 auto AudioPulseAudio::inputSources() const -> std::vector<AudioInputSource>
 {
-	auto sources = enumeratePulseSources();
-	if (!sources.empty())
+	auto enumeration = enumeratePulseSources();
+	if (!enumeration.sources.empty())
 	{
-		sources.insert(sources.begin(), makeAudioInputSource(
+		const auto channels = enumeration.defaultSourceChannels > 0
+			? enumeration.defaultSourceChannels : CaptureChannels;
+		enumeration.sources.insert(enumeration.sources.begin(), makeAudioInputSource(
 			QString::fromLatin1(SystemDefaultInputSourceId), QObject::tr("System Default"),
-			CaptureChannels,
+			channels,
 			{QString::fromLatin1(SystemDefaultInputSourceId)}));
 	}
-	return sources;
+	return enumeration.sources;
 }
 
 
@@ -472,10 +512,10 @@ auto AudioPulseAudio::inputSources() const -> std::vector<AudioInputSource>
 auto AudioPulseAudio::registerTrackInputPort(quint64 id, const QString& name, ch_cnt_t channels) -> bool
 {
 	Q_UNUSED(name);
-	if (id == 0 || channels != CaptureChannels) { return false; }
+	if (id == 0 || channels == 0 || channels > CaptureChannels) { return false; }
 	auto& input = m_trackInputs[id];
 	closeTrackInput(input);
-	input = TrackInput{this, audioEngine(), id, nullptr};
+	input = TrackInput{this, audioEngine(), id, nullptr, channels};
 	return true;
 }
 
@@ -511,11 +551,17 @@ void AudioPulseAudio::setTrackInputSource(quint64 id, const QStringList& endpoin
 		audioEngine()->setTrackInputCaptureFailed(id, true);
 		return;
 	}
+	input.channels = input.engine->trackInputChannels(id);
+	if (input.channels == 0 || input.channels > CaptureChannels)
+	{
+		input.engine->setTrackInputCaptureFailed(id, true);
+		return;
+	}
 
 	pa_sample_spec spec{};
 	spec.format = PA_SAMPLE_FLOAT32;
 	spec.rate = sampleRate();
-	spec.channels = CaptureChannels;
+	spec.channels = input.channels;
 
 	pa_buffer_attr attributes{};
 	attributes.maxlength = static_cast<uint32_t>(-1);
@@ -524,7 +570,7 @@ void AudioPulseAudio::setTrackInputSource(quint64 id, const QStringList& endpoin
 	attributes.minreq = static_cast<uint32_t>(-1);
 	attributes.fragsize = static_cast<uint32_t>(
 		std::max<f_cnt_t>(audioEngine()->framesPerAudioBuffer(), 1)
-		* CaptureChannels * sizeof(float));
+		* input.channels * sizeof(float));
 
 	pa_threaded_mainloop_lock(m_captureMainLoop);
 	auto* stream = pa_stream_new(m_captureContext, "mxm track input", &spec, nullptr);
@@ -570,12 +616,12 @@ void AudioPulseAudio::captureReadCallback(pa_stream* stream, size_t, void* userd
 		if (pa_stream_peek(stream, &data, &bytes) < 0) { return; }
 		if (running && data && bytes > 0)
 		{
-			const auto frames = static_cast<f_cnt_t>(bytes / (CaptureChannels * sizeof(float)));
+			const auto frames = static_cast<f_cnt_t>(bytes / (input.channels * sizeof(float)));
 			if (frames > 0)
 			{
 				input.engine->pushTrackInputFrames(input.trackId,
 					InterleavedBufferView<const float>{static_cast<const float*>(data),
-						CaptureChannels, frames});
+						input.channels, frames});
 			}
 		}
 		pa_stream_drop(stream);

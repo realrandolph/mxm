@@ -349,6 +349,7 @@ void AudioJack::stopProcessingImpl()
 {
 }
 
+#ifdef AUDIO_BUS_HANDLE_SUPPORT
 namespace
 {
 
@@ -365,6 +366,7 @@ auto busPortSuffix(const AudioChannelLayout& layout, ch_cnt_t channel) -> QStrin
 }
 
 } // namespace
+#endif
 
 void AudioJack::registerPort(AudioBusHandle* port)
 {

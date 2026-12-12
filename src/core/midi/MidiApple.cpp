@@ -29,12 +29,14 @@
 
 #include <QtAlgorithms>
 #include <algorithm>
+#include <chrono>
 
 #include "ConfigManager.h"
 #include "MidiPort.h"
 #include "Note.h"
 
 #include <CoreMIDI/CoreMIDI.h>
+#include <mach/mach_time.h>
 
 
 namespace mxm
@@ -42,6 +44,60 @@ namespace mxm
 
 
 const unsigned int SYSEX_LENGTH=1024;
+
+
+namespace
+{
+
+//! A packet stamped further behind the callback than this cannot be a real
+//! input backlog; treat the stamp as unusable instead of moving the event to
+//! an arbitrary point in the past.
+constexpr auto MaxInputBacklog = std::chrono::seconds( 5 );
+
+} // namespace
+
+
+
+// CoreMIDI stamps every packet with a mach_absolute_time() host time. Only the
+// age of the packet relative to the current host time is used and applied to
+// the steady clock, so neither a shared epoch nor a shared time origin is
+// assumed. A zero stamp means the packet was not timestamped by the driver.
+static MidiEvent::InputTimestamp packetInputTimestamp( UInt64 _packetTime )
+{
+	const auto receiptTime = std::chrono::steady_clock::now();
+	if( _packetTime == 0 )
+	{
+		return receiptTime;
+	}
+
+	static const mach_timebase_info_data_t timebase = []()
+	{
+		mach_timebase_info_data_t info = { 0, 0 };
+		mach_timebase_info( &info );
+		return info;
+	}();
+
+	const UInt64 hostNow = mach_absolute_time();
+	if( _packetTime >= hostNow ||
+		timebase.numer == 0 || timebase.denom == 0 )
+	{
+		return receiptTime;
+	}
+
+	const UInt64 ticks = hostNow - _packetTime;
+	const UInt64 nanoseconds = ( ticks / timebase.denom ) * timebase.numer +
+			( ticks % timebase.denom ) * timebase.numer / timebase.denom;
+
+	const auto age = std::chrono::nanoseconds( nanoseconds );
+	if( age > MaxInputBacklog )
+	{
+		return receiptTime;
+	}
+
+	return receiptTime - age;
+}
+
+
 
 MidiApple::MidiApple() :
 	MidiClient(),
@@ -256,6 +312,14 @@ void MidiApple::HandleReadCallback( const MIDIPacketList *pktlist, void *srcConn
 	
 	for (uint32_t i=0; i<pktlist->numPackets; ++i)
 	{
+		const MidiEvent::InputTimestamp packetTime =
+				packetInputTimestamp( packet->timeStamp );
+		auto notify = [this, &refName, packetTime]( MidiEvent event )
+		{
+			event.setInputTimestamp( packetTime );
+			notifyMidiPortList( m_inputSubs[refName], event );
+		};
+
 		nBytes = packet->length;
 		// Check if this is the end of a continued SysEx message
 		if (continueSysEx) {
@@ -335,13 +399,11 @@ void MidiApple::HandleReadCallback( const MIDIPacketList *pktlist, void *srcConn
 					case MidiControlChange:		//0xB0:
 					case MidiProgramChange:		//0xC0:
 					case MidiChannelPressure:	//0xD0:
-						notifyMidiPortList(
-							m_inputSubs[refName],
+						notify(
 							MidiEvent(cmdtype, messageChannel, par1, par2 & 0xff, &endPointRef));
 						break;
 					case MidiPitchBend:			//0xE0:
-						notifyMidiPortList(
-							m_inputSubs[refName],
+						notify(
 							MidiEvent(cmdtype, messageChannel, par1 + par2 * 128, 0, &endPointRef));
 						break;
 					case MidiActiveSensing:		//0xF0

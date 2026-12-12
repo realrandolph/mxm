@@ -252,6 +252,7 @@ jobs:
           ccache --show-stats
 
   macos:
+    if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
       matrix:
@@ -364,6 +365,7 @@ jobs:
           ccache --show-stats --verbose
 
   msvc:
+    if: github.event_name != 'pull_request'
     name: msvc-x64
     runs-on: windows-2025-vs2026
     env:

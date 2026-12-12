@@ -73,7 +73,14 @@ public:
 
 	bool isRecording() const { return m_recording.load(std::memory_order_relaxed); }
 	bool startRecording();
+	//! Prepares a take at @a position without engaging capture or transport.
+	bool openSessionCapture(const TimePos& position);
+	void engageSessionCapture();
+	void discardSessionCapture();
 	void stopRecording(bool stopTransport = true);
+	auto trackInputId() const -> quint64 { return m_trackInputId; }
+	//! Binds a registered input for headless capture when the device has no ports.
+	void bindCaptureSource(quint64 id, AudioInputSource source);
 	int recordChannel() const { return m_recordChannel.load(std::memory_order_relaxed); }
 	void setRecordChannel(int channel);
 
@@ -158,6 +165,7 @@ private:
 	std::atomic_bool m_recording{false};
 	std::atomic_int m_recordChannel{0};
 	QString m_inputSourceId = QStringLiteral("system-default");
+	std::optional<AudioInputSource> m_boundSource;
 	std::atomic_bool m_inputMonitoring{false};
 	std::shared_ptr<SampleRecordSession> m_recordingSession;
 	QPointer<SampleClip> m_recordingClip;

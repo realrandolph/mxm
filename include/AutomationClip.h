@@ -28,6 +28,7 @@
 #define MXM_AUTOMATION_CLIP_H
 
 #include <QMap>
+#include <QMutex>
 #include <QPointer>
 
 #include "AutomationNode.h"
@@ -71,6 +72,34 @@ public:
 
 	const AutomatableModel * firstObject() const;
 	const objectVector& objects() const;
+
+	//! Calls @a visitor with every model this clip effectively automates.
+	//! Explicit clip targets take precedence over the automation track's
+	//! fallback target. Used by playback, views and model queries alike.
+	template <typename Visitor>
+	void visitTargets( Visitor&& visitor ) const
+	{
+		QMutexLocker lock( &m_clipMutex );
+		if ( !m_objects.empty() )
+		{
+			for ( const auto& object : m_objects )
+			{
+				if ( object ) { visitor( object.data() ); }
+			}
+			return;
+		}
+		lock.unlock();
+		if ( AutomatableModel * model = fallbackTarget() ) { visitor( model ); }
+	}
+
+	//! Whether this clip effectively automates @a model (see visitTargets()).
+	bool targetsModel( const AutomatableModel * model ) const
+	{
+		bool found = false;
+		visitTargets( [&found, model]( AutomatableModel * target )
+			{ found = found || target == model; } );
+		return found;
+	}
 
 	// progression-type stuff
 	inline ProgressionType progressionType() const
@@ -253,14 +282,8 @@ private:
 	void generateTangents(timeMap::iterator it, int numToGenerate);
 	float valueAt( timeMap::const_iterator v, int offset ) const;
 
-	/**
-	 * @brief
-	 * This function combines the song tracks, pattern store tracks,
-	 * and the global automation track all in one vector.
-	 *
-	 * @return std::vector<Track*>
-	 */
-	static std::vector<Track*> combineAllTracks();
+	//! The automation track's target, used when the clip has no explicit targets.
+	AutomatableModel * fallbackTarget() const;
 
 	// Mutex to make methods involving automation clips thread safe
 	// Mutable so we can lock it from const objects

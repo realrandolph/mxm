@@ -33,9 +33,11 @@
 #include "AudioChannelLayout.h"
 #include "AudioEngine.h"
 #include "Engine.h"
+#include "RecordingSession.h"
 #include "SampleCapture.h"
 #include "SampleClip.h"
 #include "SampleTrack.h"
+#include "Song.h"
 
 
 namespace mxm
@@ -88,6 +90,7 @@ void SampleRecordHandle::play(SampleFrame* workingBuffer)
 		m_session->inputUnavailable.store(true, std::memory_order_relaxed);
 	}
 	const auto input = engine->trackInputBuffer(m_session->trackInputId);
+	const auto blockStart = engine->trackInputStartSample(m_session->trackInputId);
 	if (input.empty()) { return; }
 
 	const auto source = inputSourceView(input, m_session->source,
@@ -133,7 +136,7 @@ void SampleRecordHandle::play(SampleFrame* workingBuffer)
 			monitor(source, workingBuffer, std::min(source.frames(), Engine::audioEngine()->framesPerPeriod()));
 		}
 	}
-	writeBuffer(source);
+	writeBuffer(source, blockStart);
 }
 
 
@@ -189,11 +192,19 @@ bool SampleRecordHandle::isFromTrack( const Track * _track ) const
 
 
 
-void SampleRecordHandle::writeBuffer( PlanarBufferView<const float> frames )
+void SampleRecordHandle::writeBuffer(PlanarBufferView<const float> frames, std::uint64_t blockStart)
 {
 	if (frames.empty() || !m_session->capture) { return; }
+	const auto window = Engine::getSong()->recording().slice(blockStart, frames.frames());
+	if (window.count == 0) { return; }
 
-	m_session->capture->write(frames, m_session->destinationChannels);
+	auto sliced = std::array<const float*, MaxChannelsPerAudioBuffer>{};
+	for (ch_cnt_t channel = 0; channel < frames.channels(); ++channel)
+	{
+		sliced[channel] = frames.bufferPtr(channel) + window.skip;
+	}
+	m_session->capture->write(
+		{sliced.data(), frames.channels(), window.count}, m_session->destinationChannels);
 	m_session->recordedFrames.store(m_session->capture->recordedFrames(), std::memory_order_relaxed);
 }
 

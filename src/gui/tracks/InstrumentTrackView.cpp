@@ -24,6 +24,7 @@
 
 #include "InstrumentTrackView.h"
 
+#include <algorithm>
 #include <ranges>
 
 #include <QAction>
@@ -33,6 +34,7 @@
 #include <QMdiArea>
 #include <QMdiSubWindow>
 #include <QMenu>
+#include <QResizeEvent>
 #include <QSpacerItem>
 #include <QVBoxLayout>
 
@@ -51,17 +53,28 @@
 #include "Mixer.h"
 #include "MixerChannelLcdSpinBox.h"
 #include "MixerView.h"
+#include "RecordButton.h"
+#include "Song.h"
 #include "TrackLabelButton.h"
 
 
 namespace mxm::gui
 {
 
+namespace
+{
+
+constexpr int TRACK_LABEL_MIN_WIDTH = 18;
+constexpr int TRACK_LABEL_MAX_WIDTH = 160;
+
+}
+
 
 InstrumentTrackView::InstrumentTrackView( InstrumentTrack * _it, TrackContainerView* tcv ) :
 	TrackView( _it, tcv ),
 	m_window( nullptr ),
-	m_lastPos( -1, -1 )
+	m_lastPos( -1, -1 ),
+	m_rowReady( false )
 {
 	setAcceptDrops( true );
 	setFixedHeight( 32 );
@@ -139,12 +152,18 @@ InstrumentTrackView::InstrumentTrackView( InstrumentTrack * _it, TrackContainerV
 	m_activityIndicator->setFixedSize(8, 28);
 	m_activityIndicator->show();
 
+	m_recordButton = createRecordButton(_it, getTrackSettingsWidget(),
+		tr("Record MIDI notes"), tr("Arm this instrument track for recording."),
+		[this] { updateRecordingControls(); });
+	m_recordButton->show();
+
 	auto masterLayout = new QVBoxLayout(getTrackSettingsWidget());
 	masterLayout->setContentsMargins(0, 1, 0, 0);
 	auto layout = new QHBoxLayout();
 	layout->setContentsMargins(0, 0, 0, 0);
 	layout->setSpacing(0);
 	layout->addWidget(m_tlb);
+	layout->addWidget(m_recordButton, 0, Qt::AlignVCenter);
 	layout->addWidget(m_mixerChannelNumber);
 	layout->addWidget(m_activityIndicator);
 	layout->addWidget(m_volumeKnob);
@@ -161,10 +180,15 @@ InstrumentTrackView::InstrumentTrackView( InstrumentTrack * _it, TrackContainerV
 	connect( _it, SIGNAL(endNote()),
 	 		m_activityIndicator, SLOT(noteEnd()));
 	connect(getGUI()->mainWindow(), &MainWindow::periodicUpdate, this, &InstrumentTrackView::corruptStateUpdate);
+	connect(getGUI()->mainWindow(), &MainWindow::periodicUpdate, this, &InstrumentTrackView::updateRecordingControls);
+	connect(Engine::getSong(), &Song::recordingStateChanged, this, &InstrumentTrackView::updateRecordingControls);
 
 	setModel( _it );
 
 	onInstrumentChanged();
+	updateRecordingControls();
+	m_rowReady = true;
+	updateRowWidths();
 }
 
 
@@ -296,6 +320,42 @@ void InstrumentTrackView::dropEvent( QDropEvent * _de )
 
 
 
+void InstrumentTrackView::resizeEvent( QResizeEvent * _re )
+{
+	TrackView::resizeEvent( _re );
+	updateRowWidths();
+}
+
+
+
+
+void InstrumentTrackView::updateRowWidths()
+{
+	if (!m_rowReady) { return; }
+
+	const bool compact = ConfigManager::inst()->value("ui", "compacttrackbuttons").toInt() == 1;
+	m_recordButton->setFixedSize(compact ? 30 : 42, 18);
+
+	// Compact tracks show the logo only, so a smaller icon keeps it intact
+	// when the record button claims part of the narrow row.
+	m_tlb->setToolButtonStyle(compact ? Qt::ToolButtonIconOnly : Qt::ToolButtonTextBesideIcon);
+	m_tlb->setIconSize(compact ? QSize(16, 16) : QSize(24, 24));
+
+	const int available = compact
+		? DEFAULT_SETTINGS_WIDGET_WIDTH_COMPACT
+		: DEFAULT_SETTINGS_WIDGET_WIDTH;
+	const int controlsWidth = m_recordButton->width()
+		+ m_mixerChannelNumber->width()
+		+ m_activityIndicator->width()
+		+ m_volumeKnob->width()
+		+ m_panningKnob->width();
+	m_tlb->setFixedWidth(std::clamp(available - controlsWidth,
+		TRACK_LABEL_MIN_WIDTH, TRACK_LABEL_MAX_WIDTH));
+}
+
+
+
+
 void InstrumentTrackView::onInstrumentChanged()
 {
 	// Check if an instrument has been loaded, if not disable the track label button to prevent opening an empty instrument window.
@@ -364,6 +424,14 @@ void InstrumentTrackView::midiConfigChanged()
 {
 	m_midiInputAction->setChecked( model()->m_midiPort.isReadable() );
 	m_midiOutputAction->setChecked( model()->m_midiPort.isWritable() );
+}
+
+
+
+
+void InstrumentTrackView::updateRecordingControls()
+{
+	updateRecordButton(m_recordButton, model());
 }
 
 
