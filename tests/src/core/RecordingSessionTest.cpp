@@ -26,7 +26,11 @@
 #include <QtTest>
 
 #include <array>
+#include <chrono>
+#include <cmath>
+#include <cstdlib>
 #include <memory>
+#include <thread>
 #include <vector>
 
 #include "AudioChannelLayout.h"
@@ -66,6 +70,40 @@ const auto kSpecs = std::array<TrackSpec, 8>{{
 	{1, AudioChannelLayout::mono()},
 	{2, AudioChannelLayout::stereo()},
 }};
+
+// An explicit, non-zero steady-clock point keeps synthetic timestamps out of
+// the "no timestamp" sentinel domain without touching the real clock.
+auto syntheticInputAnchor() -> MidiEvent::InputTimestamp
+{
+	return MidiEvent::InputTimestamp{} + std::chrono::hours(2);
+}
+
+auto framesForTicks(int ticks) -> f_cnt_t
+{
+	const auto rate = Engine::audioEngine()->outputSampleRate();
+	// Land one frame inside the requested tick. Recording converts frames to
+	// ticks by truncation, so rounding a fractional tick boundary down would
+	// otherwise place the event one tick early.
+	return static_cast<f_cnt_t>(std::ceil(
+		static_cast<double>(ticks) * Engine::framesPerTick(rate))) + 1;
+}
+
+auto timestampForFrames(MidiEvent::InputTimestamp origin, f_cnt_t frames)
+	-> MidiEvent::InputTimestamp
+{
+	const auto rate = Engine::audioEngine()->outputSampleRate();
+	return origin + std::chrono::nanoseconds{std::llround(
+		static_cast<double>(frames) * 1'000'000'000.0 / static_cast<double>(rate))};
+}
+
+auto noteWithKey(const MidiClip* clip, int key) -> const Note*
+{
+	for (const auto* note : clip->notes())
+	{
+		if (note->key() == key) { return note; }
+	}
+	return nullptr;
+}
 
 void pushChunks(AudioEngine* engine, quint64 id, ch_cnt_t channels, std::uint64_t start,
 	f_cnt_t frames, f_cnt_t chunk, std::uint64_t impulse, float mark)
@@ -418,6 +456,321 @@ private slots:
 		song->recording().stop();
 		QCOMPARE(track.numOfClips(), 1);
 		QCOMPARE(static_cast<MidiClip*>(track.getClip(0)), clip);
+		song->recording().setArmed(&track, false);
+	}
+
+	void MidiEvent_InputTimestampRoundTrips()
+	{
+		MidiEvent event;
+		QVERIFY(!event.hasInputTimestamp());
+
+		const auto stamp = MidiEvent::InputTimestamp{} + std::chrono::seconds(42);
+		event.setInputTimestamp(stamp);
+		QVERIFY(event.hasInputTimestamp());
+		QCOMPARE(static_cast<qint64>(event.inputTimestamp().time_since_epoch().count()),
+			static_cast<qint64>(stamp.time_since_epoch().count()));
+
+		const MidiEvent copy = event;
+		QCOMPARE(static_cast<qint64>(copy.inputTimestamp().time_since_epoch().count()),
+			static_cast<qint64>(stamp.time_since_epoch().count()));
+
+		MidiEvent cleared;
+		cleared.setInputTimestamp(MidiEvent::InputTimestamp{});
+		QVERIFY(!cleared.hasInputTimestamp());
+	}
+
+	void Midi_InputClockAnchorMapsTimestampsDeterministically()
+	{
+		auto* engine = Engine::audioEngine();
+		const auto rate = engine->outputSampleRate();
+		QVERIFY(rate > 0);
+
+		const auto anchor = syntheticInputAnchor();
+		const auto base = static_cast<std::uint64_t>(rate) * 4 + 17;
+		engine->setInputClockAnchor(base, anchor);
+
+		const auto atAnchor = engine->inputSampleForTime(anchor);
+		QVERIFY(atAnchor);
+		QCOMPARE(*atAnchor, base);
+
+		const auto oneSecondLater = engine->inputSampleForTime(anchor + std::chrono::seconds(1));
+		QVERIFY(oneSecondLater);
+		QCOMPARE(*oneSecondLater, base + static_cast<std::uint64_t>(rate));
+
+		const auto oneSecondEarlier = engine->inputSampleForTime(anchor - std::chrono::seconds(1));
+		QVERIFY(oneSecondEarlier);
+		QCOMPARE(*oneSecondEarlier, base - static_cast<std::uint64_t>(rate));
+
+		QVERIFY(!engine->inputSampleForTime(MidiEvent::InputTimestamp{}));
+	}
+
+	void Midi_InputTimestampOverridesCoarseSampleOffset()
+	{
+		auto* song = Engine::getSong();
+		auto* engine = Engine::audioEngine();
+		auto track = InstrumentTrack{song};
+		song->recording().setArmed(&track, true);
+		QVERIFY(song->recording().start());
+		auto* clip = song->recording().midiClip(&track);
+		QVERIFY(clip);
+
+		const auto anchor = syntheticInputAnchor();
+		engine->setInputClockAnchor(song->recording().captureStartSample(), anchor);
+
+		// The offset is only the coarse block-relative fallback. When a backend
+		// timestamp exists it must decide the position instead.
+		Note on(TimePos(1), TimePos(), 60, 100);
+		song->recording().noteOn(&track, on, framesForTicks(20),
+			timestampForFrames(anchor, framesForTicks(2)));
+		Note off(TimePos(1), TimePos(), 60, 100);
+		song->recording().noteOff(&track, off, framesForTicks(40),
+			timestampForFrames(anchor, framesForTicks(6)));
+		song->recording().advance(framesForTicks(10));
+		song->recording().service();
+
+		const auto* note = noteWithKey(clip, 60);
+		QVERIFY(note);
+		QCOMPARE(note->pos().getTicks(), 2);
+		QCOMPARE(note->length().getTicks(), 4);
+		song->recording().stop();
+		song->recording().setArmed(&track, false);
+	}
+
+	void Midi_TimestampedNotesFollowTimestampsNotDeliveryOrder()
+	{
+		auto* song = Engine::getSong();
+		auto* engine = Engine::audioEngine();
+		auto track = InstrumentTrack{song};
+		auto* port = track.midiPort();
+		// Keep every test key below the instrument range so recording is the only
+		// consumer creating state.
+		track.firstKeyModel()->setValue(100);
+		track.lastKeyModel()->setValue(127);
+		port->setMode(MidiPort::Mode::Input);
+		port->setInputChannel(0);
+		song->recording().setArmed(&track, true);
+		QVERIFY(song->recording().start());
+		auto* clip = song->recording().midiClip(&track);
+		QVERIFY(clip);
+
+		const auto anchor = syntheticInputAnchor();
+		engine->setInputClockAnchor(song->recording().captureStartSample(), anchor);
+
+		constexpr auto count = 4;
+		const auto keys = std::array<int, count>{{60, 61, 62, 63}};
+		const auto onTicks = std::array<int, count>{{0, 1, 2, 3}};
+		const auto offTicks = std::array<int, count>{{10, 11, 12, 13}};
+		const auto onOrder = std::array<int, count>{{3, 0, 2, 1}};
+		const auto offOrder = std::array<int, count>{{1, 3, 0, 2}};
+
+		for (const auto index : onOrder)
+		{
+			MidiEvent event(MidiNoteOn, 0, keys[index], 100);
+			event.setInputTimestamp(timestampForFrames(anchor, framesForTicks(onTicks[index])));
+			port->processInEvent(event, TimePos());
+		}
+		for (const auto index : offOrder)
+		{
+			MidiEvent event(MidiNoteOff, 0, keys[index], 0);
+			event.setInputTimestamp(timestampForFrames(anchor, framesForTicks(offTicks[index])));
+			port->processInEvent(event, TimePos());
+		}
+		song->recording().advance(framesForTicks(16));
+		song->recording().service();
+
+		QCOMPARE(clip->notes().size(), 4u);
+		for (auto index = 0; index < count; ++index)
+		{
+			const auto* note = noteWithKey(clip, keys[index]);
+			QVERIFY(note);
+			// Delivery was scrambled, but each note belongs where its timestamp
+			// says it does.
+			QCOMPARE(note->pos().getTicks(), onTicks[index]);
+			QCOMPARE(note->length().getTicks(), offTicks[index] - onTicks[index]);
+		}
+		song->recording().stop();
+		song->recording().setArmed(&track, false);
+	}
+
+	void Midi_ChordWithEqualTimestampsStaysSimultaneous()
+	{
+		auto* song = Engine::getSong();
+		auto* engine = Engine::audioEngine();
+		auto track = InstrumentTrack{song};
+		song->recording().setArmed(&track, true);
+		QVERIFY(song->recording().start());
+		auto* clip = song->recording().midiClip(&track);
+		QVERIFY(clip);
+
+		const auto anchor = syntheticInputAnchor();
+		engine->setInputClockAnchor(song->recording().captureStartSample(), anchor);
+		const auto onStamp = timestampForFrames(anchor, 0);
+		const auto offStamp = timestampForFrames(anchor, framesForTicks(8));
+
+		const auto keys = std::array<int, 3>{{60, 64, 67}};
+		for (const auto index : std::array<int, 3>{{1, 0, 2}})
+		{
+			Note note(TimePos(1), TimePos(), keys[index], 100);
+			song->recording().noteOn(&track, note, 0, onStamp);
+		}
+		for (const auto index : std::array<int, 3>{{2, 1, 0}})
+		{
+			Note note(TimePos(1), TimePos(), keys[index], 100);
+			song->recording().noteOff(&track, note, 0, offStamp);
+		}
+		song->recording().advance(framesForTicks(12));
+		song->recording().service();
+
+		QCOMPARE(clip->notes().size(), 3u);
+		for (const auto key : keys)
+		{
+			const auto* note = noteWithKey(clip, key);
+			QVERIFY(note);
+			QCOMPARE(note->pos().getTicks(), 0);
+			QCOMPARE(note->length().getTicks(), 8);
+		}
+		song->recording().stop();
+		song->recording().setArmed(&track, false);
+	}
+
+	void Midi_NearSimultaneousTimestampsStayWithinResolution()
+	{
+		auto* song = Engine::getSong();
+		auto* engine = Engine::audioEngine();
+		auto track = InstrumentTrack{song};
+		song->recording().setArmed(&track, true);
+		QVERIFY(song->recording().start());
+		auto* clip = song->recording().midiClip(&track);
+		QVERIFY(clip);
+
+		const auto anchor = syntheticInputAnchor();
+		engine->setInputClockAnchor(song->recording().captureStartSample(), anchor);
+
+		// One sample of timestamp resolution must never collapse into a larger
+		// musical error than one tick, and notes that small remain practically
+		// simultaneous.
+		const auto keys = std::array<int, 3>{{60, 64, 67}};
+		const auto sampleOffsets = std::array<f_cnt_t, 3>{{0, 1, 2}};
+		for (auto index = 0; index < 3; ++index)
+		{
+			const auto stamp = timestampForFrames(anchor, sampleOffsets[index]);
+			Note note(TimePos(1), TimePos(), keys[index], 100);
+			song->recording().noteOn(&track, note, 0, stamp);
+			auto off = timestampForFrames(anchor, framesForTicks(8) + sampleOffsets[index]);
+			song->recording().noteOff(&track, note, 0, off);
+		}
+		song->recording().advance(framesForTicks(12));
+		song->recording().service();
+
+		QCOMPARE(clip->notes().size(), 3u);
+		const auto* first = noteWithKey(clip, keys[0]);
+		QVERIFY(first);
+		for (const auto key : keys)
+		{
+			const auto* note = noteWithKey(clip, key);
+			QVERIFY(note);
+			QVERIFY(std::abs(note->pos().getTicks() - first->pos().getTicks()) <= 1);
+			QVERIFY(std::abs(note->length().getTicks() - 8) <= 1);
+		}
+		song->recording().stop();
+		song->recording().setArmed(&track, false);
+	}
+
+	void Midi_QueuedTimestampedNotesKeepTimestampOrder()
+	{
+		auto* song = Engine::getSong();
+		auto* engine = Engine::audioEngine();
+		auto track = InstrumentTrack{song};
+		song->recording().setArmed(&track, true);
+		QVERIFY(song->recording().start());
+		auto* clip = song->recording().midiClip(&track);
+		QVERIFY(clip);
+
+		const auto anchor = syntheticInputAnchor();
+		engine->setInputClockAnchor(song->recording().captureStartSample(), anchor);
+
+		const auto keys = std::array<int, 3>{{60, 64, 67}};
+		const auto onTicks = std::array<int, 3>{{0, 2, 4}};
+		const auto offTicks = std::array<int, 3>{{8, 10, 12}};
+		auto& session = song->recording();
+
+		// RecordingSession queues notes from non-song threads and commits them in
+		// service(). Queue them out of timestamp order: positions must still come
+		// from the supplied arrival times, not the service order.
+		std::thread worker([&]() {
+			for (const auto index : std::array<int, 3>{{2, 0, 1}})
+			{
+				Note note(TimePos(1), TimePos(), keys[index], 100);
+				session.noteOn(&track, note, 0,
+					timestampForFrames(anchor, framesForTicks(onTicks[index])));
+			}
+			for (const auto index : std::array<int, 3>{{1, 2, 0}})
+			{
+				Note note(TimePos(1), TimePos(), keys[index], 100);
+				session.noteOff(&track, note, 0,
+					timestampForFrames(anchor, framesForTicks(offTicks[index])));
+			}
+		});
+		worker.join();
+		session.advance(framesForTicks(14));
+		session.service();
+
+		QCOMPARE(clip->notes().size(), 3u);
+		for (auto index = 0; index < 3; ++index)
+		{
+			const auto* note = noteWithKey(clip, keys[index]);
+			QVERIFY(note);
+			QCOMPARE(note->pos().getTicks(), onTicks[index]);
+			QCOMPARE(note->length().getTicks(), offTicks[index] - onTicks[index]);
+		}
+		session.stop();
+		session.setArmed(&track, false);
+	}
+
+	void Midi_EventsWithoutTimestampsUseSampleOffsets()
+	{
+		auto* song = Engine::getSong();
+		auto* engine = Engine::audioEngine();
+		auto track = InstrumentTrack{song};
+		track.firstKeyModel()->setValue(100);
+		track.lastKeyModel()->setValue(127);
+		song->recording().setArmed(&track, true);
+		QVERIFY(song->recording().start());
+		auto* clip = song->recording().midiClip(&track);
+		QVERIFY(clip);
+
+		// Put a wildly different anchor in place: events without an arrival time
+		// must ignore it and keep using the session sample clock plus offset.
+		engine->setInputClockAnchor(100000, syntheticInputAnchor());
+
+		// Bypass MidiPort: its ingress path intentionally stamps unstamped
+		// backend events. This is the raw/internal fallback path.
+		const auto onTicks = framesForTicks(2);
+		const auto offTicks = framesForTicks(6);
+		MidiEvent on(MidiNoteOn, 0, 60, 100);
+		MidiEvent off(MidiNoteOff, 0, 60, 0);
+		QVERIFY(!on.hasInputTimestamp());
+		QVERIFY(!off.hasInputTimestamp());
+		track.processInEvent(on, TimePos(), onTicks);
+		track.processInEvent(off, TimePos(), offTicks);
+
+		// The timestamped overload's default argument must keep the same path.
+		Note directOn(TimePos(1), TimePos(), 61, 100);
+		Note directOff(TimePos(1), TimePos(), 61, 100);
+		song->recording().noteOn(&track, directOn, framesForTicks(3));
+		song->recording().noteOff(&track, directOff, framesForTicks(7));
+		song->recording().advance(framesForTicks(10));
+		song->recording().service();
+
+		const auto* first = noteWithKey(clip, 60);
+		QVERIFY(first);
+		QCOMPARE(first->pos().getTicks(), 2);
+		QCOMPARE(first->length().getTicks(), 4);
+		const auto* second = noteWithKey(clip, 61);
+		QVERIFY(second);
+		QCOMPARE(second->pos().getTicks(), 3);
+		QCOMPARE(second->length().getTicks(), 4);
+		song->recording().stop();
 		song->recording().setArmed(&track, false);
 	}
 

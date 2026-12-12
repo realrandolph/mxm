@@ -22,6 +22,9 @@
  *
  */
 
+#include <chrono>
+#include <time.h>
+
 #include "MidiAlsaSeq.h"
 #include "ConfigManager.h"
 #include "Engine.h"
@@ -36,6 +39,43 @@ namespace mxm
 {
 
 const int EventPollTimeOut = 250;
+
+
+// Translate the sequencer's real-time event stamp to the steady clock. ALSA
+// real-time stamps are wall-clock (gettimeofday) based, so the event's age is
+// measured against CLOCK_REALTIME and subtracted from the receipt time. The
+// epoch difference is never assumed, which keeps the result monotonic even if
+// the wall clock is adjusted. Tick stamps depend on the tempo of the queue the
+// event belongs to and cannot be mapped reliably, so those events keep the
+// receipt time.
+static MidiEvent::InputTimestamp inputTimestamp(
+		const snd_seq_event_t * _ev,
+		MidiEvent::InputTimestamp _receiptTime )
+{
+	if( !snd_seq_ev_is_real( _ev ) || _ev->time.time.tv_sec == 0 )
+	{
+		return _receiptTime;
+	}
+
+	timespec wallNow;
+	clock_gettime( CLOCK_REALTIME, &wallNow );
+
+	const auto eventWall = std::chrono::seconds( _ev->time.time.tv_sec ) +
+				std::chrono::nanoseconds( _ev->time.time.tv_nsec );
+	const auto wall = std::chrono::seconds( wallNow.tv_sec ) +
+				std::chrono::nanoseconds( wallNow.tv_nsec );
+
+	// Reject stamps from the future (e.g. senders scheduling ahead) and
+	// stamps older than any meaningful backlog.
+	if( eventWall > wall || wall - eventWall > std::chrono::seconds( 5 ) )
+	{
+		return _receiptTime;
+	}
+
+	return _receiptTime - std::chrono::duration_cast<
+			std::chrono::steady_clock::duration>( wall - eventWall );
+}
+
 
 
 // static helper functions
@@ -503,6 +543,9 @@ void MidiAlsaSeq::run()
 			}
 			m_seqMutex.unlock();
 
+			const MidiEvent::InputTimestamp inputTime = inputTimestamp(
+					ev, std::chrono::steady_clock::now() );
+
 			snd_seq_addr_t * source = nullptr;
 			MidiPort * dest = nullptr;
 			for( int i = 0; i < m_portIDs.size(); ++i )
@@ -524,10 +567,17 @@ void MidiAlsaSeq::run()
 				continue;
 			}
 
+			auto processInput = [dest, inputTime]( MidiEvent event,
+								const TimePos& time )
+			{
+				event.setInputTimestamp( inputTime );
+				dest->processInEvent( event, time );
+			};
+
 			switch( ev->type )
 			{
 				case SND_SEQ_EVENT_NOTEON:
-					dest->processInEvent( MidiEvent( MidiNoteOn,
+					processInput( MidiEvent( MidiNoteOn,
 								ev->data.note.channel,
 								ev->data.note.note,
 								ev->data.note.velocity,
@@ -537,7 +587,7 @@ void MidiAlsaSeq::run()
 					break;
 
 				case SND_SEQ_EVENT_NOTEOFF:
-					dest->processInEvent( MidiEvent( MidiNoteOff,
+					processInput( MidiEvent( MidiNoteOff,
 								ev->data.note.channel,
 								ev->data.note.note,
 								ev->data.note.velocity,
@@ -547,7 +597,7 @@ void MidiAlsaSeq::run()
 					break;
 
 				case SND_SEQ_EVENT_KEYPRESS:
-					dest->processInEvent( MidiEvent(
+					processInput( MidiEvent(
 									MidiKeyPressure,
 								ev->data.note.channel,
 								ev->data.note.note,
@@ -557,7 +607,7 @@ void MidiAlsaSeq::run()
 					break;
 
 				case SND_SEQ_EVENT_CONTROLLER:
-					dest->processInEvent( MidiEvent(
+					processInput( MidiEvent(
 							MidiControlChange,
 							ev->data.control.channel,
 							ev->data.control.param,
@@ -566,7 +616,7 @@ void MidiAlsaSeq::run()
 					break;
 
 				case SND_SEQ_EVENT_PGMCHANGE:
-					dest->processInEvent( MidiEvent(
+					processInput( MidiEvent(
 							MidiProgramChange,
 							ev->data.control.channel,
 							ev->data.control.value,	0,
@@ -575,7 +625,7 @@ void MidiAlsaSeq::run()
 					break;
 
 				case SND_SEQ_EVENT_CHANPRESS:
-					dest->processInEvent( MidiEvent(
+					processInput( MidiEvent(
 								MidiChannelPressure,
 							ev->data.control.channel,
 							ev->data.control.param,
@@ -584,7 +634,7 @@ void MidiAlsaSeq::run()
 					break;
 
 				case SND_SEQ_EVENT_PITCHBEND:
-					dest->processInEvent( MidiEvent( MidiPitchBend,
+					processInput( MidiEvent( MidiPitchBend,
 							ev->data.control.channel,
 							ev->data.control.value + 8192, 0, source ),
 									TimePos() );

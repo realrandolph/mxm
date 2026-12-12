@@ -32,6 +32,7 @@
 #include <QPointer>
 
 #include "MxmTypes.h"
+#include "MidiEvent.h"
 #include "TimePos.h"
 #include "mxm_export.h"
 
@@ -109,8 +110,13 @@ public:
 	void closeAt(std::uint64_t sample);
 
 	auto slice(std::uint64_t blockStart, f_cnt_t frames) const -> Slice;
-	void noteOn(InstrumentTrack* track, const Note& note, f_cnt_t sampleOffset);
-	void noteOff(InstrumentTrack* track, const Note& note, f_cnt_t sampleOffset);
+	//! Queues a note for capture. When @a inputTimestamp was supplied by the
+	//! input backend it is mapped onto the session sample clock; otherwise
+	//! @a sampleOffset on the current sample clock is used.
+	void noteOn(InstrumentTrack* track, const Note& note, f_cnt_t sampleOffset,
+		MidiEvent::InputTimestamp inputTimestamp = {});
+	void noteOff(InstrumentTrack* track, const Note& note, f_cnt_t sampleOffset,
+		MidiEvent::InputTimestamp inputTimestamp = {});
 	auto midiClip(const InstrumentTrack* track) const -> MidiClip*;
 	void notifyLoopWrap();
 
@@ -138,7 +144,10 @@ private:
 		volume_t volume = 0;
 		panning_t panning = 0;
 		bool on = true;
-		std::uint64_t sample = 0;
+		//! Session sample from the arrival sample clock and offset, used when
+		//! the event carries no input timestamp.
+		std::uint64_t arrivalSample = 0;
+		MidiEvent::InputTimestamp inputTimestamp{};
 	};
 
 	void beginCapture(std::uint64_t sample, f_cnt_t playbackSkip);
@@ -147,6 +156,7 @@ private:
 	void updateTargets();
 	void finalize();
 	void commitNote(const PendingNote& note);
+	auto inputSample(MidiEvent::InputTimestamp timestamp, std::uint64_t fallback) const -> std::uint64_t;
 	auto sampleRate() const -> sample_rate_t;
 	auto armedTargets() const -> std::vector<Target>;
 

@@ -23,6 +23,8 @@
  *
  */
 
+#include <chrono>
+
 #include <QDomElement>
 
 #include "MidiPort.h"
@@ -134,6 +136,15 @@ void MidiPort::processInEvent( const MidiEvent& event, const TimePos& time )
 		( inputChannel() == 0 || inputChannel()-1 == event.channel() ) )
 	{
 		MidiEvent inEvent = event;
+
+		// Backends stamp events with native timing where available. Anything
+		// still unstamped (raw clients, etc.) gets its time here, which is the
+		// earliest ingress shared by every source.
+		if( !inEvent.hasInputTimestamp() )
+		{
+			inEvent.setInputTimestamp( std::chrono::steady_clock::now() );
+		}
+
 		if( event.type() == MidiNoteOn ||
 			event.type() == MidiNoteOff ||
 			event.type() == MidiKeyPressure )

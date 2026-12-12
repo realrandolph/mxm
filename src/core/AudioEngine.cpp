@@ -25,6 +25,8 @@
 #include "AudioEngine.h"
 
 #include <algorithm>
+#include <chrono>
+#include <cmath>
 
 #include <QMetaObject>
 
@@ -605,6 +607,52 @@ void AudioEngine::drainTrackInputFrames()
 		slot.readIndex.store(read, std::memory_order_release);
 		slot.snapshotFrames = outputFrames;
 	}
+}
+
+
+
+
+void AudioEngine::setInputClockAnchor(std::uint64_t sample, InputClockTime time)
+{
+	// Capture start publishes the anchor from whichever thread starts the take;
+	// phase transitions serialize those publishers. Readers may run on an input
+	// callback thread, hence the seqlock.
+	const auto generation = m_inputClockGeneration.load(std::memory_order_relaxed);
+	m_inputClockGeneration.store(generation + 1, std::memory_order_relaxed);
+	m_inputClockSample.store(sample, std::memory_order_relaxed);
+	m_inputClockTime.store(
+		std::chrono::duration_cast<std::chrono::nanoseconds>(time.time_since_epoch()).count(),
+		std::memory_order_relaxed);
+	m_inputClockRate.store(outputSampleRate(), std::memory_order_relaxed);
+	m_inputClockGeneration.store(generation + 2, std::memory_order_release);
+}
+
+
+auto AudioEngine::inputSampleForTime(InputClockTime time) const -> std::optional<std::uint64_t>
+{
+	if (time == InputClockTime{}) { return std::nullopt; }
+	const auto nanos = std::chrono::duration_cast<std::chrono::nanoseconds>(
+		time.time_since_epoch()).count();
+
+	// A publisher holds the seqlock for a few stores only, so retry briefly and
+	// fall back instead of spinning an input callback indefinitely.
+	for (auto attempt = 0; attempt < 8; ++attempt)
+	{
+		const auto generation = m_inputClockGeneration.load(std::memory_order_acquire);
+		if ((generation & 1) != 0) { continue; }
+		const auto sample = m_inputClockSample.load(std::memory_order_relaxed);
+		const auto anchor = m_inputClockTime.load(std::memory_order_relaxed);
+		const auto rate = m_inputClockRate.load(std::memory_order_relaxed);
+		if (m_inputClockGeneration.load(std::memory_order_acquire) != generation) { continue; }
+		if (rate == 0) { return std::nullopt; }
+
+		const auto frames = static_cast<std::int64_t>(std::llround(
+			static_cast<double>(nanos - anchor) * rate / 1'000'000'000.0));
+		if (frames >= 0) { return sample + static_cast<std::uint64_t>(frames); }
+		const auto before = static_cast<std::uint64_t>(-frames);
+		return sample > before ? sample - before : std::uint64_t{0};
+	}
+	return std::nullopt;
 }
 
 

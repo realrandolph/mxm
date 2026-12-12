@@ -32,6 +32,7 @@
 #include <samplerate.h>
 
 #include <array>
+#include <chrono>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -287,6 +288,18 @@ public:
 	void resetTrackInputClockGap(quint64 id);
 	void setInputBlockStamp(std::uint64_t sample) { m_inputBlockStamp.store(sample, std::memory_order_relaxed); }
 	auto inputBlockStamp() const -> std::uint64_t { return m_inputBlockStamp.load(std::memory_order_relaxed); }
+
+	//! Monotonic arrival time of an input event (steady clock domain).
+	using InputClockTime = std::chrono::steady_clock::time_point;
+
+	//! Publishes the session sample clock at @a time. Capture start publishes
+	//! the anchor; phase transitions serialize publishers, so the seqlock stays
+	//! consistent while input callbacks read it.
+	void setInputClockAnchor(std::uint64_t sample, InputClockTime time);
+	//! @returns the session sample for an input arrival time, or std::nullopt
+	//! before the first anchor is published. Does not allocate or block, so
+	//! input callbacks can call it.
+	auto inputSampleForTime(InputClockTime time) const -> std::optional<std::uint64_t>;
 	//! Drains queued capture blocks into the snapshot the record handle reads.
 	void drainTrackInputFrames();
 	//! Records that an assigned capture failed to open or its reader exited.
@@ -492,6 +505,12 @@ private:
 
 	std::array<TrackInputSlot, MaxTrackInputs> m_trackInputs;
 	std::atomic<std::uint64_t> m_inputBlockStamp{0};
+	//! Seqlock-protected anchor from a steady-clock arrival time to the session
+	//! sample clock. Published at capture start, so sample, time and rate agree.
+	std::atomic<std::uint32_t> m_inputClockGeneration{0};
+	std::atomic<std::uint64_t> m_inputClockSample{0};
+	std::atomic<std::int64_t> m_inputClockTime{0};
+	std::atomic<sample_rate_t> m_inputClockRate{0};
 	mutable std::mutex m_trackInputMutex;
 
 	std::unique_ptr<SampleFrame[]> m_outputBufferRead;

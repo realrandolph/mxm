@@ -209,6 +209,15 @@ auto RecordingSession::start(ArmMode mode) -> bool
 	m_captureStart.store(0, std::memory_order_relaxed);
 	m_captureStop.store(0, std::memory_order_relaxed);
 	m_captureLead.store(0, std::memory_order_relaxed);
+	if (engine)
+	{
+		// The session clock restarts at zero, so drop the previous take's
+		// arrival-time anchor before clip creation opens a window in which
+		// incoming events would map onto the old clock. beginCapture()
+		// re-anchors once the take actually starts.
+		engine->setInputBlockStamp(0);
+		engine->setInputClockAnchor(0, std::chrono::steady_clock::now());
+	}
 	m_gated.store(true, std::memory_order_release);
 	m_loopError.store(false, std::memory_order_relaxed);
 	m_loopErrorReported.store(false, std::memory_order_relaxed);
@@ -252,7 +261,6 @@ auto RecordingSession::start(ArmMode mode) -> bool
 		}
 	}
 	m_prepared = true;
-	if (engine) { engine->setInputBlockStamp(0); }
 
 	if (trigger)
 	{
@@ -283,6 +291,12 @@ void RecordingSession::beginCapture(std::uint64_t sample, f_cnt_t playbackSkip)
 	if (phase == Phase::Idle || phase == Phase::Capturing || phase == Phase::Starting) { return; }
 	m_captureStart.store(sample, std::memory_order_relaxed);
 	m_captureStop.store(std::numeric_limits<std::uint64_t>::max(), std::memory_order_release);
+	// Anchor input arrival times to the capture start so count-in or trigger
+	// waiting time cannot bias the take. Phase transitions serialize publishers.
+	if (auto* engine = Engine::audioEngine())
+	{
+		engine->setInputClockAnchor(sample, std::chrono::steady_clock::now());
+	}
 	// Song::engageRecordingPlayback() clamps the transport skip to one period.
 	const auto period = Engine::audioEngine() ? Engine::audioEngine()->framesPerPeriod() : playbackSkip;
 	const auto transportStart = m_playbackFrame + std::min(playbackSkip, static_cast<f_cnt_t>(period));
@@ -515,16 +529,18 @@ void RecordingSession::pollInputTriggers()
 }
 
 
-void RecordingSession::noteOn(InstrumentTrack* track, const Note& note, f_cnt_t sampleOffset)
+void RecordingSession::noteOn(InstrumentTrack* track, const Note& note, f_cnt_t sampleOffset,
+	MidiEvent::InputTimestamp inputTimestamp)
 {
 	if (!track || !isArmed(track)) { return; }
-	const auto sample = m_clock.load(std::memory_order_acquire) + sampleOffset;
+	const auto arrival = m_clock.load(std::memory_order_acquire) + sampleOffset;
 	if (m_phase.load(std::memory_order_acquire) == Phase::WaitingForTrigger)
 	{
 		const auto period = Engine::audioEngine()->framesPerPeriod();
-		beginCapture(sample, std::min(sampleOffset, period));
+		beginCapture(inputSample(inputTimestamp, arrival), std::min(sampleOffset, period));
 	}
-	PendingNote pending{track, note.key(), note.midiChannel(), note.getVolume(), note.getPanning(), true, sample};
+	PendingNote pending{track, note.key(), note.midiChannel(), note.getVolume(), note.getPanning(), true,
+		arrival, inputTimestamp};
 	if (QThread::currentThread() != m_song->thread())
 	{
 		const auto lock = std::lock_guard{s_noteMutex};
@@ -535,11 +551,12 @@ void RecordingSession::noteOn(InstrumentTrack* track, const Note& note, f_cnt_t 
 }
 
 
-void RecordingSession::noteOff(InstrumentTrack* track, const Note& note, f_cnt_t sampleOffset)
+void RecordingSession::noteOff(InstrumentTrack* track, const Note& note, f_cnt_t sampleOffset,
+	MidiEvent::InputTimestamp inputTimestamp)
 {
 	if (!track || !isArmed(track)) { return; }
 	PendingNote pending{track, note.key(), note.midiChannel(), note.getVolume(), note.getPanning(), false,
-		m_clock.load(std::memory_order_acquire) + sampleOffset};
+		m_clock.load(std::memory_order_acquire) + sampleOffset, inputTimestamp};
 	if (QThread::currentThread() != m_song->thread())
 	{
 		const auto lock = std::lock_guard{s_noteMutex};
@@ -547,15 +564,32 @@ void RecordingSession::noteOff(InstrumentTrack* track, const Note& note, f_cnt_t
 		return;
 	}
 	commitNote(pending);
+}
+
+
+auto RecordingSession::inputSample(MidiEvent::InputTimestamp timestamp, std::uint64_t fallback) const -> std::uint64_t
+{
+	// Internal or synthetic events have no arrival time and keep using the
+	// caller's sample offset. Backend timestamps map onto the shared session
+	// sample clock instead, which is why they survive cross-thread queuing.
+	if (timestamp != MidiEvent::InputTimestamp{})
+	{
+		if (auto* engine = Engine::audioEngine())
+		{
+			if (const auto sample = engine->inputSampleForTime(timestamp)) { return *sample; }
+		}
+	}
+	return fallback;
 }
 
 
 void RecordingSession::commitNote(const PendingNote& pending)
 {
 	if (!isCapturing() || !pending.track) { return; }
+	const auto sample = inputSample(pending.inputTimestamp, pending.arrivalSample);
 	const auto start = m_captureStart.load(std::memory_order_acquire);
 	const auto stop = m_captureStop.load(std::memory_order_acquire);
-	if (pending.sample < start || pending.sample >= stop) { return; }
+	if (sample < start || sample >= stop) { return; }
 
 	MidiClip* clip = nullptr;
 	for (const auto& target : m_targets)
@@ -564,7 +598,7 @@ void RecordingSession::commitNote(const PendingNote& pending)
 	}
 	if (!clip) { return; }
 
-	const auto ticks = TimePos::fromFrames(pending.sample - start, Engine::framesPerTick(sampleRate()));
+	const auto ticks = TimePos::fromFrames(sample - start, Engine::framesPerTick(sampleRate()));
 	if (pending.on)
 	{
 		m_openNotes.push_back({clip, pending.key, pending.channel, ticks, pending.volume, pending.panning});

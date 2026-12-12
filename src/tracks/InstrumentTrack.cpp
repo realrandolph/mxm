@@ -362,7 +362,7 @@ void InstrumentTrack::processInEvent( const MidiEvent& event, const TimePos& tim
 					Note recorded(TimePos(1), TimePos(), event.key(),
 						event.volume(midiPort()->baseVelocity()));
 					recorded.setMidiChannel(event.channel());
-					song->recording().noteOn(this, recorded, offset);
+					song->recording().noteOn(this, recorded, offset, event.inputTimestamp());
 				}
 				// A pitch can be active on several MIDI channels at once.
 				if (findMidiInputNote(event.key()) == nullptr &&
@@ -394,7 +394,7 @@ void InstrumentTrack::processInEvent( const MidiEvent& event, const TimePos& tim
 				Note recorded(TimePos(1), TimePos(), event.key(),
 					event.volume(midiPort()->baseVelocity()));
 				recorded.setMidiChannel(event.channel());
-				song->recording().noteOff(this, recorded, offset);
+				song->recording().noteOff(this, recorded, offset, event.inputTimestamp());
 			}
 			if (auto* note = findMidiInputNote(event.key()))
 			{
