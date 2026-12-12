@@ -737,6 +737,7 @@ private slots:
 		QVERIFY(clip);
 		clip->setAutoResize(false);
 		clip->changeLength(TimePos(8));
+		clip->setStartTimeOffset(TimePos(3));
 		clip->addNote(Note(TimePos(1), TimePos(3), 62, 100), false);
 		QCOMPARE(clip->notes().size(), 1u);
 		song->stop();
@@ -751,6 +752,7 @@ private slots:
 		QCOMPARE(clip->notes().size(), 1u);
 		QCOMPARE(clip->length().getTicks(), 8);
 		QCOMPARE(clip->getAutoResize(), false);
+		QCOMPARE(clip->startTimeOffset().getTicks(), 3);
 
 		// Cancelling while capturing also stops the take without removing or
 		// resizing the selected clip.
@@ -765,6 +767,7 @@ private slots:
 		QCOMPARE(clip->notes().size(), 2u);
 		QCOMPARE(clip->length().getTicks(), 8);
 		QCOMPARE(clip->getAutoResize(), false);
+		QCOMPARE(clip->startTimeOffset().getTicks(), 3);
 		song->recording().setArmed(&track, false);
 	}
 

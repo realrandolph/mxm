@@ -93,11 +93,6 @@ public:
 	//! captured notes when non-zero.
 	auto start(MidiClip* clip, Transport transport, ArmMode mode = ArmMode::Immediate,
 		tick_t quantizeTicks = 0) -> bool;
-	auto start(ArmMode mode, MidiClip* clip, Transport transport,
-		tick_t quantizeTicks = 0) -> bool
-	{
-		return start(clip, transport, mode, quantizeTicks);
-	}
 	void cancel();
 	void stop();
 
@@ -167,6 +162,8 @@ private:
 		tick_t pos = 0;
 		//! Capture-clock position before transport looping is applied.
 		tick_t absolutePos = 0;
+		//! Clip-local capture origin, so finalization can size the note.
+		tick_t captureBaseTicks = 0;
 		volume_t volume = 0;
 		panning_t panning = 0;
 	};
@@ -211,7 +208,6 @@ private:
 		volume_t volume, panning_t panning);
 	auto inputSample(MidiEvent::InputTimestamp timestamp, std::uint64_t fallback) const -> std::uint64_t;
 	auto sampleRate() const -> sample_rate_t;
-	auto armedTargets() const -> std::vector<Target>;
 
 	Song* m_song;
 	std::vector<Target> m_arms;

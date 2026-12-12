@@ -48,19 +48,10 @@ namespace mxm
 namespace
 {
 
-auto isSample(const Track* track) -> bool
+auto midiContentEnd(const MidiClip* clip, tick_t end = 0) -> tick_t
 {
-	return track && track->type() == Track::Type::Sample;
-}
-
-auto isInstrument(const Track* track) -> bool
-{
-	return track && track->type() == Track::Type::Instrument;
-}
-
-auto isAutomation(const Track* track) -> bool
-{
-	return track && track->type() == Track::Type::Automation;
+	for (const auto* note : clip->notes()) { end = std::max(end, note->endPos().getTicks()); }
+	return end;
 }
 
 auto playModeFor(RecordingSession::Transport transport) -> Song::PlayMode
@@ -88,11 +79,13 @@ RecordingSession::~RecordingSession() = default;
 
 void RecordingSession::setArmed(Track* track, bool armed)
 {
-	if (!track || (!isSample(track) && !isInstrument(track)
-		&& (!isAutomation(track) || (armed && !static_cast<AutomationTrack*>(track)->automatableModel()))))
+	if (!track) { return; }
+	const auto type = track->type();
+	if (type == Track::Type::Automation)
 	{
-		return;
+		if (armed && !static_cast<AutomationTrack*>(track)->automatableModel()) { return; }
 	}
+	else if (type != Track::Type::Sample && type != Track::Type::Instrument) { return; }
 	{
 		const auto lock = std::lock_guard{m_armMutex};
 		std::erase_if(m_arms, [track](const Target& target) { return target.track == track; });
@@ -190,18 +183,6 @@ auto RecordingSession::slice(std::uint64_t blockStart, f_cnt_t frames) const -> 
 }
 
 
-auto RecordingSession::armedTargets() const -> std::vector<Target>
-{
-	const auto lock = std::lock_guard{m_armMutex};
-	std::vector<Target> targets;
-	for (const auto& arm : m_arms)
-	{
-		if (arm.track) { targets.push_back(arm); }
-	}
-	return targets;
-}
-
-
 auto RecordingSession::start(ArmMode mode) -> bool
 {
 	return startTargets(mode, nullptr, Transport::Song, 0);
@@ -219,16 +200,16 @@ auto RecordingSession::startTargets(ArmMode mode, MidiClip* clip, Transport tran
 	tick_t quantizeTicks) -> bool
 {
 	if (isActive()) { return true; }
+	auto* clipTrack = clip ? clip->instrumentTrack() : nullptr;
 	if (clip)
 	{
-		auto* track = clip->instrumentTrack();
 		auto* container = clip->getTrack() ? clip->getTrack()->trackContainer() : nullptr;
-		if (!track || !container) { return false; }
+		if (!clipTrack || !container) { return false; }
 		if (transport == Transport::Song && container != m_song) { return false; }
 		if (transport == Transport::Pattern && container != Engine::patternStore()) { return false; }
 		// Naming an existing clip is an explicit recording target even when the
 		// track was not armed beforehand.
-		if (!isArmed(track)) { setArmed(track, true); }
+		if (!isArmed(clipTrack)) { setArmed(clipTrack, true); }
 	}
 
 	if (mode == ArmMode::CountIn) { m_song->metronome().prepareCountInCues(); }
@@ -245,14 +226,17 @@ auto RecordingSession::startTargets(ArmMode mode, MidiClip* clip, Transport tran
 	// Song transport is the shared session transport and keeps every armed,
 	// compatible target. Pattern/MIDI-clip transports only play the selected
 	// clip, so any other armed target is incompatible and must be reported.
-	m_targets = armedTargets();
+	{
+		const auto lock = std::lock_guard{m_armMutex};
+		m_targets.assign(m_arms.begin(), m_arms.end());
+	}
 	std::erase_if(m_targets, [](const Target& target) {
-		auto* automationTrack = dynamic_cast<AutomationTrack*>(target.track.data());
-		return automationTrack && !automationTrack->automatableModel();
+		auto* automation = dynamic_cast<AutomationTrack*>(target.track.data());
+		return target.track.isNull() || (automation && !automation->automatableModel());
 	});
+	Target* selected = nullptr;
 	if (clip)
 	{
-		auto* clipTrack = clip->instrumentTrack();
 		if (transport != Transport::Song
 			&& std::any_of(m_targets.begin(), m_targets.end(),
 				[clipTrack](const Target& target) { return target.track != clipTrack; }))
@@ -262,16 +246,18 @@ auto RecordingSession::startTargets(ArmMode mode, MidiClip* clip, Transport tran
 				"Pattern and MIDI-clip recording cannot include other armed tracks."));
 			return false;
 		}
-		auto selected = std::find_if(m_targets.begin(), m_targets.end(),
+		auto found = std::find_if(m_targets.begin(), m_targets.end(),
 			[clipTrack](const Target& target) { return target.track == clipTrack; });
-		if (selected == m_targets.end())
+		if (found == m_targets.end())
 		{
 			m_targets.push_back({clipTrack, clip, nullptr, false});
+			selected = &m_targets.back();
 		}
 		else
 		{
-			selected->midiClip = clip;
-			selected->ownsMidiClip = false;
+			found->midiClip = clip;
+			found->ownsMidiClip = false;
+			selected = &*found;
 		}
 	}
 	if (m_targets.empty()) { return false; }
@@ -378,13 +364,7 @@ auto RecordingSession::startTargets(ArmMode mode, MidiClip* clip, Transport tran
 		m_playbackFrame = m_song->getFrames();
 	}
 
-	for (auto& target : m_targets)
-	{
-		if (!target.ownsMidiClip && target.midiClip == clip)
-		{
-			target.captureBaseTicks = captureBaseTicks;
-		}
-	}
+	if (selected) { selected->captureBaseTicks = captureBaseTicks; }
 
 	const auto position = TimePos::fromFrames(clipStartFrame(), framesPerTick);
 	// Automation clips are sampled on the audio thread by Song::processAutomations,
@@ -394,7 +374,6 @@ auto RecordingSession::startTargets(ArmMode mode, MidiClip* clip, Transport tran
 	const auto automationLength = TimePos(TimePos::ticksPerBar()
 		+ TimePos::fromFrames(static_cast<f_cnt_t>(hardwareLatencyFrames()) + periodFrames,
 			framesPerTick).getTicks() + 1);
-	const auto trigger = mode == ArmMode::InputTrigger;
 
 	for (auto& target : m_targets)
 	{
@@ -404,28 +383,21 @@ auto RecordingSession::startTargets(ArmMode mode, MidiClip* clip, Transport tran
 		}
 		else if (auto* instrumentTrack = dynamic_cast<InstrumentTrack*>(target.track.data()))
 		{
-			if (target.midiClip)
+			if (!target.midiClip)
 			{
-				if (!target.ownsMidiClip)
-				{
-					// Insert notes without MidiClip::updateLength() resetting a
-					// trimmed clip's offset mid-take. The finalization path grows
-					// and restores the existing clip explicitly.
-					target.existingMidiAutoResize = target.midiClip->getAutoResize();
-					target.existingMidiLength = target.midiClip->length();
-					target.existingMidiStartOffset = target.midiClip->startTimeOffset();
-					for (const auto* note : target.midiClip->notes())
-					{
-						target.existingMidiContentEnd = std::max(
-							target.existingMidiContentEnd, note->endPos().getTicks());
-					}
-					target.midiClip->setAutoResize(false);
-				}
+				target.midiClip = static_cast<MidiClip*>(instrumentTrack->createClip(position));
+				target.midiClip->setAutoResize(false);
+				target.midiClip->changeLength(TimePos(1));
 				continue;
 			}
-			target.midiClip = static_cast<MidiClip*>(instrumentTrack->createClip(position));
+			// Insert notes without MidiClip::updateLength() resetting a trimmed
+			// clip's offset mid-take. The finalization path grows and restores
+			// the existing clip explicitly.
+			target.existingMidiAutoResize = target.midiClip->getAutoResize();
+			target.existingMidiLength = target.midiClip->length();
+			target.existingMidiStartOffset = target.midiClip->startTimeOffset();
+			target.existingMidiContentEnd = midiContentEnd(target.midiClip);
 			target.midiClip->setAutoResize(false);
-			target.midiClip->changeLength(TimePos(1));
 		}
 		else if (auto* automationTrack = dynamic_cast<AutomationTrack*>(target.track.data()))
 		{
@@ -440,7 +412,7 @@ auto RecordingSession::startTargets(ArmMode mode, MidiClip* clip, Transport tran
 	}
 	m_prepared = true;
 
-	if (trigger)
+	if (mode == ArmMode::InputTrigger)
 	{
 		m_phase.store(Phase::WaitingForTrigger, std::memory_order_release);
 	}
@@ -461,12 +433,15 @@ auto RecordingSession::startTargets(ArmMode mode, MidiClip* clip, Transport tran
 
 void RecordingSession::beginCapture(std::uint64_t sample, f_cnt_t playbackSkip)
 {
-	auto phase = m_phase.load(std::memory_order_acquire);
-	while (phase != Phase::Idle && phase != Phase::Capturing && phase != Phase::Starting)
+	auto expected = m_phase.load(std::memory_order_acquire);
+	auto started = false;
+	while (!started && (expected == Phase::Ready || expected == Phase::CountingIn
+		|| expected == Phase::WaitingForTrigger))
 	{
-		if (m_phase.compare_exchange_weak(phase, Phase::Starting, std::memory_order_acq_rel)) { break; }
+		started = m_phase.compare_exchange_weak(expected, Phase::Starting,
+			std::memory_order_acq_rel);
 	}
-	if (phase == Phase::Idle || phase == Phase::Capturing || phase == Phase::Starting) { return; }
+	if (!started) { return; }
 	m_captureStart.store(sample, std::memory_order_relaxed);
 	m_captureStop.store(std::numeric_limits<std::uint64_t>::max(), std::memory_order_release);
 	// Input arrival times stay correlated with the audio block that contains
@@ -572,78 +547,56 @@ void RecordingSession::finalize()
 		for (const auto& open : m_openNotes)
 		{
 			if (!open.clip) { continue; }
-			tick_t captureBaseTicks = 0;
-			for (const auto& target : m_targets)
-			{
-				if (target.midiClip == open.clip)
-				{
-					captureBaseTicks = target.captureBaseTicks;
-					break;
-				}
-			}
 			addCapturedNote(open.clip.data(), open.pos,
-				captureBaseTicks + length.getTicks() - open.absolutePos,
+				open.captureBaseTicks + length.getTicks() - open.absolutePos,
 				open.key, open.channel, open.volume, open.panning);
 		}
 		m_openNotes.clear();
 		// Deferred offs whose on never arrived are discarded with the take.
 		m_closedNotes.clear();
-		targets = std::move(m_targets);
-		m_targets.clear();
+		targets.swap(m_targets);
 		for (auto& target : targets)
 		{
-			if (target.midiClip)
+			if (auto* clip = target.midiClip.data())
 			{
-				if (target.ownsMidiClip)
-				{
-					target.midiClip->changeLength(length);
-					// A started MIDI take owns its automatically created clip even
-					// when no notes were captured. Only cancel-before-capture
-					// (discardPrepared) may remove it.
-				}
+				// A started MIDI take owns its automatically created clip even when
+				// no notes were captured. Only cancel-before-capture
+				// (discardPrepared) may remove it.
+				if (target.ownsMidiClip) { clip->changeLength(length); }
 				else
 				{
 					// Existing Piano-Roll clips are grown after the take without
 					// shrinking them. MidiClip::addNote() may not resize Pattern
 					// clips for ordinary notes, and never reset a trimmed clip's
 					// start offset here.
-					auto* existing = target.midiClip.data();
-					tick_t contentEnd = target.existingMidiContentEnd;
-					for (const auto* note : existing->notes())
-					{
-						contentEnd = std::max(contentEnd, note->endPos().getTicks());
-					}
+					const auto contentEnd = midiContentEnd(clip,
+						target.existingMidiContentEnd);
 					// Grow to contain notes added by this take, but never shrink a
 					// manually sized clip. A locked/trimmed clip keeps its offset.
-					if (contentEnd > target.existingMidiContentEnd
-						&& contentEnd > target.existingMidiLength.getTicks())
+					if (contentEnd > std::max(target.existingMidiContentEnd,
+						target.existingMidiLength.getTicks()))
 					{
 						const auto desiredLength = TimePos(
 							TimePos(contentEnd).nextFullBar() * TimePos::ticksPerBar());
-						existing->changeLength(std::max(target.existingMidiLength, desiredLength));
-						if (existing->getTrack()->trackContainer() == Engine::patternStore())
+						clip->changeLength(std::max(target.existingMidiLength, desiredLength));
+						if (clip->getTrack()->trackContainer() == Engine::patternStore())
 						{
-							Engine::patternStore()->updatePatternTrack(existing);
+							Engine::patternStore()->updatePatternTrack(clip);
 						}
 					}
-					existing->setStartTimeOffset(target.existingMidiStartOffset);
-					existing->setAutoResize(target.existingMidiAutoResize);
+					clip->setStartTimeOffset(target.existingMidiStartOffset);
+					clip->setAutoResize(target.existingMidiAutoResize);
 				}
 			}
 			if (target.automationClip)
 			{
-				target.automationClip->setRecording(false);
-				if (frames == 0) { delete target.automationClip.data(); }
-				else
-				{
-					auto clipLength = automationLength;
-					const auto& nodes = target.automationClip->getTimeMap();
-					if (!nodes.isEmpty())
-					{
-						clipLength = std::max(clipLength, TimePos(nodes.lastKey() + 1));
-					}
-					target.automationClip->changeLength(clipLength);
-				}
+				auto* clip = target.automationClip.data();
+				clip->setRecording(false);
+				if (frames == 0) { delete clip; continue; }
+				auto clipLength = automationLength;
+				const auto& nodes = clip->getTimeMap();
+				if (!nodes.isEmpty()) { clipLength = std::max(clipLength, TimePos(nodes.lastKey() + 1)); }
+				clip->changeLength(clipLength);
 			}
 		}
 		m_prepared = false;
@@ -887,7 +840,7 @@ void RecordingSession::commitNote(const PendingNote& pending, bool allowFrozenWi
 			return;
 		}
 		m_openNotes.push_back({clip, pending.key, pending.channel, pos,
-			absolutePos, pending.volume, pending.panning});
+			absolutePos, target->captureBaseTicks, pending.volume, pending.panning});
 		return;
 	}
 	auto found = m_openNotes.end();
