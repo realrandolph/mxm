@@ -82,6 +82,34 @@ struct NoteEvent
 	int32_t noteId = -1;
 };
 
+//! Direction of an audio bus.
+enum class BusDirection : uint8_t { Input, Output };
+
+//! Format-neutral identity of one audio bus reported by an adapter.
+struct AudioBusInfo
+{
+	int32_t index = 0;
+	QString name;
+	int32_t channels = 0;
+	bool isMain = false;
+};
+
+/**
+	Optional additive interface for adapters that expose their audio bus layout.
+
+	`IPlugin` still carries the flat, deinterleaved channel lists that existing
+	adapters process. This interface only adds the bus identities on top, so
+	implementing it does not change the plugin processing ABI.
+*/
+class IAudioBusInfoProvider
+{
+public:
+	virtual ~IAudioBusInfoProvider() = default;
+
+	virtual int32_t audioBusCount(BusDirection direction) const = 0;
+	virtual bool audioBusInfo(BusDirection direction, int32_t index, AudioBusInfo& out) const = 0;
+};
+
 //! Transport/process information supplied with each processing call.
 struct ProcessContext
 {

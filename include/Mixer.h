@@ -27,6 +27,7 @@
 
 #include "AudioBuffer.h"
 #include "AudioChannelLayout.h"
+#include "AudioChannelMapping.h"
 #include "ComboBoxModel.h"
 #include "EffectChain.h"
 #include "JournallingObject.h"
@@ -126,6 +127,8 @@ class MixerRoute : public QObject
 	Q_OBJECT
 public:
 	MixerRoute( MixerChannel * from, MixerChannel * to, float amount );
+	MixerRoute( MixerChannel * from, MixerChannel * to, float amount,
+		AudioChannelMapping mapping );
 	~MixerRoute() override = default;
 
 	mix_ch_t senderIndex() const
@@ -153,12 +156,33 @@ public:
 		return m_to;
 	}
 
+	//! Explicit channel mapping, or automatic speaker-aware layout conversion.
+	auto channelMapping() const -> const AudioChannelMapping& { return m_channelMapping; }
+
+	//! True if the explicit mapping was valid for the endpoint layouts when prepared.
+	auto channelMappingValid() const -> bool { return m_channelMappingValid; }
+
+	/**
+	 * @brief Replaces this route's channel mapping.
+	 *
+	 * Safe to call from the model thread; the audio engine is paused for the
+	 * mapping swap. Invalid mappings are rejected without changing the route.
+	 */
+	auto setChannelMapping(const AudioChannelMapping& mapping) -> bool;
+
 	void updateName();
 
 	private:
+		friend class Mixer;
+
+		//! Revalidates the stored mapping after an endpoint layout change.
+		void prepareChannelMapping();
+
 		MixerChannel * m_from;
 		MixerChannel * m_to;
 		FloatModel m_amount;
+		AudioChannelMapping m_channelMapping;
+		bool m_channelMappingValid = true;
 };
 
 
@@ -199,7 +223,18 @@ public:
 	// it is safe to call even if the send already exists
 	MixerRoute * createChannelSend(mix_ch_t fromChannel, mix_ch_t toChannel,
 						   float amount = 1.0f);
+	MixerRoute * createChannelSend(mix_ch_t fromChannel, mix_ch_t toChannel,
+						   float amount, const AudioChannelMapping& mapping);
 	MixerRoute * createRoute( MixerChannel * from, MixerChannel * to, float amount );
+	MixerRoute * createRoute( MixerChannel * from, MixerChannel * to, float amount,
+		const AudioChannelMapping& mapping );
+
+	//! Sets the mapping of an existing send. @returns false if it does not exist.
+	bool setChannelSendMapping(mix_ch_t fromChannel, mix_ch_t toChannel,
+		const AudioChannelMapping& mapping);
+
+	//! Revalidates route mappings after a channel layout change.
+	void prepareRouteMappings();
 
 	// delete the connection made by createChannelSend
 	void deleteChannelSend(mix_ch_t fromChannel, mix_ch_t toChannel);

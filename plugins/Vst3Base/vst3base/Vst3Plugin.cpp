@@ -51,6 +51,14 @@ namespace mxm
 using namespace Steinberg;
 using namespace Steinberg::Vst;
 
+namespace
+{
+auto toVst3Direction(bridge::BusDirection direction) -> BusDirection
+{
+	return direction == bridge::BusDirection::Input ? BusDirections::kInput : BusDirections::kOutput;
+}
+} // namespace
+
 //------------------------------------------------------------------------
 // Internal host classes
 //------------------------------------------------------------------------
@@ -592,9 +600,17 @@ bool Vst3Plugin::setupBusLayout()
 	{
 		m_component->activateBus(MediaTypes::kAudio, BusDirections::kInput, 0, true);
 	}
+	for (int bus = 1; bus < inBusCount; ++bus)
+	{
+		m_component->activateBus(MediaTypes::kAudio, BusDirections::kInput, bus, false);
+	}
 	if (outBusCount > 0)
 	{
 		m_component->activateBus(MediaTypes::kAudio, BusDirections::kOutput, 0, true);
+	}
+	for (int bus = 1; bus < outBusCount; ++bus)
+	{
+		m_component->activateBus(MediaTypes::kAudio, BusDirections::kOutput, bus, false);
 	}
 	if (m_hasEventInput)
 	{
@@ -604,6 +620,31 @@ bool Vst3Plugin::setupBusLayout()
 	m_numInputChannels = inChannels;
 	m_numOutputChannels = outChannels;
 	return outChannels > 0;
+}
+
+int32_t Vst3Plugin::audioBusCount(bridge::BusDirection direction) const
+{
+	if (!m_component) { return 0; }
+	return m_component->getBusCount(MediaTypes::kAudio, toVst3Direction(direction));
+}
+
+bool Vst3Plugin::audioBusInfo(bridge::BusDirection direction, int32_t index,
+	bridge::AudioBusInfo& out) const
+{
+	if (!m_component) { return false; }
+
+	BusInfo info;
+	if (m_component->getBusInfo(MediaTypes::kAudio, toVst3Direction(direction), index, info) != kResultOk)
+	{
+		return false;
+	}
+
+	out = {};
+	out.index = index;
+	out.name = QString::fromStdString(StringConvert::convert(info.name));
+	out.channels = info.channelCount;
+	out.isMain = info.busType == BusTypes::kMain;
+	return true;
 }
 
 void Vst3Plugin::setActive(bool active)

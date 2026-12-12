@@ -24,13 +24,14 @@
 
 #include "Mixer.h"
 
+#include <QDebug>
 #include <QDomElement>
 #include <array>
 
 #include "AudioChannelBuffer.h"
 #include "AudioEngine.h"
 #include "AudioEngineWorkerThread.h"
-#include "Mixer.h"
+#include "ChannelLayoutModel.h"
 #include "Song.h"
 
 #include "InstrumentTrack.h"
@@ -43,15 +44,120 @@
 namespace mxm
 {
 
+namespace
+{
+
+auto findRoute(MixerChannel* from, MixerChannel* to) -> MixerRoute*
+{
+	for (MixerRoute* route : from->m_sends)
+	{
+		if (route->receiver() == to) { return route; }
+	}
+	return nullptr;
+}
+
+void addExplicitMapping(const AudioChannelMapping& mapping,
+	PlanarBufferView<const float> source, PlanarBufferView<float> destination,
+	float gain)
+{
+	const auto frames = std::min(source.frames(), destination.frames());
+	for (const auto& connection : mapping.connections())
+	{
+		const auto* in = source.bufferPtr(connection.source);
+		auto* out = destination.bufferPtr(connection.destination);
+		const auto connectionGain = connection.gain * gain;
+		for (f_cnt_t frame = 0; frame < frames; ++frame)
+		{
+			out[frame] += in[frame] * connectionGain;
+		}
+	}
+}
+
+auto channelMappingFromDom(const QDomElement& send) -> AudioChannelMapping
+{
+	if (send.attribute("channel_mapping") != "explicit") { return {}; }
+
+	std::vector<AudioChannelMapping::Connection> connections;
+	for (auto connection = send.firstChildElement("channel_connection");
+		!connection.isNull(); connection = connection.nextSiblingElement("channel_connection"))
+	{
+		bool sourceOk = false;
+		bool destinationOk = false;
+		bool gainOk = false;
+		const auto source = connection.attribute("source").toUShort(&sourceOk);
+		const auto destination = connection.attribute("destination").toUShort(&destinationOk);
+		const auto gain = connection.attribute("gain", "1").toFloat(&gainOk);
+		if (!sourceOk || !destinationOk || !gainOk)
+		{
+			qWarning("Ignoring invalid mixer send channel mapping");
+			return {};
+		}
+		connections.push_back({source, destination, gain});
+	}
+
+	AudioChannelMapping mapping;
+	if (!mapping.setConnections(std::move(connections)))
+	{
+		qWarning("Ignoring invalid mixer send channel mapping");
+		return {};
+	}
+	return mapping;
+}
+
+void saveChannelMapping(QDomDocument& doc, QDomElement& send,
+	const AudioChannelMapping& mapping)
+{
+	if (!mapping.isExplicit()) { return; }
+
+	send.setAttribute("channel_mapping", "explicit");
+	for (const auto& connection : mapping.connections())
+	{
+		auto element = doc.createElement("channel_connection");
+		element.setAttribute("source", static_cast<int>(connection.source));
+		element.setAttribute("destination", static_cast<int>(connection.destination));
+		element.setAttribute("gain", static_cast<double>(connection.gain));
+		send.appendChild(element);
+	}
+}
+
+} // namespace
+
 
 MixerRoute::MixerRoute( MixerChannel * from, MixerChannel * to, float amount ) :
+	MixerRoute(from, to, amount, AudioChannelMapping{})
+{
+}
+
+
+MixerRoute::MixerRoute( MixerChannel * from, MixerChannel * to, float amount,
+	AudioChannelMapping mapping ) :
 	m_from( from ),
 	m_to( to ),
 	m_amount(amount, 0, 1, 0.001f, nullptr,
-			tr("Amount to send from channel %1 to channel %2").arg(m_from->index()).arg(m_to->index()))
+			tr("Amount to send from channel %1 to channel %2").arg(m_from->index()).arg(m_to->index())),
+	m_channelMapping(std::move(mapping))
 {
-	//qDebug( "created: %d to %d", m_from->m_channelIndex, m_to->m_channelIndex );
-	// create send amount model
+	prepareChannelMapping();
+}
+
+
+auto MixerRoute::setChannelMapping(const AudioChannelMapping& mapping) -> bool
+{
+	const auto guard = Engine::audioEngine()->requestChangesGuard();
+	if (!mapping.isValid(m_from->channelLayout().channels(), m_to->channelLayout().channels()))
+	{
+		return false;
+	}
+	m_channelMapping = mapping;
+	m_channelMappingValid = true;
+	return true;
+}
+
+
+void MixerRoute::prepareChannelMapping()
+{
+	m_channelMappingValid = m_channelMapping.isValid(
+		m_from->channelLayout().channels(), m_to->channelLayout().channels());
 }
 
 
@@ -81,12 +187,7 @@ MixerChannel::MixerChannel( int idx, Model * _parent ) :
 	m_dependenciesMet(0),
 	m_channelIndex(idx)
 {
-	for (const auto& preset : AudioChannelLayout::presets())
-	{
-		m_layoutChoices.push_back(preset.layout);
-		m_channelLayoutModel.addItem(preset.name);
-	}
-	m_channelLayoutModel.setValue(AudioChannelLayout::presetIndex(m_channelLayout));
+	populateChannelLayoutModel(m_channelLayoutModel, m_layoutChoices, m_channelLayout);
 
 	QObject::connect(&m_channelLayoutModel, &ComboBoxModel::dataChanged, &m_channelLayoutModel, [this] {
 		const auto index = m_channelLayoutModel.value();
@@ -127,6 +228,7 @@ void MixerChannel::setChannelLayout(const AudioChannelLayout& layout)
 	m_channelLayoutModel.setValue(choice);
 
 	if (isMaster()) { Engine::audioEngine()->setMasterLayout(layout); }
+	if (auto* mixer = Engine::mixer()) { mixer->prepareRouteMappings(); }
 }
 
 
@@ -230,6 +332,9 @@ void MixerChannel::doProcessing()
 			if (sender->m_buffer->hasAnySignal() || sender->m_stillRunning)
 			{
 				auto source = logicalBuffers(*sender->m_buffer, sender->m_channelLayout);
+				const auto& mapping = senderRoute->channelMapping();
+				const bool explicitMapping = mapping.isExplicit()
+					&& senderRoute->channelMappingValid();
 
 				// figure out if we're getting sample-exact input
 				ValueBuffer * sendBuf = sendModel->valueBuffer();
@@ -239,8 +344,15 @@ void MixerChannel::doProcessing()
 				if( ! volBuf && ! sendBuf ) // neither volume nor send has sample-exact data...
 				{
 					const float v = sender->m_volumeModel.value() * sendModel->value();
-					addPlanarConverted(
-						source, sender->m_channelLayout, destination, m_channelLayout, v);
+					if (explicitMapping)
+					{
+						addExplicitMapping(mapping, source, destination, v);
+					}
+					else
+					{
+						addPlanarConverted(
+							source, sender->m_channelLayout, destination, m_channelLayout, v);
+					}
 				}
 				else
 				{
@@ -261,9 +373,20 @@ void MixerChannel::doProcessing()
 							sourceFrame[ch] = source.bufferPtr(ch)[frame];
 						}
 						std::fill_n(destinationFrame.begin(), m_channelLayout.channels(), 0.f);
-						addFrameConverted(
-							sourceFrame.data(), sender->m_channelLayout,
-							destinationFrame.data(), m_channelLayout, gain);
+						if (explicitMapping)
+						{
+							for (const auto& connection : mapping.connections())
+							{
+								destinationFrame[connection.destination] += sourceFrame[connection.source]
+									* (connection.gain * gain);
+							}
+						}
+						else
+						{
+							addFrameConverted(
+								sourceFrame.data(), sender->m_channelLayout,
+								destinationFrame.data(), m_channelLayout, gain);
+						}
 
 						for( ch_cnt_t ch = 0; ch < m_channelLayout.channels(); ++ch )
 						{
@@ -586,64 +709,97 @@ void Mixer::moveChannelRight( int index )
 MixerRoute * Mixer::createChannelSend( mix_ch_t fromChannel, mix_ch_t toChannel,
 								float amount )
 {
-//	qDebug( "requested: %d to %d", fromChannel, toChannel );
-	// find the existing connection
-	MixerChannel * from = m_mixerChannels[fromChannel];
-	MixerChannel * to = m_mixerChannels[toChannel];
-
-	for (const auto& send : from->m_sends)
+	if (fromChannel >= m_mixerChannels.size() || toChannel >= m_mixerChannels.size())
 	{
-		if (send->receiver() == to)
-		{
-			// simply adjust the amount
-			send->amount()->setValue(amount);
-			return send;
-		}
+		return nullptr;
 	}
 
-	// connection does not exist. create a new one
-	return createRoute( from, to, amount );
+	MixerChannel* from = m_mixerChannels[fromChannel];
+	MixerChannel* to = m_mixerChannels[toChannel];
+	if (auto* send = findRoute(from, to))
+	{
+		send->amount()->setValue(amount);
+		return send;
+	}
+	return createRoute(from, to, amount);
+}
+
+
+MixerRoute * Mixer::createChannelSend( mix_ch_t fromChannel, mix_ch_t toChannel,
+	float amount, const AudioChannelMapping& mapping )
+{
+	if (fromChannel >= m_mixerChannels.size() || toChannel >= m_mixerChannels.size())
+	{
+		return nullptr;
+	}
+
+	MixerChannel* from = m_mixerChannels[fromChannel];
+	MixerChannel* to = m_mixerChannels[toChannel];
+	if (auto* send = findRoute(from, to))
+	{
+		if (!send->setChannelMapping(mapping)) { return nullptr; }
+		send->amount()->setValue(amount);
+		return send;
+	}
+	return createRoute(from, to, amount, mapping);
 }
 
 
 MixerRoute * Mixer::createRoute( MixerChannel * from, MixerChannel * to, float amount )
 {
-	if( from == to )
+	return createRoute(from, to, amount, AudioChannelMapping{});
+}
+
+
+MixerRoute * Mixer::createRoute( MixerChannel * from, MixerChannel * to, float amount,
+	const AudioChannelMapping& mapping )
+{
+	const auto guard = Engine::audioEngine()->requestChangesGuard();
+	if (!from || !to || checkInfiniteLoop(from, to)
+		|| !mapping.isValid(from->channelLayout().channels(), to->channelLayout().channels()))
 	{
 		return nullptr;
 	}
-	Engine::audioEngine()->requestChangeInModel();
-	auto route = new MixerRoute(from, to, amount);
 
-	// add us to from's sends
+	auto route = new MixerRoute(from, to, amount, mapping);
 	from->m_sends.push_back(route);
-
-	// add us to to's receives
 	to->m_receives.push_back(route);
-
-	// add us to mixer's list
-	Engine::mixer()->m_mixerRoutes.push_back(route);
-	Engine::audioEngine()->doneChangeInModel();
-
+	m_mixerRoutes.push_back(route);
 	return route;
+}
+
+
+bool Mixer::setChannelSendMapping(mix_ch_t fromChannel, mix_ch_t toChannel,
+	const AudioChannelMapping& mapping)
+{
+	if (fromChannel >= m_mixerChannels.size() || toChannel >= m_mixerChannels.size())
+	{
+		return false;
+	}
+	auto* route = findRoute(m_mixerChannels[fromChannel], m_mixerChannels[toChannel]);
+	return route && route->setChannelMapping(mapping);
+}
+
+
+void Mixer::prepareRouteMappings()
+{
+	for (MixerRoute* route : m_mixerRoutes)
+	{
+		route->prepareChannelMapping();
+	}
 }
 
 
 // delete the connection made by createChannelSend
 void Mixer::deleteChannelSend( mix_ch_t fromChannel, mix_ch_t toChannel )
 {
-	// delete the send
-	MixerChannel * from = m_mixerChannels[fromChannel];
-	MixerChannel * to	 = m_mixerChannels[toChannel];
-
-	// find and delete the send entry
-	for (const auto& send : from->m_sends)
+	if (fromChannel >= m_mixerChannels.size() || toChannel >= m_mixerChannels.size())
 	{
-		if (send->receiver() == to)
-		{
-			deleteChannelSend(send);
-			break;
-		}
+		return;
+	}
+	if (auto* send = findRoute(m_mixerChannels[fromChannel], m_mixerChannels[toChannel]))
+	{
+		deleteChannelSend(send);
 	}
 }
 
@@ -658,14 +814,9 @@ void Mixer::deleteChannelSend( MixerRoute * route )
 		if (it != routeVec.end()) { routeVec.erase(it); }
 	};
 
-	// remove us from from's sends
 	removeFromMixerRoute(route->sender()->m_sends);
-
-	// remove us from to's receives
 	removeFromMixerRoute(route->receiver()->m_receives);
-
-	// remove us from mixer's list
-	removeFromMixerRoute(Engine::mixer()->m_mixerRoutes);
+	removeFromMixerRoute(m_mixerRoutes);
 
 	delete route;
 	Engine::audioEngine()->doneChangeInModel();
@@ -674,38 +825,41 @@ void Mixer::deleteChannelSend( MixerRoute * route )
 
 bool Mixer::isInfiniteLoop( mix_ch_t sendFrom, mix_ch_t sendTo )
 {
-	if( sendFrom == sendTo ) return true;
-	MixerChannel * from = m_mixerChannels[sendFrom];
-	MixerChannel * to = m_mixerChannels[sendTo];
-	bool b = checkInfiniteLoop( from, to );
-	return b;
+	if (sendFrom >= m_mixerChannels.size() || sendTo >= m_mixerChannels.size())
+	{
+		return true;
+	}
+	return checkInfiniteLoop(m_mixerChannels[sendFrom], m_mixerChannels[sendTo]);
 }
 
 
 bool Mixer::checkInfiniteLoop( MixerChannel * from, MixerChannel * to )
 {
-	// can't send master to anything
-	if( from == m_mixerChannels[0] )
+	// Master has no output route, and a channel cannot send to itself.
+	if (!from || !to || from == m_mixerChannels[0] || from == to)
 	{
 		return true;
 	}
 
-	// can't send channel to itself
-	if( from == to )
+	// Follow the prospective receiver's downstream routes. A visited list keeps
+	// already-corrupt projects from recursing forever.
+	std::vector<MixerChannel*> pending{to};
+	std::vector<MixerChannel*> visited;
+	while (!pending.empty())
 	{
-		return true;
-	}
-
-	// follow sendTo's outputs recursively looking for something that sends
-	// to sendFrom
-	for (const auto& send : to->m_sends)
-	{
-		if (checkInfiniteLoop(from, send->receiver()))
+		MixerChannel* current = pending.back();
+		pending.pop_back();
+		if (current == from) { return true; }
+		if (std::find(visited.begin(), visited.end(), current) != visited.end())
 		{
-			return true;
+			continue;
+		}
+		visited.push_back(current);
+		for (MixerRoute* send : current->m_sends)
+		{
+			pending.push_back(send->receiver());
 		}
 	}
-
 	return false;
 }
 
@@ -713,7 +867,8 @@ bool Mixer::checkInfiniteLoop( MixerChannel * from, MixerChannel * to )
 // how much does fromChannel send its output to the input of toChannel?
 FloatModel * Mixer::channelSendModel( mix_ch_t fromChannel, mix_ch_t toChannel )
 {
-	if( fromChannel == toChannel )
+	if (fromChannel == toChannel || fromChannel >= m_mixerChannels.size()
+		|| toChannel >= m_mixerChannels.size())
 	{
 		return nullptr;
 	}
@@ -922,6 +1077,7 @@ void Mixer::saveSettings( QDomDocument & _doc, QDomElement & _this )
 
 			sendsDom.setAttribute("channel", send->receiverIndex());
 			send->amount()->saveSettings(_doc, sendsDom, "amount");
+			saveChannelMapping(_doc, sendsDom, send->channelMapping());
 		}
 	}
 }
@@ -943,49 +1099,60 @@ void Mixer::allocateChannelsTo(int num)
 void Mixer::loadSettings( const QDomElement & _this )
 {
 	clear();
-	QDomNode node = _this.firstChild();
 
-	while( ! node.isNull() )
+	// Load every channel layout before creating any send so that saved channel
+	// mappings are validated against their final endpoints regardless of the
+	// order channels appear in the project file.
+	for (auto mixch = _this.firstChildElement("mixerchannel"); !mixch.isNull();
+		mixch = mixch.nextSiblingElement("mixerchannel"))
 	{
-		QDomElement mixch = node.toElement();
+		const int num = mixch.attribute("num").toInt();
+		if (num < 0) { continue; }
+		allocateChannelsTo(num);
 
-		// index of the channel we are about to load
-		int num = mixch.attribute( "num" ).toInt();
-
-		// allocate enough channels
-		allocateChannelsTo( num );
-
-		m_mixerChannels[num]->m_volumeModel.loadSettings( mixch, "volume" );
-		m_mixerChannels[num]->m_muteModel.loadSettings( mixch, "muted" );
-		m_mixerChannels[num]->m_soloModel.loadSettings( mixch, "soloed" );
-		m_mixerChannels[num]->m_name = mixch.attribute( "name" );
+		m_mixerChannels[num]->m_volumeModel.loadSettings(mixch, "volume");
+		m_mixerChannels[num]->m_muteModel.loadSettings(mixch, "muted");
+		m_mixerChannels[num]->m_soloModel.loadSettings(mixch, "soloed");
+		m_mixerChannels[num]->m_name = mixch.attribute("name");
 		m_mixerChannels[num]->setChannelLayout(AudioChannelLayout::fromString(
 			mixch.attribute("channel_layout"), DEFAULT_CHANNELS));
 		if (mixch.hasAttribute("color"))
 		{
 			m_mixerChannels[num]->setColor(QColor{mixch.attribute("color")});
 		}
+		m_mixerChannels[num]->m_fxChain.restoreState(mixch.firstChildElement(
+			m_mixerChannels[num]->m_fxChain.nodeName()));
+	}
 
-		m_mixerChannels[num]->m_fxChain.restoreState( mixch.firstChildElement(
-			m_mixerChannels[num]->m_fxChain.nodeName() ) );
+	for (auto mixch = _this.firstChildElement("mixerchannel"); !mixch.isNull();
+		mixch = mixch.nextSiblingElement("mixerchannel"))
+	{
+		const int num = mixch.attribute("num").toInt();
+		if (num < 0 || static_cast<std::size_t>(num) >= m_mixerChannels.size()) { continue; }
 
-		// mixer sends
-		QDomNodeList chData = mixch.childNodes();
-		for (auto i = 0; i < chData.length(); ++i)
+		for (auto send = mixch.firstChildElement("send"); !send.isNull();
+			send = send.nextSiblingElement("send"))
 		{
-			QDomElement chDataItem = chData.at(i).toElement();
-			if( chDataItem.nodeName() == QString( "send" ) )
+			const int sendTo = send.attribute("channel").toInt();
+			if (sendTo < 0) { continue; }
+			allocateChannelsTo(sendTo);
+			if (static_cast<std::size_t>(sendTo) >= m_mixerChannels.size()) { continue; }
+
+			auto mapping = channelMappingFromDom(send);
+			if (mapping.isExplicit() && !mapping.isValid(
+				m_mixerChannels[num]->channelLayout().channels(),
+				m_mixerChannels[sendTo]->channelLayout().channels()))
 			{
-				int sendTo = chDataItem.attribute( "channel" ).toInt();
-				allocateChannelsTo( sendTo ) ;
-				MixerRoute * mxr = createChannelSend( num, sendTo, 1.0f );
-				if( mxr ) mxr->amount()->loadSettings( chDataItem, "amount" );
+				// A saved mapping can outlive the endpoint layout. Fall back
+				// to the speaker-aware layout conversion instead of dropping
+				// the route or silently truncating its channels.
+				qWarning("Mixer send mapping does not fit the loaded layouts; using layout conversion");
+				mapping = AudioChannelMapping{};
 			}
+
+			MixerRoute* route = createChannelSend(num, sendTo, 1.0f, mapping);
+			if (route) { route->amount()->loadSettings(send, "amount"); }
 		}
-
-
-
-		node = node.nextSibling();
 	}
 
 	emit dataChanged();

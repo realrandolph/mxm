@@ -1,55 +1,65 @@
 #include "SendButtonIndicator.h"
 
+#include <QPainter>
+
 #include "Engine.h"
 #include "Mixer.h"
 #include "MixerChannelView.h"
 #include "MixerView.h"
+#include "Song.h"
 
 namespace mxm::gui
 {
 
-SendButtonIndicator:: SendButtonIndicator(QWidget* parent, MixerChannelView* owner, MixerView* mv) :
-	QLabel(parent),
+SendButtonIndicator::SendButtonIndicator(QWidget* parent, MixerChannelView* owner, MixerView* mv) :
+	QAbstractButton(parent),
 	m_parent(owner),
 	m_mv(mv)
 {
-	// don't do any initializing yet, because the MixerView and MixerChannelView
-	// that were passed to this constructor are not done with their constructors
-	// yet.
-	setPixmap(m_qpmOff);
+	setFocusPolicy(Qt::StrongFocus);
+	setCursor(Qt::PointingHandCursor);
+	setFixedSize(m_qpmOff.size() / m_qpmOff.devicePixelRatio());
+	connect(this, &QAbstractButton::clicked, this, &SendButtonIndicator::toggleSend);
 }
 
-void SendButtonIndicator::mousePressEvent(QMouseEvent* e)
+void SendButtonIndicator::toggleSend()
 {
 	Mixer* mix = Engine::mixer();
-	int from = m_mv->currentMixerChannel()->channelIndex();
-	int to = m_parent->channelIndex();
-	FloatModel* sendModel = mix->channelSendModel(from, to);
-	if (sendModel == nullptr)
+	const int from = m_mv->currentMixerChannel()->channelIndex();
+	const int to = m_parent->channelIndex();
+	if (mix->channelSendModel(from, to) == nullptr)
 	{
-		// not sending. create a mixer send.
 		mix->createChannelSend(from, to);
 	}
 	else
 	{
-		// sending. delete the mixer send.
 		mix->deleteChannelSend(from, to);
 	}
 
-	m_mv->updateMixerChannel(m_parent->channelIndex());
-	updateLightStatus();
+	Engine::getSong()->setModified();
+	m_mv->updateMixerChannel(to);
 }
 
-FloatModel* SendButtonIndicator::getSendModel()
+void SendButtonIndicator::paintEvent(QPaintEvent*)
 {
-	Mixer* mix = Engine::mixer();
-	return mix->channelSendModel(m_mv->currentMixerChannel()->channelIndex(), m_parent->channelIndex());
+	QPainter painter{this};
+	if (!isEnabled()) { painter.setOpacity(0.4f); }
+	painter.drawPixmap(0, 0, m_sendActive ? m_qpmOn : m_qpmOff);
+
+	if (hasFocus())
+	{
+		painter.setPen(palette().color(QPalette::Highlight));
+		painter.drawRect(rect().adjusted(0, 0, -1, -1));
+	}
 }
 
-void SendButtonIndicator::updateLightStatus()
+void SendButtonIndicator::setRouteState(bool active, bool enabled, const QString& text)
 {
-	setPixmap(!getSendModel() ? m_qpmOff : m_qpmOn);
+	m_sendActive = active;
+	setEnabled(enabled);
+	setToolTip(text);
+	setAccessibleName(text);
+	update();
 }
-
 
 } // namespace mxm::gui

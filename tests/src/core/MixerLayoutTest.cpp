@@ -28,6 +28,7 @@
 #include <QtTest>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <vector>
 
@@ -54,6 +55,53 @@ auto isClose(float actual, float expected) -> bool
 	return std::abs(actual - expected) <= 1e-5f;
 }
 
+auto sampleBuffer(ch_cnt_t channels, f_cnt_t frames) -> AudioBuffer
+{
+	auto buffer = AudioBuffer{frames, channels};
+	for (ch_cnt_t channel = 0; channel < channels; ++channel)
+	{
+		for (f_cnt_t frame = 0; frame < frames; ++frame)
+		{
+			buffer.buffer(channel)[frame] = sampleValue(channel, frame);
+		}
+	}
+	buffer.updateAllSilenceFlags();
+	return buffer;
+}
+
+//! Seeds a mixer channel through the same entry point used by track output.
+void seedWithSampleValues(Mixer& mixer, mix_ch_t channelIndex)
+{
+	auto* channel = mixer.mixerChannel(channelIndex);
+	const auto layout = channel->channelLayout();
+	auto source = sampleBuffer(layout.channels(), channel->m_buffer->frames());
+	mixer.mixToChannel(source, layout, channelIndex);
+}
+
+//! Runs one mixer channel without involving the audio engine scheduler.
+void processChannel(MixerChannel* channel)
+{
+	channel->m_muted = false;
+	channel->queue();
+	channel->process();
+}
+
+auto readWave(const QString& path, ch_cnt_t channels) -> std::vector<float>
+{
+	SF_INFO info{};
+	auto* file = sf_open(path.toUtf8().constData(), SFM_READ, &info);
+	if (!file || info.channels != channels)
+	{
+		if (file) { sf_close(file); }
+		return {};
+	}
+
+	auto data = std::vector<float>(static_cast<size_t>(info.frames) * channels);
+	const auto read = sf_readf_float(file, data.data(), info.frames);
+	sf_close(file);
+	return read == info.frames ? data : std::vector<float>{};
+}
+
 } // namespace
 
 class MixerLayoutTest : public QObject
@@ -73,8 +121,11 @@ private slots:
 	void init()
 	{
 		const auto guard = Engine::audioEngine()->requestChangesGuard();
-		Engine::mixer()->mixerChannel(0)->setChannelLayout(AudioChannelLayout::stereo());
-		Engine::mixer()->mixerChannel(0)->m_buffer->silenceAllChannels();
+		auto* mixer = Engine::mixer();
+		mixer->clear();
+		auto* master = mixer->mixerChannel(0);
+		master->m_muted = false;
+		master->m_buffer->silenceAllChannels();
 	}
 
 	//! Changing the master layout reallocates the engine's render buffers.
@@ -94,122 +145,359 @@ private slots:
 	{
 		const auto guard = Engine::audioEngine()->requestChangesGuard();
 		auto* master = Engine::mixer()->mixerChannel(0);
-		master->setChannelLayout(AudioChannelLayout::stereo());
-		master->m_muted = false;
-		master->m_buffer->silenceAllChannels();
 		auto left = master->m_buffer->buffer(0);
 		std::fill(left.begin(), left.end(), 0.8f);
 
-		master->queue();
-		master->process();
+		processChannel(master);
 		QVERIFY(master->peak(0) >= 0.8f);
 
 		master->m_buffer->silenceAllChannels();
-		master->queue();
-		master->process();
+		processChannel(master);
 		QCOMPARE(master->peak(0), 0.f);
 	}
 
-	//! A 5.1 bus feeding a 5.1 mixer channel preserves every channel.
-	void MixToChannel_PreservesSurroundChannels()
+	//! New channels own exactly one default send, and send creation is idempotent.
+	void ChannelSend_TopologyAndDeletion()
 	{
 		const auto guard = Engine::audioEngine()->requestChangesGuard();
-		constexpr auto frames = f_cnt_t{64};
 		auto* mixer = Engine::mixer();
-		auto* master = mixer->mixerChannel(0);
-		master->setChannelLayout(AudioChannelLayout::surround51());
-		master->m_buffer->silenceAllChannels();
+		const auto a = mixer->createChannel();
+		const auto b = mixer->createChannel();
+		auto* channelA = mixer->mixerChannel(a);
+		auto* channelB = mixer->mixerChannel(b);
 
-		auto source = AudioBuffer{frames, 6};
-		for (ch_cnt_t channel = 0; channel < 6; ++channel)
+		QCOMPARE(channelA->m_sends.size(), size_t{1});
+		QCOMPARE(channelA->m_sends.front()->receiver(), mixer->mixerChannel(0));
+		QVERIFY(mixer->channelSendModel(a, 0) != nullptr);
+		QVERIFY(channelB->m_receives.empty());
+
+		// Self routes and out-of-range endpoints are rejected without mutating either end.
+		QVERIFY(mixer->createChannelSend(b, b, 0.5f) == nullptr);
+		const auto missing = static_cast<mix_ch_t>(mixer->numChannels());
+		QVERIFY(mixer->createChannelSend(a, missing, 1.f) == nullptr);
+		QVERIFY(mixer->channelSendModel(a, missing) == nullptr);
+		QVERIFY(channelB->m_receives.empty());
+
+		mixer->deleteChannelSend(a, 0);
+		QVERIFY(mixer->channelSendModel(a, 0) == nullptr);
+		QVERIFY(channelA->m_sends.empty());
+
+		auto* route = mixer->createChannelSend(a, b, 0.25f);
+		QVERIFY(route != nullptr);
+		QCOMPARE(route->sender(), channelA);
+		QCOMPARE(route->receiver(), channelB);
+		QCOMPARE(route->senderIndex(), static_cast<mix_ch_t>(a));
+		QCOMPARE(route->receiverIndex(), static_cast<mix_ch_t>(b));
+		QCOMPARE(mixer->channelSendModel(a, b), route->amount());
+		QVERIFY(mixer->channelSendModel(b, a) == nullptr);
+		QCOMPARE(route->amount()->value(), 0.25f);
+		QCOMPARE(channelA->m_sends.size(), size_t{1});
+		QCOMPARE(channelB->m_receives.size(), size_t{1});
+		QCOMPARE(static_cast<int>(
+					 std::count(mixer->m_mixerRoutes.begin(), mixer->m_mixerRoutes.end(), route)),
+			1);
+
+		// Creating the same send updates the existing route rather than duplicating it.
+		auto* sameRoute = mixer->createChannelSend(a, b, 0.75f);
+		QCOMPARE(sameRoute, route);
+		QCOMPARE(route->amount()->value(), 0.75f);
+		QCOMPARE(channelA->m_sends.size(), size_t{1});
+		QCOMPARE(channelB->m_receives.size(), size_t{1});
+
+		mixer->deleteChannelSend(route);
+		QVERIFY(mixer->channelSendModel(a, b) == nullptr);
+		QVERIFY(channelA->m_sends.empty());
+		QVERIFY(channelB->m_receives.empty());
+	}
+
+	//! Cycle checks reject self, master-origin and multi-hop feedback routes.
+	void ChannelSend_RejectsCycles()
+	{
+		const auto guard = Engine::audioEngine()->requestChangesGuard();
+		auto* mixer = Engine::mixer();
+		const auto a = mixer->createChannel();
+		const auto b = mixer->createChannel();
+		const auto c = mixer->createChannel();
+		const auto d = mixer->createChannel();
+
+		QVERIFY(mixer->isInfiniteLoop(a, a));
+		QVERIFY(mixer->isInfiniteLoop(0, a));
+		QVERIFY(!mixer->isInfiniteLoop(a, b));
+		QVERIFY(!mixer->isInfiniteLoop(a, 0));
+		QVERIFY(mixer->createChannelSend(0, a, 1.f) == nullptr);
+
+		QVERIFY(mixer->createChannelSend(a, b, 1.f) != nullptr);
+		QVERIFY(mixer->isInfiniteLoop(b, a));
+		QVERIFY(!mixer->isInfiniteLoop(a, b));
+		QVERIFY(mixer->createChannelSend(b, a, 1.f) == nullptr);
+		QVERIFY(mixer->channelSendModel(b, a) == nullptr);
+
+		QVERIFY(mixer->createChannelSend(b, c, 1.f) != nullptr);
+		QVERIFY(mixer->createChannelSend(c, d, 1.f) != nullptr);
+
+		QVERIFY(mixer->isInfiniteLoop(c, a));
+		QVERIFY(mixer->isInfiniteLoop(d, a));
+		QVERIFY(!mixer->isInfiniteLoop(d, 0));
+		QVERIFY(mixer->createChannelSend(d, a, 1.f) == nullptr);
+		QVERIFY(mixer->channelSendModel(d, a) == nullptr);
+	}
+
+	//! Routes convert between stereo and surround, applying route and source gain.
+	void ChannelSend_ConvertsMixedLayouts()
+	{
+		const auto guard = Engine::audioEngine()->requestChangesGuard();
+		auto* mixer = Engine::mixer();
+		const auto stereoSourceIndex = mixer->createChannel();
+		const auto surroundDestIndex = mixer->createChannel();
+		const auto surroundSourceIndex = mixer->createChannel();
+		const auto stereoDestIndex = mixer->createChannel();
+		auto* stereoSource = mixer->mixerChannel(stereoSourceIndex);
+		auto* surroundDest = mixer->mixerChannel(surroundDestIndex);
+		auto* surroundSource = mixer->mixerChannel(surroundSourceIndex);
+		auto* stereoDest = mixer->mixerChannel(stereoDestIndex);
+		surroundDest->setChannelLayout(AudioChannelLayout::surround51());
+		surroundSource->setChannelLayout(AudioChannelLayout::surround51());
+
+		mixer->deleteChannelSend(stereoSourceIndex, 0);
+		mixer->deleteChannelSend(surroundSourceIndex, 0);
+		mixer->createChannelSend(stereoSourceIndex, surroundDestIndex, 0.5f);
+		mixer->createChannelSend(surroundSourceIndex, stereoDestIndex, 0.5f);
+		stereoSource->m_volumeModel.setValue(0.8f);
+		surroundSource->m_volumeModel.setValue(0.8f);
+		seedWithSampleValues(*mixer, stereoSourceIndex);
+		seedWithSampleValues(*mixer, surroundSourceIndex);
+		processChannel(surroundDest);
+		processChannel(stereoDest);
+
+		const auto gain = 0.8f * 0.5f;
+		const auto surroundOutput
+			= logicalBuffers(*surroundDest->m_buffer, surroundDest->channelLayout());
+		QCOMPARE(surroundOutput.channels(), ch_cnt_t{6});
+		for (f_cnt_t frame = 0; frame < surroundOutput.frames(); ++frame)
 		{
-			for (f_cnt_t frame = 0; frame < frames; ++frame)
+			QVERIFY2(isClose(surroundOutput.bufferPtr(0)[frame], sampleValue(0, frame) * gain),
+				qPrintable(QStringLiteral("FL frame %1").arg(frame)));
+			QVERIFY2(isClose(surroundOutput.bufferPtr(1)[frame], sampleValue(1, frame) * gain),
+				qPrintable(QStringLiteral("FR frame %1").arg(frame)));
+			for (ch_cnt_t channel = 2; channel < 6; ++channel)
 			{
-				source.buffer(channel)[frame] = sampleValue(channel, frame);
-			}
-		}
-
-		mixer->mixToChannel(source, AudioChannelLayout::surround51(), 0);
-
-		const auto output = logicalBuffers(*master->m_buffer, master->channelLayout());
-		QCOMPARE(output.channels(), ch_cnt_t{6});
-		for (ch_cnt_t channel = 0; channel < 6; ++channel)
-		{
-			for (f_cnt_t frame = 0; frame < frames; ++frame)
-			{
-				QVERIFY2(isClose(output.bufferPtr(channel)[frame], sampleValue(channel, frame)),
+				QVERIFY2(isClose(surroundOutput.bufferPtr(channel)[frame], 0.f),
 					qPrintable(QStringLiteral("channel %1 frame %2").arg(channel).arg(frame)));
 			}
 		}
-	}
 
-	//! A surround bus feeding a stereo mixer channel uses the documented fold.
-	void MixToChannel_DownmixesSurroundToStereo()
-	{
-		const auto guard = Engine::audioEngine()->requestChangesGuard();
-		constexpr auto frames = f_cnt_t{8};
-		auto* mixer = Engine::mixer();
-		auto* master = mixer->mixerChannel(0);
-		master->setChannelLayout(AudioChannelLayout::stereo());
-		master->m_buffer->silenceAllChannels();
-
-		auto source = AudioBuffer{frames, 6};
-		for (ch_cnt_t channel = 0; channel < 6; ++channel)
+		const auto stereoOutput = logicalBuffers(*stereoDest->m_buffer, stereoDest->channelLayout());
+		QCOMPARE(stereoOutput.channels(), ch_cnt_t{2});
+		for (f_cnt_t frame = 0; frame < stereoOutput.frames(); ++frame)
 		{
-			for (f_cnt_t frame = 0; frame < frames; ++frame)
-			{
-				source.buffer(channel)[frame] = sampleValue(channel, frame);
-			}
-		}
-
-		mixer->mixToChannel(source, AudioChannelLayout::surround51(), 0);
-
-		const auto output = logicalBuffers(*master->m_buffer, master->channelLayout());
-		QCOMPARE(output.channels(), ch_cnt_t{2});
-		for (f_cnt_t frame = 0; frame < frames; ++frame)
-		{
-			const auto* frameData = source.allBuffers().data();
-			std::vector<float> values(6);
+			auto frameValues = std::array<float, 6>{};
 			for (ch_cnt_t channel = 0; channel < 6; ++channel)
 			{
-				values[channel] = frameData[channel][frame];
+				frameValues[channel] = sampleValue(channel, frame);
 			}
+			float left = 0.f;
+			float right = 0.f;
+			downmixFrameToStereo(
+				frameValues.data(), surroundSource->channelLayout(), left, right);
 
-			float expectedLeft = 0.f;
-			float expectedRight = 0.f;
-			downmixFrameToStereo(values.data(), AudioChannelLayout::surround51(),
-				expectedLeft, expectedRight);
-
-			QVERIFY(isClose(output.bufferPtr(0)[frame], expectedLeft));
-			QVERIFY(isClose(output.bufferPtr(1)[frame], expectedRight));
+			QVERIFY2(isClose(stereoOutput.bufferPtr(0)[frame], left * gain),
+				qPrintable(QStringLiteral("left frame %1").arg(frame)));
+			QVERIFY2(isClose(stereoOutput.bufferPtr(1)[frame], right * gain),
+				qPrintable(QStringLiteral("right frame %1").arg(frame)));
 		}
 	}
 
-	//! Mixer project data round-trips custom and preset layouts.
-	void ProjectSettings_RoundTripLayouts()
+	//! Explicit mappings replace layout conversion and fall back when layouts shrink.
+	void ChannelSend_ExplicitMappingAndFallback()
 	{
 		const auto guard = Engine::audioEngine()->requestChangesGuard();
 		auto* mixer = Engine::mixer();
-		const auto index = mixer->createChannel();
-		mixer->mixerChannel(index)->setChannelLayout(AudioChannelLayout::surround712());
-		mixer->mixerChannel(0)->setChannelLayout(AudioChannelLayout::surround61());
+		const auto sourceIndex = mixer->createChannel();
+		const auto destIndex = mixer->createChannel();
+		auto* dest = mixer->mixerChannel(destIndex);
+		dest->setChannelLayout(AudioChannelLayout::surround51());
+		mixer->deleteChannelSend(sourceIndex, 0);
+
+		auto invalid = AudioChannelMapping{};
+		QVERIFY(invalid.addConnection(0, 6, 1.f));
+		QVERIFY(mixer->createChannelSend(sourceIndex, destIndex, 1.f, invalid) == nullptr);
+		QVERIFY(mixer->channelSendModel(sourceIndex, destIndex) == nullptr);
+
+		auto mapping = AudioChannelMapping{};
+		QVERIFY(mapping.addConnection(0, 0, 1.f));
+		QVERIFY(mapping.addConnection(0, 2, 0.5f));
+		QVERIFY(mapping.addConnection(1, 2, 0.25f));
+		QVERIFY(mapping.addConnection(1, 4, 0.25f));
+		auto* route = mixer->createChannelSend(sourceIndex, destIndex, 1.f, mapping);
+		QVERIFY(route != nullptr);
+		QVERIFY(route->channelMapping().isExplicit());
+		QVERIFY(route->channelMappingValid());
+
+		seedWithSampleValues(*mixer, sourceIndex);
+		processChannel(dest);
+
+		const auto output = logicalBuffers(*dest->m_buffer, dest->channelLayout());
+		for (f_cnt_t frame = 0; frame < output.frames(); ++frame)
+		{
+			QVERIFY(isClose(output.bufferPtr(0)[frame], sampleValue(0, frame)));
+			QVERIFY(isClose(output.bufferPtr(1)[frame], 0.f));
+			QVERIFY(isClose(output.bufferPtr(2)[frame],
+				sampleValue(0, frame) * 0.5f + sampleValue(1, frame) * 0.25f));
+			QVERIFY(isClose(output.bufferPtr(3)[frame], 0.f));
+			QVERIFY(isClose(output.bufferPtr(4)[frame], sampleValue(1, frame) * 0.25f));
+			QVERIFY(isClose(output.bufferPtr(5)[frame], 0.f));
+		}
+
+		QVERIFY(!mixer->setChannelSendMapping(sourceIndex, destIndex, invalid));
+		QCOMPARE(route->channelMapping().connections().size(), size_t{4});
+
+		// A shrinking endpoint invalidates the mapping; the route uses role conversion again.
+		dest->setChannelLayout(AudioChannelLayout::stereo());
+		QVERIFY(!route->channelMappingValid());
+		processChannel(dest);
+
+		const auto fallback = logicalBuffers(*dest->m_buffer, dest->channelLayout());
+		for (f_cnt_t frame = 0; frame < fallback.frames(); ++frame)
+		{
+			QVERIFY(isClose(fallback.bufferPtr(0)[frame], sampleValue(0, frame)));
+			QVERIFY(isClose(fallback.bufferPtr(1)[frame], sampleValue(1, frame)));
+		}
+	}
+
+	//! Independent routes stay isolated until their common destination is mixed.
+	void ChannelSend_IsolatesIndependentPaths()
+	{
+		const auto guard = Engine::audioEngine()->requestChangesGuard();
+		auto* mixer = Engine::mixer();
+		const auto a = mixer->createChannel();
+		const auto b = mixer->createChannel();
+		const auto c = mixer->createChannel();
+		const auto d = mixer->createChannel();
+		auto* channelA = mixer->mixerChannel(a);
+		auto* channelB = mixer->mixerChannel(b);
+		auto* channelC = mixer->mixerChannel(c);
+		auto* channelD = mixer->mixerChannel(d);
+		auto* master = mixer->mixerChannel(0);
+
+		mixer->deleteChannelSend(a, 0);
+		mixer->deleteChannelSend(c, 0);
+		mixer->createChannelSend(a, b, 0.5f);
+		mixer->createChannelSend(c, d, 0.25f);
+
+		std::fill(channelA->m_buffer->buffer(0).begin(), channelA->m_buffer->buffer(0).end(), 0.1f);
+		std::fill(channelA->m_buffer->buffer(1).begin(), channelA->m_buffer->buffer(1).end(), 0.2f);
+		channelA->m_buffer->updateAllSilenceFlags();
+		std::fill(channelC->m_buffer->buffer(0).begin(), channelC->m_buffer->buffer(0).end(), 0.3f);
+		std::fill(channelC->m_buffer->buffer(1).begin(), channelC->m_buffer->buffer(1).end(), 0.4f);
+		channelC->m_buffer->updateAllSilenceFlags();
+
+		processChannel(channelB);
+		processChannel(channelD);
+
+		const auto bOutput = logicalBuffers(*channelB->m_buffer, channelB->channelLayout());
+		const auto dOutput = logicalBuffers(*channelD->m_buffer, channelD->channelLayout());
+		for (f_cnt_t frame = 0; frame < bOutput.frames(); ++frame)
+		{
+			QVERIFY(isClose(bOutput.bufferPtr(0)[frame], 0.05f));
+			QVERIFY(isClose(bOutput.bufferPtr(1)[frame], 0.1f));
+			QVERIFY(isClose(dOutput.bufferPtr(0)[frame], 0.075f));
+			QVERIFY(isClose(dOutput.bufferPtr(1)[frame], 0.1f));
+		}
+
+		// Unrelated routes are not applied until the destination itself is processed.
+		const auto masterBefore = logicalBuffers(*master->m_buffer, master->channelLayout());
+		for (f_cnt_t frame = 0; frame < masterBefore.frames(); ++frame)
+		{
+			QCOMPARE(masterBefore.bufferPtr(0)[frame], 0.f);
+			QCOMPARE(masterBefore.bufferPtr(1)[frame], 0.f);
+		}
+
+		processChannel(master);
+		const auto masterOutput = logicalBuffers(*master->m_buffer, master->channelLayout());
+		for (f_cnt_t frame = 0; frame < masterOutput.frames(); ++frame)
+		{
+			QVERIFY(isClose(masterOutput.bufferPtr(0)[frame], 0.125f));
+			QVERIFY(isClose(masterOutput.bufferPtr(1)[frame], 0.2f));
+		}
+	}
+
+	//! Routes, amounts and layouts survive save/load; legacy projects load as stereo.
+	void ProjectSettings_RoundTripRoutesAndLayouts()
+	{
+		const auto guard = Engine::audioEngine()->requestChangesGuard();
+		auto* mixer = Engine::mixer();
+		const auto sourceIndex = mixer->createChannel();
+		const auto destIndex = mixer->createChannel();
+		auto* source = mixer->mixerChannel(sourceIndex);
+		auto* dest = mixer->mixerChannel(destIndex);
+		source->setChannelLayout(AudioChannelLayout::discrete(6));
+		dest->setChannelLayout(AudioChannelLayout::surround51());
+
+		mixer->deleteChannelSend(sourceIndex, 0);
+		auto mapping = AudioChannelMapping{};
+		QVERIFY(mapping.addConnection(0, 1, 0.5f));
+		QVERIFY(mapping.addConnection(1, 0, 0.75f));
+		QVERIFY(mixer->createChannelSend(sourceIndex, destIndex, 0.25f, mapping) != nullptr);
+		auto* destToMaster = mixer->channelSendModel(destIndex, 0);
+		QVERIFY(destToMaster != nullptr);
+		destToMaster->setValue(0.75f);
 
 		QDomDocument doc;
 		auto root = doc.createElement(QStringLiteral("mixer"));
 		doc.appendChild(root);
 		mixer->saveSettings(doc, root);
 
-		mixer->mixerChannel(index)->setChannelLayout(AudioChannelLayout::stereo());
-		mixer->mixerChannel(0)->setChannelLayout(AudioChannelLayout::stereo());
+		// Mutate all saved state so the reload cannot pass accidentally.
+		mixer->deleteChannelSend(sourceIndex, destIndex);
+		destToMaster->setValue(1.f);
+		source->setChannelLayout(AudioChannelLayout::stereo());
+		dest->setChannelLayout(AudioChannelLayout::stereo());
 		mixer->loadSettings(root);
 
-		QCOMPARE(mixer->mixerChannel(index)->channelLayout().channels(), ch_cnt_t{10});
-		QVERIFY(mixer->mixerChannel(index)->channelLayout() == AudioChannelLayout::surround712());
-		QCOMPARE(mixer->mixerChannel(0)->channelLayout().channels(), ch_cnt_t{7});
-		QVERIFY(mixer->mixerChannel(0)->channelLayout() == AudioChannelLayout::surround61());
-		QCOMPARE(Engine::audioEngine()->masterLayout().channels(), ch_cnt_t{7});
+		QCOMPARE(mixer->numChannels(), mix_ch_t{3});
+		auto* loadedSource = mixer->mixerChannel(sourceIndex);
+		auto* loadedDest = mixer->mixerChannel(destIndex);
+		QVERIFY(loadedSource->channelLayout() == AudioChannelLayout::discrete(6));
+		QVERIFY(loadedDest->channelLayout() == AudioChannelLayout::surround51());
+		QVERIFY(Engine::audioEngine()->masterLayout() == AudioChannelLayout::stereo());
+		QCOMPARE(loadedSource->m_sends.size(), size_t{1});
+		QCOMPARE(loadedDest->m_receives.size(), size_t{1});
+		QCOMPARE(loadedDest->m_sends.size(), size_t{1});
+		QCOMPARE(mixer->mixerChannel(0)->m_receives.size(), size_t{1});
 
-		mixer->deleteChannel(index);
+		auto* loadedRoute = loadedSource->m_sends.front();
+		QCOMPARE(loadedRoute->receiver(), loadedDest);
+		QCOMPARE(loadedRoute->amount()->value(), 0.25f);
+		QVERIFY(loadedRoute->channelMapping().isExplicit());
+		QCOMPARE(loadedRoute->channelMapping().connections().size(), size_t{2});
+		QCOMPARE(loadedRoute->channelMapping().connections()[0].source, ch_cnt_t{0});
+		QCOMPARE(loadedRoute->channelMapping().connections()[0].destination, ch_cnt_t{1});
+		QCOMPARE(loadedRoute->channelMapping().connections()[0].gain, 0.5f);
+		const auto* loadedMasterSend = mixer->channelSendModel(destIndex, 0);
+		QVERIFY(loadedMasterSend != nullptr);
+		QCOMPARE(loadedMasterSend->value(), 0.75f);
+
+		// Projects from before channel layouts were stored have no attribute.
+		auto channels = root.elementsByTagName(QStringLiteral("mixerchannel"));
+		QCOMPARE(static_cast<int>(channels.count()), 3);
+		for (auto i = 0; i < channels.count(); ++i)
+		{
+			auto channel = channels.at(i).toElement();
+			channel.removeAttribute(QStringLiteral("channel_layout"));
+		}
+		mixer->loadSettings(root);
+
+		QCOMPARE(mixer->numChannels(), mix_ch_t{3});
+		for (mix_ch_t channel = 0; channel < mixer->numChannels(); ++channel)
+		{
+			QVERIFY(mixer->mixerChannel(channel)->channelLayout() == AudioChannelLayout::stereo());
+		}
+		auto* legacySource = mixer->mixerChannel(sourceIndex);
+		QCOMPARE(legacySource->m_sends.size(), size_t{1});
+		auto* legacyRoute = legacySource->m_sends.front();
+		QCOMPARE(legacyRoute->receiver(), mixer->mixerChannel(destIndex));
+		QCOMPARE(legacyRoute->amount()->value(), 0.25f);
+		QVERIFY(legacyRoute->channelMapping().isExplicit());
 	}
 
 	//! WAV export keeps all master channels and their order.
@@ -218,16 +506,8 @@ private slots:
 		QTemporaryDir dir;
 		QVERIFY(dir.isValid());
 		const auto path = dir.filePath(QStringLiteral("surround.wav"));
-
 		constexpr auto frames = f_cnt_t{16};
-		auto source = AudioBuffer{frames, 6};
-		for (ch_cnt_t channel = 0; channel < 6; ++channel)
-		{
-			for (f_cnt_t frame = 0; frame < frames; ++frame)
-			{
-				source.buffer(channel)[frame] = sampleValue(channel, frame);
-			}
-		}
+		const auto source = sampleBuffer(6, frames);
 
 		{
 			auto settings = OutputSettings{48000, 160, OutputSettings::BitDepth::Depth32Bit};
@@ -239,16 +519,8 @@ private slots:
 				AudioChannelLayout::surround51());
 		}
 
-		SF_INFO info{};
-		auto* file = sf_open(path.toUtf8().constData(), SFM_READ, &info);
-		QVERIFY(file != nullptr);
-		QCOMPARE(info.channels, 6);
-		QCOMPARE(info.frames, static_cast<sf_count_t>(frames));
-
-		auto interleaved = std::vector<float>(frames * 6);
-		QCOMPARE(sf_readf_float(file, interleaved.data(), frames), static_cast<sf_count_t>(frames));
-		sf_close(file);
-
+		const auto interleaved = readWave(path, 6);
+		QCOMPARE(interleaved.size(), static_cast<size_t>(frames) * 6);
 		for (f_cnt_t frame = 0; frame < frames; ++frame)
 		{
 			for (ch_cnt_t channel = 0; channel < 6; ++channel)
@@ -265,16 +537,8 @@ private slots:
 		QTemporaryDir dir;
 		QVERIFY(dir.isValid());
 		const auto path = dir.filePath(QStringLiteral("stereo.wav"));
-
 		constexpr auto frames = f_cnt_t{8};
-		auto source = AudioBuffer{frames, 6};
-		for (ch_cnt_t channel = 0; channel < 6; ++channel)
-		{
-			for (f_cnt_t frame = 0; frame < frames; ++frame)
-			{
-				source.buffer(channel)[frame] = sampleValue(channel, frame);
-			}
-		}
+		const auto source = sampleBuffer(6, frames);
 
 		{
 			auto settings = OutputSettings{48000, 160, OutputSettings::BitDepth::Depth32Bit};
@@ -286,58 +550,21 @@ private slots:
 				AudioChannelLayout::surround51());
 		}
 
-		SF_INFO info{};
-		auto* file = sf_open(path.toUtf8().constData(), SFM_READ, &info);
-		QVERIFY(file != nullptr);
-		QCOMPARE(info.channels, 2);
-		auto interleaved = std::vector<float>(frames * 2);
-		QCOMPARE(sf_readf_float(file, interleaved.data(), frames), static_cast<sf_count_t>(frames));
-		sf_close(file);
-
+		const auto interleaved = readWave(path, 2);
+		QCOMPARE(interleaved.size(), static_cast<size_t>(frames) * 2);
 		for (f_cnt_t frame = 0; frame < frames; ++frame)
 		{
-			std::vector<float> values(6);
+			auto frameValues = std::array<float, 6>{};
 			for (ch_cnt_t channel = 0; channel < 6; ++channel)
 			{
-				values[channel] = source.buffer(channel)[frame];
+				frameValues[channel] = sampleValue(channel, frame);
 			}
 			float expectedLeft = 0.f;
 			float expectedRight = 0.f;
-			downmixFrameToStereo(values.data(), AudioChannelLayout::surround51(),
+			downmixFrameToStereo(frameValues.data(), AudioChannelLayout::surround51(),
 				expectedLeft, expectedRight);
 			QVERIFY(isClose(interleaved[frame * 2], expectedLeft));
 			QVERIFY(isClose(interleaved[frame * 2 + 1], expectedRight));
-		}
-	}
-
-	//! Sends from a surround channel to a stereo channel preserve stereo fold.
-	void MixToChannel_StereoToSurroundUsesFrontPair()
-	{
-		const auto guard = Engine::audioEngine()->requestChangesGuard();
-		constexpr auto frames = f_cnt_t{4};
-		auto* mixer = Engine::mixer();
-		auto* master = mixer->mixerChannel(0);
-		master->setChannelLayout(AudioChannelLayout::surround51());
-		master->m_buffer->silenceAllChannels();
-
-		auto source = AudioBuffer{frames, 2};
-		for (f_cnt_t frame = 0; frame < frames; ++frame)
-		{
-			source.buffer(0)[frame] = 0.25f;
-			source.buffer(1)[frame] = -0.25f;
-		}
-
-		mixer->mixToChannel(source, AudioChannelLayout::stereo(), 0);
-
-		const auto output = logicalBuffers(*master->m_buffer, master->channelLayout());
-		for (f_cnt_t frame = 0; frame < frames; ++frame)
-		{
-			QVERIFY(isClose(output.bufferPtr(0)[frame], 0.25f));
-			QVERIFY(isClose(output.bufferPtr(1)[frame], -0.25f));
-			for (ch_cnt_t channel = 2; channel < 6; ++channel)
-			{
-				QVERIFY(isClose(output.bufferPtr(channel)[frame], 0.f));
-			}
 		}
 	}
 };

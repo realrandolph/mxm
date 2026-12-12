@@ -84,7 +84,6 @@ MixerChannelView::MixerChannelView(QWidget* parent, MixerView* mixerView, int ch
 	m_receiveArrowOrSendButton = new QStackedWidget{this};
 	m_receiveArrowStackedIndex = m_receiveArrowOrSendButton->addWidget(receiveArrowContainer);
 	m_sendButtonStackedIndex = m_receiveArrowOrSendButton->addWidget(sendButtonContainer);
-	retainSizeWhenHidden(m_receiveArrowOrSendButton);
 
 	m_sendKnob = new Knob{KnobType::Bright26, this, tr("Channel send amount")};
 	retainSizeWhenHidden(m_sendKnob);
@@ -99,14 +98,9 @@ MixerChannelView::MixerChannelView(QWidget* parent, MixerView* mixerView, int ch
 
 	const auto mixerChannel = Engine::mixer()->mixerChannel(channelIndex);
 	const auto mixerName = mixerChannel->m_name;
-	auto updateLayoutTooltip = [this] {
-		const auto channel = this->mixerChannel();
-		setToolTip(QStringLiteral("%1\n%2").arg(channel->m_name,
-			channel->channelLayout().displayName()));
-	};
-	updateLayoutTooltip();
+	updateToolTip();
 	connect(&mixerChannel->m_channelLayoutModel, &ComboBoxModel::dataChanged,
-		this, updateLayoutTooltip);
+		this, &MixerChannelView::updateToolTip);
 
 	m_renameLineEdit = new QLineEdit{mixerName, nullptr};
 	m_renameLineEdit->setFixedWidth(65);
@@ -199,6 +193,44 @@ void MixerChannelView::contextMenuEvent(QContextMenuEvent*)
 		});
 	}
 	contextMenu->addMenu(&layoutMenu);
+
+	if (!isMasterChannel())
+	{
+		auto sendsMenu = QMenu{tr("Sends"), this};
+		sendsMenu.setToolTipsVisible(true);
+		for (int i = 0; i < static_cast<int>(Engine::mixer()->numChannels()); ++i)
+		{
+			if (i == m_channelIndex) { continue; }
+
+			const auto* sendModel = Engine::mixer()->channelSendModel(m_channelIndex, i);
+			const auto reason = sendModel
+				? QString{} : m_mixerView->routeBlockReason(m_channelIndex, i);
+			auto* action = sendsMenu.addAction(
+				tr("Send to %1: %2").arg(i).arg(Engine::mixer()->mixerChannel(i)->m_name));
+			action->setCheckable(true);
+			action->setChecked(sendModel != nullptr);
+			action->setEnabled(sendModel != nullptr || reason.isEmpty());
+			if (sendModel)
+			{
+				action->setToolTip(
+					tr("Amount: %1%").arg(sendModel->value() * 100, 0, 'f', 0));
+			}
+			else if (!reason.isEmpty()) { action->setToolTip(reason); }
+
+			connect(action, &QAction::triggered, this, [this, i] {
+				auto* mixer = Engine::mixer();
+				if (mixer->channelSendModel(m_channelIndex, i))
+				{
+					mixer->deleteChannelSend(m_channelIndex, i);
+				}
+				else { mixer->createChannelSend(m_channelIndex, i); }
+				Engine::getSong()->setModified();
+				m_mixerView->setCurrentMixerChannel(m_channelIndex);
+			});
+		}
+		contextMenu->addMenu(&sendsMenu);
+	}
+
 	contextMenu->addSeparator();
 
 	if (!isMasterChannel()) // no remove-option in master
@@ -315,7 +347,7 @@ void MixerChannelView::renameFinished()
 		Engine::getSong()->setModified();
 	}
 
-	setToolTip(mc->m_name);
+	updateToolTip();
 }
 
 void MixerChannelView::resetColor()
@@ -421,6 +453,13 @@ QString MixerChannelView::elideName(const QString& name)
 	const auto metrics = QFontMetrics{m_renameLineEdit->font()};
 	const auto elidedName = metrics.elidedText(name, Qt::ElideRight, maxTextHeight);
 	return elidedName;
+}
+
+void MixerChannelView::updateToolTip()
+{
+	const auto channel = mixerChannel();
+	setToolTip(QStringLiteral("%1\n%2").arg(channel->m_name,
+		channel->channelLayout().displayName()));
 }
 
 MixerChannel* MixerChannelView::mixerChannel() const

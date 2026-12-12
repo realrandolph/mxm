@@ -1,0 +1,373 @@
+/*
+ * MxmPluginBridgeTest.cpp - channel/bus mapping tests for MxmPluginBridge
+ *
+ * Copyright (c) 2026 MXM contributors
+ *
+ * This file is part of MXM (Musica ex Machina), a fork of LMMS - https://lmms.io
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public
+ * License along with this program (see COPYING); if not, write to the
+ * Free Software Foundation, Inc., 51 Franklin Street, Fifth Floor,
+ * Boston, MA 02110-1301 USA.
+ *
+ */
+
+#include "MxmPluginBridge.h"
+
+#include <QtTest>
+
+#include <algorithm>
+#include <cmath>
+#include <memory>
+#include <vector>
+
+#include "AudioChannelLayout.h"
+#include "Engine.h"
+#include "SampleFrame.h"
+
+using namespace mxm;
+
+namespace
+{
+
+struct FakeBus
+{
+	QString name;
+	int32_t channels = 0;
+	bool isMain = false;
+};
+
+//! Minimal passthrough adapter with optional audio bus metadata.
+class FakePlugin : public bridge::IPlugin, public bridge::IAudioBusInfoProvider
+{
+public:
+	FakePlugin(int inputs, int outputs, int extraInputBuses = 0, int extraOutputBuses = 0)
+		: m_inputs(inputs)
+		, m_outputs(outputs)
+	{
+		if (inputs > 0) { m_inputBuses.push_back({"Main In", inputs, true}); }
+		for (int i = 0; i < extraInputBuses; ++i)
+		{
+			m_inputBuses.push_back({QStringLiteral("Sidechain %1").arg(i + 1), 1, false});
+		}
+		if (outputs > 0) { m_outputBuses.push_back({"Main Out", outputs, true}); }
+		for (int i = 0; i < extraOutputBuses; ++i)
+		{
+			m_outputBuses.push_back({QStringLiteral("Aux %1").arg(i + 1), 2, false});
+		}
+	}
+
+	void setHost(bridge::IHost*) override {}
+	bool isValid() const override { return true; }
+	QString name() const override { return QStringLiteral("Fake"); }
+	QString vendor() const override { return {}; }
+	QString version() const override { return {}; }
+	QString subCategories() const override { return {}; }
+	bool hasEditor() const override { return false; }
+
+	bool initialize(double, int32_t) override { return true; }
+	void setActive(bool) override {}
+	void terminate() override {}
+
+	int audioInputCount() const override { return m_inputs; }
+	int audioOutputCount() const override { return m_outputs; }
+	bool hasEventInput() const override { return false; }
+
+	void process(float* const* inputs, float* const* outputs,
+		int32_t numSamples, const bridge::ProcessContext&) override
+	{
+		const int channels = std::min(m_inputs, m_outputs);
+		for (int channel = 0; channel < channels; ++channel)
+		{
+			std::copy_n(inputs[channel], numSamples, outputs[channel]);
+		}
+	}
+
+	void noteOn(int32_t, int16_t, int16_t, float) override {}
+	void noteOff(int32_t, int16_t, int16_t, float) override {}
+	void queueParameterChange(uint32_t, float, int32_t) override {}
+
+	int32_t parameterCount() const override { return 0; }
+	bool parameterInfo(int32_t, bridge::ParameterInfo&) const override { return false; }
+	float parameterValue(uint32_t) const override { return 0.0f; }
+	void setParameterValue(uint32_t, float) override {}
+
+	bool saveState(QByteArray&) override { return false; }
+	bool loadState(const QByteArray&) override { return false; }
+
+	bool openEditor(void*) override { return false; }
+	void closeEditor() override {}
+	QSize editorSize() const override { return {}; }
+	bool editorIsResizable() const override { return false; }
+	QSize resizeEditor(const QSize&) override { return {}; }
+	void setEditorResizeCallback(std::function<void(int32_t, int32_t)>) override {}
+
+	int32_t audioBusCount(bridge::BusDirection direction) const override
+	{
+		return static_cast<int32_t>(buses(direction).size());
+	}
+
+	bool audioBusInfo(bridge::BusDirection direction, int32_t index,
+		bridge::AudioBusInfo& out) const override
+	{
+		const auto& list = buses(direction);
+		if (index < 0 || index >= static_cast<int32_t>(list.size())) { return false; }
+		const auto& bus = list[static_cast<std::size_t>(index)];
+		out = {index, bus.name, bus.channels, bus.isMain};
+		return true;
+	}
+
+private:
+	const std::vector<FakeBus>& buses(bridge::BusDirection direction) const
+	{
+		return direction == bridge::BusDirection::Input ? m_inputBuses : m_outputBuses;
+	}
+
+	int m_inputs;
+	int m_outputs;
+	std::vector<FakeBus> m_inputBuses;
+	std::vector<FakeBus> m_outputBuses;
+};
+
+struct BusView
+{
+	std::vector<std::vector<float>> channels;
+	std::vector<float*> pointers;
+
+	explicit BusView(int count, f_cnt_t frames)
+	{
+		channels.assign(static_cast<std::size_t>(count), std::vector<float>(frames, 0.0f));
+		pointers.reserve(channels.size());
+		for (auto& channel : channels) { pointers.push_back(channel.data()); }
+	}
+
+	auto view() -> PlanarBufferView<float>
+	{
+		return {pointers.data(), static_cast<ch_cnt_t>(channels.size()),
+			static_cast<f_cnt_t>(channels.empty() ? 0 : channels[0].size())};
+	}
+};
+
+auto makeBridge(int inputs, int outputs, int extraInputs = 0, int extraOutputs = 0)
+	-> std::unique_ptr<MxmPluginBridge>
+{
+	auto bridge = std::make_unique<MxmPluginBridge>(
+		nullptr, std::make_unique<FakePlugin>(inputs, outputs, extraInputs, extraOutputs));
+	bridge->init();
+	return bridge;
+}
+
+auto isClose(float actual, float expected) -> bool
+{
+	return std::abs(actual - expected) < 1e-5f;
+}
+
+} // namespace
+
+class MxmPluginBridgeTest : public QObject
+{
+	Q_OBJECT
+
+private slots:
+	void initTestCase() { Engine::init(true); }
+	void cleanupTestCase() { Engine::destroy(); }
+
+	//! The legacy interleaved stereo path keeps its existing channel mapping.
+	void LegacyStereoRoundTrip()
+	{
+		auto bridge = makeBridge(2, 2);
+		constexpr f_cnt_t frames = 16;
+		bridge->run(frames);
+
+		SampleFrame input[frames];
+		SampleFrame output[frames];
+		for (f_cnt_t frame = 0; frame < frames; ++frame)
+		{
+			input[frame].setLeft(0.25f);
+			input[frame].setRight(-0.5f);
+		}
+
+		bridge->copyBuffersFromLmms(input, frames);
+		bridge->run(frames);
+		bridge->copyBuffersToLmms(output, frames);
+
+		for (f_cnt_t frame = 0; frame < frames; ++frame)
+		{
+			QCOMPARE(output[frame].left(), 0.25f);
+			QCOMPARE(output[frame].right(), -0.5f);
+		}
+	}
+
+	//! Discrete layouts map by channel index rather than speaker role.
+	void DiscreteBusMapsByIndex()
+	{
+		auto bridge = makeBridge(2, 2);
+		constexpr f_cnt_t frames = 4;
+		bridge->run(frames);
+
+		BusView input(2, frames);
+		input.channels[0].assign(frames, 0.1f);
+		input.channels[1].assign(frames, 0.2f);
+		BusView output(2, frames);
+
+		const auto layout = AudioChannelLayout::discrete(2);
+		bridge->copyBuffersFromLmms(input.view(), layout, frames);
+		bridge->run(frames);
+		bridge->copyBuffersToLmms(output.view(), layout, frames);
+
+		for (f_cnt_t frame = 0; frame < frames; ++frame)
+		{
+			QCOMPARE(output.channels[0][frame], 0.1f);
+			QCOMPARE(output.channels[1][frame], 0.2f);
+		}
+	}
+
+	//! A mono plugin input reads the left channel and its output feeds both sides.
+	void LegacyMonoRoundTrip()
+	{
+		auto bridge = makeBridge(1, 1);
+		constexpr f_cnt_t frames = 8;
+		bridge->run(frames);
+
+		SampleFrame input[frames];
+		SampleFrame output[frames];
+		for (f_cnt_t frame = 0; frame < frames; ++frame)
+		{
+			input[frame].setLeft(0.4f);
+			input[frame].setRight(0.8f);
+		}
+
+		bridge->copyBuffersFromLmms(input, frames);
+		bridge->run(frames);
+		bridge->copyBuffersToLmms(output, frames);
+
+		for (f_cnt_t frame = 0; frame < frames; ++frame)
+		{
+			QCOMPARE(output[frame].left(), 0.4f);
+			QCOMPARE(output[frame].right(), 0.4f);
+		}
+	}
+
+	//! A stereo plugin on a surround bus receives and writes only the front pair.
+	void SurroundBusPassesUntouchedChannelsThrough()
+	{
+		auto bridge = makeBridge(2, 2);
+		constexpr f_cnt_t frames = 8;
+		bridge->run(frames);
+
+		BusView input(6, frames);
+		input.channels[0].assign(frames, 0.1f);
+		input.channels[1].assign(frames, 0.2f);
+		input.channels[2].assign(frames, 0.3f);
+
+		BusView output(6, frames);
+		for (auto& channel : output.channels) { channel.assign(frames, 9.0f); }
+
+		const auto layout = AudioChannelLayout::surround51();
+		bridge->copyBuffersFromLmms(input.view(), layout, frames);
+		bridge->run(frames);
+		bridge->copyBuffersToLmms(output.view(), layout, frames);
+
+		for (f_cnt_t frame = 0; frame < frames; ++frame)
+		{
+			QCOMPARE(output.channels[0][frame], 0.1f);
+			QCOMPARE(output.channels[1][frame], 0.2f);
+			for (std::size_t channel = 2; channel < output.channels.size(); ++channel)
+			{
+				QCOMPARE(output.channels[channel][frame], 9.0f);
+			}
+		}
+	}
+
+	//! Unmatched surround plugin outputs fold into stereo instead of disappearing.
+	void UnmatchedOutputChannelsFoldToStereo()
+	{
+		auto bridge = makeBridge(4, 4);
+		constexpr f_cnt_t frames = 8;
+		bridge->run(frames);
+
+		BusView input(4, frames);
+		for (int channel = 0; channel < 4; ++channel)
+		{
+			input.channels[static_cast<std::size_t>(channel)].assign(
+				frames, 0.1f * static_cast<float>(channel + 1));
+		}
+
+		BusView output(2, frames);
+		bridge->copyBuffersFromLmms(input.view(), AudioChannelLayout::quadraphonic(), frames);
+		bridge->run(frames);
+		bridge->copyBuffersToLmms(output.view(), AudioChannelLayout::stereo(), frames);
+
+		const float expectedLeft = 0.1f + 0.3f * 0.70710678f;
+		const float expectedRight = 0.2f + 0.4f * 0.70710678f;
+		for (f_cnt_t frame = 0; frame < frames; ++frame)
+		{
+			QVERIFY(isClose(output.channels[0][frame], expectedLeft));
+			QVERIFY(isClose(output.channels[1][frame], expectedRight));
+		}
+	}
+
+	//! A mono plugin maps to the host centre channel when the host has one.
+	void MonoPluginUsesSurroundCentre()
+	{
+		auto bridge = makeBridge(1, 1);
+		constexpr f_cnt_t frames = 8;
+		bridge->run(frames);
+
+		BusView input(6, frames);
+		input.channels[2].assign(frames, 0.5f);
+		BusView output(6, frames);
+		for (auto& channel : output.channels) { channel.assign(frames, 9.0f); }
+
+		const auto layout = AudioChannelLayout::surround51();
+		bridge->copyBuffersFromLmms(input.view(), layout, frames);
+		bridge->run(frames);
+		bridge->copyBuffersToLmms(output.view(), layout, frames);
+
+		for (f_cnt_t frame = 0; frame < frames; ++frame)
+		{
+			QCOMPARE(output.channels[2][frame], 0.5f);
+			QCOMPARE(output.channels[0][frame], 9.0f);
+			QCOMPARE(output.channels[1][frame], 9.0f);
+		}
+	}
+
+	//! Auxiliary buses keep their identities and are reported as unconnected.
+	void BusIdentitiesAndLimitations()
+	{
+		auto bridge = makeBridge(2, 2, 1, 1);
+
+		QCOMPARE(bridge->audioBusCount(bridge::BusDirection::Input), 2);
+		QCOMPARE(bridge->audioBusCount(bridge::BusDirection::Output), 2);
+
+		bridge::AudioBusInfo info;
+		QVERIFY(bridge->audioBusInfo(bridge::BusDirection::Input, 1, info));
+		QCOMPARE(info.name, QStringLiteral("Sidechain 1"));
+		QCOMPARE(info.channels, 1);
+		QVERIFY(!info.isMain);
+
+		QVERIFY(bridge->audioBusInfo(bridge::BusDirection::Output, 1, info));
+		QCOMPARE(info.name, QStringLiteral("Aux 1"));
+		QVERIFY(!info.isMain);
+		QVERIFY(!bridge->audioBusInfo(bridge::BusDirection::Input, 2, info));
+
+		const auto limitations = bridge->audioBusLimitations().join(QStringLiteral(" "));
+		QVERIFY(limitations.contains(QStringLiteral("Sidechain 1")));
+		QVERIFY(limitations.contains(QStringLiteral("Aux 1")));
+		QVERIFY(limitations.contains(QStringLiteral("sidechain input buses are not supported")));
+		QVERIFY(limitations.contains(QStringLiteral("auxiliary output buses are ignored")));
+	}
+};
+
+QTEST_GUILESS_MAIN(MxmPluginBridgeTest)
+#include "MxmPluginBridgeTest.moc"

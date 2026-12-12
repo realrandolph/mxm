@@ -50,7 +50,7 @@ class Vst3ComponentHandler;
 class Vst3PlugFrame;
 
 //! Native VST3 adapter: translates the VST3 model into the MXM plugin bridge.
-class Vst3Plugin : public bridge::IPlugin
+class Vst3Plugin : public bridge::IPlugin, public bridge::IAudioBusInfoProvider
 {
 public:
 	//! @param modulePath path to the .vst3 bundle.
@@ -91,6 +91,11 @@ public:
 	int audioInputCount() const override { return m_numInputChannels; }
 	int audioOutputCount() const override { return m_numOutputChannels; }
 	bool hasEventInput() const override { return m_hasEventInput; }
+
+	// --- bridge::IAudioBusInfoProvider ---
+	int32_t audioBusCount(bridge::BusDirection direction) const override;
+	bool audioBusInfo(bridge::BusDirection direction, int32_t index,
+		bridge::AudioBusInfo& out) const override;
 
 	void process(float* const* inputs, float* const* outputs,
 		int32_t numSamples, const bridge::ProcessContext& ctx) override;

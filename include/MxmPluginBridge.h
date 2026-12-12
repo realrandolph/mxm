@@ -36,7 +36,10 @@
 
 #include <QSize>
 #include <QString>
+#include <QStringList>
 
+#include "AudioBufferView.h"
+#include "AudioChannelLayout.h"
 #include "AutomatableModel.h"
 #include "MxmTypes.h"
 #include "mxm_export.h"
@@ -84,14 +87,38 @@ public:
 	uint32_t parameterId(int index) const;
 
 	// --- audio thread helpers ---
-	//! Copy an interleaved MXM buffer into the plugin's deinterleaved inputs.
+	//! Copy an interleaved stereo MXM buffer into the plugin's main input bus.
 	void copyBuffersFromLmms(const SampleFrame* buf, f_cnt_t frames);
-	//! Copy the plugin's deinterleaved outputs into an interleaved MXM buffer.
+	//! Copy the plugin's main output bus into an interleaved stereo MXM buffer.
 	void copyBuffersToLmms(SampleFrame* buf, f_cnt_t frames) const;
+	//! Copy a host bus view into the plugin's main input bus by speaker role.
+	//! Plugin channels without a matching host role (or discrete channel
+	//! index) are silenced; host channels the plugin cannot consume are left
+	//! untouched for the caller to pass through.
+	void copyBuffersFromLmms(PlanarBufferView<const float> src,
+		const AudioChannelLayout& srcLayout, f_cnt_t frames);
+	//! Copy the plugin's main output bus into a host bus view by speaker role.
+	//! Matching destination channels are overwritten. Unmatched plugin output
+	//! channels are folded into the destination front pair (centre/surround
+	//! -3 dB, LFE -6 dB) instead of being truncated; destination channels the
+	//! plugin does not write are left untouched.
+	void copyBuffersToLmms(PlanarBufferView<float> dst,
+		const AudioChannelLayout& dstLayout, f_cnt_t frames) const;
 	//! Queue pending parameter changes and run the plugin for @p frames frames.
 	void run(f_cnt_t frames);
 	//! Note/event input (may be called from any thread).
 	void handleMidiEvent(const MidiEvent& event, f_cnt_t offset);
+
+	// --- audio buses ---
+	//! Number of audio buses reported by the adapter. Adapters without bus
+	//! metadata report one main bus per non-empty direction.
+	int audioBusCount(bridge::BusDirection direction) const;
+	//! Identity of one audio bus. Returns false past the reported bus count.
+	bool audioBusInfo(bridge::BusDirection direction, int index,
+		bridge::AudioBusInfo& out) const;
+	//! Describes the bus topology this bridge supports. Non-main input
+	//! (auxiliary/sidechain) and output buses are reported here, never connected.
+	QStringList audioBusLimitations() const;
 
 	// --- state ---
 	void saveSettings(QDomDocument& doc, QDomElement& that);
