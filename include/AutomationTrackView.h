@@ -61,7 +61,6 @@ protected:
 private slots:
 	void updateRecordingControls();
 	void updateTargetDisplay();
-	void toggleRecordArm();
 	void unassignTarget();
 
 private:

@@ -29,7 +29,6 @@
 #include <array>
 #include <chrono>
 #include <cmath>
-#include <cstdlib>
 #include <memory>
 #include <thread>
 #include <vector>
@@ -107,6 +106,13 @@ auto noteWithKey(const MidiClip* clip, int key) -> const Note*
 	return nullptr;
 }
 
+//! Whether @a clip holds a @a key note at @a pos running for @a length ticks.
+auto noteMatches(const MidiClip* clip, int key, tick_t pos, tick_t length) -> bool
+{
+	const auto* note = noteWithKey(clip, key);
+	return note && note->pos().getTicks() == pos && note->length().getTicks() == length;
+}
+
 // The transport retains a raw MidiClip pointer while in MidiClip play mode.
 // Stop it before a stack-owned clip goes away, including on early test failure.
 struct StopTransportOnExit
@@ -117,6 +123,125 @@ struct StopTransportOnExit
 		if (song) { song->stop(); }
 	}
 };
+
+//! An input-bound sample track, armed for the fixture's lifetime so a
+//! stack-owned track never outlives its arm.
+struct AudioTake
+{
+	AudioTake(Song* song, quint64 id, ch_cnt_t channels, const QString& name)
+		: m_song(song), track(song), id(id)
+	{
+		auto* engine = Engine::audioEngine();
+		engine->registerTrackInput(id, name, channels);
+		track.bindCaptureSource(id, makeAudioInputSource(
+			QStringLiteral("test:") + name, name, channels, {}));
+		m_song->recording().setArmed(&track, true);
+	}
+	~AudioTake() { disarm(); }
+	AudioTake(const AudioTake&) = delete;
+	AudioTake& operator=(const AudioTake&) = delete;
+
+	void disarm() { m_song->recording().setArmed(&track, false); }
+
+	Song* m_song;
+	SampleTrack track;
+	quint64 id;
+};
+
+//! An armed instrument track, disarmed automatically when it leaves scope.
+struct MidiTake
+{
+	explicit MidiTake(Song* song) : m_song(song), track(song)
+	{
+		m_song->recording().setArmed(&track, true);
+	}
+	~MidiTake() { m_song->recording().setArmed(&track, false); }
+	MidiTake(const MidiTake&) = delete;
+	MidiTake& operator=(const MidiTake&) = delete;
+
+	//! Starts a take and returns the clip the session creates for it.
+	auto start(RecordingSession::ArmMode mode = RecordingSession::ArmMode::Immediate)
+		-> MidiClip*
+	{
+		return m_song->recording().start(mode) ? m_song->recording().midiClip(&track)
+			: nullptr;
+	}
+
+	Song* m_song;
+	InstrumentTrack track;
+};
+
+//! One registered and armed input per kSpecs entry.
+auto makeEightInputs(Song* song, quint64 firstId)
+	-> std::array<std::unique_ptr<AudioTake>, 8>
+{
+	auto takes = std::array<std::unique_ptr<AudioTake>, 8>{};
+	for (auto index = std::size_t{0}; index < takes.size(); ++index)
+	{
+		takes[index] = std::make_unique<AudioTake>(song, firstId + index,
+			kSpecs[index].channels, QStringLiteral("input %1").arg(index));
+	}
+	return takes;
+}
+
+//! Skips the remaining count-in and returns the take's capture origin.
+auto beginCapture(Song* song) -> std::uint64_t
+{
+	auto& session = song->recording();
+	session.advance(session.countInFrames());
+	return session.captureStartSample();
+}
+
+//! Freezes the take at @a stop, renders the closing block and finalizes it.
+void finishCapture(Song* song, std::uint64_t stop)
+{
+	auto& session = song->recording();
+	session.closeAt(stop);
+	Engine::audioEngine()->renderNextPeriod();
+	session.stop();
+}
+
+//! Queues a matched note-on/note-off pair for @a key.
+void recordNote(RecordingSession& session, InstrumentTrack* track, int key,
+	f_cnt_t onOffset, f_cnt_t offOffset, MidiEvent::InputTimestamp onStamp = {},
+	MidiEvent::InputTimestamp offStamp = {})
+{
+	const Note note(TimePos(1), TimePos(), key, 100);
+	session.noteOn(track, note, onOffset, onStamp);
+	session.noteOff(track, note, offOffset, offStamp);
+}
+
+//! Commits a timestamped note @a q frames after a capture boundary that lies
+//! @a onset frames into the block starting at @a blockTime, then finalizes.
+void recordBoundaryNote(Song* song, InstrumentTrack& midi,
+	MidiEvent::InputTimestamp blockTime, f_cnt_t onset, f_cnt_t q,
+	std::uint64_t captureStart)
+{
+	auto& session = song->recording();
+	const auto onTime = timestampForFrames(blockTime, onset + q);
+	const auto offTime = timestampForFrames(blockTime, onset + q + framesForTicks(4));
+	// Let the session clock pass the injected arrival so note commits see a
+	// normal past event rather than a sample ahead of the clock.
+	session.advance(framesForTicks(16));
+	recordNote(session, &midi, 60, 0, 0, onTime, offTime);
+	const auto stopSample = captureStart + static_cast<std::uint64_t>(
+		q + framesForTicks(4) + 8);
+	session.closeAt(stopSample);
+	// The capture clock must reach the frozen stop before finalization can
+	// size the clips to cover the committed note.
+	if (session.sampleClock() < stopSample)
+	{
+		session.advance(static_cast<f_cnt_t>(stopSample - session.sampleClock()));
+	}
+	session.stop();
+}
+
+//! The first capture clip's audio buffer, or null when the take made no clip.
+auto capturedBuffer(SampleTrack& track) -> std::shared_ptr<const SampleBuffer>
+{
+	auto* clip = static_cast<SampleClip*>(track.getClip(0));
+	return clip ? clip->sample().buffer() : nullptr;
+}
 
 void pushChunks(AudioEngine* engine, quint64 id, ch_cnt_t channels, std::uint64_t start,
 	f_cnt_t frames, f_cnt_t chunk, std::uint64_t impulse, float mark, float scale = 0.05f)
@@ -148,12 +273,16 @@ class RecordingSessionTest : public QObject
 	Q_OBJECT
 
 private slots:
-	void initTestCase() { Engine::init(true); }
+	void initTestCase()
+	{
+		Engine::init(true);
+		song = Engine::getSong();
+		engine = Engine::audioEngine();
+	}
 	void cleanupTestCase() { Engine::destroy(); }
 
 	void init()
 	{
-		auto* song = Engine::getSong();
 		song->stop();
 		song->clearErrors();
 		song->recording().setHardwareLatencyFrames(0);
@@ -161,14 +290,7 @@ private slots:
 
 	void CountIn_GatesCaptureAndCancelIsEmpty()
 	{
-		auto* song = Engine::getSong();
-		auto* engine = Engine::audioEngine();
-		auto track = SampleTrack{song};
-		constexpr auto id = quint64{0x5001};
-		engine->registerTrackInput(id, QStringLiteral("count-in"), 1);
-		track.bindCaptureSource(id, makeAudioInputSource(
-			QStringLiteral("test:count-in"), QStringLiteral("Count-in"), 1, {}));
-		song->recording().setArmed(&track, true);
+		auto take = AudioTake{song, quint64{0x5001}, 1, QStringLiteral("count-in")};
 		QVERIFY(song->recording().start(RecordingSession::ArmMode::CountIn));
 		QCOMPARE(song->recording().phase(), RecordingSession::Phase::CountingIn);
 		QCOMPARE(song->recording().isCapturing(), false);
@@ -176,55 +298,36 @@ private slots:
 
 		const auto loud = std::vector<float>(32, 0.9f);
 		const float* pointer = loud.data();
-		engine->pushTrackInputFrames(id, {&pointer, 1, 32}, 0);
+		engine->pushTrackInputFrames(take.id, {&pointer, 1, 32}, 0);
 		engine->renderNextPeriod();
 		QCOMPARE(song->recording().isCapturing(), false);
 		QCOMPARE(song->recording().phase(), RecordingSession::Phase::CountingIn);
 		song->recording().cancel();
 		QCOMPARE(song->recording().phase(), RecordingSession::Phase::Idle);
-		QCOMPARE(track.numOfClips(), 0);
+		QCOMPARE(take.track.numOfClips(), 0);
 	}
 
 	void Boundaries_EightTracksShareNonAlignedWindow()
 	{
-		auto* song = Engine::getSong();
-		auto* engine = Engine::audioEngine();
 		const auto guard = engine->requestChangesGuard();
 		constexpr auto length = f_cnt_t{137};
-		auto tracks = std::array<std::unique_ptr<SampleTrack>, 8>{};
-		const auto firstId = quint64{0x5100};
-
-		for (std::size_t index = 0; index < tracks.size(); ++index)
-		{
-			const auto& spec = kSpecs[index];
-			engine->registerTrackInput(firstId + index, QStringLiteral("in %1").arg(index), spec.channels);
-			tracks[index] = std::make_unique<SampleTrack>(song);
-			tracks[index]->bindCaptureSource(firstId + index, makeAudioInputSource(
-				QStringLiteral("test:%1").arg(index), QStringLiteral("Input %1").arg(index),
-				spec.channels, {}));
-			song->recording().setArmed(tracks[index].get(), true);
-		}
+		const auto takes = makeEightInputs(song, quint64{0x5100});
 		QVERIFY(song->recording().start(RecordingSession::ArmMode::CountIn));
-		song->recording().advance(song->recording().countInFrames());
-		const auto captureStart = song->recording().captureStartSample();
+		const auto captureStart = beginCapture(song);
 		QCOMPARE(song->recording().isCapturing(), true);
 		const auto origin = captureStart - 11;
 		const auto impulse = captureStart + 40;
 
-		for (std::size_t index = 0; index < tracks.size(); ++index)
+		for (auto index = std::size_t{0}; index < takes.size(); ++index)
 		{
-			pushChunks(engine, firstId + index, kSpecs[index].channels, origin, 180,
+			pushChunks(engine, takes[index]->id, kSpecs[index].channels, origin, 180,
 				f_cnt_t{13 + index * 5}, impulse, 0.8f);
 		}
-		song->recording().closeAt(captureStart + length);
-		engine->renderNextPeriod();
-		song->recording().stop();
+		finishCapture(song, captureStart + length);
 
-		for (std::size_t index = 0; index < tracks.size(); ++index)
+		for (auto index = std::size_t{0}; index < takes.size(); ++index)
 		{
-			auto* clip = static_cast<SampleClip*>(tracks[index]->getClip(0));
-			QVERIFY(clip);
-			const auto buffer = clip->sample().buffer();
+			const auto buffer = capturedBuffer(takes[index]->track);
 			QVERIFY(buffer);
 			QCOMPARE(buffer->channels(), kSpecs[index].channels);
 			QCOMPARE(buffer->frames(), length);
@@ -233,66 +336,52 @@ private slots:
 			{
 				QVERIFY(buffer->sample(40, 1) != 0.8f);
 			}
-			song->recording().setArmed(tracks[index].get(), false);
 		}
 	}
 
 	void RepeatedTakes_DoNotShareAudio()
 	{
-		auto* song = Engine::getSong();
-		auto* engine = Engine::audioEngine();
-		auto track = SampleTrack{song};
-		constexpr auto id = quint64{0x5002};
-		engine->registerTrackInput(id, QStringLiteral("repeat"), 1);
-		track.bindCaptureSource(id, makeAudioInputSource(QStringLiteral("test:repeat"), QStringLiteral("Repeat"), 1, {}));
-		song->recording().setArmed(&track, true);
+		auto take = AudioTake{song, quint64{0x5002}, 1, QStringLiteral("repeat")};
 
-		auto take = [&](float mark) {
+		auto record = [&](float mark) {
 			QVERIFY(song->recording().start(RecordingSession::ArmMode::CountIn));
-			song->recording().advance(song->recording().countInFrames());
-			const auto start = song->recording().captureStartSample();
+			const auto start = beginCapture(song);
 			const auto samples = std::vector<float>(16, mark);
 			const float* pointer = samples.data();
-			engine->pushTrackInputFrames(id, {&pointer, 1, 16}, start);
-			song->recording().closeAt(start + 16);
-			engine->renderNextPeriod();
-			song->recording().stop();
+			engine->pushTrackInputFrames(take.id, {&pointer, 1, 16}, start);
+			finishCapture(song, start + 16);
 		};
-		take(0.2f);
-		take(0.7f);
-		QCOMPARE(track.numOfClips(), 2);
-		const auto first = static_cast<SampleClip*>(track.getClip(0))->sample().buffer();
-		const auto second = static_cast<SampleClip*>(track.getClip(1))->sample().buffer();
+		record(0.2f);
+		record(0.7f);
+		QCOMPARE(take.track.numOfClips(), 2);
+		const auto first = static_cast<SampleClip*>(take.track.getClip(0))->sample().buffer();
+		const auto second = static_cast<SampleClip*>(take.track.getClip(1))->sample().buffer();
 		QVERIFY(first && second);
 		QCOMPARE(first->sample(0, 0), 0.2f);
 		QCOMPARE(second->sample(0, 0), 0.7f);
-		song->recording().setArmed(&track, false);
 	}
 
 	void Midi_CountInGatesAndStartIsTickZero()
 	{
-		auto* song = Engine::getSong();
-		auto first = InstrumentTrack{song};
-		auto second = InstrumentTrack{song};
-		song->recording().setArmed(&first, true);
-		song->recording().setArmed(&second, true);
+		auto first = MidiTake{song};
+		auto second = MidiTake{song};
 		QVERIFY(song->recording().start(RecordingSession::ArmMode::CountIn));
 		Note early(TimePos(1), TimePos(), 60, 100);
-		song->recording().noteOn(&first, early, 0);
-		song->recording().noteOff(&first, early, 8);
-		QCOMPARE(song->recording().midiClip(&first)->notes().size(), 0u);
+		song->recording().noteOn(&first.track, early, 0);
+		song->recording().noteOff(&first.track, early, 8);
+		QCOMPARE(song->recording().midiClip(&first.track)->notes().size(), 0u);
 
-		song->recording().advance(song->recording().countInFrames());
+		beginCapture(song);
 		QCOMPARE(song->recording().isCapturing(), true);
 		Note chord(TimePos(1), TimePos(), 64, 100);
 		chord.setMidiChannel(1);
-		song->recording().noteOn(&first, chord, 0);
+		song->recording().noteOn(&first.track, chord, 0);
 		Note other(TimePos(1), TimePos(), 67, 90);
-		song->recording().noteOn(&second, other, 0);
-		song->recording().noteOff(&first, chord, 32);
-		song->recording().noteOff(&second, other, 32);
-		const auto* firstNotes = &song->recording().midiClip(&first)->notes();
-		const auto* secondNotes = &song->recording().midiClip(&second)->notes();
+		song->recording().noteOn(&second.track, other, 0);
+		song->recording().noteOff(&first.track, chord, 32);
+		song->recording().noteOff(&second.track, other, 32);
+		const auto* firstNotes = &song->recording().midiClip(&first.track)->notes();
+		const auto* secondNotes = &song->recording().midiClip(&second.track)->notes();
 		QCOMPARE(firstNotes->size(), 1u);
 		QCOMPARE(secondNotes->size(), 1u);
 		QCOMPARE(firstNotes->front()->pos().getTicks(), 0);
@@ -300,14 +389,10 @@ private slots:
 		QCOMPARE(firstNotes->front()->key(), 64);
 		QCOMPARE(secondNotes->front()->key(), 67);
 		song->recording().stop();
-		song->recording().setArmed(&first, false);
-		song->recording().setArmed(&second, false);
 	}
 
 	void Automation_StartCreatesTargetedClip()
 	{
-		auto* song = Engine::getSong();
-		auto* engine = Engine::audioEngine();
 		auto model = FloatModel{0.f, 0.f, 1.f, 0.001f};
 		auto track = AutomationTrack{song};
 		track.setAutomatableModel(&model);
@@ -336,8 +421,6 @@ private slots:
 
 	void Automation_CaptureSamplesAndGrowsLive()
 	{
-		auto* song = Engine::getSong();
-		auto* engine = Engine::audioEngine();
 		song->setPlayPos(0, Song::PlayMode::None);
 		song->setPlayPos(0, Song::PlayMode::Song);
 		auto model = FloatModel{0.f, 0.f, 1.f, 0.001f};
@@ -384,15 +467,11 @@ private slots:
 
 	void Midi_CaptureGrowsClipLive()
 	{
-		auto* song = Engine::getSong();
-		auto* engine = Engine::audioEngine();
-		auto track = InstrumentTrack{song};
-		song->recording().setArmed(&track, true);
-		QVERIFY(song->recording().start(RecordingSession::ArmMode::CountIn));
-		auto* clip = song->recording().midiClip(&track);
+		auto take = MidiTake{song};
+		auto* clip = take.start(RecordingSession::ArmMode::CountIn);
 		QVERIFY(clip);
 		QCOMPARE(clip->length().getTicks(), 1);
-		song->recording().advance(song->recording().countInFrames());
+		beginCapture(song);
 		QCOMPARE(song->recording().isCapturing(), true);
 		const auto initialLength = clip->length().getTicks();
 
@@ -405,28 +484,24 @@ private slots:
 		song->recording().stop();
 		// A started MIDI take keeps its automatically created clip even when
 		// no notes were captured.
-		QCOMPARE(track.numOfClips(), 1);
-		QCOMPARE(static_cast<MidiClip*>(track.getClip(0)), clip);
+		QCOMPARE(take.track.numOfClips(), 1);
+		QCOMPARE(static_cast<MidiClip*>(take.track.getClip(0)), clip);
 		QCOMPARE(clip->notes().size(), 0u);
-		song->recording().setArmed(&track, false);
 	}
 
 	void Midi_InputEventRecordsAcrossOutputChannel()
 	{
-		auto* song = Engine::getSong();
-		auto track = InstrumentTrack{song};
-		auto* port = track.midiPort();
+		auto take = MidiTake{song};
+		auto* port = take.track.midiPort();
 		// Keep the test note outside the instrument's playback range. The real
 		// input event still reaches recording, without requiring an audio voice.
-		track.firstKeyModel()->setValue(65);
+		take.track.firstKeyModel()->setValue(65);
 		port->setMode(MidiPort::Mode::Input);
 		port->setInputChannel(0);
 		port->setOutputChannel(2);
-		song->recording().setArmed(&track, true);
-		QVERIFY(song->recording().start(RecordingSession::ArmMode::CountIn));
-		auto* clip = song->recording().midiClip(&track);
+		auto* clip = take.start(RecordingSession::ArmMode::CountIn);
 		QVERIFY(clip);
-		song->recording().advance(song->recording().countInFrames());
+		beginCapture(song);
 		QCOMPARE(song->recording().isCapturing(), true);
 
 		// The incoming channel deliberately differs from the track's output
@@ -441,19 +516,14 @@ private slots:
 		QCOMPARE(clip->notes().front()->key(), 64);
 		QCOMPARE(clip->notes().front()->midiChannel(), channel);
 		song->recording().stop();
-		QCOMPARE(track.numOfClips(), 1);
-		QCOMPARE(static_cast<MidiClip*>(track.getClip(0)), clip);
-		song->recording().setArmed(&track, false);
+		QCOMPARE(take.track.numOfClips(), 1);
+		QCOMPARE(static_cast<MidiClip*>(take.track.getClip(0)), clip);
 	}
 
 	void Midi_InputTimestampOverridesCoarseSampleOffset()
 	{
-		auto* song = Engine::getSong();
-		auto* engine = Engine::audioEngine();
-		auto track = InstrumentTrack{song};
-		song->recording().setArmed(&track, true);
-		QVERIFY(song->recording().start());
-		auto* clip = song->recording().midiClip(&track);
+		auto take = MidiTake{song};
+		auto* clip = take.start();
 		QVERIFY(clip);
 
 		const auto anchor = syntheticInputAnchor();
@@ -461,31 +531,21 @@ private slots:
 
 		// The offset is only the coarse block-relative fallback. When a backend
 		// timestamp exists it must decide the position instead.
-		Note on(TimePos(1), TimePos(), 60, 100);
-		song->recording().noteOn(&track, on, framesForTicks(20),
-			timestampForFrames(anchor, framesForTicks(2)));
-		Note off(TimePos(1), TimePos(), 60, 100);
-		song->recording().noteOff(&track, off, framesForTicks(40),
+		recordNote(song->recording(), &take.track, 60, framesForTicks(20),
+			framesForTicks(40), timestampForFrames(anchor, framesForTicks(2)),
 			timestampForFrames(anchor, framesForTicks(6)));
 		song->recording().advance(framesForTicks(10));
 		song->recording().service();
 
-		const auto* note = noteWithKey(clip, 60);
-		QVERIFY(note);
-		QCOMPARE(note->pos().getTicks(), 2);
-		QCOMPARE(note->length().getTicks(), 4);
+		QCOMPARE(clip->notes().size(), 1u);
+		QVERIFY(noteMatches(clip, 60, 2, 4));
 		song->recording().stop();
-		song->recording().setArmed(&track, false);
 	}
 
 	void Midi_ChordWithEqualTimestampsStaysSimultaneous()
 	{
-		auto* song = Engine::getSong();
-		auto* engine = Engine::audioEngine();
-		auto track = InstrumentTrack{song};
-		song->recording().setArmed(&track, true);
-		QVERIFY(song->recording().start());
-		auto* clip = song->recording().midiClip(&track);
+		auto take = MidiTake{song};
+		auto* clip = take.start();
 		QVERIFY(clip);
 
 		const auto anchor = syntheticInputAnchor();
@@ -497,12 +557,12 @@ private slots:
 		for (const auto index : std::array<int, 3>{{1, 0, 2}})
 		{
 			Note note(TimePos(1), TimePos(), keys[index], 100);
-			song->recording().noteOn(&track, note, 0, onStamp);
+			song->recording().noteOn(&take.track, note, 0, onStamp);
 		}
 		for (const auto index : std::array<int, 3>{{2, 1, 0}})
 		{
 			Note note(TimePos(1), TimePos(), keys[index], 100);
-			song->recording().noteOff(&track, note, 0, offStamp);
+			song->recording().noteOff(&take.track, note, 0, offStamp);
 		}
 		song->recording().advance(framesForTicks(12));
 		song->recording().service();
@@ -510,36 +570,27 @@ private slots:
 		QCOMPARE(clip->notes().size(), 3u);
 		for (const auto key : keys)
 		{
-			const auto* note = noteWithKey(clip, key);
-			QVERIFY(note);
-			QCOMPARE(note->pos().getTicks(), 0);
-			QCOMPARE(note->length().getTicks(), 8);
+			QVERIFY(noteMatches(clip, key, 0, 8));
 		}
 		song->recording().stop();
-		song->recording().setArmed(&track, false);
 	}
 
 	void Midi_WorkerQueueIsDrainedByStop()
 	{
-		auto* song = Engine::getSong();
-		auto* engine = Engine::audioEngine();
 		const auto guard = engine->requestChangesGuard();
-		auto track = InstrumentTrack{song};
-		song->recording().setArmed(&track, true);
-		QVERIFY(song->recording().start());
-		auto* clip = song->recording().midiClip(&track);
-		QVERIFY(clip);
+		auto take = MidiTake{song};
 		auto& session = song->recording();
+		auto* clip = take.start();
+		QVERIFY(clip);
 
 		const auto anchor = syntheticInputAnchor();
 		engine->setInputClockAnchor(session.captureStartSample(), anchor);
 		std::thread worker([&]() {
-			Note on(TimePos(1), TimePos(), 60, 100);
-			session.noteOn(&track, on, 0, timestampForFrames(anchor, framesForTicks(2)));
-			Note off(TimePos(1), TimePos(), 60, 100);
-			session.noteOff(&track, off, 0, timestampForFrames(anchor, framesForTicks(6)));
-			Note open(TimePos(1), TimePos(), 64, 100);
-			session.noteOn(&track, open, 0, timestampForFrames(anchor, framesForTicks(2)));
+			recordNote(session, &take.track, 60, 0, 0,
+				timestampForFrames(anchor, framesForTicks(2)),
+				timestampForFrames(anchor, framesForTicks(6)));
+			session.noteOn(&take.track, Note(TimePos(1), TimePos(), 64, 100), 0,
+				timestampForFrames(anchor, framesForTicks(2)));
 		});
 		worker.join();
 		session.advance(framesForTicks(20));
@@ -550,27 +601,19 @@ private slots:
 		session.stop();
 
 		QCOMPARE(clip->notes().size(), 2u);
-		const auto* note = noteWithKey(clip, 60);
-		QVERIFY(note);
-		QCOMPARE(note->pos().getTicks(), 2);
-		QCOMPARE(note->length().getTicks(), 4);
+		QVERIFY(noteMatches(clip, 60, 2, 4));
 		const auto* open = noteWithKey(clip, 64);
 		QVERIFY(open);
 		QCOMPARE(open->pos().getTicks(), 2);
 		QCOMPARE(open->length().getTicks(), 18);
-		session.setArmed(&track, false);
 	}
 
 	void Midi_EventsWithoutTimestampsUseSampleOffsets()
 	{
-		auto* song = Engine::getSong();
-		auto* engine = Engine::audioEngine();
-		auto track = InstrumentTrack{song};
-		track.firstKeyModel()->setValue(100);
-		track.lastKeyModel()->setValue(127);
-		song->recording().setArmed(&track, true);
-		QVERIFY(song->recording().start());
-		auto* clip = song->recording().midiClip(&track);
+		auto take = MidiTake{song};
+		take.track.firstKeyModel()->setValue(100);
+		take.track.lastKeyModel()->setValue(127);
+		auto* clip = take.start();
 		QVERIFY(clip);
 
 		// Put a wildly different anchor in place: events without an arrival time
@@ -585,46 +628,32 @@ private slots:
 		MidiEvent off(MidiNoteOff, 0, 60, 0);
 		QVERIFY(!on.hasInputTimestamp());
 		QVERIFY(!off.hasInputTimestamp());
-		track.processInEvent(on, TimePos(), onTicks);
-		track.processInEvent(off, TimePos(), offTicks);
+		take.track.processInEvent(on, TimePos(), onTicks);
+		take.track.processInEvent(off, TimePos(), offTicks);
 
 		// The timestamped overload's default argument must keep the same path.
-		Note directOn(TimePos(1), TimePos(), 61, 100);
-		Note directOff(TimePos(1), TimePos(), 61, 100);
-		song->recording().noteOn(&track, directOn, framesForTicks(3));
-		song->recording().noteOff(&track, directOff, framesForTicks(7));
+		recordNote(song->recording(), &take.track, 61, framesForTicks(3), framesForTicks(7));
 		song->recording().advance(framesForTicks(10));
 		song->recording().service();
 
-		const auto* first = noteWithKey(clip, 60);
-		QVERIFY(first);
-		QCOMPARE(first->pos().getTicks(), 2);
-		QCOMPARE(first->length().getTicks(), 4);
-		const auto* second = noteWithKey(clip, 61);
-		QVERIFY(second);
-		QCOMPARE(second->pos().getTicks(), 3);
-		QCOMPARE(second->length().getTicks(), 4);
+		QCOMPARE(clip->notes().size(), 2u);
+		QVERIFY(noteMatches(clip, 60, 2, 4));
+		QVERIFY(noteMatches(clip, 61, 3, 4));
 		song->recording().stop();
-		song->recording().setArmed(&track, false);
 	}
 
 	void Midi_CancelBeforeCaptureDiscardsEmptyClip()
 	{
-		auto* song = Engine::getSong();
-		auto track = InstrumentTrack{song};
-		song->recording().setArmed(&track, true);
+		auto take = MidiTake{song};
 		QVERIFY(song->recording().start(RecordingSession::ArmMode::CountIn));
-		QCOMPARE(track.numOfClips(), 1);
+		QCOMPARE(take.track.numOfClips(), 1);
 		song->recording().cancel();
 		QCOMPARE(song->recording().phase(), RecordingSession::Phase::Idle);
-		QCOMPARE(track.numOfClips(), 0);
-		song->recording().setArmed(&track, false);
+		QCOMPARE(take.track.numOfClips(), 0);
 	}
 
 	void ExistingClip_StartRecordsIntoSelectedClip()
 	{
-		auto* song = Engine::getSong();
-		auto* engine = Engine::audioEngine();
 		const auto guard = engine->requestChangesGuard();
 		auto track = InstrumentTrack{song};
 		const auto stopTransport = StopTransportOnExit{song};
@@ -644,18 +673,12 @@ private slots:
 		QCOMPARE(song->recording().midiClip(&track), clip);
 		QCOMPARE(track.numOfClips(), 1);
 
-		Note on(TimePos(1), TimePos(), 60, 100);
-		song->recording().noteOn(&track, on, framesForTicks(2));
-		Note off(TimePos(1), TimePos(), 60, 100);
-		song->recording().noteOff(&track, off, framesForTicks(6));
+		recordNote(song->recording(), &track, 60, framesForTicks(2), framesForTicks(6));
 		song->recording().advance(framesForTicks(16));
 		song->recording().stop();
 
 		QCOMPARE(clip->notes().size(), 1u);
-		const auto* note = noteWithKey(clip, 60);
-		QVERIFY(note);
-		QCOMPARE(note->pos().getTicks(), 2);
-		QCOMPARE(note->length().getTicks(), 4);
+		QVERIFY(noteMatches(clip, 60, 2, 4));
 		QCOMPARE(track.numOfClips(), 1);
 		QCOMPARE(clip->length().getTicks(), 8);
 		QCOMPARE(clip->getAutoResize(), false);
@@ -664,7 +687,6 @@ private slots:
 
 	void ExistingClip_QuantizationOnlyAffectsSelectedClip()
 	{
-		auto* song = Engine::getSong();
 		const auto guard = Engine::audioEngine()->requestChangesGuard();
 		auto selected = InstrumentTrack{song};
 		auto other = InstrumentTrack{song};
@@ -677,29 +699,20 @@ private slots:
 			RecordingSession::ArmMode::Immediate, 4));
 		auto* otherClip = song->recording().midiClip(&other);
 		QVERIFY(otherClip);
-		Note note(TimePos(1), TimePos(), 60, 100);
 		for (auto* track : {&selected, &other})
 		{
-			song->recording().noteOn(track, note, framesForTicks(2));
-			song->recording().noteOff(track, note, framesForTicks(9));
+			recordNote(song->recording(), track, 60, framesForTicks(2), framesForTicks(9));
 		}
 		song->recording().advance(framesForTicks(16));
 		song->recording().stop();
-		const auto* quantized = noteWithKey(clip, 60);
-		const auto* unquantized = noteWithKey(otherClip, 60);
-		QVERIFY(quantized);
-		QVERIFY(unquantized);
-		QCOMPARE(quantized->pos().getTicks(), 4);
-		QCOMPARE(quantized->length().getTicks(), 8);
-		QCOMPARE(unquantized->pos().getTicks(), 2);
-		QCOMPARE(unquantized->length().getTicks(), 7);
+		QVERIFY(noteMatches(clip, 60, 4, 8));
+		QVERIFY(noteMatches(otherClip, 60, 2, 7));
 		song->recording().setArmed(&selected, false);
 		song->recording().setArmed(&other, false);
 	}
 
 	void ExistingClip_LoopUsesTransportCoordinates()
 	{
-		auto* song = Engine::getSong();
 		const auto guard = Engine::audioEngine()->requestChangesGuard();
 		auto track = InstrumentTrack{song};
 		const auto stopTransport = StopTransportOnExit{song};
@@ -708,22 +721,15 @@ private slots:
 		song->setPlayPos(192, Song::PlayMode::Song);
 		QVERIFY(song->recording().start(clip, RecordingSession::Transport::Song));
 		song->recording().observeTransportLoop(192, 208);
-		Note note(TimePos(1), TimePos(), 60, 100);
-		song->recording().noteOn(&track, note, framesForTicks(18));
-		song->recording().noteOff(&track, note, framesForTicks(22));
+		recordNote(song->recording(), &track, 60, framesForTicks(18), framesForTicks(22));
 		song->recording().advance(framesForTicks(24));
 		song->recording().stop();
-		const auto* recorded = noteWithKey(clip, 60);
-		QVERIFY(recorded);
-		QCOMPARE(recorded->pos().getTicks(), 2);
-		QCOMPARE(recorded->length().getTicks(), 4);
+		QVERIFY(noteMatches(clip, 60, 2, 4));
 		song->recording().setArmed(&track, false);
 	}
 
 	void ExistingClip_CancelKeepsSelectedClip()
 	{
-		auto* song = Engine::getSong();
-		auto* engine = Engine::audioEngine();
 		const auto guard = engine->requestChangesGuard();
 		auto track = InstrumentTrack{song};
 		const auto stopTransport = StopTransportOnExit{song};
@@ -749,10 +755,7 @@ private slots:
 		// Cancelling while capturing also stops the take without removing or
 		// resizing the selected clip.
 		QVERIFY(song->recording().start(clip, RecordingSession::Transport::MidiClip));
-		Note on(TimePos(1), TimePos(), 60, 100);
-		song->recording().noteOn(&track, on, framesForTicks(1));
-		Note off(TimePos(1), TimePos(), 60, 100);
-		song->recording().noteOff(&track, off, framesForTicks(5));
+		recordNote(song->recording(), &track, 60, framesForTicks(1), framesForTicks(5));
 		song->recording().advance(framesForTicks(8));
 		song->recording().cancel();
 
@@ -767,22 +770,15 @@ private slots:
 
 	void Trigger_StartsTheGroupTogether()
 	{
-		auto* song = Engine::getSong();
-		auto audio = SampleTrack{song};
-		auto midi = InstrumentTrack{song};
-		auto* engine = Engine::audioEngine();
 		const auto guard = engine->requestChangesGuard();
-		constexpr auto id = quint64{0x5003};
-		engine->registerTrackInput(id, QStringLiteral("trigger"), 1);
-		audio.bindCaptureSource(id, makeAudioInputSource(QStringLiteral("test:trigger"), QStringLiteral("Trigger"), 1, {}));
-		song->recording().setArmed(&audio, true);
-		song->recording().setArmed(&midi, true);
+		auto audio = AudioTake{song, quint64{0x5003}, 1, QStringLiteral("trigger")};
+		auto midi = MidiTake{song};
 		QVERIFY(song->recording().start(RecordingSession::ArmMode::InputTrigger));
 		QCOMPARE(song->recording().phase(), RecordingSession::Phase::WaitingForTrigger);
 
 		const auto quiet = std::vector<float>(10, 0.0f);
 		const float* quietPointer = quiet.data();
-		engine->pushTrackInputFrames(id, {&quietPointer, 1, 10}, 50);
+		engine->pushTrackInputFrames(audio.id, {&quietPointer, 1, 10}, 50);
 		engine->drainTrackInputFrames();
 		song->recording().pollInputTriggers();
 		QCOMPARE(song->recording().phase(), RecordingSession::Phase::WaitingForTrigger);
@@ -791,7 +787,7 @@ private slots:
 		peaked[3] = 0.5f;
 		const float* peakedPointer = peaked.data();
 		song->recording().advance(80);
-		engine->pushTrackInputFrames(id, {&peakedPointer, 1, 8}, 80);
+		engine->pushTrackInputFrames(audio.id, {&peakedPointer, 1, 8}, 80);
 		engine->drainTrackInputFrames();
 		song->recording().pollInputTriggers();
 		QCOMPARE(song->recording().phase(), RecordingSession::Phase::Capturing);
@@ -800,36 +796,24 @@ private slots:
 		song->processNextBuffer();
 		QCOMPARE(song->getFrames() - playbackStart, engine->framesPerPeriod() - 3);
 		song->recording().advance(3);
-		Note note(TimePos(1), TimePos(), 72, 100);
-		song->recording().noteOn(&midi, note, 0);
-		song->recording().noteOff(&midi, note, 4);
-		auto* clip = song->recording().midiClip(&midi);
+		recordNote(song->recording(), &midi.track, 72, 0, 4);
+		auto* clip = song->recording().midiClip(&midi.track);
 		QVERIFY(clip);
 		QCOMPARE(clip->notes().size(), 1u);
 		QCOMPARE(clip->notes().front()->pos().getTicks(), 0);
 		song->recording().stop();
-		song->recording().setArmed(&audio, false);
-		song->recording().setArmed(&midi, false);
 	}
 
 	void CountIn_NonAlignedBoundaryKeepsMidiOnAudio()
 	{
-		auto* song = Engine::getSong();
-		auto* engine = Engine::audioEngine();
 		const auto guard = engine->requestChangesGuard();
 		const auto period = engine->framesPerPeriod();
-		auto audio = SampleTrack{song};
-		auto midi = InstrumentTrack{song};
-		constexpr auto id = quint64{0x5a01};
-		engine->registerTrackInput(id, QStringLiteral("count-in alignment"), 1);
-		audio.bindCaptureSource(id, makeAudioInputSource(
-			QStringLiteral("test:count-in-align"), QStringLiteral("Count-in alignment"), 1, {}));
+		auto audio = AudioTake{song, quint64{0x5a01}, 1, QStringLiteral("count-in alignment")};
+		auto midi = MidiTake{song};
 		song->setPlayPos(0, Song::PlayMode::None);
 		song->setPlayPos(0, Song::PlayMode::Song);
-		song->recording().setArmed(&audio, true);
-		song->recording().setArmed(&midi, true);
 		QVERIFY(song->recording().start(RecordingSession::ArmMode::CountIn));
-		auto* midiClip = song->recording().midiClip(&midi);
+		auto* midiClip = song->recording().midiClip(&midi.track);
 		QVERIFY(midiClip);
 
 		// Drive whole engine periods so the count-in ends inside one of them.
@@ -841,8 +825,6 @@ private slots:
 		QVERIFY(remaining > 0);
 		if (remaining >= period)
 		{
-			song->recording().setArmed(&audio, false);
-			song->recording().setArmed(&midi, false);
 			song->recording().cancel();
 			QSKIP("count-in boundary falls on an engine block boundary");
 		}
@@ -856,8 +838,7 @@ private slots:
 
 		const auto captureStart = static_cast<std::uint64_t>(countIn);
 		const auto q = framesForTicks(8);
-		const auto eventTime = timestampForFrames(blockTime, remaining + q);
-		pushChunks(engine, id, 1, blockStart, remaining + q + 8, 137,
+		pushChunks(engine, audio.id, 1, blockStart, remaining + q + 8, 137,
 			captureStart + static_cast<std::uint64_t>(q), 0.9f);
 
 		const auto playbackStart = song->getFrames();
@@ -868,62 +849,30 @@ private slots:
 		// competing render periods are excluded by the change guard.
 		QCOMPARE(song->getFrames() - playbackStart, period - remaining);
 
+		const auto eventTime = timestampForFrames(blockTime, remaining + q);
 		const auto mapped = engine->inputSampleForTime(eventTime);
 		QVERIFY(mapped.has_value());
 		QCOMPARE(*mapped, captureStart + static_cast<std::uint64_t>(q));
 
-		// Let the session clock pass the injected arrival so note commits see a
-		// normal past event rather than a sample ahead of the clock.
-		song->recording().advance(framesForTicks(16));
-		Note on(TimePos(1), TimePos(), 60, 100);
-		song->recording().noteOn(&midi, on, 0, eventTime);
-		Note off(TimePos(1), TimePos(), 60, 100);
-		song->recording().noteOff(&midi, off, 0,
-			timestampForFrames(blockTime, remaining + q + framesForTicks(4)));
-		const auto stopSample = captureStart + static_cast<std::uint64_t>(
-			q + framesForTicks(4) + 8);
-		song->recording().closeAt(stopSample);
-		// The capture clock must reach the frozen stop before finalization can
-		// size the clips to cover the committed note.
-		if (song->recording().sampleClock() < stopSample)
-		{
-			song->recording().advance(
-				static_cast<f_cnt_t>(stopSample - song->recording().sampleClock()));
-		}
-		song->recording().stop();
+		recordBoundaryNote(song, midi.track, blockTime, remaining, q, captureStart);
 
 		QCOMPARE(midiClip->notes().size(), 1u);
-		const auto* note = noteWithKey(midiClip, 60);
-		QVERIFY(note);
-		QCOMPARE(note->pos().getTicks(), 8);
-		QCOMPARE(note->length().getTicks(), 4);
-		auto* clip = static_cast<SampleClip*>(audio.getClip(0));
-		QVERIFY(clip);
-		const auto buffer = clip->sample().buffer();
+		QVERIFY(noteMatches(midiClip, 60, 8, 4));
+		const auto buffer = capturedBuffer(audio.track);
 		QVERIFY(buffer);
 		QCOMPARE(buffer->frames(), q + 8);
 		QCOMPARE(buffer->sample(0, 0), 0.05f);
 		QCOMPARE(buffer->sample(q, 0), 0.9f);
-		song->recording().setArmed(&audio, false);
-		song->recording().setArmed(&midi, false);
 	}
 
 	void Trigger_NonAlignedStartKeepsMidiOnAudio()
 	{
-		auto* song = Engine::getSong();
-		auto* engine = Engine::audioEngine();
 		const auto guard = engine->requestChangesGuard();
 		const auto period = engine->framesPerPeriod();
-		auto audio = SampleTrack{song};
-		auto midi = InstrumentTrack{song};
-		constexpr auto id = quint64{0x5a02};
-		engine->registerTrackInput(id, QStringLiteral("trigger alignment"), 1);
-		audio.bindCaptureSource(id, makeAudioInputSource(
-			QStringLiteral("test:trigger-align"), QStringLiteral("Trigger alignment"), 1, {}));
+		auto audio = AudioTake{song, quint64{0x5a02}, 1, QStringLiteral("trigger alignment")};
+		auto midi = MidiTake{song};
 		song->setPlayPos(0, Song::PlayMode::None);
 		song->setPlayPos(0, Song::PlayMode::Song);
-		song->recording().setArmed(&audio, true);
-		song->recording().setArmed(&midi, true);
 		QVERIFY(song->recording().start(RecordingSession::ArmMode::InputTrigger));
 		song->recording().advance(100);
 
@@ -941,7 +890,7 @@ private slots:
 		block[triggerOffset] = 0.5f;
 		block[triggerOffset + q] = 0.9f;
 		const float* pointer = block.data();
-		engine->pushTrackInputFrames(id, {&pointer, 1, length}, blockStart);
+		engine->pushTrackInputFrames(audio.id, {&pointer, 1, length}, blockStart);
 
 		const auto playbackStart = song->getFrames();
 		engine->renderNextPeriod();
@@ -949,7 +898,7 @@ private slots:
 		QCOMPARE(song->recording().phase(), RecordingSession::Phase::Capturing);
 		QCOMPARE(song->recording().captureStartSample(), captureStart);
 		QCOMPARE(song->getFrames() - playbackStart, period - triggerOffset);
-		auto* midiClip = song->recording().midiClip(&midi);
+		auto* midiClip = song->recording().midiClip(&midi.track);
 		QVERIFY(midiClip);
 
 		const auto eventTime = timestampForFrames(blockTime, triggerOffset + q);
@@ -957,85 +906,44 @@ private slots:
 		QVERIFY(mapped.has_value());
 		QCOMPARE(*mapped, captureStart + static_cast<std::uint64_t>(q));
 
-		// Let the session clock pass the injected arrival so note commits see a
-		// normal past event rather than a sample ahead of the clock.
-		song->recording().advance(framesForTicks(16));
-		Note on(TimePos(1), TimePos(), 60, 100);
-		song->recording().noteOn(&midi, on, 0, eventTime);
-		Note off(TimePos(1), TimePos(), 60, 100);
-		song->recording().noteOff(&midi, off, 0,
-			timestampForFrames(blockTime, triggerOffset + q + framesForTicks(4)));
-		const auto stopSample = captureStart + static_cast<std::uint64_t>(
-			q + framesForTicks(4) + 8);
-		song->recording().closeAt(stopSample);
-		if (song->recording().sampleClock() < stopSample)
-		{
-			song->recording().advance(
-				static_cast<f_cnt_t>(stopSample - song->recording().sampleClock()));
-		}
-		song->recording().stop();
+		recordBoundaryNote(song, midi.track, blockTime, triggerOffset, q, captureStart);
 
 		QCOMPARE(midiClip->notes().size(), 1u);
-		const auto* note = noteWithKey(midiClip, 60);
-		QVERIFY(note);
-		QCOMPARE(note->pos().getTicks(), 6);
-		QCOMPARE(note->length().getTicks(), 4);
-		auto* clip = static_cast<SampleClip*>(audio.getClip(0));
-		QVERIFY(clip);
-		const auto buffer = clip->sample().buffer();
+		QVERIFY(noteMatches(midiClip, 60, 6, 4));
+		const auto buffer = capturedBuffer(audio.track);
 		QVERIFY(buffer);
 		QCOMPARE(buffer->frames(), q + 8);
 		QCOMPARE(buffer->sample(0, 0), 0.5f);
 		QCOMPARE(buffer->sample(q, 0), 0.9f);
-		song->recording().setArmed(&audio, false);
-		song->recording().setArmed(&midi, false);
 	}
 
 	void Integration_EightInputsVariableBlocksStayAligned()
 	{
-		auto* song = Engine::getSong();
-		auto* engine = Engine::audioEngine();
 		const auto guard = engine->requestChangesGuard();
-		constexpr auto trackCount = std::size_t{8};
-		const auto firstId = quint64{0x5b00};
-		auto tracks = std::array<std::unique_ptr<SampleTrack>, trackCount>{};
-
-		for (auto index = std::size_t{0}; index < trackCount; ++index)
-		{
-			engine->registerTrackInput(firstId + index, QStringLiteral("integration %1").arg(index),
-				kSpecs[index].channels);
-			tracks[index] = std::make_unique<SampleTrack>(song);
-			tracks[index]->bindCaptureSource(firstId + index, makeAudioInputSource(
-				QStringLiteral("test:integration-%1").arg(index),
-				QStringLiteral("Integration %1").arg(index), kSpecs[index].channels, {}));
-			song->recording().setArmed(tracks[index].get(), true);
-		}
+		const auto takes = makeEightInputs(song, quint64{0x5b00});
 		QVERIFY(song->recording().start(RecordingSession::ArmMode::CountIn));
 		const auto expectedStartTicks = TimePos::fromFrames(song->recording().clipStartFrame(),
 			Engine::framesPerTick(engine->outputSampleRate())).getTicks();
-		song->recording().advance(song->recording().countInFrames());
-		const auto captureStart = song->recording().captureStartSample();
+		const auto captureStart = beginCapture(song);
 		QCOMPARE(song->recording().isCapturing(), true);
 
 		const auto length = f_cnt_t{997};
-		for (auto index = std::size_t{0}; index < trackCount; ++index)
+		for (auto index = std::size_t{0}; index < takes.size(); ++index)
 		{
 			const auto scale = 0.02f + 0.005f * static_cast<float>(index);
 			const auto chunk = static_cast<f_cnt_t>(73 + 19 * static_cast<int>(index));
 			const auto lead = static_cast<f_cnt_t>(9 + 5 * static_cast<int>(index));
 			const auto offset = static_cast<f_cnt_t>(37 + 61 * static_cast<int>(index));
 			const auto mark = 0.4f + 0.05f * static_cast<float>(index);
-			pushChunks(engine, firstId + index, kSpecs[index].channels,
+			pushChunks(engine, takes[index]->id, kSpecs[index].channels,
 				captureStart - static_cast<std::uint64_t>(lead), lead + length, chunk,
 				captureStart + static_cast<std::uint64_t>(offset), mark, scale);
 		}
-		song->recording().closeAt(captureStart + static_cast<std::uint64_t>(length));
-		engine->renderNextPeriod();
-		song->recording().stop();
+		finishCapture(song, captureStart + static_cast<std::uint64_t>(length));
 
-		for (auto index = std::size_t{0}; index < trackCount; ++index)
+		for (auto index = std::size_t{0}; index < takes.size(); ++index)
 		{
-			auto* clip = static_cast<SampleClip*>(tracks[index]->getClip(0));
+			auto* clip = static_cast<SampleClip*>(takes[index]->track.getClip(0));
 			QVERIFY(clip);
 			const auto buffer = clip->sample().buffer();
 			QVERIFY(buffer);
@@ -1055,14 +963,11 @@ private slots:
 			{
 				QCOMPARE(buffer->sample(offset, channel), scale * static_cast<float>(channel + 1));
 			}
-			song->recording().setArmed(tracks[index].get(), false);
 		}
 	}
 
 	void Integration_OverdubKeepsTakesAndPlaybackReference()
 	{
-		auto* song = Engine::getSong();
-		auto* engine = Engine::audioEngine();
 		const auto guard = engine->requestChangesGuard();
 		const auto rate = engine->outputSampleRate();
 		const auto framesPerTick = Engine::framesPerTick(rate);
@@ -1090,53 +995,36 @@ private slots:
 			return song->getFrames();
 		};
 
-		auto first = SampleTrack{song};
-		constexpr auto firstId = quint64{0x5b11};
-		engine->registerTrackInput(firstId, QStringLiteral("overdub first"), 1);
-		first.bindCaptureSource(firstId, makeAudioInputSource(
-			QStringLiteral("test:overdub-first"), QStringLiteral("Overdub first"), 1, {}));
-		song->recording().setArmed(&first, true);
-		const auto firstPlayback = pinTransport();
-		QVERIFY(firstPlayback > 0);
-		QVERIFY(song->recording().start());
-		auto* firstClip = static_cast<SampleClip*>(first.getClip(0));
-		QVERIFY(firstClip);
-		QCOMPARE(firstClip->startPosition().getTicks(),
-			TimePos::fromFrames(firstPlayback, framesPerTick).getTicks());
-		const auto firstStart = song->recording().captureStartSample();
-		pushChunks(engine, firstId, 1, firstStart, 64, 13, firstStart + 1000, 0.9f, 0.3f);
-		song->recording().closeAt(firstStart + 64);
-		engine->renderNextPeriod();
-		song->recording().stop();
-		song->stop();
-		song->recording().setArmed(&first, false);
+		SampleClip* firstClip = nullptr;
+		const auto recordTake = [&](AudioTake& take, SampleClip*& clip, f_cnt_t frames,
+			f_cnt_t chunk, float scale) {
+			const auto playback = pinTransport();
+			QVERIFY(playback > 0);
+			QVERIFY(song->recording().start());
+			clip = static_cast<SampleClip*>(take.track.getClip(0));
+			QVERIFY(clip);
+			QCOMPARE(clip->startPosition().getTicks(),
+				TimePos::fromFrames(playback, framesPerTick).getTicks());
+			const auto start = song->recording().captureStartSample();
+			pushChunks(engine, take.id, 1, start, frames, chunk, start + 1000, 0.9f, scale);
+			finishCapture(song, start + frames);
+			song->stop();
+		};
+
+		auto first = AudioTake{song, quint64{0x5b11}, 1, QStringLiteral("overdub first")};
+		recordTake(first, firstClip, 64, 13, 0.3f);
+		first.disarm();
 		const auto firstBuffer = firstClip->sample().buffer();
 		QVERIFY(firstBuffer);
 		QCOMPARE(firstBuffer->sample(0, 0), 0.3f);
 
-		auto second = SampleTrack{song};
-		constexpr auto secondId = quint64{0x5b12};
-		engine->registerTrackInput(secondId, QStringLiteral("overdub second"), 1);
-		second.bindCaptureSource(secondId, makeAudioInputSource(
-			QStringLiteral("test:overdub-second"), QStringLiteral("Overdub second"), 1, {}));
-		song->recording().setArmed(&second, true);
-		const auto secondPlayback = pinTransport();
-		QVERIFY(secondPlayback > 0);
-		QVERIFY(song->recording().start());
-		auto* secondClip = static_cast<SampleClip*>(second.getClip(0));
-		QVERIFY(secondClip);
-		QCOMPARE(secondClip->startPosition().getTicks(),
-			TimePos::fromFrames(secondPlayback, framesPerTick).getTicks());
-		const auto secondStart = song->recording().captureStartSample();
-		pushChunks(engine, secondId, 1, secondStart, 48, 17, secondStart + 1000, 0.9f, 0.7f);
-		song->recording().closeAt(secondStart + 48);
-		engine->renderNextPeriod();
-		song->recording().stop();
-		song->stop();
-		song->recording().setArmed(&second, false);
+		auto second = AudioTake{song, quint64{0x5b12}, 1, QStringLiteral("overdub second")};
+		SampleClip* secondClip = nullptr;
+		recordTake(second, secondClip, 48, 17, 0.7f);
+		second.disarm();
 
-		QCOMPARE(first.numOfClips(), 1);
-		QCOMPARE(second.numOfClips(), 1);
+		QCOMPARE(first.track.numOfClips(), 1);
+		QCOMPARE(second.track.numOfClips(), 1);
 		QCOMPARE(firstClip->startPosition().getTicks(), secondClip->startPosition().getTicks());
 		QCOMPARE(referenceClip->startPosition().getTicks(), referenceTick);
 		// Overdub playback must not rewrite the earlier take or the reference.
@@ -1154,81 +1042,63 @@ private slots:
 
 	void Failures_AreReported()
 	{
-		auto* song = Engine::getSong();
-		auto* engine = Engine::audioEngine();
-		auto track = SampleTrack{song};
-		constexpr auto id = quint64{0x5004};
-		engine->registerTrackInput(id, QStringLiteral("drop"), 1);
-		track.bindCaptureSource(id, makeAudioInputSource(QStringLiteral("test:drop"), QStringLiteral("Drop"), 1, {}));
-		engine->setTrackInputCaptureFailed(id, true);
-		song->recording().setArmed(&track, true);
+		auto take = AudioTake{song, quint64{0x5004}, 1, QStringLiteral("drop")};
+		engine->setTrackInputCaptureFailed(take.id, true);
 		QVERIFY(song->recording().start(RecordingSession::ArmMode::CountIn));
 		QVERIFY(song->errorSummary().contains(QStringLiteral("unavailable"))
 			|| song->errorSummary().contains(QStringLiteral("Cannot record")));
 		song->recording().cancel();
-		engine->setTrackInputCaptureFailed(id, false);
+		engine->setTrackInputCaptureFailed(take.id, false);
 
 		song->clearErrors();
 		QVERIFY(song->recording().start(RecordingSession::ArmMode::CountIn));
-		song->recording().advance(song->recording().countInFrames());
+		const auto start = beginCapture(song);
 		const auto block = std::vector<float>(engine->framesPerPeriod(), 0.1f);
 		const float* pointer = block.data();
 		for (auto push = 0; push < 80; ++push)
 		{
-			engine->pushTrackInputFrames(id, {&pointer, 1, engine->framesPerPeriod()},
-				song->recording().captureStartSample());
+			engine->pushTrackInputFrames(take.id, {&pointer, 1, engine->framesPerPeriod()},
+				start);
 		}
-		QVERIFY(engine->trackInputDroppedFrames(id) > 0);
+		QVERIFY(engine->trackInputDroppedFrames(take.id) > 0);
 		engine->renderNextPeriod();
 		song->recording().stop();
 		QVERIFY(song->errorSummary().contains(QStringLiteral("dropped")));
-		song->recording().setArmed(&track, false);
 	}
 
 	void Latency_IsAppliedOnce()
 	{
-		auto* song = Engine::getSong();
-		auto* engine = Engine::audioEngine();
 		song->setPlayPos(64, Song::PlayMode::None);
 		const auto playback = song->getFrames();
 		QVERIFY(playback > 17);
 		song->recording().setHardwareLatencyFrames(17);
-		auto track = SampleTrack{song};
-		constexpr auto id = quint64{0x5005};
-		engine->registerTrackInput(id, QStringLiteral("latency"), 1);
-		track.bindCaptureSource(id, makeAudioInputSource(QStringLiteral("test:latency"), QStringLiteral("Latency"), 1, {}));
-		song->recording().setArmed(&track, true);
+		auto take = AudioTake{song, quint64{0x5005}, 1, QStringLiteral("latency")};
 		QVERIFY(song->recording().start(RecordingSession::ArmMode::CountIn));
-		QVERIFY(track.numOfClips() > 0);
+		QVERIFY(take.track.numOfClips() > 0);
 		const auto framesPerTick = Engine::framesPerTick(engine->outputSampleRate());
 		const auto expected = TimePos::fromFrames(playback - 17, framesPerTick);
-		QCOMPARE(static_cast<SampleClip*>(track.getClip(0))->startPosition().getTicks(), expected.getTicks());
+		QCOMPARE(static_cast<SampleClip*>(take.track.getClip(0))->startPosition().getTicks(),
+			expected.getTicks());
 
-		song->recording().advance(song->recording().countInFrames());
-		const auto start = song->recording().captureStartSample();
+		const auto start = beginCapture(song);
 		auto samples = std::vector<float>(40, 0.0f);
 		samples[17] = 0.9f;
 		const float* pointer = samples.data();
-		engine->pushTrackInputFrames(id, {&pointer, 1, 40}, start);
-		song->recording().closeAt(start + 40);
-		engine->renderNextPeriod();
-		song->recording().stop();
-		const auto buffer = static_cast<SampleClip*>(track.getClip(0))->sample().buffer();
+		engine->pushTrackInputFrames(take.id, {&pointer, 1, 40}, start);
+		finishCapture(song, start + 40);
+		const auto buffer = static_cast<SampleClip*>(take.track.getClip(0))->sample().buffer();
 		QVERIFY(buffer);
 		QCOMPARE(buffer->sample(17, 0), 0.9f);
 		QCOMPARE(buffer->sample(0, 0), 0.0f);
-		song->recording().setArmed(&track, false);
 		song->recording().setHardwareLatencyFrames(0);
 	}
 
 	void Loop_DoesNotRewindCaptureClock()
 	{
-		auto* song = Engine::getSong();
-		auto track = InstrumentTrack{song};
-		song->recording().setArmed(&track, true);
+		auto midi = MidiTake{song};
 		song->playSong();
 		QVERIFY(song->recording().start(RecordingSession::ArmMode::CountIn));
-		song->recording().advance(song->recording().countInFrames());
+		beginCapture(song);
 		const auto clock = song->recording().sampleClock();
 		auto& timeline = song->getTimeline(Song::PlayMode::Song);
 		timeline.setLoopPoints(TimePos(0), TimePos(2));
@@ -1242,8 +1112,11 @@ private slots:
 		song->recording().stop();
 		song->stop();
 		Engine::audioEngine()->renderNextPeriod();
-		song->recording().setArmed(&track, false);
 	}
+
+private:
+	Song* song = nullptr;
+	AudioEngine* engine = nullptr;
 };
 
 QTEST_GUILESS_MAIN(RecordingSessionTest)

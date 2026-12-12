@@ -32,8 +32,6 @@
 #include <QLineEdit>
 #include <QPushButton>
 #include <QSignalBlocker>
-#include <QStyle>
-#include <QToolButton>
 #include <QVBoxLayout>
 
 #include "AutomatableButton.h"
@@ -66,6 +64,7 @@
 #include "PianoRoll.h"
 #include "PluginFactory.h"
 #include "PluginView.h"
+#include "RecordButton.h"
 #include "Song.h"
 #include "StringPairDrag.h"
 #include "SubWindow.h"
@@ -292,19 +291,9 @@ InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
 	m_pianoView->setMaximumHeight( PIANO_HEIGHT );
 	m_pianoView->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 
-	m_recordButton = new QToolButton(this);
-	m_recordButton->setObjectName("recordButton");
-	m_recordButton->setText(tr("ARM"));
-	m_recordButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
-	m_recordButton->setCheckable(false);
-	m_recordButton->setFixedSize(42, 18);
-	m_recordButton->setAccessibleName(tr("Record MIDI notes"));
-	m_recordButton->setToolTip(tr("Arm this instrument track for recording."));
-	m_recordButton->setStyleSheet(
-		"QToolButton { border: 1px solid palette(mid); border-radius: 3px; padding: 0; font-size: 8px; }"
-		"QToolButton[armed=\"true\"] { background-color: rgba(211, 47, 47, 22%); border: 1px solid rgba(211, 47, 47, 55%); }"
-		"QToolButton[recording=\"true\"] { background-color: #9e3a3a; color: white; border: 1px solid #c96a6a; }");
-	connect(m_recordButton, &QToolButton::clicked, this, [this] { toggleRecordArm(); });
+	m_recordButton = createRecordButton(m_track, this, tr("Record MIDI notes"),
+		tr("Arm this instrument track for recording."),
+		[this] { updateRecordingControls(); });
 
 	m_recordChannelComboBox = new QComboBox(this);
 	m_recordChannelComboBox->setObjectName("recordChannelComboBox");
@@ -492,15 +481,6 @@ void InstrumentTrackWindow::setRecordChannel(int channel)
 }
 
 
-void InstrumentTrackWindow::toggleRecordArm()
-{
-	auto* song = Engine::getSong();
-	const auto armed = song->recording().isArmed(m_track);
-	song->recording().setArmed(m_track, !armed);
-	updateRecordingControls();
-}
-
-
 void InstrumentTrackWindow::updateRecordingControls()
 {
 	const auto outputChannel = m_track->midiPort()->outputChannel();
@@ -509,22 +489,7 @@ void InstrumentTrackWindow::updateRecordingControls()
 		const QSignalBlocker blocker(m_recordChannelComboBox);
 		m_recordChannelComboBox->setCurrentIndex(outputChannel);
 	}
-	auto* song = Engine::getSong();
-	const bool armed = song->recording().isArmed(m_track);
-	const bool capturing = song->recording().isCapturing() && armed;
-	const bool recordingChanged = m_recordButton->property("recording").toBool() != capturing;
-	if (m_recordButton->property("armed").toBool() != armed || recordingChanged)
-	{
-		m_recordButton->setProperty("armed", armed);
-		m_recordButton->setProperty("recording", capturing);
-		m_recordButton->style()->unpolish(m_recordButton);
-		m_recordButton->style()->polish(m_recordButton);
-		m_recordButton->setDown(capturing);
-	}
-	m_recordButton->setText(capturing ? tr("REC") : armed ? tr("ARMED") : tr("ARM"));
-	m_recordButton->setToolTip(armed ? tr("Armed. Start recording from the Song Editor Record button.") :
-		tr("Arm this instrument track for recording."));
-	m_recordButton->setEnabled(true);
+	updateRecordButton(m_recordButton, m_track);
 }
 
 

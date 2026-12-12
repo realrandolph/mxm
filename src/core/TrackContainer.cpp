@@ -31,7 +31,6 @@
 #include <QWriteLocker>
 
 #include "AutomationClip.h"
-#include "AutomationTrack.h"
 #include "embed.h"
 #include "TrackContainer.h"
 #include "PatternClip.h"
@@ -360,26 +359,11 @@ AutomatedValueMap TrackContainer::automatedValuesFromTracks(const TrackList &tra
 			float value = p->valueAt(relTime);
 
 			// Explicit clip targets (including legacy project links) override the
-			// track fallback. New/unlinked clips inherit the track-level target.
-			const auto& clipTargets = p->objects();
-			if (!clipTargets.empty())
+			// track fallback; visitTargets() resolves that precedence.
+			p->visitTargets([&](AutomatableModel* model)
 			{
-				for (AutomatableModel* model : clipTargets)
-				{
-					addContribution(model, value, active, clip->endPosition());
-				}
-			}
-			else
-			{
-				auto* automationTrack = dynamic_cast<AutomationTrack*>(p->getTrack());
-				if (automationTrack != nullptr)
-				{
-					if (auto* model = automationTrack->automatableModel())
-					{
-						addContribution(model, value, active, clip->endPosition());
-					}
-				}
-			}
+				addContribution(model, value, active, clip->endPosition());
+			});
 		}
 		else if (auto* pattern = dynamic_cast<PatternClip*>(clip))
 		{

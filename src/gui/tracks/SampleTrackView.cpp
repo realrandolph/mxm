@@ -32,8 +32,6 @@
 #include <QMenu>
 #include <QProgressBar>
 #include <QSpacerItem>
-#include <QStyle>
-#include <QToolButton>
 #include <QVBoxLayout>
 
 #include "AudioDevice.h"
@@ -47,10 +45,9 @@
 #include "MixerView.h"
 #include "GuiApplication.h"
 #include "Knob.h"
+#include "RecordButton.h"
 #include "SampleClip.h"
 #include "SampleTrackWindow.h"
-#include "RecordingSession.h"
-#include "Song.h"
 #include "SongEditor.h"
 #include "StringPairDrag.h"
 #include "TrackContainerView.h"
@@ -92,18 +89,9 @@ SampleTrackView::SampleTrackView( SampleTrack * _t, TrackContainerView* tcv ) :
 	recordControlsLayout->setContentsMargins(0, 0, 0, 0);
 	recordControlsLayout->setSpacing(1);
 
-	m_recordButton = new QToolButton(recordControls);
-	m_recordButton->setObjectName("recordButton");
-	m_recordButton->setText(tr("ARM"));
-	m_recordButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
-	m_recordButton->setCheckable(false);
-	m_recordButton->setFixedSize(42, 18);
-	m_recordButton->setToolTip(tr("Arm this sample track for recording."));
-	m_recordButton->setStyleSheet(
-		"QToolButton { border: 1px solid palette(mid); border-radius: 3px; padding: 0; font-size: 8px; }"
-		"QToolButton[armed=\"true\"] { background-color: rgba(211, 47, 47, 22%); border: 1px solid rgba(211, 47, 47, 55%); }"
-		"QToolButton[recording=\"true\"] { background-color: #9e3a3a; color: white; border: 1px solid #c96a6a; }");
-	connect(m_recordButton, &QToolButton::clicked, this, [this] { toggleRecordArm(); });
+	m_recordButton = createRecordButton(_t, recordControls, tr("Record audio"),
+		tr("Arm this sample track for recording."),
+		[this] { updateRecordingControls(); });
 	recordControlsLayout->addWidget(m_recordButton);
 
 	m_inputLevelMeter = new QProgressBar(recordControls);
@@ -298,41 +286,15 @@ void SampleTrackView::corruptStateUpdate()
 	}
 }
 
-void SampleTrackView::toggleRecordArm()
-{
-	auto* song = Engine::getSong();
-	const auto armed = song->recording().isArmed(model());
-	song->recording().setArmed(model(), !armed);
-	updateRecordingControls();
-}
-
-
 void SampleTrackView::updateRecordingControls()
 {
 	auto track = model();
-	auto* song = Engine::getSong();
-	const bool recording = track->isRecording();
-	const bool armed = song->recording().isArmed(track);
 	track->updateRecordingClipLength();
-	const bool recordingChanged = m_recordButton->property("recording").toBool() != recording;
-	if (m_recordButton->property("armed").toBool() != armed || recordingChanged)
-	{
-		m_recordButton->setProperty("armed", armed);
-		m_recordButton->setProperty("recording", recording);
-		m_recordButton->style()->unpolish(m_recordButton);
-		m_recordButton->style()->polish(m_recordButton);
-		// Do not call setDown(false) on every periodic refresh: it cancels an
-		// in-progress mouse press before QToolButton can emit clicked().
-		m_recordButton->setDown(recording);
-	}
 	const auto audioDevice = Engine::audioEngine()->audioDev();
 	const bool captureAvailable = audioDevice && audioDevice->supportsCapture();
-	m_recordButton->setText(recording ? tr("REC") : armed ? tr("ARMED") : tr("ARM"));
 	const auto assignmentStatus = track->inputAssignmentStatus();
-	m_recordButton->setToolTip(!assignmentStatus.isEmpty() && captureAvailable ? assignmentStatus : armed ?
-		tr("Armed. Start recording from the Song Editor Record button.") :
-		tr("Arm this sample track for recording."));
-	m_recordButton->setEnabled(true);
+	updateRecordButton(m_recordButton, track, track->isRecording(), true,
+		!assignmentStatus.isEmpty() && captureAvailable ? assignmentStatus : QString{});
 
 	const auto inputLevel = std::clamp(track->inputPeak(), 0.f, 1.f);
 	m_inputLevelMeter->setValue(static_cast<int>(std::round(inputLevel * 100.f)));

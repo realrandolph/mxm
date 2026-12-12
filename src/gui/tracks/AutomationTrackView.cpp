@@ -30,8 +30,6 @@
 #include <QLabel>
 #include <QMenu>
 #include <QMouseEvent>
-#include <QStyle>
-#include <QToolButton>
 
 #include "AutomationTrack.h"
 #include "AutomatableModel.h"
@@ -42,6 +40,7 @@
 #include "Knob.h"
 #include "MainWindow.h"
 #include "ProjectJournal.h"
+#include "RecordButton.h"
 #include "Song.h"
 #include "StringPairDrag.h"
 #include "TrackLabelButton.h"
@@ -58,24 +57,11 @@ AutomationTrackView::AutomationTrackView( AutomationTrack * _at, TrackContainerV
 		tlb->move(3, 1);
 		tlb->show();
 
-		m_recordButton = new QToolButton(getTrackSettingsWidget());
-		m_recordButton->setObjectName("recordButton");
-		m_recordButton->setText(tr("ARM"));
-		m_recordButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
-		m_recordButton->setCheckable(false);
-		m_recordButton->setFixedSize(42, 18);
-		m_recordButton->setAccessibleName(tr("Record automation"));
-		m_recordButton->setToolTip(tr("Arm this automation track for recording."));
-		// Keep armed/recording colors consistent with the Sample and Instrument
-		// track controls; the disabled appearance is reserved for unassigned tracks.
-		m_recordButton->setStyleSheet(
-			"QToolButton { border: 1px solid palette(mid); border-radius: 3px; padding: 0; font-size: 8px; }"
-			"QToolButton:disabled { background-color: transparent; color: palette(mid); border: 1px solid palette(dark); }"
-			"QToolButton[armed=\"true\"] { background-color: rgba(211, 47, 47, 22%); border: 1px solid rgba(211, 47, 47, 55%); }"
-			"QToolButton[recording=\"true\"] { background-color: #9e3a3a; color: white; border: 1px solid #c96a6a; }");
+		m_recordButton = createRecordButton(_at, getTrackSettingsWidget(),
+			tr("Record automation"), tr("Arm this automation track for recording."),
+			[this] { updateRecordingControls(); });
 		m_recordButton->move(tlb->width() + 6, 6);
 		m_recordButton->show();
-		connect(m_recordButton, &QToolButton::clicked, this, &AutomationTrackView::toggleRecordArm);
 
 		const int targetX = m_recordButton->x() + m_recordButton->width() + 4;
 
@@ -193,42 +179,12 @@ void AutomationTrackView::unassignTarget()
 
 
 
-void AutomationTrackView::toggleRecordArm()
-{
-	auto* song = Engine::getSong();
-	const auto armed = song->recording().isArmed(getTrack());
-	song->recording().setArmed(getTrack(), !armed);
-	updateRecordingControls();
-}
-
-
-
-
 void AutomationTrackView::updateRecordingControls()
 {
 	updateTargetDisplay();
-
-	auto* song = Engine::getSong();
-	const bool armed = song->recording().isArmed(getTrack());
-	const bool capturing = song->recording().isCapturing() && armed;
-	const bool hasTarget = m_targetAssigned;
-	const bool recordingChanged = m_recordButton->property("recording").toBool() != capturing;
-	if (m_recordButton->property("armed").toBool() != armed || recordingChanged)
-	{
-		m_recordButton->setProperty("armed", armed);
-		m_recordButton->setProperty("recording", capturing);
-		m_recordButton->style()->unpolish(m_recordButton);
-		m_recordButton->style()->polish(m_recordButton);
-		// Do not call setDown(false) on every periodic refresh: it cancels an
-		// in-progress mouse press before QToolButton can emit clicked().
-		m_recordButton->setDown(capturing);
-	}
-	m_recordButton->setText(capturing ? tr("REC") : armed ? tr("ARMED") : tr("ARM"));
-	m_recordButton->setToolTip(!hasTarget
-		? tr("ARM is disabled until a parameter is assigned. Hold %1 and drag an automatable parameter from any track or plugin onto this track to assign it.").arg(UI_COPY_KEY)
-		: armed ? tr("Armed. Start recording from the Song Editor Record button.")
-			: tr("Arm this automation track for recording."));
-	m_recordButton->setEnabled(hasTarget);
+	updateRecordButton(m_recordButton, getTrack(), m_targetAssigned,
+		m_targetAssigned ? QString{} :
+		tr("ARM is disabled until a parameter is assigned. Hold %1 and drag an automatable parameter from any track or plugin onto this track to assign it.").arg(UI_COPY_KEY));
 }
 
 

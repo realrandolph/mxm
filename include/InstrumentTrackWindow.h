@@ -139,7 +139,6 @@ private:
 
 	QMdiSubWindow* findSubWindowInParents();
 	void updateSubWindow();
-	void toggleRecordArm();
 	void setRecordChannel(int channel);
 
 	InstrumentTrack * m_track;

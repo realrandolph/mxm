@@ -94,7 +94,6 @@ private slots:
 	void createMixerLine();
 	void corruptStateUpdate();
 	void updateRecordingControls();
-	void toggleRecordArm();
 
 
 private:

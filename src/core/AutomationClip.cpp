@@ -44,6 +44,56 @@ int AutomationClip::s_quantization = 1;
 const float AutomationClip::DEFAULT_MIN_VALUE = 0;
 const float AutomationClip::DEFAULT_MAX_VALUE = 1;
 
+namespace
+{
+
+bool isAutomationTrack( const Track * track )
+{
+	return track->type() == Track::Type::Automation ||
+		track->type() == Track::Type::HiddenAutomation;
+}
+
+//! Visits every track in the song, the pattern store and the global automation
+//! track. The visitor returns false to stop.
+template <typename Visitor>
+void forEachTrack( Visitor&& visitor )
+{
+	const auto visit = [&visitor]( const std::vector<Track*>& tracks )
+	{
+		for ( Track * track : tracks )
+		{
+			if ( !visitor( track ) ) { return false; }
+		}
+		return true;
+	};
+
+	if ( !visit( Engine::getSong()->tracks() ) ) { return; }
+	if ( !visit( Engine::patternStore()->tracks() ) ) { return; }
+	visitor( Engine::getSong()->globalAutomationTrack() );
+}
+
+//! Visits every clip on an automation track. The visitor returns false to stop.
+template <typename Visitor>
+void forEachAutomationClip( Visitor&& visitor )
+{
+	forEachTrack( [&visitor]( Track * track )
+	{
+		if ( !isAutomationTrack( track ) ) { return true; }
+		auto * automationTrack = dynamic_cast<AutomationTrack*>( track );
+		if ( automationTrack == nullptr ) { return true; }
+		for ( Clip * clip : track->getClips() )
+		{
+			if ( auto * automationClip = dynamic_cast<AutomationClip*>( clip ) )
+			{
+				if ( !visitor( automationTrack, automationClip ) ) { return false; }
+			}
+		}
+		return true;
+	} );
+}
+
+} // namespace
+
 
 AutomationClip::AutomationClip( AutomationTrack * _auto_track ) :
 	Clip( _auto_track ),
@@ -149,24 +199,20 @@ void AutomationClip::setTension( QString _new_tension )
 
 
 
+AutomatableModel * AutomationClip::fallbackTarget() const
+{
+	return m_autoTrack != nullptr ? m_autoTrack->automatableModel() : nullptr;
+}
+
+
+
+
 const AutomatableModel * AutomationClip::firstObject() const
 {
-	QMutexLocker m(&m_clipMutex);
-
-	AutomatableModel* model;
-	if (!m_objects.empty() && (model = m_objects.front()) != nullptr)
-	{
-		return model;
-	}
-	m.unlock();
-
-	if (m_autoTrack != nullptr)
-	{
-		if (AutomatableModel* trackModel = m_autoTrack->automatableModel())
-		{
-			return trackModel;
-		}
-	}
+	const AutomatableModel * first = nullptr;
+	visitTargets( [&first]( AutomatableModel * target )
+		{ if ( first == nullptr ) { first = target; } } );
+	if ( first != nullptr ) { return first; }
 
 	static FloatModel fm(0, DEFAULT_MIN_VALUE, DEFAULT_MAX_VALUE, 0.001f);
 	return &fm;
@@ -914,34 +960,13 @@ gui::ClipView * AutomationClip::createView( gui::TrackView * _tv )
 
 bool AutomationClip::isAutomated( const AutomatableModel * _m )
 {
-	auto l = combineAllTracks();
-	for (const auto track : l)
+	bool automated = false;
+	forEachAutomationClip( [&automated, _m]( AutomationTrack *, AutomationClip * clip )
 	{
-		if (track->type() == Track::Type::Automation || track->type() == Track::Type::HiddenAutomation)
-		{
-			auto automationTrack = dynamic_cast<AutomationTrack*>(track);
-			for (const auto& clip : track->getClips())
-			{
-				const auto a = dynamic_cast<const AutomationClip*>(clip);
-				if( a && a->hasAutomation() )
-				{
-					if (a->m_objects.empty() && automationTrack != nullptr &&
-						automationTrack->automatableModel() == _m)
-					{
-						return true;
-					}
-					for (const auto& object : a->m_objects)
-					{
-						if (object == _m)
-						{
-							return true;
-						}
-					}
-				}
-			}
-		}
-	}
-	return false;
+		automated = clip->hasAutomation() && clip->targetsModel( _m );
+		return !automated;
+	} );
+	return automated;
 }
 
 
@@ -950,47 +975,11 @@ bool AutomationClip::isAutomated( const AutomatableModel * _m )
 std::vector<AutomationClip *> AutomationClip::clipsForModel(const AutomatableModel* _m)
 {
 	std::vector<AutomationClip *> clips;
-	auto l = combineAllTracks();
-
-	// go through all tracks...
-	for (const auto track : l)
+	forEachAutomationClip( [&clips, _m]( AutomationTrack *, AutomationClip * clip )
 	{
-		// we want only automation tracks...
-		if (track->type() == Track::Type::Automation || track->type() == Track::Type::HiddenAutomation )
-		{
-			auto automationTrack = dynamic_cast<AutomationTrack*>(track);
-			const bool trackTargetsModel =
-				automationTrack != nullptr && automationTrack->automatableModel() == _m;
-
-			// go through all the clips...
-			for (const auto& trackClip : track->getClips())
-			{
-				auto a = dynamic_cast<AutomationClip*>(trackClip);
-				// check that the clip has automation
-				if( a && a->hasAutomation() )
-				{
-					if (a->m_objects.empty() && trackTargetsModel)
-					{
-						clips.push_back(a);
-						continue;
-					}
-
-					// now check is the clip is connected to the model we want by going through all the connections
-					// of the clip
-					bool has_object = false;
-					for (const auto& object : a->m_objects)
-					{
-						if (object == _m)
-						{
-							has_object = true;
-						}
-					}
-					// if the clips is connected to the model, add it to the list
-					if (has_object) { clips.push_back(a); }
-				}
-			}
-		}
-	}
+		if ( clip->hasAutomation() && clip->targetsModel( _m ) ) { clips.push_back( clip ); }
+		return true;
+	} );
 	return clips;
 }
 
@@ -1000,22 +989,16 @@ AutomationClip * AutomationClip::globalAutomationClip(
 							AutomatableModel * _m )
 {
 	AutomationTrack * t = Engine::getSong()->globalAutomationTrack();
-	const bool trackTargetsModel = t->automatableModel() == _m;
 	for (const auto& clip : t->getClips())
 	{
-		auto a = dynamic_cast<AutomationClip*>(clip);
-		if( a )
+		if ( auto * a = dynamic_cast<AutomationClip*>( clip ) )
 		{
-			if (a->m_objects.empty() && trackTargetsModel) { return a; }
-			for (const auto& object : a->m_objects)
-			{
-				if (object == _m) { return a; }
-			}
+			if ( a->targetsModel( _m ) ) { return a; }
 		}
 	}
 
 	auto a = new AutomationClip(t);
-	if (!trackTargetsModel)
+	if (t->automatableModel() != _m)
 	{
 		a->addObject( _m, false );
 	}
@@ -1027,56 +1010,45 @@ AutomationClip * AutomationClip::globalAutomationClip(
 
 void AutomationClip::resolveAllIDs()
 {
-	auto l = combineAllTracks();
-	for (const auto& track : l)
+	const auto resolveModel = []( jo_id_t id ) -> AutomatableModel *
 	{
-		if (track->type() == Track::Type::Automation || track->type() == Track::Type::HiddenAutomation)
+		for( const jo_id_t candidate : { id, ProjectJournal::idFromSave(id),
+				ProjectJournal::idToSave(id) } )
 		{
-			if (auto automationTrack = dynamic_cast<AutomationTrack*>(track))
+			if( auto * o = dynamic_cast<AutomatableModel*>(
+					Engine::projectJournal()->journallingObject( candidate ) ) )
 			{
-				// Trigger deferred resolution of a track-level target.
-				automationTrack->automatableModel();
-			}
-
-			for (const auto& clip : track->getClips())
-			{
-				auto a = dynamic_cast<AutomationClip*>(clip);
-				if( a )
-				{
-					for (const auto& id : a->m_idsToResolve)
-					{
-						JournallingObject* o = Engine::projectJournal()->journallingObject(id);
-						if( o && dynamic_cast<AutomatableModel *>( o ) )
-						{
-							a->addObject( dynamic_cast<AutomatableModel *>( o ), false );
-						}
-						else
-						{
-							// FIXME: Remove this block once the automation system gets fixed
-							// This is a temporary fix for https://github.com/LMMS/lmms/issues/3781
-							o = Engine::projectJournal()->journallingObject(ProjectJournal::idFromSave(id));
-							if( o && dynamic_cast<AutomatableModel *>( o ) )
-							{
-								a->addObject( dynamic_cast<AutomatableModel *>( o ), false );
-							}
-							else
-							{
-								// FIXME: Remove this block once the automation system gets fixed
-								// This is a temporary fix for https://github.com/LMMS/lmms/issues/4781
-								o = Engine::projectJournal()->journallingObject(ProjectJournal::idToSave(id));
-								if( o && dynamic_cast<AutomatableModel *>( o ) )
-								{
-									a->addObject( dynamic_cast<AutomatableModel *>( o ), false );
-								}
-							}
-						}
-					}
-					a->m_idsToResolve.clear();
-					a->dataChanged();
-				}
+				return o;
 			}
 		}
-	}
+		return nullptr;
+	};
+
+	forEachTrack( [&resolveModel]( Track * track )
+	{
+		if ( !isAutomationTrack( track ) ) { return true; }
+		auto * automationTrack = dynamic_cast<AutomationTrack*>( track );
+		if ( automationTrack == nullptr ) { return true; }
+
+		// Trigger deferred resolution of a track-level target.
+		automationTrack->automatableModel();
+		for ( Clip * clip : track->getClips() )
+		{
+			if ( auto * a = dynamic_cast<AutomationClip*>( clip ) )
+			{
+				for ( const auto& id : a->m_idsToResolve )
+				{
+					if ( auto * model = resolveModel( id ) )
+					{
+						a->addObject( model, false );
+					}
+				}
+				a->m_idsToResolve.clear();
+				a->dataChanged();
+			}
+		}
+		return true;
+	} );
 }
 
 
@@ -1212,20 +1184,6 @@ void AutomationClip::generateTangents(timeMap::iterator it, int numToGenerate)
 			}
 		}
 	}
-}
-
-std::vector<Track*> AutomationClip::combineAllTracks()
-{
-	std::vector<Track*> combinedTrackList;
-
-	auto& songTracks = Engine::getSong()->tracks();
-	auto& patternStoreTracks = Engine::patternStore()->tracks();
-
-	combinedTrackList.insert(combinedTrackList.end(), songTracks.begin(), songTracks.end());
-	combinedTrackList.insert(combinedTrackList.end(), patternStoreTracks.begin(), patternStoreTracks.end());
-	combinedTrackList.push_back(Engine::getSong()->globalAutomationTrack());
-
-	return combinedTrackList;
 }
 
 } // namespace mxm

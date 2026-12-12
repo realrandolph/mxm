@@ -126,19 +126,11 @@ void AutomationClipView::refreshOverlapRanges(bool updatePeerViews)
 	{
 		// Resolve targets exactly like playback does: explicit clip targets take
 		// precedence over the automation track's fallback target.
-		const auto& clipTargets = m_clip->objects();
 		std::vector<AutomatableModel*> targets;
-		if (!clipTargets.empty())
+		m_clip->visitTargets([&targets](AutomatableModel* target)
 		{
-			for (const auto& target : clipTargets)
-			{
-				if (target) { targets.push_back(target.data()); }
-			}
-		}
-		else if (auto* automationTrack = dynamic_cast<AutomationTrack*>(ownTrack))
-		{
-			if (auto* model = automationTrack->automatableModel()) { targets.push_back(model); }
-		}
+			targets.push_back(target);
+		});
 
 		for (auto* target : targets)
 		{

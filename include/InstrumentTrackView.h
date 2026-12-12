@@ -103,7 +103,6 @@ private slots:
 	void corruptStateUpdate();
 
 	void updateRecordingControls();
-	void toggleRecordArm();
 
 private:
 	static QPixmap determinePixmap(InstrumentTrack* instrumentTrack);

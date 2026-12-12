@@ -36,8 +36,6 @@
 #include <QMenu>
 #include <QResizeEvent>
 #include <QSpacerItem>
-#include <QStyle>
-#include <QToolButton>
 #include <QVBoxLayout>
 
 #include "AudioEngine.h"
@@ -55,6 +53,7 @@
 #include "Mixer.h"
 #include "MixerChannelLcdSpinBox.h"
 #include "MixerView.h"
+#include "RecordButton.h"
 #include "Song.h"
 #include "TrackLabelButton.h"
 
@@ -65,9 +64,6 @@ namespace mxm::gui
 namespace
 {
 
-constexpr int RECORD_BUTTON_WIDTH = 42;
-constexpr int RECORD_BUTTON_WIDTH_COMPACT = 30;
-constexpr int RECORD_BUTTON_HEIGHT = 18;
 constexpr int TRACK_LABEL_MIN_WIDTH = 18;
 constexpr int TRACK_LABEL_MAX_WIDTH = 160;
 
@@ -156,19 +152,9 @@ InstrumentTrackView::InstrumentTrackView( InstrumentTrack * _it, TrackContainerV
 	m_activityIndicator->setFixedSize(8, 28);
 	m_activityIndicator->show();
 
-	m_recordButton = new QToolButton(getTrackSettingsWidget());
-	m_recordButton->setObjectName("recordButton");
-	m_recordButton->setText(tr("ARM"));
-	m_recordButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
-	m_recordButton->setCheckable(false);
-	m_recordButton->setFixedSize(RECORD_BUTTON_WIDTH, RECORD_BUTTON_HEIGHT);
-	m_recordButton->setAccessibleName(tr("Record MIDI notes"));
-	m_recordButton->setToolTip(tr("Arm this instrument track for recording."));
-	m_recordButton->setStyleSheet(
-		"QToolButton { border: 1px solid palette(mid); border-radius: 3px; padding: 0; font-size: 8px; }"
-		"QToolButton[armed=\"true\"] { background-color: rgba(211, 47, 47, 22%); border: 1px solid rgba(211, 47, 47, 55%); }"
-		"QToolButton[recording=\"true\"] { background-color: #9e3a3a; color: white; border: 1px solid #c96a6a; }");
-	connect(m_recordButton, &QToolButton::clicked, this, &InstrumentTrackView::toggleRecordArm);
+	m_recordButton = createRecordButton(_it, getTrackSettingsWidget(),
+		tr("Record MIDI notes"), tr("Arm this instrument track for recording."),
+		[this] { updateRecordingControls(); });
 	m_recordButton->show();
 
 	auto masterLayout = new QVBoxLayout(getTrackSettingsWidget());
@@ -348,9 +334,7 @@ void InstrumentTrackView::updateRowWidths()
 	if (!m_rowReady) { return; }
 
 	const bool compact = ConfigManager::inst()->value("ui", "compacttrackbuttons").toInt() == 1;
-	m_recordButton->setFixedSize(
-		compact ? RECORD_BUTTON_WIDTH_COMPACT : RECORD_BUTTON_WIDTH,
-		RECORD_BUTTON_HEIGHT);
+	m_recordButton->setFixedSize(compact ? 30 : 42, 18);
 
 	// Compact tracks show the logo only, so a smaller icon keeps it intact
 	// when the record button claims part of the narrow row.
@@ -445,37 +429,9 @@ void InstrumentTrackView::midiConfigChanged()
 
 
 
-void InstrumentTrackView::toggleRecordArm()
-{
-	auto* song = Engine::getSong();
-	const auto armed = song->recording().isArmed(model());
-	song->recording().setArmed(model(), !armed);
-	updateRecordingControls();
-}
-
-
-
-
 void InstrumentTrackView::updateRecordingControls()
 {
-	auto* song = Engine::getSong();
-	const bool armed = song->recording().isArmed(model());
-	const bool capturing = song->recording().isCapturing() && armed;
-	const bool recordingChanged = m_recordButton->property("recording").toBool() != capturing;
-	if (m_recordButton->property("armed").toBool() != armed || recordingChanged)
-	{
-		m_recordButton->setProperty("armed", armed);
-		m_recordButton->setProperty("recording", capturing);
-		m_recordButton->style()->unpolish(m_recordButton);
-		m_recordButton->style()->polish(m_recordButton);
-		// Do not call setDown(false) on every periodic refresh: it cancels an
-		// in-progress mouse press before QToolButton can emit clicked().
-		m_recordButton->setDown(capturing);
-	}
-	m_recordButton->setText(capturing ? tr("REC") : armed ? tr("ARMED") : tr("ARM"));
-	m_recordButton->setToolTip(armed ? tr("Armed. Start recording from the Song Editor Record button.") :
-		tr("Arm this instrument track for recording."));
-	m_recordButton->setEnabled(true);
+	updateRecordButton(m_recordButton, model());
 }
 
 
