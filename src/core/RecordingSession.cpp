@@ -253,36 +253,25 @@ auto RecordingSession::startTargets(ArmMode mode, MidiClip* clip, Transport tran
 	if (clip)
 	{
 		auto* clipTrack = clip->instrumentTrack();
-		if (transport == Transport::Song)
+		if (transport != Transport::Song
+			&& std::any_of(m_targets.begin(), m_targets.end(),
+				[clipTrack](const Target& target) { return target.track != clipTrack; }))
 		{
-			auto selected = m_targets.end();
-			for (auto it = m_targets.begin(); it != m_targets.end(); ++it)
-			{
-				if (it->track == clipTrack) { selected = it; break; }
-			}
-			if (selected == m_targets.end())
-			{
-				m_targets.push_back({clipTrack, clip, nullptr, false});
-			}
-			else
-			{
-				selected->midiClip = clip;
-				selected->ownsMidiClip = false;
-			}
+			m_targets.clear();
+			m_song->collectError(Song::tr(
+				"Pattern and MIDI-clip recording cannot include other armed tracks."));
+			return false;
+		}
+		auto selected = std::find_if(m_targets.begin(), m_targets.end(),
+			[clipTrack](const Target& target) { return target.track == clipTrack; });
+		if (selected == m_targets.end())
+		{
+			m_targets.push_back({clipTrack, clip, nullptr, false});
 		}
 		else
 		{
-			const auto hasIncompatible = std::any_of(m_targets.begin(), m_targets.end(),
-				[clipTrack](const Target& target) { return target.track != clipTrack; });
-			if (hasIncompatible)
-			{
-				m_targets.clear();
-				m_song->collectError(Song::tr(
-					"Pattern and MIDI-clip recording cannot include other armed tracks."));
-				return false;
-			}
-			m_targets.clear();
-			m_targets.push_back({clipTrack, clip, nullptr, false});
+			selected->midiClip = clip;
+			selected->ownsMidiClip = false;
 		}
 	}
 	if (m_targets.empty()) { return false; }
@@ -322,14 +311,15 @@ auto RecordingSession::startTargets(ArmMode mode, MidiClip* clip, Transport tran
 	m_foldTransportLoop.store(clip && transport != Transport::MidiClip
 			&& m_targets.size() == 1 && !m_targets.front().ownsMidiClip,
 		std::memory_order_release);
-	m_captureBaseTicks = 0;
+	tick_t captureBaseTicks = 0;
+	m_quantizeClip = clip;
 	m_quantizeTicks = clip ? std::max<tick_t>(quantizeTicks, 0) : 0;
 
 	if (clip)
 	{
 		m_playbackFrame = transportTimeline.ticks() * framesPerTick
 			+ static_cast<f_cnt_t>(std::lround(transportTimeline.frameOffset()));
-		m_captureBaseTicks = transportTimeline.ticks();
+		captureBaseTicks = transportTimeline.ticks();
 		// Match playMidiClip()/playPattern(): remember where a newly started
 		// accompanying transport should return on stop. An already-running
 		// song keeps its original return position.
@@ -343,10 +333,9 @@ auto RecordingSession::startTargets(ArmMode mode, MidiClip* clip, Transport tran
 			const auto origin = clip->startPosition().getTicks()
 				+ clip->startTimeOffset().getTicks();
 			m_transportClipOriginTicks.store(origin, std::memory_order_release);
-			m_captureBaseTicks -= origin;
+			captureBaseTicks -= origin;
 		}
 
-		tick_t loopStart = 0;
 		tick_t transportLoopStart = 0;
 		tick_t loopLength = 0;
 		if (transport == Transport::Pattern)
@@ -354,24 +343,18 @@ auto RecordingSession::startTargets(ArmMode mode, MidiClip* clip, Transport tran
 			auto* patternStore = Engine::patternStore();
 			// Pattern transport loops by design. Fold captured positions into
 			// the pattern instead of letting a looping take drift out of it.
-			loopStart = 0;
-			transportLoopStart = 0;
 			loopLength = std::max<tick_t>(
 				patternStore->lengthOfCurrentPattern() * TimePos::ticksPerBar(), 1);
 		}
 		else if (transport == Transport::Song && transportTimeline.loopEnabled())
 		{
 			transportLoopStart = transportTimeline.loopBegin().getTicks();
-			// Store the loop window in clip coordinates: clipPosition() adds
-			// capture ticks to the clip-local capture base.
-			loopStart = transportLoopStart
-				- m_transportClipOriginTicks.load(std::memory_order_acquire);
 			loopLength = std::max<tick_t>(
 				transportTimeline.loopEnd().getTicks() - transportLoopStart, 1);
 		}
 		if (transport != Transport::MidiClip)
 		{
-			m_transportLoopStart.store(loopStart, std::memory_order_release);
+			m_transportLoopStart.store(transportLoopStart, std::memory_order_release);
 			m_transportLoopLength.store(loopLength, std::memory_order_release);
 		}
 		if (loopLength > 0)
@@ -384,7 +367,7 @@ auto RecordingSession::startTargets(ArmMode mode, MidiClip* clip, Transport tran
 			{
 				transportTimeline.setTicks(transportLoopStart, false);
 				m_playbackFrame = transportLoopStart * framesPerTick;
-				m_captureBaseTicks = transportLoopStart
+				captureBaseTicks = transportLoopStart
 					- (transport == Transport::Song
 						? m_transportClipOriginTicks.load(std::memory_order_acquire) : 0);
 			}
@@ -395,13 +378,11 @@ auto RecordingSession::startTargets(ArmMode mode, MidiClip* clip, Transport tran
 		m_playbackFrame = m_song->getFrames();
 	}
 
-	const auto foldLoop = m_foldTransportLoop.load(std::memory_order_acquire);
 	for (auto& target : m_targets)
 	{
 		if (!target.ownsMidiClip && target.midiClip == clip)
 		{
-			target.captureBaseTicks = m_captureBaseTicks;
-			target.foldTransportLoop = foldLoop;
+			target.captureBaseTicks = captureBaseTicks;
 		}
 	}
 
@@ -543,8 +524,6 @@ void RecordingSession::discardPrepared()
 			target.midiClip->setAutoResize(target.existingMidiAutoResize);
 		}
 		if (target.automationClip) { delete target.automationClip.data(); }
-		target.midiClip = nullptr;
-		target.automationClip = nullptr;
 	}
 	m_targets.clear();
 	m_openNotes.clear();
@@ -554,13 +533,8 @@ void RecordingSession::discardPrepared()
 	m_captureStart.store(0, std::memory_order_relaxed);
 	m_captureStop.store(0, std::memory_order_relaxed);
 	m_captureLead.store(0, std::memory_order_relaxed);
-	m_captureBaseTicks = 0;
 	m_transportClip = nullptr;
-	m_transportClipOriginTicks.store(0, std::memory_order_relaxed);
-	m_transportLoopStart.store(0, std::memory_order_relaxed);
-	m_transportLoopLength.store(0, std::memory_order_relaxed);
-	m_foldTransportLoop.store(false, std::memory_order_release);
-	m_quantizeTicks = 0;
+	m_quantizeClip = nullptr;
 }
 
 
@@ -671,8 +645,6 @@ void RecordingSession::finalize()
 					target.automationClip->changeLength(clipLength);
 				}
 			}
-			target.midiClip = nullptr;
-			target.automationClip = nullptr;
 		}
 		m_prepared = false;
 	}
@@ -686,13 +658,8 @@ void RecordingSession::finalize()
 	}
 	m_gated.store(false, std::memory_order_release);
 	m_captureLead.store(0, std::memory_order_relaxed);
-	m_captureBaseTicks = 0;
 	m_transportClip = nullptr;
-	m_transportClipOriginTicks.store(0, std::memory_order_relaxed);
-	m_transportLoopStart.store(0, std::memory_order_relaxed);
-	m_transportLoopLength.store(0, std::memory_order_relaxed);
-	m_foldTransportLoop.store(false, std::memory_order_release);
-	m_quantizeTicks = 0;
+	m_quantizeClip = nullptr;
 }
 
 
@@ -798,36 +765,30 @@ void RecordingSession::pollInputTriggers()
 void RecordingSession::noteOn(InstrumentTrack* track, const Note& note, f_cnt_t sampleOffset,
 	MidiEvent::InputTimestamp inputTimestamp)
 {
-	if (!track || !isArmed(track)) { return; }
-	const auto arrival = m_clock.load(std::memory_order_acquire) + sampleOffset;
-	if (m_phase.load(std::memory_order_acquire) == Phase::WaitingForTrigger)
-	{
-		auto* engine = Engine::audioEngine();
-		const auto period = engine ? engine->framesPerPeriod() : sampleOffset;
-		beginCapture(inputSample(inputTimestamp, arrival), std::min(sampleOffset, period));
-	}
-	PendingNote pending{track, note.key(), note.midiChannel(), note.getVolume(), note.getPanning(), true,
-		inputSample(inputTimestamp, arrival)};
-	if (QThread::currentThread() != m_song->thread())
-	{
-		const auto lock = std::lock_guard{m_noteMutex};
-		// A stop may have frozen the window while this producer was blocked on
-		// the queue lock. Do not leak the event into the next take.
-		if (m_phase.load(std::memory_order_acquire) == Phase::Idle) { return; }
-		m_pendingNotes.push_back(pending);
-		return;
-	}
-	commitNote(pending, false);
+	enqueueNote(track, note, sampleOffset, inputTimestamp, true);
 }
 
 
 void RecordingSession::noteOff(InstrumentTrack* track, const Note& note, f_cnt_t sampleOffset,
 	MidiEvent::InputTimestamp inputTimestamp)
 {
+	enqueueNote(track, note, sampleOffset, inputTimestamp, false);
+}
+
+
+void RecordingSession::enqueueNote(InstrumentTrack* track, const Note& note, f_cnt_t sampleOffset,
+	MidiEvent::InputTimestamp inputTimestamp, bool on)
+{
 	if (!track || !isArmed(track)) { return; }
 	const auto arrival = m_clock.load(std::memory_order_acquire) + sampleOffset;
-	PendingNote pending{track, note.key(), note.midiChannel(), note.getVolume(), note.getPanning(), false,
-		inputSample(inputTimestamp, arrival)};
+	const auto sample = inputSample(inputTimestamp, arrival);
+	if (on && m_phase.load(std::memory_order_acquire) == Phase::WaitingForTrigger)
+	{
+		auto* engine = Engine::audioEngine();
+		const auto period = engine ? engine->framesPerPeriod() : sampleOffset;
+		beginCapture(sample, std::min(sampleOffset, period));
+	}
+	PendingNote pending{track, note.key(), note.midiChannel(), note.getVolume(), note.getPanning(), on, sample};
 	if (QThread::currentThread() != m_song->thread())
 	{
 		const auto lock = std::lock_guard{m_noteMutex};
@@ -855,10 +816,11 @@ auto RecordingSession::inputSample(MidiEvent::InputTimestamp timestamp, std::uin
 }
 
 
-auto RecordingSession::clipPosition(tick_t absoluteTick, bool foldTransportLoop) const -> tick_t
+auto RecordingSession::clipPosition(tick_t absoluteTick) const -> tick_t
 {
-	if (!foldTransportLoop) { return absoluteTick; }
-	const auto loopStart = m_transportLoopStart.load(std::memory_order_acquire);
+	if (!m_foldTransportLoop.load(std::memory_order_acquire)) { return absoluteTick; }
+	const auto loopStart = m_transportLoopStart.load(std::memory_order_acquire)
+		- m_transportClipOriginTicks.load(std::memory_order_acquire);
 	const auto loopLength = m_transportLoopLength.load(std::memory_order_acquire);
 	if (loopLength <= 0) { return absoluteTick; }
 	auto relative = (absoluteTick - loopStart) % loopLength;
@@ -900,7 +862,7 @@ void RecordingSession::commitNote(const PendingNote& pending, bool allowFrozenWi
 	const auto framesPerTick = Engine::framesPerTick(sampleRate());
 	const auto captureTicks = TimePos::fromFrames(sample - start, framesPerTick).getTicks();
 	const auto absolutePos = target->captureBaseTicks + captureTicks;
-	const auto pos = clipPosition(absolutePos, target->foldTransportLoop);
+	const auto pos = clipPosition(absolutePos);
 	if (pending.on)
 	{
 		// Notes played before an existing clip starts are not part of it.
@@ -956,7 +918,7 @@ void RecordingSession::addCapturedNote(MidiClip* clip, tick_t pos, tick_t length
 	int channel, volume_t volume, panning_t panning)
 {
 	Note note(TimePos(std::max(length, tick_t{1})), TimePos(pos), key, volume, panning);
-	if (m_quantizeTicks > 0)
+	if (clip == m_quantizeClip && m_quantizeTicks > 0)
 	{
 		note.quantizeLength(m_quantizeTicks);
 		note.quantizePos(m_quantizeTicks);
@@ -1025,11 +987,6 @@ auto RecordingSession::midiClip(const InstrumentTrack* track) const -> MidiClip*
 	{
 		if (target.track == track) { return target.midiClip; }
 	}
-	const auto lock = std::lock_guard{m_armMutex};
-	for (const auto& target : m_arms)
-	{
-		if (target.track == track) { return target.midiClip; }
-	}
 	return nullptr;
 }
 
@@ -1037,9 +994,6 @@ auto RecordingSession::midiClip(const InstrumentTrack* track) const -> MidiClip*
 void RecordingSession::observeTransportLoop(tick_t loopStart, tick_t loopEnd)
 {
 	if (!isCapturing() || !m_foldTransportLoop.load(std::memory_order_acquire)) { return; }
-	const auto origin = m_transportClipOriginTicks.load(std::memory_order_acquire);
-	loopStart -= origin;
-	loopEnd -= origin;
 	const auto length = loopEnd > loopStart ? loopEnd - loopStart : tick_t{0};
 	m_transportLoopStart.store(loopStart, std::memory_order_release);
 	m_transportLoopLength.store(length, std::memory_order_release);

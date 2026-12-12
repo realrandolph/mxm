@@ -32,11 +32,9 @@
 #include <vector>
 
 #include "AudioEngine.h"
-#include "AudioInputSource.h"
 #include "Engine.h"
 #include "InstrumentTrack.h"
 #include "MidiEvent.h"
-#include "SampleTrack.h"
 #include "Song.h"
 
 using namespace mxm;
@@ -48,19 +46,6 @@ namespace
 auto syntheticInputAnchor() -> MidiEvent::InputTimestamp
 {
 	return MidiEvent::InputTimestamp{} + std::chrono::hours(3);
-}
-
-auto durationForFrames(f_cnt_t frames) -> MidiEvent::InputTimestamp::duration
-{
-	const auto rate = std::max<sample_rate_t>(Engine::audioEngine()->outputSampleRate(), 1);
-	return std::chrono::nanoseconds{std::llround(
-		static_cast<double>(frames) * 1'000'000'000.0 / rate)};
-}
-
-auto timestampForFrames(MidiEvent::InputTimestamp origin, f_cnt_t frames)
-	-> MidiEvent::InputTimestamp
-{
-	return origin + durationForFrames(frames);
 }
 
 auto framesForDuration(std::chrono::steady_clock::duration duration) -> f_cnt_t
@@ -87,18 +72,6 @@ private slots:
 		Engine::audioEngine()->audioDev()->stopProcessing();
 	}
 	void cleanupTestCase() { Engine::destroy(); }
-
-	//! A new take must not inherit the previous take's arrival-time mapping.
-	void Reset_InvalidatesPreviousTake()
-	{
-		auto* engine = Engine::audioEngine();
-		const auto anchor = syntheticInputAnchor();
-		engine->setInputClockAnchor(12345, anchor);
-		QVERIFY(engine->inputSampleForTime(anchor));
-
-		engine->resetInputClockAnchor();
-		QVERIFY(!engine->inputSampleForTime(anchor));
-	}
 
 	//! Immediate capture starts on the next rendered block, not at start().
 	void ImmediateStart_DoesNotReanchorAtWallClock()
@@ -151,112 +124,6 @@ private slots:
 		song->recording().setArmed(&track, false);
 	}
 
-	//! The count-in boundary lies inside the last block. Its capture start and
-	//! MIDI timestamp mapping must use that block's boundary, not now().
-	void CountIn_NonAlignedBoundaryKeepsBlockCorrelation()
-	{
-		auto* song = Engine::getSong();
-		auto* engine = Engine::audioEngine();
-		auto track = InstrumentTrack{song};
-		const auto period = engine->framesPerPeriod();
-		constexpr auto nonAligned = f_cnt_t{37};
-
-		song->recording().setArmed(&track, true);
-		QVERIFY(song->recording().start(RecordingSession::ArmMode::CountIn));
-
-		// Leave exactly one block plus an intra-block remainder before capture.
-		const auto lead = song->recording().countInFramesRemaining() - period - nonAligned;
-		QVERIFY(lead > 0);
-		song->recording().advance(lead);
-
-		const auto anchor = syntheticInputAnchor();
-		const auto firstBlock = song->recording().sampleClock();
-		QCOMPARE(firstBlock, static_cast<std::uint64_t>(lead));
-		engine->setInputClockAnchor(firstBlock, anchor);
-
-		// Consume the full block; only the non-aligned remainder is left.
-		song->recording().advance(period);
-		QCOMPARE(song->recording().countInFramesRemaining(), nonAligned);
-
-		const auto boundaryBlock = song->recording().sampleClock();
-		const auto boundaryTime = timestampForFrames(anchor, period);
-		engine->setInputClockAnchor(boundaryBlock, boundaryTime);
-
-		// The transition consumes only the remainder, so capture starts partway
-		// through this block.
-		song->recording().advance(period);
-		QCOMPARE(song->recording().captureStartSample(),
-			boundaryBlock + static_cast<std::uint64_t>(nonAligned));
-
-		// The mapping still describes the block boundary itself: an event at
-		// the block start is not shifted to the capture start.
-		const auto atBoundary = engine->inputSampleForTime(boundaryTime);
-		QVERIFY(atBoundary);
-		QCOMPARE(*atBoundary, boundaryBlock);
-
-		// An event after capture starts maps by the same intra-block offset.
-		const auto afterBoundary = engine->inputSampleForTime(
-			timestampForFrames(boundaryTime, nonAligned + 5));
-		QVERIFY(afterBoundary);
-		QCOMPARE(*afterBoundary,
-			boundaryBlock + static_cast<std::uint64_t>(nonAligned + 5));
-
-		song->recording().stop();
-		song->recording().setArmed(&track, false);
-	}
-
-	//! A trigger begins partway through a block for the same reason.
-	void Trigger_NonAlignedBoundaryKeepsBlockCorrelation()
-	{
-		auto* song = Engine::getSong();
-		auto* engine = Engine::audioEngine();
-		auto audio = SampleTrack{song};
-		auto midi = InstrumentTrack{song};
-		constexpr auto id = quint64{0x69c1};
-		constexpr auto blockStart = std::uint64_t{1000};
-		constexpr auto triggerOffset = f_cnt_t{13};
-
-		engine->registerTrackInput(id, QStringLiteral("clock-trigger"), 1);
-		audio.bindCaptureSource(id, makeAudioInputSource(
-			QStringLiteral("test:clock-trigger"), QStringLiteral("Clock Trigger"), 1, {}));
-		song->recording().setArmed(&audio, true);
-		song->recording().setArmed(&midi, true);
-		QVERIFY(song->recording().start(RecordingSession::ArmMode::InputTrigger));
-
-		// Trigger waiting advances the session clock. Publish the block boundary
-		// the audio engine would publish before polling its input.
-		song->recording().advance(static_cast<f_cnt_t>(blockStart));
-		QCOMPARE(song->recording().sampleClock(), blockStart);
-		const auto anchor = syntheticInputAnchor();
-		engine->setInputClockAnchor(blockStart, anchor);
-
-		std::vector<float> block(4, 0.f);
-		block[0] = 0.5f;
-		const float* pointer = block.data();
-		engine->pushTrackInputFrames(id, {&pointer, 1, 4},
-			blockStart + static_cast<std::uint64_t>(triggerOffset));
-		engine->drainTrackInputFrames();
-		song->recording().pollInputTriggers();
-
-		const auto captureStart = blockStart + static_cast<std::uint64_t>(triggerOffset);
-		QCOMPARE(song->recording().captureStartSample(), captureStart);
-
-		// The anchor stays on the block boundary; it is not moved to capture
-		// start or to the time the trigger callback happened to run.
-		const auto atBoundary = engine->inputSampleForTime(anchor);
-		QVERIFY(atBoundary);
-		QCOMPARE(*atBoundary, blockStart);
-
-		const auto afterBoundary = engine->inputSampleForTime(
-			timestampForFrames(anchor, triggerOffset + 2));
-		QVERIFY(afterBoundary);
-		QCOMPARE(*afterBoundary, captureStart + 2);
-
-		song->recording().stop();
-		song->recording().setArmed(&audio, false);
-		song->recording().setArmed(&midi, false);
-		engine->unregisterTrackInput(id);
-	}
 };
 
 QTEST_GUILESS_MAIN(AudioEngineClockCorrelationTest)

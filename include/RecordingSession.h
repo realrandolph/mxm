@@ -156,10 +156,8 @@ private:
 		TimePos existingMidiLength;
 		TimePos existingMidiStartOffset;
 		tick_t existingMidiContentEnd = 0;
-		//! Clip-local origin and loop-folding state for this target. New clips
-		//! created by the session use tick zero as their origin.
+		//! Clip-local capture origin; new clips use tick zero.
 		tick_t captureBaseTicks = 0;
-		bool foldTransportLoop = false;
 	};
 	struct OpenNote
 	{
@@ -201,12 +199,14 @@ private:
 	void finalize();
 	auto startTargets(ArmMode mode, MidiClip* clip, Transport transport,
 		tick_t quantizeTicks) -> bool;
-	auto clipPosition(tick_t absoluteTick, bool foldTransportLoop) const -> tick_t;
+	auto clipPosition(tick_t absoluteTick) const -> tick_t;
 	//! Sorts a drained producer batch and commits it outside the queue lock.
 	//! @a allowFrozenWindow lets stop commit after transitioning to Idle while
 	//! still bounding notes by the frozen capture window.
 	void commitNotes(std::vector<PendingNote>& notes, bool allowFrozenWindow);
 	void commitNote(const PendingNote& note, bool allowFrozenWindow);
+	void enqueueNote(InstrumentTrack* track, const Note& note, f_cnt_t sampleOffset,
+		MidiEvent::InputTimestamp inputTimestamp, bool on);
 	void addCapturedNote(MidiClip* clip, tick_t pos, tick_t length, int key, int channel,
 		volume_t volume, panning_t panning);
 	auto inputSample(MidiEvent::InputTimestamp timestamp, std::uint64_t fallback) const -> std::uint64_t;
@@ -240,13 +240,11 @@ private:
 	QPointer<MidiClip> m_transportClip;
 	//! Clip-local origin used to translate Song loop points into clip ticks.
 	std::atomic<tick_t> m_transportClipOriginTicks{0};
-	//! Clip tick that corresponds to capture start for an existing clip.
-	tick_t m_captureBaseTicks = 0;
-	//! Live transport loop observed on the audio thread. Folded take positions
-	//! use this window; zero length means the transport is not looping.
+	//! Live transport-coordinate loop window; zero length means no loop.
 	std::atomic<tick_t> m_transportLoopStart{0};
 	std::atomic<tick_t> m_transportLoopLength{0};
 	std::atomic_bool m_foldTransportLoop{false};
+	QPointer<MidiClip> m_quantizeClip;
 	tick_t m_quantizeTicks = 0;
 	bool m_prepared = false;
 };
