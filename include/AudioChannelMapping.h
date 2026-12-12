@@ -18,6 +18,7 @@
  * You should have received a copy of the GNU General Public License along
  * with this program (see COPYING); if not, write to the Free Software
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+ *
  */
 
 #ifndef MXM_AUDIO_CHANNEL_MAPPING_H
@@ -26,6 +27,8 @@
 #include <cmath>
 #include <utility>
 #include <vector>
+
+#include <QString>
 
 #include "MxmTypes.h"
 
@@ -39,9 +42,13 @@ namespace mxm
  * speaker roles are preserved by the normal layout conversion. An explicit
  * mapping replaces that conversion with a list of source-to-destination
  * connections, each with an independent gain. Connections may fan out or sum
- * into the same destination channel.
+ * into the same destination channel. An explicit mapping with no connections
+ * intentionally silences the route.
  *
  * The same model is used for mixer sends and can be used for plugin bus I/O.
+ * Mapping validation is deliberately separate from the mapping itself: an
+ * explicit mapping remains intact when an endpoint layout changes, so callers
+ * can report and repair it instead of silently replacing it.
  */
 class AudioChannelMapping
 {
@@ -81,20 +88,39 @@ public:
 		return true;
 	}
 
+	/**
+	 * @brief Describes why this mapping cannot be used with the given endpoints.
+	 *
+	 * Automatic mappings are always valid. Explicit mappings are checked for
+	 * source/destination range and finite gain. An empty string means valid.
+	 */
+	auto validationError(ch_cnt_t sourceChannels, ch_cnt_t destinationChannels) const -> QString
+	{
+		if (!m_explicit) { return {}; }
+		for (const auto& connection : m_connections)
+		{
+			if (!std::isfinite(connection.gain))
+			{
+				return QStringLiteral("Connection gain is not finite.");
+			}
+			if (connection.source >= sourceChannels)
+			{
+				return QStringLiteral("Source channel %1 is outside the source layout (%2 channels).")
+					.arg(connection.source + 1).arg(sourceChannels);
+			}
+			if (connection.destination >= destinationChannels)
+			{
+				return QStringLiteral("Destination channel %1 is outside the destination layout (%2 channels).")
+					.arg(connection.destination + 1).arg(destinationChannels);
+			}
+		}
+		return {};
+	}
+
 	//! True if the mapping can be applied to endpoints with these channel counts.
 	auto isValid(ch_cnt_t sourceChannels, ch_cnt_t destinationChannels) const -> bool
 	{
-		if (!m_explicit) { return true; }
-		for (const auto& connection : m_connections)
-		{
-			if (connection.source >= sourceChannels
-				|| connection.destination >= destinationChannels
-				|| !std::isfinite(connection.gain))
-			{
-				return false;
-			}
-		}
-		return true;
+		return validationError(sourceChannels, destinationChannels).isEmpty();
 	}
 
 private:

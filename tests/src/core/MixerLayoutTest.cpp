@@ -35,8 +35,15 @@
 #include "AudioChannelBuffer.h"
 #include "AudioEngine.h"
 #include "AudioFileWave.h"
+#include "Effect.h"
+#include "EffectControls.h"
 #include "Engine.h"
+#include "InstrumentTrack.h"
+#include "MxmPluginBridge.h"
 #include "OutputSettings.h"
+#include "PluginBusRouting.h"
+#include "Song.h"
+#include "Track.h"
 
 #include <sndfile.h>
 
@@ -101,6 +108,143 @@ auto readWave(const QString& path, ch_cnt_t channels) -> std::vector<float>
 	sf_close(file);
 	return read == info.frames ? data : std::vector<float>{};
 }
+
+//! Minimal native plugin with a main bus plus one auxiliary input/output.
+class RoutingTestPlugin : public bridge::IPlugin, public bridge::IAudioBusInfoProvider
+{
+public:
+	void setHost(bridge::IHost*) override {}
+	bool isValid() const override { return true; }
+	QString name() const override { return QStringLiteral("RoutingTest"); }
+	QString vendor() const override { return {}; }
+	QString version() const override { return {}; }
+	QString subCategories() const override { return {}; }
+	bool hasEditor() const override { return false; }
+	bool initialize(double, int32_t) override { return true; }
+	void setActive(bool) override {}
+	void terminate() override {}
+	int audioInputCount() const override { return 3; }
+	int audioOutputCount() const override { return 4; }
+	bool hasEventInput() const override { return false; }
+	void process(float* const* inputs, float* const* outputs,
+		int32_t frames, const bridge::ProcessContext&) override
+	{
+		for (int channel = 0; channel < audioOutputCount(); ++channel)
+		{
+			if (channel < audioInputCount())
+			{
+				std::copy_n(inputs[channel], frames, outputs[channel]);
+			}
+			else
+			{
+				std::fill_n(outputs[channel], frames, 0.0f);
+			}
+		}
+	}
+	void noteOn(int32_t, int16_t, int16_t, float) override {}
+	void noteOff(int32_t, int16_t, int16_t, float) override {}
+	void queueParameterChange(uint32_t, float, int32_t) override {}
+	int32_t parameterCount() const override { return 0; }
+	bool parameterInfo(int32_t, bridge::ParameterInfo&) const override { return false; }
+	float parameterValue(uint32_t) const override { return 0.0f; }
+	void setParameterValue(uint32_t, float) override {}
+	bool saveState(QByteArray&) override { return false; }
+	bool loadState(const QByteArray&) override { return false; }
+	bool openEditor(void*) override { return false; }
+	void closeEditor() override {}
+	QSize editorSize() const override { return {}; }
+	bool editorIsResizable() const override { return false; }
+	QSize resizeEditor(const QSize&) override { return {}; }
+	void setEditorResizeCallback(std::function<void(int32_t, int32_t)>) override {}
+	int32_t audioBusCount(bridge::BusDirection direction) const override
+	{
+		return direction == bridge::BusDirection::Input ? 2 : 2;
+	}
+	bool audioBusInfo(bridge::BusDirection direction, int32_t index,
+		bridge::AudioBusInfo& out) const override
+	{
+		if (index == 0)
+		{
+			out.index = 0;
+			out.name = QStringLiteral("Main");
+			out.channels = 2;
+			out.isMain = true;
+			return true;
+		}
+		if (index == 1)
+		{
+			out.index = 1;
+			out.name = QStringLiteral("Aux");
+			out.channels = direction == bridge::BusDirection::Input ? 1 : 2;
+			out.isMain = false;
+			return true;
+		}
+		return false;
+	}
+};
+
+class RoutingTestControls : public EffectControls
+{
+public:
+	explicit RoutingTestControls(Effect* effect) : EffectControls(effect) {}
+	int controlCount() override { return 0; }
+	gui::EffectControlDialog* createView() override { return nullptr; }
+	QString nodeName() const override { return QStringLiteral("routing-test-controls"); }
+	void saveSettings(QDomDocument&, QDomElement&) override {}
+	void loadSettings(const QDomElement&) override {}
+};
+
+const Plugin::Descriptor routingTestDescriptor{
+	"routingtest", "Routing test", "Routing test effect", "MXM", 0x0100,
+	Plugin::Type::Effect, nullptr, ""};
+
+class RoutingTestEffect : public Effect
+{
+public:
+	RoutingTestEffect()
+		: Effect(&routingTestDescriptor, nullptr, nullptr)
+		, m_bridge(std::make_unique<MxmPluginBridge>(
+			this, std::make_unique<RoutingTestPlugin>()))
+	{
+		m_bridge->init();
+	}
+
+	EffectControls* controls() override { return new RoutingTestControls(this); }
+	auto pluginBridge() -> MxmPluginBridge* override { return m_bridge.get(); }
+	auto pluginBridge() const -> const MxmPluginBridge* override { return m_bridge.get(); }
+
+protected:
+	ProcessStatus processImpl(SampleFrame*, const f_cnt_t) override
+	{
+		return ProcessStatus::ContinueIfNotQuiet;
+	}
+
+	bool processAudioBufferImpl(AudioBuffer& inOut, const AudioChannelLayout&,
+		ProcessStatus& status) override
+	{
+		auto* mixer = Engine::mixer();
+		if (!mixer) { return false; }
+		for (const PluginBusRoute& route : pluginBusRoutes().routes())
+		{
+			if (route.direction != bridge::BusDirection::Input
+				|| !route.active || route.busIndex < 0)
+			{
+				continue;
+			}
+			AudioChannelLayout sourceLayout;
+			const auto source = mixer->channelBuffer(route.channel, sourceLayout);
+			if (!source.empty() && source.channels() > 0 && !inOut.buffer(0).empty())
+			{
+				inOut.buffer(0)[0] = source.bufferPtr(0)[0];
+			}
+		}
+		status = ProcessStatus::ContinueIfNotQuiet;
+		return true;
+	}
+
+private:
+	std::unique_ptr<MxmPluginBridge> m_bridge;
+};
 
 } // namespace
 
@@ -173,8 +317,10 @@ private slots:
 
 		// Self routes and out-of-range endpoints are rejected without mutating either end.
 		QVERIFY(mixer->createChannelSend(b, b, 0.5f) == nullptr);
+		QVERIFY(!mixer->channelSendError(b, b).isEmpty());
 		const auto missing = static_cast<mix_ch_t>(mixer->numChannels());
 		QVERIFY(mixer->createChannelSend(a, missing, 1.f) == nullptr);
+		QVERIFY(!mixer->channelSendError(a, missing).isEmpty());
 		QVERIFY(mixer->channelSendModel(a, missing) == nullptr);
 		QVERIFY(channelB->m_receives.empty());
 
@@ -194,7 +340,7 @@ private slots:
 		QCOMPARE(channelA->m_sends.size(), size_t{1});
 		QCOMPARE(channelB->m_receives.size(), size_t{1});
 		QCOMPARE(static_cast<int>(
-					 std::count(mixer->m_mixerRoutes.begin(), mixer->m_mixerRoutes.end(), route)),
+					 std::count(mixer->routes().begin(), mixer->routes().end(), route)),
 			1);
 
 		// Creating the same send updates the existing route rather than duplicating it.
@@ -230,6 +376,7 @@ private slots:
 		QVERIFY(mixer->isInfiniteLoop(b, a));
 		QVERIFY(!mixer->isInfiniteLoop(a, b));
 		QVERIFY(mixer->createChannelSend(b, a, 1.f) == nullptr);
+		QVERIFY(!mixer->channelSendError(b, a).isEmpty());
 		QVERIFY(mixer->channelSendModel(b, a) == nullptr);
 
 		QVERIFY(mixer->createChannelSend(b, c, 1.f) != nullptr);
@@ -242,7 +389,112 @@ private slots:
 		QVERIFY(mixer->channelSendModel(d, a) == nullptr);
 	}
 
-	//! Routes convert between stereo and surround, applying route and source gain.
+	//! Plugin bus routes participate in the same topology and cycle checks.
+	void PluginBusRoutes_JoinMixerTopologyAndCycles()
+	{
+		const auto guard = Engine::audioEngine()->requestChangesGuard();
+		auto* mixer = Engine::mixer();
+		const auto a = mixer->createChannel();
+		const auto b = mixer->createChannel();
+		auto* channelA = mixer->mixerChannel(a);
+		auto* effect = new RoutingTestEffect();
+		channelA->m_fxChain.appendEffect(effect);
+
+		PluginBusRoute route;
+		route.direction = bridge::BusDirection::Output;
+		route.busId = QStringLiteral("output:1");
+		route.channel = b;
+		QVERIFY(effect->setPluginBusRoute(route).isEmpty());
+		QCOMPARE(mixer->pluginBusRoutes().size(), size_t{1});
+		QVERIFY(mixer->pluginBusRoutes().front().valid);
+
+		// b -> a would now wait on a's auxiliary output while a waits on b.
+		QVERIFY(!mixer->channelSendError(b, a).isEmpty());
+		QVERIFY(mixer->createChannelSend(b, a) == nullptr);
+		QVERIFY(mixer->channelSendError(b, 0).isEmpty());
+
+		channelA->m_fxChain.removeEffect(effect);
+		delete effect;
+		QVERIFY(mixer->pluginBusRoutes().empty());
+	}
+
+	//! A sidechain source is scheduled before its host and is not stale.
+	void PluginBusSidechain_UsesCurrentBlock()
+	{
+		const auto guard = Engine::audioEngine()->requestChangesGuard();
+		auto* mixer = Engine::mixer();
+		const auto sourceIndex = mixer->createChannel();
+		const auto hostIndex = mixer->createChannel();
+		auto* source = mixer->mixerChannel(sourceIndex);
+		auto* host = mixer->mixerChannel(hostIndex);
+		auto* effect = new RoutingTestEffect();
+		host->m_fxChain.appendEffect(effect);
+
+		PluginBusRoute route;
+		route.direction = bridge::BusDirection::Input;
+		route.busId = QStringLiteral("input:1");
+		route.channel = sourceIndex;
+		QVERIFY(effect->setPluginBusRoute(route).isEmpty());
+
+		source->m_buffer->buffer(0)[0] = 0.75f;
+		source->m_buffer->updateAllSilenceFlags();
+		host->m_buffer->buffer(0)[0] = 0.25f;
+		host->m_buffer->updateAllSilenceFlags();
+
+		mixer->processGraph(std::vector<AudioBusHandle*>{});
+		QCOMPARE(host->m_buffer->buffer(0)[0], 0.75f);
+
+		source->m_muteModel.setValue(true);
+		source->m_buffer->buffer(0)[0] = 0.5f;
+		source->m_buffer->updateAllSilenceFlags();
+		mixer->processGraph(std::vector<AudioBusHandle*>{});
+		QCOMPARE(host->m_buffer->buffer(0)[0], 0.0f);
+
+		host->m_fxChain.removeEffect(effect);
+		delete effect;
+	}
+
+	//! Deleting a track directly invalidates its routes without touching a
+	//! partially destroyed instrument or bus.
+	void TrackCleanup_RemovesPluginRoutesWithoutDanglingHost()
+	{
+		const auto guard = Engine::audioEngine()->requestChangesGuard();
+		auto* mixer = Engine::mixer();
+		const auto destination = mixer->createChannel();
+		auto* track = Track::create(Track::Type::Instrument, Engine::getSong());
+		auto* instrumentTrack = dynamic_cast<InstrumentTrack*>(track);
+		QVERIFY(instrumentTrack != nullptr);
+		instrumentTrack->loadInstrument(QStringLiteral("missing-instrument"));
+
+		auto* effect = new RoutingTestEffect();
+		instrumentTrack->audioBusHandle()->effects()->appendEffect(effect);
+		PluginBusRoute route;
+		route.direction = bridge::BusDirection::Output;
+		route.busId = QStringLiteral("output:1");
+		route.channel = destination;
+		QVERIFY(effect->setPluginBusRoute(route).isEmpty());
+		QCOMPARE(mixer->pluginBusRoutes().size(), size_t{1});
+
+		delete track;
+		QVERIFY(mixer->pluginBusRoutes().empty());
+
+		// The container clear path must remove tracks before deletion as well.
+		auto* clearedTrack = Track::create(Track::Type::Instrument, Engine::getSong());
+		auto* clearedInstrument = dynamic_cast<InstrumentTrack*>(clearedTrack);
+		QVERIFY(clearedInstrument != nullptr);
+		clearedInstrument->loadInstrument(QStringLiteral("missing-instrument"));
+		auto* clearedEffect = new RoutingTestEffect();
+		clearedInstrument->audioBusHandle()->effects()->appendEffect(clearedEffect);
+		PluginBusRoute clearedRoute;
+		clearedRoute.direction = bridge::BusDirection::Output;
+		clearedRoute.busId = QStringLiteral("output:1");
+		clearedRoute.channel = destination;
+		QVERIFY(clearedEffect->setPluginBusRoute(clearedRoute).isEmpty());
+		Engine::getSong()->clearAllTracks();
+		QVERIFY(mixer->pluginBusRoutes().empty());
+	}
+
+	//! Routes convert between stereo and surround and apply route gain.
 	void ChannelSend_ConvertsMixedLayouts()
 	{
 		const auto guard = Engine::audioEngine()->requestChangesGuard();
@@ -251,7 +503,6 @@ private slots:
 		const auto surroundDestIndex = mixer->createChannel();
 		const auto surroundSourceIndex = mixer->createChannel();
 		const auto stereoDestIndex = mixer->createChannel();
-		auto* stereoSource = mixer->mixerChannel(stereoSourceIndex);
 		auto* surroundDest = mixer->mixerChannel(surroundDestIndex);
 		auto* surroundSource = mixer->mixerChannel(surroundSourceIndex);
 		auto* stereoDest = mixer->mixerChannel(stereoDestIndex);
@@ -260,16 +511,14 @@ private slots:
 
 		mixer->deleteChannelSend(stereoSourceIndex, 0);
 		mixer->deleteChannelSend(surroundSourceIndex, 0);
-		mixer->createChannelSend(stereoSourceIndex, surroundDestIndex, 0.5f);
-		mixer->createChannelSend(surroundSourceIndex, stereoDestIndex, 0.5f);
-		stereoSource->m_volumeModel.setValue(0.8f);
-		surroundSource->m_volumeModel.setValue(0.8f);
+		QVERIFY(mixer->createChannelSend(stereoSourceIndex, surroundDestIndex, 0.4f));
+		QVERIFY(mixer->createChannelSend(surroundSourceIndex, stereoDestIndex, 0.4f));
 		seedWithSampleValues(*mixer, stereoSourceIndex);
 		seedWithSampleValues(*mixer, surroundSourceIndex);
 		processChannel(surroundDest);
 		processChannel(stereoDest);
 
-		const auto gain = 0.8f * 0.5f;
+		const auto gain = 0.4f;
 		const auto surroundOutput
 			= logicalBuffers(*surroundDest->m_buffer, surroundDest->channelLayout());
 		QCOMPARE(surroundOutput.channels(), ch_cnt_t{6});
@@ -307,8 +556,42 @@ private slots:
 		}
 	}
 
-	//! Explicit mappings replace layout conversion and fall back when layouts shrink.
-	void ChannelSend_ExplicitMappingAndFallback()
+	//! Sample-exact automation supplies the frame gain; the static value must
+	//! not be applied a second time (which made ramps start at the wrong level).
+	void ChannelSend_SampleExactGainIsNotDoubled()
+	{
+		const auto guard = Engine::audioEngine()->requestChangesGuard();
+		auto* mixer = Engine::mixer();
+		const auto sourceIndex = mixer->createChannel();
+		const auto destIndex = mixer->createChannel();
+		auto* source = mixer->mixerChannel(sourceIndex);
+		auto* dest = mixer->mixerChannel(destIndex);
+
+		mixer->deleteChannelSend(sourceIndex, 0);
+		QVERIFY(mixer->createChannelSend(sourceIndex, destIndex, 0.5f) != nullptr);
+		source->m_volumeModel.setValue(0.25f);
+		auto* volume = source->m_volumeModel.valueBuffer();
+		QVERIFY(volume != nullptr);
+		QCOMPARE(volume->length(), static_cast<int>(source->m_buffer->frames()));
+
+		seedWithSampleValues(*mixer, sourceIndex);
+		processChannel(dest);
+
+		const auto output = logicalBuffers(*dest->m_buffer, dest->channelLayout());
+		for (f_cnt_t frame = 0; frame < output.frames(); ++frame)
+		{
+			const auto gain = volume->values()[frame] * 0.5f;
+			QVERIFY2(isClose(output.bufferPtr(0)[frame], sampleValue(0, frame) * gain),
+				qPrintable(QStringLiteral("left frame %1").arg(frame)));
+			QVERIFY2(isClose(output.bufferPtr(1)[frame], sampleValue(1, frame) * gain),
+				qPrintable(QStringLiteral("right frame %1").arg(frame)));
+		}
+	}
+
+	//! Explicit mappings replace layout conversion. A mapping that no longer
+	//! fits a changed endpoint stays attached, is reported, and contributes no
+	//! audio rather than silently reverting to a different mapping.
+	void ChannelSend_InvalidExplicitMappingIsReported()
 	{
 		const auto guard = Engine::audioEngine()->requestChangesGuard();
 		auto* mixer = Engine::mixer();
@@ -322,6 +605,7 @@ private slots:
 		QVERIFY(invalid.addConnection(0, 6, 1.f));
 		QVERIFY(mixer->createChannelSend(sourceIndex, destIndex, 1.f, invalid) == nullptr);
 		QVERIFY(mixer->channelSendModel(sourceIndex, destIndex) == nullptr);
+		QVERIFY(!mixer->channelSendError(sourceIndex, destIndex, invalid).isEmpty());
 
 		auto mapping = AudioChannelMapping{};
 		QVERIFY(mapping.addConnection(0, 0, 1.f));
@@ -332,6 +616,8 @@ private slots:
 		QVERIFY(route != nullptr);
 		QVERIFY(route->channelMapping().isExplicit());
 		QVERIFY(route->channelMappingValid());
+		QVERIFY(route->channelMappingError().isEmpty());
+		QVERIFY(mixer->channelSendError(sourceIndex, destIndex, mapping).isEmpty());
 
 		seedWithSampleValues(*mixer, sourceIndex);
 		processChannel(dest);
@@ -350,17 +636,34 @@ private slots:
 
 		QVERIFY(!mixer->setChannelSendMapping(sourceIndex, destIndex, invalid));
 		QCOMPARE(route->channelMapping().connections().size(), size_t{4});
+		QVERIFY(route->channelMappingValid());
 
-		// A shrinking endpoint invalidates the mapping; the route uses role conversion again.
+		// A shrinking endpoint invalidates the saved mapping. It is kept and
+		// reported, and the route is muted until the user repairs or resets it.
 		dest->setChannelLayout(AudioChannelLayout::stereo());
 		QVERIFY(!route->channelMappingValid());
-		processChannel(dest);
+		QVERIFY(!route->channelMappingError().isEmpty());
+		QVERIFY(route->channelMapping().isExplicit());
+		QCOMPARE(route->channelMapping().connections().size(), size_t{4});
 
-		const auto fallback = logicalBuffers(*dest->m_buffer, dest->channelLayout());
-		for (f_cnt_t frame = 0; frame < fallback.frames(); ++frame)
+		processChannel(dest);
+		const auto muted = logicalBuffers(*dest->m_buffer, dest->channelLayout());
+		for (f_cnt_t frame = 0; frame < muted.frames(); ++frame)
 		{
-			QVERIFY(isClose(fallback.bufferPtr(0)[frame], sampleValue(0, frame)));
-			QVERIFY(isClose(fallback.bufferPtr(1)[frame], sampleValue(1, frame)));
+			QVERIFY(isClose(muted.bufferPtr(0)[frame], 0.f));
+			QVERIFY(isClose(muted.bufferPtr(1)[frame], 0.f));
+		}
+
+		// Resetting restores the speaker-aware conversion explicitly.
+		QVERIFY(route->setChannelMapping(AudioChannelMapping{}));
+		QVERIFY(route->channelMappingValid());
+		QVERIFY(route->channelMappingError().isEmpty());
+		processChannel(dest);
+		const auto automatic = logicalBuffers(*dest->m_buffer, dest->channelLayout());
+		for (f_cnt_t frame = 0; frame < automatic.frames(); ++frame)
+		{
+			QVERIFY(isClose(automatic.bufferPtr(0)[frame], sampleValue(0, frame)));
+			QVERIFY(isClose(automatic.bufferPtr(1)[frame], sampleValue(1, frame)));
 		}
 	}
 
@@ -498,6 +801,61 @@ private slots:
 		QCOMPARE(legacyRoute->receiver(), mixer->mixerChannel(destIndex));
 		QCOMPARE(legacyRoute->amount()->value(), 0.25f);
 		QVERIFY(legacyRoute->channelMapping().isExplicit());
+	}
+
+	//! A mapping saved for a wider layout survives loading a legacy stereo
+	//! project: the mapping is kept and reported instead of being replaced.
+	void ProjectSettings_PreservesInvalidMappingWithError()
+	{
+		const auto guard = Engine::audioEngine()->requestChangesGuard();
+		auto* mixer = Engine::mixer();
+		const auto sourceIndex = mixer->createChannel();
+		const auto destIndex = mixer->createChannel();
+		mixer->mixerChannel(destIndex)->setChannelLayout(AudioChannelLayout::surround51());
+		mixer->deleteChannelSend(sourceIndex, 0);
+
+		auto mapping = AudioChannelMapping{};
+		QVERIFY(mapping.addConnection(0, 5, 0.75f));
+		QVERIFY(mixer->createChannelSend(sourceIndex, destIndex, 0.5f, mapping) != nullptr);
+
+		QDomDocument doc;
+		auto root = doc.createElement(QStringLiteral("mixer"));
+		doc.appendChild(root);
+		mixer->saveSettings(doc, root);
+
+		auto channels = root.elementsByTagName(QStringLiteral("mixerchannel"));
+		for (auto i = 0; i < channels.count(); ++i)
+		{
+			channels.at(i).toElement().removeAttribute(QStringLiteral("channel_layout"));
+		}
+		mixer->loadSettings(root);
+
+		auto* route = mixer->channelSendRoute(sourceIndex, destIndex);
+		QVERIFY(route != nullptr);
+		QVERIFY(route->channelMapping().isExplicit());
+		QCOMPARE(route->channelMapping().connections().size(), size_t{1});
+		QVERIFY(!route->channelMappingValid());
+		QVERIFY(!route->channelMappingError().isEmpty());
+
+		// Saving again keeps the exact mapping so the user can repair it.
+		QDomDocument repairedDoc;
+		auto repairedRoot = repairedDoc.createElement(QStringLiteral("mixer"));
+		repairedDoc.appendChild(repairedRoot);
+		mixer->saveSettings(repairedDoc, repairedRoot);
+		const auto reloaded = repairedRoot.elementsByTagName(QStringLiteral("mixerchannel"));
+		QDomElement sourceElement;
+		for (auto i = 0; i < reloaded.count(); ++i)
+		{
+			auto element = reloaded.at(i).toElement();
+			if (element.attribute("num").toInt() == sourceIndex) { sourceElement = element; }
+		}
+		QVERIFY(!sourceElement.isNull());
+		const auto send = sourceElement.firstChildElement(QStringLiteral("send"));
+		QVERIFY(!send.isNull());
+		QCOMPARE(send.attribute(QStringLiteral("channel_mapping")), QStringLiteral("explicit"));
+		const auto connection = send.firstChildElement(QStringLiteral("channel_connection"));
+		QVERIFY(!connection.isNull());
+		QCOMPARE(connection.attribute(QStringLiteral("destination")).toInt(), 5);
 	}
 
 	//! WAV export keeps all master channels and their order.

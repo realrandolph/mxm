@@ -28,8 +28,14 @@
 #include <numbers>
 
 #include "DummyInstrument.h"
+#include "AudioEngine.h"
+#include "Engine.h"
 #include "InstrumentTrack.h"
+#include "Mixer.h"
 #include "MxmTypes.h"
+
+#include <QDomDocument>
+#include <QDomElement>
 
 namespace mxm
 {
@@ -200,6 +206,75 @@ void Instrument::applyRelease( SampleFrame* buf, const NotePlayHandle * _n )
 float Instrument::computeReleaseTimeMsByFrameCount(f_cnt_t frames) const
 {
 	return frames / getSampleRate() * 1000.;
+}
+
+
+auto Instrument::setPluginBusRoute(const PluginBusRoute& route) -> QString
+{
+	const auto error = pluginBusRouteError(route);
+	if (!error.isEmpty()) { return error; }
+	if (!m_pluginBusRoutes.set(route)) { return tr("The plugin bus assignment is invalid."); }
+	if (auto* mixer = Engine::mixer())
+	{
+		if (auto* audioEngine = Engine::audioEngine())
+		{
+			const auto guard = audioEngine->requestChangesGuard();
+			mixer->refreshPluginBusRoutes();
+		}
+		else { mixer->refreshPluginBusRoutes(); }
+	}
+	return {};
+}
+
+
+auto Instrument::removePluginBusRoute(bridge::BusDirection direction, const QString& busId) -> QString
+{
+	if (!m_pluginBusRoutes.remove(direction, busId))
+	{
+		return tr("The plugin bus assignment does not exist.");
+	}
+	if (auto* mixer = Engine::mixer())
+	{
+		if (auto* audioEngine = Engine::audioEngine())
+		{
+			const auto guard = audioEngine->requestChangesGuard();
+			mixer->refreshPluginBusRoutes();
+		}
+		else { mixer->refreshPluginBusRoutes(); }
+	}
+	return {};
+}
+
+
+auto Instrument::pluginBusRouteError(const PluginBusRoute& route) const -> QString
+{
+	auto* mixer = Engine::mixer();
+	return mixer ? mixer->pluginBusRouteError(this, route) : QString{};
+}
+
+
+void Instrument::clearPluginBusRoutes()
+{
+	if (m_pluginBusRoutes.routes().empty()) { return; }
+	m_pluginBusRoutes.clear();
+	if (auto* mixer = Engine::mixer()) { mixer->refreshPluginBusRoutes(); }
+}
+
+
+void Instrument::savePluginBusRoutes(QDomDocument& doc, QDomElement& element) const
+{
+	m_pluginBusRoutes.save(doc, element);
+}
+
+
+void Instrument::loadPluginBusRoutes(const QDomElement& element)
+{
+	const bool hadRoutes = !m_pluginBusRoutes.routes().empty();
+	m_pluginBusRoutes.load(element);
+	if (hadRoutes || !m_pluginBusRoutes.routes().empty())
+	{
+		if (auto* mixer = Engine::mixer()) { mixer->refreshPluginBusRoutes(); }
+	}
 }
 
 

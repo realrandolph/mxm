@@ -39,6 +39,9 @@
 #include <optional>
 #include <string_view>
 
+#include "AudioChannelLayout.h"
+#include "PluginBusRouting.h"
+
 namespace mxm
 {
 
@@ -48,6 +51,8 @@ class MidiEvent;
 class NotePlayHandle;
 class Track;
 class SampleFrame;
+class AudioBuffer;
+class MxmPluginBridge;
 
 
 class MXM_EXPORT Instrument : public Plugin
@@ -79,6 +84,37 @@ public:
 	// play-handle and re-implement this method, so that it mixes its
 	// output buffer only once per audio engine period
 	virtual void play( SampleFrame* _working_buffer );
+
+	/**
+	 * @brief Optional native multichannel output from @ref play.
+	 *
+	 * Instruments that render more than stereo return the buffer they filled
+	 * here. The owning audio bus adds it with an explicit layout conversion
+	 * instead of reading the interleaved stereo working buffer.
+	 */
+	virtual auto multichannelBuffer() -> AudioBuffer* { return nullptr; }
+	virtual auto multichannelLayout() const -> AudioChannelLayout
+	{
+		return AudioChannelLayout::stereo();
+	}
+
+	//! Native plugin bridge serving this instrument, or nullptr for in-tree instruments.
+	virtual auto pluginBridge() -> MxmPluginBridge* { return nullptr; }
+	virtual auto pluginBridge() const -> const MxmPluginBridge* { return nullptr; }
+
+	//! Persistent assignments between mixer channels and this instrument's buses.
+	auto pluginBusRoutes() const -> const PluginBusRouteList& { return m_pluginBusRoutes; }
+	auto setPluginBusRoute(const PluginBusRoute& route) -> QString;
+	auto removePluginBusRoute(bridge::BusDirection direction, const QString& busId) -> QString;
+	auto pluginBusRouteError(const PluginBusRoute& route) const -> QString;
+	void clearPluginBusRoutes();
+
+protected:
+	//! Helpers for native plugin instruments that persist their bus routing.
+	void savePluginBusRoutes(QDomDocument& doc, QDomElement& element) const;
+	void loadPluginBusRoutes(const QDomElement& element);
+
+public:
 
 	// to be implemented by actual plugin
 	virtual void playNote( NotePlayHandle * /* _note_to_play */,
@@ -189,6 +225,7 @@ protected:
 private:
 	InstrumentTrack * m_instrumentTrack;
 	Flags m_flags;
+	PluginBusRouteList m_pluginBusRoutes;
 };
 
 

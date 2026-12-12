@@ -33,6 +33,7 @@ namespace mxm
 
 class Instrument;
 class InstrumentTrack;
+class AudioBuffer;
 
 class MXM_EXPORT InstrumentPlayHandle : public PlayHandle
 {
@@ -42,6 +43,8 @@ public:
 	~InstrumentPlayHandle() override = default;
 
 	void play(SampleFrame* working_buffer) override;
+	auto multichannelBuffer() -> AudioBuffer* override;
+	auto multichannelLayout() const -> AudioChannelLayout override;
 
 	bool isFinished() const override
 	{

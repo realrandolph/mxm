@@ -38,6 +38,7 @@
 #include "Knob.h"
 #include "LedCheckBox.h"
 #include "MainWindow.h"
+#include "PluginBusRoutingView.h"
 #include "SubWindow.h"
 #include "TempoSyncKnob.h"
 
@@ -172,6 +173,23 @@ void EffectView::contextMenuEvent( QContextMenuEvent * )
 	contextMenu->addAction( embed::getIconPixmap( "cancel" ),
 						tr( "&Remove this plugin" ),
 						this, SLOT(deletePlugin()));
+	if (auto* bridge = effect()->pluginBridge())
+	{
+		contextMenu->addSeparator();
+		auto* routing = contextMenu->addAction(tr("Plugin bus routing..."));
+		QObject::connect(routing, &QAction::triggered, this, [this, bridge]
+		{
+			showPluginBusRoutingDialog(this, bridge, effect()->pluginBusRoutes(),
+				[this](const PluginBusRoute& route)
+				{
+					return effect()->setPluginBusRoute(route);
+				},
+				[this](bridge::BusDirection direction, const QString& busId)
+				{
+					return effect()->removePluginBusRoute(direction, busId);
+				});
+		});
+	}
 	contextMenu->addSeparator();
 	contextMenu->exec( QCursor::pos() );
 	delete contextMenu;

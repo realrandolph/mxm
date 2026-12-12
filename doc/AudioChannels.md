@@ -99,6 +99,19 @@ receives are converted between layouts by speaker role:
 This conversion is implemented by `addFrameConverted()` and
 `addPlanarConverted()`. The mixer uses a fast same-layout path for stereo.
 
+A send can replace layout conversion with an explicit
+`mxm::AudioChannelMapping`: a list of source-to-destination channel
+connections, each with its own gain. Connections may fan out or sum into one
+destination channel, and an explicit mapping with no connections intentionally
+silences the send. Mixer sends and plugin bus mappings use the same model.
+
+The mixer context menu edits or resets a send's mapping. Project files store
+the connections on the `send` element. If a project is loaded with a layout
+that no longer fits a saved mapping, the mapping is kept exactly as saved,
+the send contributes no audio, and the mixer reports the validation error in
+the send tooltip and mapping menu. Resetting the send returns it to automatic
+speaker-aware conversion. Mappings are never silently replaced or truncated.
+
 The track pan control acts as a left/right balance over the speaker field:
 left-side speaker roles follow the left gain, right-side roles follow the right
 gain, and centre/LFE roles are left at track volume.
@@ -107,7 +120,48 @@ Stereo-only effects and plugins still receive the front stereo pair. Remaining
 surround channels pass through the effect chain untouched, so a stereo plugin
 never silently removes surround content. Stereo instrument plugins feed the
 front pair of a surround track bus; native multichannel instrument outputs are
-part of #7's multi-I/O plugin routing.
+routed through the plugin bus contract below.
+
+## Plugin buses
+
+Native plugin adapters report every main, auxiliary and sidechain audio bus
+with a stable id, name, channel count and explicit channel layout. The bridge
+maps the adapter's flat channel lists back onto those buses and exposes
+bus-indexed planar in/out views to the host. The main track or mixer bus is
+selected by default; auxiliary inputs such as sidechains are addressed by their
+stable bus index, and auxiliary outputs can be read independently instead of
+being truncated into the main output.
+
+Plugin channels are converted with the same speaker-role rules as mixer sends.
+Input channels the plug-in does not consume stay untouched on the host side;
+output channels the host layout cannot represent fold into the front pair.
+Effect wet/dry mixing is applied only to channels the plug-in writes, so
+unprocessed surround channels remain pass-through. Adapters that expose no bus
+metadata keep the legacy single-main-bus behaviour, and layouts or channel
+counts the bridge cannot represent are reported explicitly through
+`audioBusLimitations()`.
+
+## Plugin bus routing
+
+Plugin bus assignments are part of the project. Each auxiliary input or output
+bus is referenced by its stable adapter id and routed to or from a mixer
+channel, with automatic speaker-aware conversion or an explicit channel
+mapping. The mixer compiles those assignments together with its channel sends
+and track buses into one prepared execution graph:
+
+* auxiliary outputs are mixed into their destination channel and participate in
+  the same dependency scheduling as channel sends;
+* sidechain inputs are scheduled after their source channel has rendered, so
+  track effects and instruments receive the current block rather than stale
+  audio from an earlier period;
+* cycles that pass through plugin buses are rejected together with ordinary
+  mixer-send cycles;
+* invalid saved buses or mappings stay visible in the plugin's routing editor
+  and contribute no audio until repaired.
+
+The plugin routing editor is available from an effect's context menu and from
+the native instrument view. Assignments are saved in the plugin/effect state,
+while the mixer-owned prepared graph is rebuilt outside the render callback.
 
 ## Playback and monitoring
 

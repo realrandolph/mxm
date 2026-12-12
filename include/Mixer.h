@@ -32,20 +32,52 @@
 #include "EffectChain.h"
 #include "JournallingObject.h"
 #include "Model.h"
+#include "PluginBusRouting.h"
 #include "ThreadableJob.h"
 
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <optional>
+#include <unordered_map>
 #include <vector>
 #include <QColor>
+#include <QPointer>
+#include <QString>
 
 namespace mxm
 {
 
-
+class Effect;
+class Instrument;
+class AudioBusHandle;
+class MxmPluginBridge;
 class MixerRoute;
 using MixerRouteVector = std::vector<MixerRoute*>;
+
+/**
+ * @brief One prepared plugin bus routing edge owned by the mixer graph.
+ *
+ * The persistent user assignment lives on the plugin host (Effect/Instrument).
+ * This runtime copy is the single execution snapshot consumed by scheduling and
+ * audio processing. It is rebuilt on the model thread whenever topology
+ * changes, so audio code never resolves bus ids or validates mappings.
+ */
+struct MixerPluginRoute
+{
+	QPointer<QObject> owner;
+	QPointer<EffectChain> chain;
+	Effect* effect = nullptr;
+	Instrument* instrument = nullptr;
+	MxmPluginBridge* bridge = nullptr;
+	//! AudioBusHandle* for track/instrument effects, MixerChannel* for mixer effects.
+	void* hostNode = nullptr;
+	PluginBusRoute assignment;
+	AudioChannelLayout busLayout;
+	bool valid = false;
+	QString error;
+	quint64 lastMixedGeneration = 0;
+};
 
 class MixerChannel : public ThreadableJob
 {
@@ -81,6 +113,9 @@ public:
 
 	// pointers to other channels that send to this one
 	MixerRouteVector m_receives;
+
+	//! Additional graph dependencies beyond m_receives (buses, plugin routes).
+	std::size_t m_graphDependencyCount = 0;
 
 	int index() const { return m_channelIndex; }
 	void setIndex(int index) { m_channelIndex = index; }
@@ -126,9 +161,8 @@ class MixerRoute : public QObject
 {
 	Q_OBJECT
 public:
-	MixerRoute( MixerChannel * from, MixerChannel * to, float amount );
-	MixerRoute( MixerChannel * from, MixerChannel * to, float amount,
-		AudioChannelMapping mapping );
+	MixerRoute(MixerChannel* from, MixerChannel* to, float amount,
+		AudioChannelMapping mapping = {});
 	~MixerRoute() override = default;
 
 	mix_ch_t senderIndex() const
@@ -159,30 +193,44 @@ public:
 	//! Explicit channel mapping, or automatic speaker-aware layout conversion.
 	auto channelMapping() const -> const AudioChannelMapping& { return m_channelMapping; }
 
-	//! True if the explicit mapping was valid for the endpoint layouts when prepared.
-	auto channelMappingValid() const -> bool { return m_channelMappingValid; }
+	//! True if the explicit mapping fits the current endpoint layouts.
+	auto channelMappingValid() const -> bool { return m_channelMappingError.isEmpty(); }
+
+	//! Empty when valid; otherwise a user-facing explanation. An invalid explicit
+	//! mapping is never replaced by a different mapping or applied silently.
+	auto channelMappingError() const -> const QString& { return m_channelMappingError; }
 
 	/**
 	 * @brief Replaces this route's channel mapping.
 	 *
 	 * Safe to call from the model thread; the audio engine is paused for the
 	 * mapping swap. Invalid mappings are rejected without changing the route.
+	 * An automatic mapping (the default) always validates.
 	 */
 	auto setChannelMapping(const AudioChannelMapping& mapping) -> bool;
 
 	void updateName();
 
-	private:
-		friend class Mixer;
+signals:
+	//! The mapping, or its validity against the endpoint layouts, changed.
+	void channelMappingChanged();
 
-		//! Revalidates the stored mapping after an endpoint layout change.
-		void prepareChannelMapping();
+private:
+	friend class Mixer;
 
-		MixerChannel * m_from;
-		MixerChannel * m_to;
-		FloatModel m_amount;
-		AudioChannelMapping m_channelMapping;
-		bool m_channelMappingValid = true;
+	//! Revalidates the stored mapping after an endpoint layout change.
+	void prepareChannelMapping();
+
+	//! Restores a persisted mapping, including one that no longer fits its
+	//! endpoints. The stored mapping is kept so the error can be reported and
+	//! repaired; the route contributes no audio until it is valid again.
+	void restoreChannelMapping(const AudioChannelMapping& mapping);
+
+	MixerChannel * m_from;
+	MixerChannel * m_to;
+	FloatModel m_amount;
+	AudioChannelMapping m_channelMapping;
+	QString m_channelMappingError;
 };
 
 
@@ -194,6 +242,13 @@ public:
 	~Mixer() override;
 
 	void mixToChannel(const AudioBuffer& buffer, const AudioChannelLayout& layout, mix_ch_t dest);
+	//! Mixes a planar source into a channel with explicit mapping and gain.
+	void mixToChannel(PlanarBufferView<const float> source,
+		const AudioChannelLayout& sourceLayout, mix_ch_t dest,
+		const AudioChannelMapping& mapping = {}, float amount = 1.0f);
+	//! @returns the current processed block of a channel.
+	auto channelBuffer(mix_ch_t channel,
+		AudioChannelLayout& layout) const -> PlanarBufferView<const float>;
 
 	void prepareMasterMix();
 
@@ -220,21 +275,55 @@ public:
 	}
 
 	// make the output of channel fromChannel go to the input of channel toChannel
-	// it is safe to call even if the send already exists
+	// it is safe to call even if the send already exists. The amount-only
+	// overload never changes an existing route's channel mapping.
 	MixerRoute * createChannelSend(mix_ch_t fromChannel, mix_ch_t toChannel,
 						   float amount = 1.0f);
 	MixerRoute * createChannelSend(mix_ch_t fromChannel, mix_ch_t toChannel,
 						   float amount, const AudioChannelMapping& mapping);
-	MixerRoute * createRoute( MixerChannel * from, MixerChannel * to, float amount );
-	MixerRoute * createRoute( MixerChannel * from, MixerChannel * to, float amount,
-		const AudioChannelMapping& mapping );
 
-	//! Sets the mapping of an existing send. @returns false if it does not exist.
+	//! @returns the send from fromChannel to toChannel, or nullptr.
+	auto channelSendRoute(mix_ch_t fromChannel, mix_ch_t toChannel) -> MixerRoute*;
+	auto channelSendRoute(mix_ch_t fromChannel, mix_ch_t toChannel) const -> const MixerRoute*;
+
+	//! Sets the mapping of an existing send. @returns false if it does not exist
+	//! or the mapping does not fit the endpoint layouts.
 	bool setChannelSendMapping(mix_ch_t fromChannel, mix_ch_t toChannel,
 		const AudioChannelMapping& mapping);
 
 	//! Revalidates route mappings after a channel layout change.
 	void prepareRouteMappings();
+
+	//! Explains why fromChannel cannot send to toChannel with @a mapping.
+	//! Empty when the route is valid. This is the single topology/mapping
+	//! validation used by both the audio model and the GUI.
+	auto channelSendError(mix_ch_t fromChannel, mix_ch_t toChannel,
+		const AudioChannelMapping& mapping = {}) const -> QString;
+
+	//! The canonical route topology. Scheduling and latency analysis consume
+	//! this list (or an immutable snapshot derived from it) instead of keeping
+	//! a second mutable routing graph.
+	auto routes() const -> const MixerRouteVector& { return m_mixerRoutes; }
+
+	// --- plugin bus routing (one prepared graph with channel routes) ---
+	auto pluginBusRoutes() const -> const std::vector<MixerPluginRoute>&
+	{
+		return m_pluginRoutes;
+	}
+	//! Rebuilds prepared plugin-bus routes from all plugin hosts. Model thread.
+	void refreshPluginBusRoutes();
+	//! Renders all track buses and mixer channels as one dependency graph.
+	void processGraph(const std::vector<AudioBusHandle*>& buses);
+	//! Explains why a plugin-bus assignment cannot be used right now.
+	auto pluginBusRouteError(const Effect* owner, const PluginBusRoute& route) const -> QString;
+	auto pluginBusRouteError(const Instrument* owner, const PluginBusRoute& route) const -> QString;
+	auto pluginBusRouteErrorImpl(const void* owner, const PluginBusRoute& route) const -> QString;
+	//! Mixes prepared auxiliary outputs hosted by a bus or mixer channel.
+	void processPluginBusOutputs(AudioBusHandle& bus);
+	void processPluginBusOutputs(MixerChannel& channel);
+	//! Propagates graph completion to dependent buses/channels. Audio thread.
+	void processedBus(AudioBusHandle& bus);
+	void processedChannel(MixerChannel& channel);
 
 	// delete the connection made by createChannelSend
 	void deleteChannelSend(mix_ch_t fromChannel, mix_ch_t toChannel);
@@ -242,8 +331,8 @@ public:
 
 	// determine if adding a send from sendFrom to
 	// sendTo would result in an infinite mixer loop.
-	bool isInfiniteLoop(mix_ch_t fromChannel, mix_ch_t toChannel);
-	bool checkInfiniteLoop( MixerChannel * from, MixerChannel * to );
+	bool isInfiniteLoop(mix_ch_t fromChannel, mix_ch_t toChannel) const;
+	bool checkInfiniteLoop( MixerChannel * from, MixerChannel * to ) const;
 
 	// return the FloatModel of fromChannel sending its output to the input of
 	// toChannel. NULL if there is no send.
@@ -282,14 +371,45 @@ public:
 		return m_mixerChannels.size();
 	}
 
-	MixerRouteVector m_mixerRoutes;
-
 private:
+	MixerRoute * createRoute(MixerChannel* from, MixerChannel* to, float amount,
+		const AudioChannelMapping& mapping);
+
 	// the mixer channels in the mixer. index 0 is always master.
 	std::vector<MixerChannel*> m_mixerChannels;
 
+	//! The single authoritative routing topology. Routes are never duplicated
+	//! in a second graph; views and future scheduling derive from this list.
+	MixerRouteVector m_mixerRoutes;
+
+	//! Prepared plugin-bus routing edges. Persistent assignments live on hosts.
+	std::vector<MixerPluginRoute> m_pluginRoutes;
+
+	struct PluginHostRef
+	{
+		QObject* owner = nullptr;
+		QString name;
+		void* hostNode = nullptr;
+		mix_ch_t hostChannel = 0;
+		EffectChain* chain = nullptr;
+		MxmPluginBridge* bridge = nullptr;
+		const PluginBusRouteList* routes = nullptr;
+	};
+	auto collectPluginHosts() const -> std::vector<PluginHostRef>;
+
+	void remapPluginBusChannels(const std::function<mix_ch_t(mix_ch_t)>& remap);
+	void incrementGraphNode(void* node);
+	auto buildRoutingGraph(const void* excludedOwner = nullptr,
+		bridge::BusDirection excludedDirection = bridge::BusDirection::Input,
+		const QString& excludedBus = {}) const
+		-> std::unordered_map<const void*, std::vector<const void*>>;
+	static auto hasPath(const std::unordered_map<const void*, std::vector<const void*>>& graph,
+		const void* from, const void* to) -> bool;
+
 	// make sure we have at least num channels
 	void allocateChannelsTo(int num);
+
+	void updateRouteNames();
 
 	int m_lastSoloed;
 } ;

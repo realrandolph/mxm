@@ -24,6 +24,7 @@
 
 #include "Vst3Instrument.h"
 
+#include "AudioChannelBuffer.h"
 #include "AudioEngine.h"
 #include "Engine.h"
 #include "InstrumentPlayHandle.h"
@@ -82,12 +83,15 @@ Vst3Instrument::Vst3Instrument(InstrumentTrack* instrumentTrack,
 		collectErrorForUI(tr("The VST3 instrument could not be loaded."));
 	}
 
+	updateOutputBus();
+
 	auto iph = new InstrumentPlayHandle(this, instrumentTrack);
 	Engine::audioEngine()->addPlayHandle(iph);
 }
 
 Vst3Instrument::~Vst3Instrument()
 {
+	clearPluginBusRoutes();
 	Engine::audioEngine()->removePlayHandlesOfTypes(instrumentTrack(),
 		PlayHandle::Type::NotePlayHandle | PlayHandle::Type::InstrumentPlayHandle);
 }
@@ -100,8 +104,62 @@ void Vst3Instrument::play(SampleFrame* buf)
 	}
 
 	const f_cnt_t frames = Engine::audioEngine()->framesPerPeriod();
+	if (!m_outputBuffer || m_outputBuffer->frames() != frames)
+	{
+		updateOutputBus();
+	}
+
 	m_bridge->run(frames);
+	if (m_outputBuffer)
+	{
+		m_bridge->copyBuffersToLmms(logicalBuffers(*m_outputBuffer, m_outputLayout),
+			m_outputLayout, frames);
+		m_outputBuffer->updateAllSilenceFlags();
+		return;
+	}
+
+	// No bus metadata: keep the legacy interleaved stereo path.
 	m_bridge->copyBuffersToLmms(buf, frames);
+}
+
+auto Vst3Instrument::multichannelBuffer() -> AudioBuffer*
+{
+	return m_outputBuffer.get();
+}
+
+auto Vst3Instrument::multichannelLayout() const -> AudioChannelLayout
+{
+	return m_outputLayout;
+}
+
+void Vst3Instrument::updateOutputBus()
+{
+	m_outputBuffer.reset();
+	m_outputLayout = AudioChannelLayout::stereo();
+	if (!m_bridge || !m_bridge->isValid()) { return; }
+
+	int mainIndex = -1;
+	for (int index = 0; index < m_bridge->audioBusCount(bridge::BusDirection::Output); ++index)
+	{
+		bridge::AudioBusInfo info;
+		if (m_bridge->audioBusInfo(bridge::BusDirection::Output, index, info) && info.isMain)
+		{
+			mainIndex = info.index;
+			break;
+		}
+	}
+	if (mainIndex < 0) { mainIndex = 0; }
+
+	bridge::AudioBusInfo info;
+	if (!m_bridge->audioBusInfo(bridge::BusDirection::Output, mainIndex, info)
+		|| info.channels <= 0)
+	{
+		return;
+	}
+
+	m_outputLayout = info.layout;
+	const auto frames = Engine::audioEngine() ? Engine::audioEngine()->framesPerPeriod() : 256;
+	m_outputBuffer = createChannelBuffer(frames, m_outputLayout);
 }
 
 bool Vst3Instrument::handleMidiEvent(const MidiEvent& event, const TimePos& time, f_cnt_t offset)
@@ -120,6 +178,7 @@ void Vst3Instrument::saveSettings(QDomDocument& doc, QDomElement& that)
 	{
 		m_bridge->saveSettings(doc, that);
 	}
+	savePluginBusRoutes(doc, that);
 }
 
 void Vst3Instrument::loadSettings(const QDomElement& that)
@@ -128,6 +187,17 @@ void Vst3Instrument::loadSettings(const QDomElement& that)
 	{
 		m_bridge->loadSettings(that);
 	}
+	loadPluginBusRoutes(that);
+}
+
+auto Vst3Instrument::pluginBridge() -> MxmPluginBridge*
+{
+	return m_bridge.get();
+}
+
+auto Vst3Instrument::pluginBridge() const -> const MxmPluginBridge*
+{
+	return m_bridge.get();
 }
 
 QString Vst3Instrument::nodeName() const

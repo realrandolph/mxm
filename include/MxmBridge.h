@@ -31,6 +31,8 @@
 
 #include <functional>
 
+#include "AudioChannelLayout.h"
+
 namespace mxm
 {
 
@@ -92,6 +94,8 @@ struct AudioBusInfo
 	QString name;
 	int32_t channels = 0;
 	bool isMain = false;
+	QString id;                         //!< stable endpoint id within the instance
+	AudioChannelLayout layout;          //!< empty layout = infer from channels
 };
 
 /**
@@ -99,7 +103,9 @@ struct AudioBusInfo
 
 	`IPlugin` still carries the flat, deinterleaved channel lists that existing
 	adapters process. This interface only adds the bus identities on top, so
-	implementing it does not change the plugin processing ABI.
+	implementing it does not change the plugin processing ABI. The flat channel
+	counts reported by `IPlugin` cover every bus in bus order; the bridge maps
+	the flat ranges back onto the buses described here.
 */
 class IAudioBusInfoProvider
 {
@@ -164,7 +170,9 @@ public:
 	virtual void terminate() = 0;
 
 	// --- audio ports (valid after initialize()) ---
-	virtual int audioInputCount() const = 0;   //!< 0 for instruments
+	//! Total channels over all input buses, in bus order (0 for instruments).
+	virtual int audioInputCount() const = 0;
+	//! Total channels over all output buses, in bus order.
 	virtual int audioOutputCount() const = 0;
 	virtual bool hasEventInput() const = 0;
 

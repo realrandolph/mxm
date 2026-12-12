@@ -25,13 +25,18 @@
 
 #include "Effect.h"
 
+#include <algorithm>
+
+#include <QDomDocument>
 #include <QDomElement>
 
 #include "AudioBuffer.h"
+#include "AudioChannelBuffer.h"
 #include "ConfigManager.h"
 #include "EffectChain.h"
 #include "EffectControls.h"
 #include "EffectView.h"
+#include "Mixer.h"
 #include "SampleFrame.h"
 
 namespace mxm
@@ -58,11 +63,19 @@ Effect::Effect( const Plugin::Descriptor * _desc,
 	connect(&m_enabledModel, &BoolModel::dataChanged, [this] { onEnabledChanged(); });
 }
 
+Effect::~Effect()
+{
+	if (m_pluginBusRoutes.routes().empty()) { return; }
+	m_pluginBusRoutes.clear();
+	if (auto* mixer = Engine::mixer()) { mixer->refreshPluginBusRoutes(); }
+}
+
 void Effect::saveSettings( QDomDocument & _doc, QDomElement & _this )
 {
 	m_enabledModel.saveSettings( _doc, _this, "on" );
 	m_wetDryModel.saveSettings( _doc, _this, "wet" );
 	m_autoQuitModel.saveSettings( _doc, _this, "autoquit" );
+	m_pluginBusRoutes.save(_doc, _this);
 	controls()->saveState( _doc, _this );
 }
 
@@ -74,6 +87,7 @@ void Effect::loadSettings( const QDomElement & _this )
 	m_enabledModel.loadSettings( _this, "on" );
 	m_wetDryModel.loadSettings( _this, "wet" );
 	m_autoQuitModel.loadSettings( _this, "autoquit" );
+	m_pluginBusRoutes.load(_this);
 
 	QDomNode node = _this.firstChild();
 	while( !node.isNull() )
@@ -93,6 +107,57 @@ void Effect::loadSettings( const QDomElement & _this )
 
 
 bool Effect::processAudioBuffer(AudioBuffer& inOut)
+{
+	return processAudioBufferCommon(inOut, nullptr);
+}
+
+bool Effect::processAudioBuffer(AudioBuffer& inOut, const AudioChannelLayout& layout)
+{
+	return processAudioBufferCommon(inOut, &layout);
+}
+
+auto Effect::setPluginBusRoute(const PluginBusRoute& route) -> QString
+{
+	const auto error = pluginBusRouteError(route);
+	if (!error.isEmpty()) { return error; }
+	if (!m_pluginBusRoutes.set(route)) { return tr("The plugin bus assignment is invalid."); }
+	if (auto* mixer = Engine::mixer())
+	{
+		if (auto* audioEngine = Engine::audioEngine())
+		{
+			const auto guard = audioEngine->requestChangesGuard();
+			mixer->refreshPluginBusRoutes();
+		}
+		else { mixer->refreshPluginBusRoutes(); }
+	}
+	return {};
+}
+
+auto Effect::removePluginBusRoute(bridge::BusDirection direction, const QString& busId) -> QString
+{
+	if (!m_pluginBusRoutes.remove(direction, busId))
+	{
+		return tr("The plugin bus assignment does not exist.");
+	}
+	if (auto* mixer = Engine::mixer())
+	{
+		if (auto* audioEngine = Engine::audioEngine())
+		{
+			const auto guard = audioEngine->requestChangesGuard();
+			mixer->refreshPluginBusRoutes();
+		}
+		else { mixer->refreshPluginBusRoutes(); }
+	}
+	return {};
+}
+
+auto Effect::pluginBusRouteError(const PluginBusRoute& route) const -> QString
+{
+	auto* mixer = Engine::mixer();
+	return mixer ? mixer->pluginBusRouteError(this, route) : QString{};
+}
+
+bool Effect::processAudioBufferCommon(AudioBuffer& inOut, const AudioChannelLayout* layout)
 {
 	if (!isAwake())
 	{
@@ -117,16 +182,38 @@ bool Effect::processAudioBuffer(AudioBuffer& inOut)
 		return false;
 	}
 
-	const auto status = processImpl(inOut.interleavedBuffer().asSampleFrames().data(), inOut.frames());
+	ProcessStatus status = ProcessStatus::ContinueIfNotQuiet;
+	const bool channelAware = layout
+		&& processAudioBufferImpl(inOut, *layout, status);
 
-	// Copy interleaved plugin output to planar
-	toPlanar(inOut.interleavedBuffer(), inOut.groupBuffers(0));
+	bool silentOutput = false;
+	if (channelAware)
+	{
+		AudioBuffer::ChannelFlags channels;
+		for (ch_cnt_t channel = 0;
+			channel < std::min(layout->channels(), inOut.totalChannels()); ++channel)
+		{
+			channels.set(channel);
+		}
+		const auto sanitized = Engine::audioEngine()->sanitizationEnabled()
+			? inOut.sanitize(channels) : false;
+		m_corrupted.store(sanitized, std::memory_order_relaxed);
+		silentOutput = inOut.updateSilenceFlags(channels);
+	}
+	else
+	{
+		status = processImpl(inOut.interleavedBuffer().asSampleFrames().data(), inOut.frames());
 
-	const auto sanitized = Engine::audioEngine()->sanitizationEnabled() ? inOut.sanitize(0b11) : false;
-	m_corrupted.store(sanitized, std::memory_order_relaxed);
+		// Copy interleaved plugin output to planar
+		toPlanar(inOut.interleavedBuffer(), inOut.groupBuffers(0));
 
-	// Update silence status for track channels the processor wrote to
-	const bool silentOutput = inOut.updateSilenceFlags(0b11);
+		const auto sanitized = Engine::audioEngine()->sanitizationEnabled()
+			? inOut.sanitize(0b11) : false;
+		m_corrupted.store(sanitized, std::memory_order_relaxed);
+
+		// Update silence status for track channels the processor wrote to
+		silentOutput = inOut.updateSilenceFlags(0b11);
+	}
 
 	switch (status)
 	{

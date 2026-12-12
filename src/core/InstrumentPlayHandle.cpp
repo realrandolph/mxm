@@ -74,5 +74,15 @@ bool InstrumentPlayHandle::isFromTrack(const Track* track) const
 	return m_instrument->isFromTrack(track);
 }
 
+auto InstrumentPlayHandle::multichannelBuffer() -> AudioBuffer*
+{
+	return m_instrument->multichannelBuffer();
+}
+
+auto InstrumentPlayHandle::multichannelLayout() const -> AudioChannelLayout
+{
+	return m_instrument->multichannelLayout();
+}
+
 
 } // namespace mxm

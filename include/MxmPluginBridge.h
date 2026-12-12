@@ -40,6 +40,7 @@
 
 #include "AudioBufferView.h"
 #include "AudioChannelLayout.h"
+#include "AudioChannelMapping.h"
 #include "AutomatableModel.h"
 #include "MxmTypes.h"
 #include "mxm_export.h"
@@ -87,23 +88,34 @@ public:
 	uint32_t parameterId(int index) const;
 
 	// --- audio thread helpers ---
+	//! Setup processing and bus buffers. Must be called from the UI thread.
+	void prepare();
 	//! Copy an interleaved stereo MXM buffer into the plugin's main input bus.
 	void copyBuffersFromLmms(const SampleFrame* buf, f_cnt_t frames);
 	//! Copy the plugin's main output bus into an interleaved stereo MXM buffer.
 	void copyBuffersToLmms(SampleFrame* buf, f_cnt_t frames) const;
-	//! Copy a host bus view into the plugin's main input bus by speaker role.
+	//! Copy a host bus view into a plugin input bus by speaker role.
 	//! Plugin channels without a matching host role (or discrete channel
 	//! index) are silenced; host channels the plugin cannot consume are left
 	//! untouched for the caller to pass through.
+	//! @p busIndex is the adapter bus index, or -1 for the main input bus.
 	void copyBuffersFromLmms(PlanarBufferView<const float> src,
-		const AudioChannelLayout& srcLayout, f_cnt_t frames);
-	//! Copy the plugin's main output bus into a host bus view by speaker role.
+		const AudioChannelLayout& srcLayout, f_cnt_t frames, int busIndex = -1,
+		const AudioChannelMapping& mapping = {}, float amount = 1.0f);
+	//! Copy a plugin output bus into a host bus view by speaker role.
 	//! Matching destination channels are overwritten. Unmatched plugin output
 	//! channels are folded into the destination front pair (centre/surround
 	//! -3 dB, LFE -6 dB) instead of being truncated; destination channels the
 	//! plugin does not write are left untouched.
+	//! @p busIndex is the adapter bus index, or -1 for the main output bus.
 	void copyBuffersToLmms(PlanarBufferView<float> dst,
-		const AudioChannelLayout& dstLayout, f_cnt_t frames) const;
+		const AudioChannelLayout& dstLayout, f_cnt_t frames, int busIndex = -1) const;
+	//! Mix a plugin output bus into a host bus view for an effect.
+	//! Plugin-written destination channels become @p wet * plugin + @p dry *
+	//! host; channels the plugin does not write pass through unchanged.
+	void mixBuffersToLmms(PlanarBufferView<float> dst,
+		const AudioChannelLayout& dstLayout, f_cnt_t frames,
+		float wet, float dry, int busIndex = -1) const;
 	//! Queue pending parameter changes and run the plugin for @p frames frames.
 	void run(f_cnt_t frames);
 	//! Note/event input (may be called from any thread).
@@ -116,8 +128,21 @@ public:
 	//! Identity of one audio bus. Returns false past the reported bus count.
 	bool audioBusInfo(bridge::BusDirection direction, int index,
 		bridge::AudioBusInfo& out) const;
-	//! Describes the bus topology this bridge supports. Non-main input
-	//! (auxiliary/sidechain) and output buses are reported here, never connected.
+	//! Resolves a stable adapter bus id to its current info/index.
+	bool audioBusInfoById(bridge::BusDirection direction, const QString& id,
+		bridge::AudioBusInfo& out) const;
+	int audioBusIndexById(bridge::BusDirection direction, const QString& id) const;
+	//! Monotonic id of the last completed process() call. Used by hosts to avoid
+	//! routing stale auxiliary bus output after a bypassed/muted block.
+	quint64 processGeneration() const
+	{
+		return m_processGeneration.load(std::memory_order_relaxed);
+	}
+	//! Planar view of one plugin input bus (busIndex -1 = main bus).
+	PlanarBufferView<float> audioInputBus(int busIndex = -1);
+	//! Planar view of one plugin output bus (busIndex -1 = main bus).
+	PlanarBufferView<const float> audioOutputBus(int busIndex = -1) const;
+	//! Describes bus layouts or channel counts this bridge cannot represent.
 	QStringList audioBusLimitations() const;
 
 	// --- state ---
@@ -137,6 +162,7 @@ public:
 
 private:
 	void ensureInitialized();
+	void rebuildBusTopology();
 	void createParameterModels();
 	void onParameterModelChanged(int index);
 	void queueAllPendingParameters();
@@ -144,6 +170,20 @@ private:
 	float normalizedValue(int index) const;
 	float fromModelValue(int index, float modelValue) const;
 	void setModelFromNormalized(int index, float normalized, bool markPending);
+
+	struct Bus
+	{
+		bridge::AudioBusInfo info;
+		int32_t offset = 0;
+	};
+
+	const Bus* findBus(const std::vector<Bus>& buses, int busIndex) const;
+	void copyInputBus(const Bus& bus, PlanarBufferView<const float> src,
+		const AudioChannelLayout& srcLayout, f_cnt_t frames,
+		const AudioChannelMapping& mapping, float amount);
+	void copyOutputBus(const Bus& bus, PlanarBufferView<float> dst,
+		const AudioChannelLayout& dstLayout, f_cnt_t frames,
+		float wet, float dry, bool mix) const;
 
 	struct Parameter
 	{
@@ -163,16 +203,26 @@ private:
 	std::vector<float*> m_inputPtrs;
 	std::vector<float*> m_outputPtrs;
 
+	// Bus topology snapshot built with the buffers so the audio thread never
+	// queries the adapter or reallocates while rendering.
+	std::vector<Bus> m_inputBuses;
+	std::vector<Bus> m_outputBuses;
+	int32_t m_inputBufferChannels = 0;
+	int32_t m_outputBufferChannels = 0;
+	QStringList m_busLimitations;
+
 	// Note/event queue (thread-safe: written from any thread, drained by the
 	// audio thread inside run()).
 	std::mutex m_eventMutex;
 	std::vector<bridge::NoteEvent> m_pendingEvents;
+	std::vector<bridge::NoteEvent> m_eventScratch; //!< audio-thread storage, never freed there
 
 	bool m_initialized = false;
 	double m_initializedSampleRate = 0.0;
 	int32_t m_initializedBlockSize = 0;
 	bool m_loading = false;
 	std::atomic<bool> m_syncingFromPlugin{false};
+	std::atomic<quint64> m_processGeneration{0};
 };
 
 } // namespace mxm

@@ -51,6 +51,7 @@ private:
 
 	Vst3Instrument* m_instrument;
 	QPushButton* m_toggleGuiButton = nullptr;
+	QPushButton* m_routingButton = nullptr;
 	MxmPluginEditor* m_editor = nullptr;
 };
 

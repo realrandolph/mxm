@@ -27,11 +27,14 @@
 #define MXM_EFFECT_H
 
 #include <span>
+#include <vector>
 
+#include "AudioChannelLayout.h"
 #include "AudioEngine.h"
 #include "AutomatableModel.h"
 #include "Engine.h"
 #include "Plugin.h"
+#include "PluginBusRouting.h"
 #include "TempoSyncKnobModel.h"
 
 namespace mxm
@@ -40,6 +43,7 @@ namespace mxm
 class AudioBuffer;
 class EffectChain;
 class EffectControls;
+class MxmPluginBridge;
 
 namespace gui
 {
@@ -56,6 +60,7 @@ public:
 	Effect( const Plugin::Descriptor * _desc,
 			Model * _parent,
 			const Descriptor::SubPluginFeatures::Key * _key );
+	~Effect() override;
 
 	void saveSettings( QDomDocument & _doc, QDomElement & _parent ) override;
 	void loadSettings( const QDomElement & _this ) override;
@@ -67,6 +72,22 @@ public:
 
 	//! Returns true if audio was processed and should continue being processed
 	bool processAudioBuffer(AudioBuffer& inOut);
+	//! Channel-aware processing. Effects that only process stereo keep using the
+	//! front pair; channel-aware implementations override processAudioBufferImpl.
+	bool processAudioBuffer(AudioBuffer& inOut, const AudioChannelLayout& layout);
+
+	//! Native plugin bridge serving this effect, or nullptr for in-tree effects.
+	virtual auto pluginBridge() -> MxmPluginBridge* { return nullptr; }
+	virtual auto pluginBridge() const -> const MxmPluginBridge* { return nullptr; }
+
+	//! Persistent assignments between mixer channels and this plugin's buses.
+	auto pluginBusRoutes() const -> const PluginBusRouteList& { return m_pluginBusRoutes; }
+	//! Creates/replaces one assignment. Returns an empty string on success,
+	//! otherwise a user-facing reason. Invalid routes are not stored.
+	auto setPluginBusRoute(const PluginBusRoute& route) -> QString;
+	auto removePluginBusRoute(bridge::BusDirection direction, const QString& busId) -> QString;
+	//! Explains why @a route cannot currently be used.
+	auto pluginBusRouteError(const PluginBusRoute& route) const -> QString;
 
 	inline bool isOkay() const
 	{
@@ -164,6 +185,20 @@ protected:
 	virtual ProcessStatus processImpl(SampleFrame* buf, const f_cnt_t frames) = 0;
 
 	/**
+	 * Optional channel-aware processing path. Return true when the effect
+	 * handled the block itself (including its wet/dry mix). The default stereo
+	 * path is used otherwise.
+	 */
+	virtual bool processAudioBufferImpl(AudioBuffer& inOut, const AudioChannelLayout& layout,
+		ProcessStatus& status)
+	{
+		Q_UNUSED(inOut)
+		Q_UNUSED(layout)
+		Q_UNUSED(status)
+		return false;
+	}
+
+	/**
 	 * Optional method that runs instead of `processImpl` when an effect
 	 * is awake but not running.
 	 */
@@ -193,6 +228,9 @@ private:
 	 * turned off and won't be processed again until it receives new audio input.
 	 */
 	void handleAutoQuit(bool silentOutput);
+	bool processAudioBufferCommon(AudioBuffer& inOut, const AudioChannelLayout* layout);
+
+	PluginBusRouteList m_pluginBusRoutes;
 
 
 	EffectChain * m_parent;

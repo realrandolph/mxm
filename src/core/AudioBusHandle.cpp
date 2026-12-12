@@ -30,6 +30,7 @@
 #include "AudioChannelBuffer.h"
 #include "AudioDevice.h"
 #include "AudioEngine.h"
+#include "AudioEngineWorkerThread.h"
 #include "EffectChain.h"
 #include "Mixer.h"
 #include "Engine.h"
@@ -65,6 +66,8 @@ AudioBusHandle::~AudioBusHandle()
 {
 	setExtOutputEnabled(false);
 	Engine::audioEngine()->removeAudioBusHandle(this);
+	if (m_effects) { m_effects->clear(); }
+	if (auto* mixer = Engine::mixer()) { mixer->refreshPluginBusRoutes(); }
 }
 
 
@@ -116,11 +119,57 @@ void AudioBusHandle::setName(const QString& newName)
 
 
 
+void AudioBusHandle::setNextMixerChannel(const mix_ch_t chnl)
+{
+	if (m_nextMixerChannel == chnl) { return; }
+	m_nextMixerChannel = chnl;
+	if (auto* mixer = Engine::mixer())
+	{
+		if (auto* audioEngine = Engine::audioEngine())
+		{
+			const auto guard = audioEngine->requestChangesGuard();
+			mixer->refreshPluginBusRoutes();
+		}
+		else { mixer->refreshPluginBusRoutes(); }
+	}
+}
+
+
+bool AudioBusHandle::isMuted() const
+{
+	return m_mutedModel && m_mutedModel->value();
+}
+
+void AudioBusHandle::prepareGraph()
+{
+	m_graphDependencyCount = 0;
+	m_graphDependenciesMet.store(0);
+	m_graphQueued.store(false);
+	reset();
+}
+
+
+void AudioBusHandle::incrementGraphDependencies()
+{
+	const auto met = m_graphDependenciesMet.fetch_add(1) + 1;
+	if (met >= m_graphDependencyCount) { queueGraphJob(); }
+}
+
+
+void AudioBusHandle::queueGraphJob()
+{
+	if (m_graphQueued.exchange(true)) { return; }
+	AudioEngineWorkerThread::addJob(this);
+}
+
+
+
+
 bool AudioBusHandle::processEffects()
 {
 	if (m_effects)
 	{
-		bool more = m_effects->processAudioBuffer(*m_buffer);
+		bool more = m_effects->processAudioBuffer(*m_buffer, m_channelLayout);
 		return more;
 	}
 	return false;
@@ -209,6 +258,7 @@ void AudioBusHandle::doProcessing()
 {
 	if (m_mutedModel && m_mutedModel->value())
 	{
+		if (auto* mixer = Engine::mixer()) { mixer->processedBus(*this); }
 		return;
 	}
 
@@ -323,6 +373,12 @@ void AudioBusHandle::doProcessing()
 		// TODO: improve the flow here - convert to pull model
 		Engine::mixer()->mixToChannel(*m_buffer, m_channelLayout, m_nextMixerChannel);
 		m_bufferUsage = false;
+	}
+
+	if (auto* mixer = Engine::mixer())
+	{
+		mixer->processPluginBusOutputs(*this);
+		mixer->processedBus(*this);
 	}
 }
 

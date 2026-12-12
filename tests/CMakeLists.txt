@@ -77,8 +77,10 @@ if(MXM_HAVE_VST3 AND TARGET vst3base)
 		LABELS "unit;vst3"
 		TIMEOUT 300
 	)
-	target_include_directories(Vst3AdapterTest PRIVATE ${CMAKE_SOURCE_DIR}/include)
+	target_include_directories(Vst3AdapterTest PRIVATE ${CMAKE_SOURCE_DIR}/include ${CMAKE_BINARY_DIR})
 	target_link_libraries(Vst3AdapterTest PRIVATE vst3base Qt${QT_VERSION_MAJOR}::Core)
+	target_static_libraries(Vst3AdapterTest PRIVATE mxmobjs)
+	target_link_libraries(Vst3AdapterTest PRIVATE ${QT_LIBRARIES})
 	target_compile_features(Vst3AdapterTest PRIVATE cxx_std_20)
 	# End-to-end render test through the mxm CLI (no GUI session required).
 	add_executable(Vst3RenderTest src/core/Vst3RenderTest.cpp)
@@ -87,8 +89,10 @@ if(MXM_HAVE_VST3 AND TARGET vst3base)
 		LABELS "integration;render;vst3"
 		TIMEOUT 300
 	)
-	target_include_directories(Vst3RenderTest PRIVATE ${CMAKE_SOURCE_DIR}/include)
+	target_include_directories(Vst3RenderTest PRIVATE ${CMAKE_SOURCE_DIR}/include ${CMAKE_BINARY_DIR})
 	target_link_libraries(Vst3RenderTest PRIVATE vst3base Qt${QT_VERSION_MAJOR}::Core)
+	target_static_libraries(Vst3RenderTest PRIVATE mxmobjs)
+	target_link_libraries(Vst3RenderTest PRIVATE ${QT_LIBRARIES})
 	target_compile_features(Vst3RenderTest PRIVATE cxx_std_20)
 	if(MXM_BUILD_LINUX)
 		set_tests_properties(Vst3AdapterTest Vst3RenderTest PROPERTIES

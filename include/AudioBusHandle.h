@@ -27,6 +27,8 @@
 #define MXM_AUDIO_BUS_HANDLE_H
 
 #include <memory>
+#include <atomic>
+#include <cstddef>
 #include <QString>
 #include <QMutex>
 
@@ -67,7 +69,7 @@ public:
 	// next mixer-channel after this audio-bus-handle
 	// (-1 = none  0 = master)
 	mix_ch_t nextMixerChannel() const { return m_nextMixerChannel; }
-	void setNextMixerChannel(const mix_ch_t chnl) { m_nextMixerChannel = chnl; }
+	void setNextMixerChannel(const mix_ch_t chnl);
 
 	//! @returns the channel layout of this bus, including speaker roles.
 	auto channelLayout() const -> const AudioChannelLayout& { return m_channelLayout; }
@@ -95,6 +97,14 @@ public:
 	// ThreadableJob stuff
 	void doProcessing() override;
 	bool requiresProcessing() const override { return true; }
+	bool isMuted() const;
+
+	//! Graph scheduling used by Mixer::processGraph().
+	void prepareGraph();
+	void addGraphDependency() { ++m_graphDependencyCount; }
+	auto graphDependencyCount() const -> std::size_t { return m_graphDependencyCount; }
+	void incrementGraphDependencies();
+	void queueGraphJob();
 
 	void addPlayHandle(PlayHandle* handle);
 	void removePlayHandle(PlayHandle* handle);
@@ -126,6 +136,10 @@ private:
 	BoolModel* m_mutedModel;
 	
 	std::atomic<bool> m_corrupted = false;
+
+	std::size_t m_graphDependencyCount = 0;
+	std::atomic<std::size_t> m_graphDependenciesMet{0};
+	std::atomic<bool> m_graphQueued{false};
 
 	friend class AudioEngine;
 	friend class AudioEngineWorkerThread;

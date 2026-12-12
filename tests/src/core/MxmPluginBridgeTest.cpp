@@ -15,9 +15,9 @@
  * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
  * General Public License for more details.
  *
- * You should have received a copy of the GNU General Public
- * License along with this program (see COPYING); if not, write to the
- * Free Software Foundation, Inc., 51 Franklin Street, Fifth Floor,
+ * You should have received a copy of the GNU General Public License along
+ * with this program (see COPYING); if not, write to the Free Software
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor,
  * Boston, MA 02110-1301 USA.
  *
  */
@@ -31,8 +31,11 @@
 #include <memory>
 #include <vector>
 
+#include <QDomDocument>
+
 #include "AudioChannelLayout.h"
 #include "Engine.h"
+#include "PluginBusRouting.h"
 #include "SampleFrame.h"
 
 using namespace mxm;
@@ -52,8 +55,6 @@ class FakePlugin : public bridge::IPlugin, public bridge::IAudioBusInfoProvider
 {
 public:
 	FakePlugin(int inputs, int outputs, int extraInputBuses = 0, int extraOutputBuses = 0)
-		: m_inputs(inputs)
-		, m_outputs(outputs)
 	{
 		if (inputs > 0) { m_inputBuses.push_back({"Main In", inputs, true}); }
 		for (int i = 0; i < extraInputBuses; ++i)
@@ -79,17 +80,25 @@ public:
 	void setActive(bool) override {}
 	void terminate() override {}
 
-	int audioInputCount() const override { return m_inputs; }
-	int audioOutputCount() const override { return m_outputs; }
+	int audioInputCount() const override { return channelTotal(m_inputBuses); }
+	int audioOutputCount() const override { return channelTotal(m_outputBuses); }
 	bool hasEventInput() const override { return false; }
 
 	void process(float* const* inputs, float* const* outputs,
 		int32_t numSamples, const bridge::ProcessContext&) override
 	{
-		const int channels = std::min(m_inputs, m_outputs);
-		for (int channel = 0; channel < channels; ++channel)
+		const int inputChannels = audioInputCount();
+		const int outputChannels = audioOutputCount();
+		for (int channel = 0; channel < outputChannels; ++channel)
 		{
-			std::copy_n(inputs[channel], numSamples, outputs[channel]);
+			if (channel < inputChannels)
+			{
+				std::copy_n(inputs[channel], numSamples, outputs[channel]);
+			}
+			else
+			{
+				std::fill_n(outputs[channel], numSamples, 0.0f);
+			}
 		}
 	}
 
@@ -123,18 +132,27 @@ public:
 		const auto& list = buses(direction);
 		if (index < 0 || index >= static_cast<int32_t>(list.size())) { return false; }
 		const auto& bus = list[static_cast<std::size_t>(index)];
-		out = {index, bus.name, bus.channels, bus.isMain};
+		out = {};
+		out.index = index;
+		out.name = bus.name;
+		out.channels = bus.channels;
+		out.isMain = bus.isMain;
 		return true;
 	}
 
 private:
+	static int channelTotal(const std::vector<FakeBus>& buses)
+	{
+		int total = 0;
+		for (const auto& bus : buses) { total += bus.channels; }
+		return total;
+	}
+
 	const std::vector<FakeBus>& buses(bridge::BusDirection direction) const
 	{
 		return direction == bridge::BusDirection::Input ? m_inputBuses : m_outputBuses;
 	}
 
-	int m_inputs;
-	int m_outputs;
 	std::vector<FakeBus> m_inputBuses;
 	std::vector<FakeBus> m_outputBuses;
 };
@@ -342,8 +360,8 @@ private slots:
 		}
 	}
 
-	//! Auxiliary buses keep their identities and are reported as unconnected.
-	void BusIdentitiesAndLimitations()
+	//! Auxiliary buses keep their identities and are addressable by bus index.
+	void BusIdentitiesAndLayouts()
 	{
 		auto bridge = makeBridge(2, 2, 1, 1);
 
@@ -355,17 +373,138 @@ private slots:
 		QCOMPARE(info.name, QStringLiteral("Sidechain 1"));
 		QCOMPARE(info.channels, 1);
 		QVERIFY(!info.isMain);
+		QCOMPARE(info.id, QStringLiteral("input:1"));
+		QVERIFY(info.layout == AudioChannelLayout::mono());
 
 		QVERIFY(bridge->audioBusInfo(bridge::BusDirection::Output, 1, info));
 		QCOMPARE(info.name, QStringLiteral("Aux 1"));
+		QCOMPARE(info.channels, 2);
 		QVERIFY(!info.isMain);
+		QCOMPARE(info.id, QStringLiteral("output:1"));
+		QVERIFY(info.layout == AudioChannelLayout::stereo());
 		QVERIFY(!bridge->audioBusInfo(bridge::BusDirection::Input, 2, info));
 
-		const auto limitations = bridge->audioBusLimitations().join(QStringLiteral(" "));
-		QVERIFY(limitations.contains(QStringLiteral("Sidechain 1")));
-		QVERIFY(limitations.contains(QStringLiteral("Aux 1")));
-		QVERIFY(limitations.contains(QStringLiteral("sidechain input buses are not supported")));
-		QVERIFY(limitations.contains(QStringLiteral("auxiliary output buses are ignored")));
+		QVERIFY(bridge->audioBusLimitations().isEmpty());
+	}
+
+	//! Sidechain and auxiliary output buses carry their own channels.
+	void AuxiliaryBusesRouteIndependently()
+	{
+		auto bridge = makeBridge(2, 2, 1, 1);
+		constexpr f_cnt_t frames = 4;
+		bridge->run(frames);
+
+		BusView mainInput(2, frames);
+		mainInput.channels[0].assign(frames, 0.25f);
+		mainInput.channels[1].assign(frames, 0.5f);
+		BusView sidechain(1, frames);
+		sidechain.channels[0].assign(frames, 0.75f);
+
+		bridge->copyBuffersFromLmms(mainInput.view(), AudioChannelLayout::stereo(), frames);
+		bridge->copyBuffersFromLmms(
+			sidechain.view(), AudioChannelLayout::mono(), frames, 1);
+		bridge->run(frames);
+
+		BusView mainOutput(2, frames);
+		BusView auxOutput(2, frames);
+		bridge->copyBuffersToLmms(
+			mainOutput.view(), AudioChannelLayout::stereo(), frames);
+		bridge->copyBuffersToLmms(
+			auxOutput.view(), AudioChannelLayout::stereo(), frames, 1);
+
+		for (f_cnt_t frame = 0; frame < frames; ++frame)
+		{
+			QCOMPARE(mainOutput.channels[0][frame], 0.25f);
+			QCOMPARE(mainOutput.channels[1][frame], 0.5f);
+			QCOMPARE(auxOutput.channels[0][frame], 0.75f);
+			QCOMPARE(auxOutput.channels[1][frame], 0.0f);
+		}
+
+		QCOMPARE(static_cast<int>(bridge->audioInputBus(1).channels()), 1);
+		QCOMPARE(static_cast<int>(bridge->audioOutputBus(1).channels()), 2);
+	}
+
+	//! Effect mixing applies wet/dry only to channels the plugin writes.
+	void EffectMixLeavesPassThroughChannelsDry()
+	{
+		auto bridge = makeBridge(2, 2);
+		constexpr f_cnt_t frames = 4;
+		bridge->run(frames);
+
+		BusView input(2, frames);
+		input.channels[0].assign(frames, 0.4f);
+		input.channels[1].assign(frames, 0.8f);
+		const auto layout = AudioChannelLayout::surround51();
+		BusView output(6, frames);
+		for (auto& channel : output.channels) { channel.assign(frames, 1.0f); }
+
+		bridge->copyBuffersFromLmms(input.view(), layout, frames);
+		bridge->run(frames);
+		bridge->mixBuffersToLmms(output.view(), layout, frames, 0.5f, 0.5f);
+
+		for (f_cnt_t frame = 0; frame < frames; ++frame)
+		{
+			QCOMPARE(output.channels[0][frame], 1.0f * 0.5f + 0.4f * 0.5f);
+			QCOMPARE(output.channels[1][frame], 1.0f * 0.5f + 0.8f * 0.5f);
+			for (std::size_t channel = 2; channel < output.channels.size(); ++channel)
+			{
+				QCOMPARE(output.channels[channel][frame], 1.0f);
+			}
+		}
+	}
+
+	//! Stable bus ids resolve to indices, and route assignments survive XML.
+	void PluginBusAssignmentsRoundTrip()
+	{
+		auto bridge = makeBridge(2, 2, 1, 1);
+		bridge::AudioBusInfo info;
+		QVERIFY(bridge->audioBusInfoById(bridge::BusDirection::Input,
+			QStringLiteral("input:1"), info));
+		QCOMPARE(info.index, 1);
+		QCOMPARE(bridge->audioBusIndexById(bridge::BusDirection::Output,
+			QStringLiteral("output:1")), 1);
+		QCOMPARE(bridge->audioBusIndexById(bridge::BusDirection::Input,
+			QStringLiteral("missing")), -1);
+
+		PluginBusRouteList routes;
+		PluginBusRoute sidechain;
+		sidechain.direction = bridge::BusDirection::Input;
+		sidechain.busId = info.id;
+		sidechain.channel = 2;
+		sidechain.amount = 0.5f;
+		QVERIFY(sidechain.mapping.addConnection(0, 0, 0.25f));
+		QVERIFY(routes.set(sidechain));
+
+		PluginBusRoute auxOut;
+		auxOut.direction = bridge::BusDirection::Output;
+		auxOut.busId = QStringLiteral("output:1");
+		auxOut.channel = 3;
+		auxOut.amount = 0.75f;
+		QVERIFY(routes.set(auxOut));
+
+		QDomDocument doc;
+		auto root = doc.createElement(QStringLiteral("effect"));
+		doc.appendChild(root);
+		routes.save(doc, root);
+
+		PluginBusRouteList loaded;
+		loaded.load(root);
+		QCOMPARE(loaded.routes().size(), size_t{2});
+		const auto* loadedIn = loaded.find(bridge::BusDirection::Input,
+			QStringLiteral("input:1"));
+		QVERIFY(loadedIn != nullptr);
+		QCOMPARE(static_cast<int>(loadedIn->channel), 2);
+		QCOMPARE(loadedIn->amount, 0.5f);
+		QVERIFY(loadedIn->mapping.isExplicit());
+		QCOMPARE(loadedIn->mapping.connections().size(), size_t{1});
+		QCOMPARE(loadedIn->mapping.connections()[0].gain, 0.25f);
+
+		const auto* loadedOut = loaded.find(bridge::BusDirection::Output,
+			QStringLiteral("output:1"));
+		QVERIFY(loadedOut != nullptr);
+		QCOMPARE(static_cast<int>(loadedOut->channel), 3);
+		QCOMPARE(loadedOut->amount, 0.75f);
+		QVERIFY(!loadedOut->mapping.isExplicit());
 	}
 };
 

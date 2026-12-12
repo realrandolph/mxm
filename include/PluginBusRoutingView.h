@@ -1,0 +1,59 @@
+/*
+ * PluginBusRoutingView.h - editor for native plugin bus assignments
+ *
+ * Copyright (c) 2026 MXM contributors
+ *
+ * This file is part of MXM (Musica ex Machina), a fork of LMMS - https://lmms.io
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License along
+ * with this program (see COPYING); if not, write to the Free Software
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+ *
+ */
+
+#ifndef MXM_GUI_PLUGIN_BUS_ROUTING_VIEW_H
+#define MXM_GUI_PLUGIN_BUS_ROUTING_VIEW_H
+
+#include <functional>
+
+#include "MxmBridge.h"
+#include "mxm_export.h"
+
+class QWidget;
+
+namespace mxm
+{
+
+class MxmPluginBridge;
+class PluginBusRoute;
+class PluginBusRouteList;
+
+namespace gui
+{
+
+/**
+ * @brief Shows the auxiliary/sidechain routing editor for one native plugin.
+ *
+ * @a apply receives a complete route and returns an empty string on success.
+ * @a remove disconnects one bus. Both callbacks persist the assignment and
+ * refresh the authoritative mixer routing graph.
+ */
+MXM_EXPORT void showPluginBusRoutingDialog(QWidget* parent, MxmPluginBridge* bridge,
+	const PluginBusRouteList& current,
+	const std::function<QString(const PluginBusRoute&)>& apply,
+	const std::function<QString(bridge::BusDirection, const QString&)>& remove);
+
+} // namespace gui
+} // namespace mxm
+
+#endif // MXM_GUI_PLUGIN_BUS_ROUTING_VIEW_H

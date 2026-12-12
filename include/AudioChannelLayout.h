@@ -26,6 +26,7 @@
 #define MXM_AUDIO_CHANNEL_LAYOUT_H
 
 #include <array>
+#include <bitset>
 #include <optional>
 #include <vector>
 
@@ -189,6 +190,11 @@ MXM_EXPORT void addFrameConverted(const float* src, const AudioChannelLayout& sr
 MXM_EXPORT void addPlanarConverted(PlanarBufferView<const float> src,
 	const AudioChannelLayout& srcLayout, PlanarBufferView<float> dst,
 	const AudioChannelLayout& dstLayout, float gain = 1.0f);
+
+//! Destination channels that receive signal when converting srcLayout to dstLayout.
+using ChannelMask = std::bitset<MaxChannelsPerAudioBuffer>;
+MXM_EXPORT auto convertedDestinationChannels(
+	const AudioChannelLayout& srcLayout, const AudioChannelLayout& dstLayout) -> ChannelMask;
 
 } // namespace mxm
 

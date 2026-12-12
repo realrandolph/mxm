@@ -64,6 +64,7 @@ Track::Track(Type type, TrackContainer* tc)
 
 Track::~Track()
 {
+	beginDestruction();
 	lock();
 	emit destroyedTrack();
 
