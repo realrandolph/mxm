@@ -25,7 +25,6 @@
 #include "MxmPluginBridge.h"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <limits>
 
@@ -36,7 +35,6 @@
 #include "Engine.h"
 #include "Midi.h"
 #include "MidiEvent.h"
-#include "SampleFrame.h"
 #include "Song.h"
 #include "ValueBuffer.h"
 
@@ -76,7 +74,26 @@ void copyInputToPlugin(float* dst, int32_t stride,
 	{
 		const auto role = pluginLayout.role(static_cast<ch_cnt_t>(pluginChannel));
 		int hostChannel = findRoleChannel(hostLayout, role);
-		if (hostChannel < 0)
+		float* out = dst + pluginChannel * stride;
+
+		if (hostChannel < 0 && pluginChannels == 1 && role == SpeakerRole::FrontCenter)
+		{
+			// A mono bus without a centre speaker consumes the host front pair
+			// as a mono fold instead of silently dropping the right channel.
+			const int left = findRoleChannel(hostLayout, SpeakerRole::FrontLeft);
+			const int right = findRoleChannel(hostLayout, SpeakerRole::FrontRight);
+			if (left >= 0 && right >= 0)
+			{
+				for (f_cnt_t frame = 0; frame < frames; ++frame)
+				{
+					out[frame] = (sampleAt(static_cast<ch_cnt_t>(left), frame)
+						+ sampleAt(static_cast<ch_cnt_t>(right), frame)) * 0.5f * amount;
+				}
+				continue;
+			}
+			hostChannel = frontChannel(hostLayout, 0);
+		}
+		else if (hostChannel < 0)
 		{
 			if (pluginChannels == 1) { hostChannel = frontChannel(hostLayout, 0); }
 			else if ((hostLayout.isDiscrete() || role == SpeakerRole::Unknown)
@@ -91,7 +108,6 @@ void copyInputToPlugin(float* dst, int32_t stride,
 			}
 		}
 
-		float* out = dst + pluginChannel * stride;
 		if (hostChannel < 0)
 		{
 			std::fill_n(out, frames, 0.0f);
@@ -137,6 +153,18 @@ void MxmPluginBridge::init()
 
 void MxmPluginBridge::prepare()
 {
+	ensureInitialized();
+}
+
+void MxmPluginBridge::refresh()
+{
+	if (!m_plugin)
+	{
+		return;
+	}
+
+	m_plugin->setActive(false);
+	m_initialized = false;
 	ensureInitialized();
 }
 
@@ -332,16 +360,9 @@ void MxmPluginBridge::rebuildBusTopology()
 					.arg(directionName).arg(index).arg(info.name)
 					.arg(info.channels).arg(static_cast<int>(MaxChannelsPerAudioBuffer));
 				info.channels = MaxChannelsPerAudioBuffer;
+				info.layout = AudioChannelLayout::standard(
+					static_cast<ch_cnt_t>(info.channels));
 			}
-			if (info.layout.channels() != info.channels)
-			{
-				info.layout = AudioChannelLayout::standard(static_cast<ch_cnt_t>(info.channels));
-			}
-			if (info.id.isEmpty())
-			{
-				info.id = QStringLiteral("%1:%2").arg(directionName).arg(index);
-			}
-
 			buses.push_back({info, totalChannels});
 			totalChannels += info.channels;
 		}
@@ -350,38 +371,28 @@ void MxmPluginBridge::rebuildBusTopology()
 			? (m_plugin ? m_plugin->audioInputCount() : 0)
 			: (m_plugin ? m_plugin->audioOutputCount() : 0);
 
-		// Adapters without bus metadata, and adapters whose reported channel
-		// count exceeds their bus topology, still get a flat main bus so the
-		// existing stereo path keeps working.
-		if (buses.empty() && declared > 0)
-		{
-			bridge::AudioBusInfo info;
-			info.index = 0;
-			info.id = QStringLiteral("%1:0").arg(directionName);
-			info.name = QStringLiteral("Main");
-			info.channels = std::min(declared, static_cast<int>(MaxChannelsPerAudioBuffer));
-			info.isMain = true;
-			info.layout = AudioChannelLayout::standard(static_cast<ch_cnt_t>(info.channels));
-			buses.push_back({info, 0});
-			totalChannels = info.channels;
-		}
+		// The flat channel lists are defined as the concatenation of the
+		// reported buses. Keep the adapter's declared count allocated even
+		// when its metadata disagrees, but never invent a bus for it.
 		if (declared > totalChannels)
 		{
 			m_busLimitations << QStringLiteral(
-				"%1 channels reported outside the adapter's bus topology are not exposed.")
+				"%1 channels are reported without a matching audio bus and are not connected.")
 				.arg(directionName);
 			totalChannels = declared;
+		}
+		else if (declared < totalChannels)
+		{
+			m_busLimitations << QStringLiteral(
+				"Audio %1 buses report more channels than the adapter's flat channel list.")
+				.arg(directionName);
 		}
 	};
 
 	build(bridge::BusDirection::Input, m_inputBuses, m_inputBufferChannels, QStringLiteral("input"));
 	build(bridge::BusDirection::Output, m_outputBuses, m_outputBufferChannels, QStringLiteral("output"));
 
-	if (dynamic_cast<bridge::IAudioBusInfoProvider*>(m_plugin.get()) == nullptr)
-	{
-		m_busLimitations << QStringLiteral(
-			"The plugin adapter does not expose audio bus identities; only its main audio bus is connected.");
-	}
+	if (m_plugin) { m_busLimitations += m_plugin->audioBusLimitations(); }
 }
 
 void MxmPluginBridge::ensureInitialized()
@@ -522,25 +533,6 @@ void MxmPluginBridge::copyOutputBus(const Bus& bus, PlanarBufferView<float> dst,
 	addPlanarConverted(src, bus.info.layout, dstView, layout, mix ? wet : 1.0f);
 }
 
-void MxmPluginBridge::copyBuffersFromLmms(const SampleFrame* buf, f_cnt_t frames)
-{
-	if (!m_initialized || !m_plugin) { return; }
-	const Bus* bus = findBus(m_inputBuses, -1);
-	if (!bus) { return; }
-
-	const auto count = std::min<f_cnt_t>(frames, static_cast<f_cnt_t>(m_initializedBlockSize));
-	const auto block = static_cast<std::size_t>(m_initializedBlockSize);
-	float* busStart = m_inputBuffers.data()
-		+ static_cast<std::size_t>(bus->offset) * block;
-	std::fill_n(busStart, static_cast<std::size_t>(bus->info.channels) * block, 0.0f);
-	copyInputToPlugin(busStart,
-		m_initializedBlockSize, bus->info.layout, count, AudioChannelLayout::stereo(),
-		1.0f,
-		[buf](ch_cnt_t channel, f_cnt_t frame) {
-			return channel == 0 ? buf[frame].left() : buf[frame].right();
-		});
-}
-
 void MxmPluginBridge::copyBuffersFromLmms(PlanarBufferView<const float> src,
 	const AudioChannelLayout& srcLayout, f_cnt_t frames, int busIndex,
 	const AudioChannelMapping& mapping, float amount)
@@ -549,30 +541,6 @@ void MxmPluginBridge::copyBuffersFromLmms(PlanarBufferView<const float> src,
 	const Bus* bus = findBus(m_inputBuses, busIndex);
 	if (!bus) { return; }
 	copyInputBus(*bus, src, srcLayout, frames, mapping, amount);
-}
-
-void MxmPluginBridge::copyBuffersToLmms(SampleFrame* buf, f_cnt_t frames) const
-{
-	const int out = m_plugin ? m_plugin->audioOutputCount() : 0;
-	const Bus* bus = findBus(m_outputBuses, -1);
-	if (!m_initialized || out == 0 || !bus)
-	{
-		zeroSampleFrames(buf, frames);
-		return;
-	}
-
-	const auto count = std::min<f_cnt_t>(frames, static_cast<f_cnt_t>(m_initializedBlockSize));
-	std::array<float, MAXIMUM_BUFFER_SIZE> left{};
-	std::array<float, MAXIMUM_BUFFER_SIZE> right{};
-	float* channels[2] = {left.data(), right.data()};
-	copyBuffersToLmms(PlanarBufferView<float>{channels, 2, count},
-		AudioChannelLayout::stereo(), count, -1);
-
-	for (f_cnt_t frame = 0; frame < count; ++frame)
-	{
-		buf[frame].setLeft(left[static_cast<std::size_t>(frame)]);
-		buf[frame].setRight(right[static_cast<std::size_t>(frame)]);
-	}
 }
 
 void MxmPluginBridge::copyBuffersToLmms(PlanarBufferView<float> dst,
@@ -603,39 +571,17 @@ void MxmPluginBridge::mixBuffersToLmms(PlanarBufferView<float> dst,
 
 int MxmPluginBridge::audioBusCount(bridge::BusDirection direction) const
 {
-	if (!m_plugin) { return 0; }
-	if (auto* provider = dynamic_cast<bridge::IAudioBusInfoProvider*>(m_plugin.get()))
-	{
-		return provider->audioBusCount(direction);
-	}
-	const int channels = direction == bridge::BusDirection::Input
-		? m_plugin->audioInputCount() : m_plugin->audioOutputCount();
-	return channels > 0 ? 1 : 0;
+	return m_plugin ? m_plugin->audioBusCount(direction) : 0;
 }
 
 bool MxmPluginBridge::audioBusInfo(bridge::BusDirection direction, int index,
 	bridge::AudioBusInfo& out) const
 {
-	if (!m_plugin) { return false; }
-	if (auto* provider = dynamic_cast<bridge::IAudioBusInfoProvider*>(m_plugin.get()))
-	{
-		out = {};
-		if (!provider->audioBusInfo(direction, index, out)) { return false; }
-	}
-	else
-	{
-		if (index != 0) { return false; }
+	if (!m_plugin || index < 0) { return false; }
 
-		const int channels = direction == bridge::BusDirection::Input
-			? m_plugin->audioInputCount() : m_plugin->audioOutputCount();
-		if (channels <= 0) { return false; }
-
-		out = {};
-		out.index = 0;
-		out.name = QStringLiteral("Main");
-		out.channels = channels;
-		out.isMain = true;
-	}
+	out = {};
+	out.index = index;
+	if (!m_plugin->audioBusInfo(direction, index, out)) { return false; }
 
 	if (out.layout.channels() != out.channels)
 	{

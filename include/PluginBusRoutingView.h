@@ -42,16 +42,21 @@ namespace gui
 {
 
 /**
- * @brief Shows the auxiliary/sidechain routing editor for one native plugin.
+ * @brief Shows the bus input/output routing editor for one native plugin.
  *
  * @a apply receives a complete route and returns an empty string on success.
  * @a remove disconnects one bus. Both callbacks persist the assignment and
  * refresh the authoritative mixer routing graph.
+ *
+ * Instruments have no hosting audio signal, so @a includeMainInput exposes
+ * their main input bus as an assignable route. Effects keep their main input
+ * implicit and leave this false.
  */
 MXM_EXPORT void showPluginBusRoutingDialog(QWidget* parent, MxmPluginBridge* bridge,
 	const PluginBusRouteList& current,
 	const std::function<QString(const PluginBusRoute&)>& apply,
-	const std::function<QString(bridge::BusDirection, const QString&)>& remove);
+	const std::function<QString(bridge::BusDirection, const QString&)>& remove,
+	bool includeMainInput = false);
 
 } // namespace gui
 } // namespace mxm

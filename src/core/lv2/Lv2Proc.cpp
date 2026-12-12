@@ -202,14 +202,8 @@ Plugin::Type Lv2Proc::check(const LilvPlugin *plugin,
 		}
 	}
 
-	if (audioChannels[inCount] > 2)
-		issues.emplace_back(PluginIssueType::TooManyInputChannels,
-			std::to_string(audioChannels[inCount]));
 	if (audioChannels[outCount] == 0)
 		issues.emplace_back(PluginIssueType::NoOutputChannel);
-	else if (audioChannels[outCount] > 2)
-		issues.emplace_back(PluginIssueType::TooManyOutputChannels,
-			std::to_string(audioChannels[outCount]));
 
 	if (midiChannels[inCount] > 1)
 		issues.emplace_back(PluginIssueType::TooManyMidiInputChannels,
@@ -244,11 +238,6 @@ Plugin::Type Lv2Proc::check(const LilvPlugin *plugin,
 				issues.emplace_back(PluginIssueType::FeatureNotSupported, ro);
 			}
 		}
-	}
-
-	if (audioChannels[inCount] > 2 || audioChannels[outCount] > 2)
-	{
-		return Plugin::Type::Undefined;
 	}
 
 	const bool declaredInstrument = Engine::getLv2Manager()->isSubclassOf(
@@ -544,50 +533,6 @@ void Lv2Proc::copyModelsToCore()
 			copy.m_portIndex = static_cast<uint32_t>(i);
 			port->accept(copy);
 		}
-	}
-}
-
-
-
-
-void Lv2Proc::copyBuffersFromCore(const SampleFrame* buf,
-									unsigned firstChan, unsigned num,
-									f_cnt_t frames)
-{
-	inPorts().m_left->copyBuffersFromCore(buf, firstChan, frames);
-	if (num > 1)
-	{
-		// if the caller requests to take input from two channels, but we only
-		// have one input channel... take medium of left and right for
-		// mono input
-		// (this happens if we have two outputs and only one input)
-		if (inPorts().m_right)
-		{
-			inPorts().m_right->copyBuffersFromCore(buf, firstChan + 1, frames);
-		}
-		else
-		{
-			inPorts().m_left->averageWithBuffersFromCore(buf, firstChan + 1, frames);
-		}
-	}
-}
-
-
-
-
-void Lv2Proc::copyBuffersToCore(SampleFrame* buf,
-								unsigned firstChan, unsigned num,
-								f_cnt_t frames) const
-{
-	outPorts().m_left->copyBuffersToCore(buf, firstChan + 0, frames);
-	if (num > 1)
-	{
-		// if the caller requests to copy into two channels, but we only have
-		// one output channel, duplicate our output
-		// (this happens if we have two inputs and only one output)
-		Lv2Ports::Audio* ap = outPorts().m_right
-			? outPorts().m_right : outPorts().m_left;
-		ap->copyBuffersToCore(buf, firstChan + 1, frames);
 	}
 }
 
@@ -1108,29 +1053,6 @@ void Lv2Proc::createPorts()
 			}
 		}
 
-		void visit(Lv2Ports::Audio& audio) override
-		{
-			if (audio.mustBeUsed())
-			{
-				StereoPortRef dummy;
-				StereoPortRef* portRef = &dummy;
-				switch (audio.m_flow)
-				{
-					case Lv2Ports::Flow::Input:
-						portRef = &m_proc->m_inPorts;
-						break;
-					case Lv2Ports::Flow::Output:
-						portRef = &m_proc->m_outPorts;
-						break;
-					case Lv2Ports::Flow::Unknown:
-						break;
-				}
-				// in Lv2, leftPort is defined to be the first port
-				if (!portRef->m_left) { portRef->m_left = &audio; }
-				else if (!portRef->m_right) { portRef->m_right = &audio; }
-			}
-		}
-
 		void visit(Lv2Ports::AtomSeq& atomPort) override
 		{
 			if(atomPort.m_flow == Lv2Ports::Flow::Input)
@@ -1196,7 +1118,7 @@ struct ConnectPortVisitor : public Lv2Ports::Visitor
 	void visit(Lv2Ports::Control& ctrl) override { connectPort(&ctrl.m_val); }
 	void visit(Lv2Ports::Audio& audio) override
 	{
-		connectPort((audio.mustBeUsed()) ? audio.m_buffer.data() : nullptr);
+		connectPort(audio.m_buffer.data());
 	}
 	void visit(Lv2Ports::Unknown&) override { connectPort(nullptr); }
 	~ConnectPortVisitor() override = default;
@@ -1264,15 +1186,6 @@ bool Lv2Proc::portIsSideChain(const LilvPlugin *plugin, const LilvPort *port)
 {
 	return	lilv_port_has_property(plugin, port,
 									uri(LV2_CORE_PREFIX "isSidechain").get());
-}
-
-
-
-
-bool Lv2Proc::portIsOptional(const LilvPlugin *plugin, const LilvPort *port)
-{
-	return	lilv_port_has_property(plugin, port,
-									uri(LV2_CORE__connectionOptional).get());
 }
 
 

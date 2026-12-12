@@ -25,6 +25,8 @@
 #ifndef LV2_EFFECT_H
 #define LV2_EFFECT_H
 
+#include <memory>
+
 #include "Effect.h"
 #include "Lv2FxControls.h"
 
@@ -41,8 +43,16 @@ public:
 		initialization
 	*/
 	Lv2Effect(Model* parent, const Descriptor::SubPluginFeatures::Key* _key);
+	~Lv2Effect() override;
 
+	auto pluginBridge() -> MxmPluginBridge* override { return m_bridge.get(); }
+	auto pluginBridge() const -> const MxmPluginBridge* override { return m_bridge.get(); }
+
+	//! Required by the base class. Channel-aware processing is implemented
+	//! exclusively in processAudioBufferImpl().
 	ProcessStatus processImpl(SampleFrame* buf, const f_cnt_t frames) override;
+	bool processAudioBufferImpl(AudioBuffer& inOut, const AudioChannelLayout& layout,
+		ProcessStatus& status) override;
 
 	EffectControls* controls() override { return &m_controls; }
 
@@ -51,7 +61,7 @@ public:
 
 private:
 	Lv2FxControls m_controls;
-	std::vector<SampleFrame> m_tmpOutputSmps;
+	std::unique_ptr<MxmPluginBridge> m_bridge;
 };
 
 

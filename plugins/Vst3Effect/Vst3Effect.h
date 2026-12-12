@@ -48,6 +48,8 @@ public:
 	auto pluginBridge() const -> const MxmPluginBridge* override { return m_bridge.get(); }
 
 protected:
+	//! Required by the base class. Bridge plugins are processed exclusively
+	//! through processAudioBufferImpl with an explicit channel layout.
 	ProcessStatus processImpl(SampleFrame* buf, const f_cnt_t frames) override;
 	bool processAudioBufferImpl(AudioBuffer& inOut, const AudioChannelLayout& layout,
 		ProcessStatus& status) override;

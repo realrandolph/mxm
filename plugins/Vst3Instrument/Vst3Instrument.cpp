@@ -96,7 +96,7 @@ Vst3Instrument::~Vst3Instrument()
 		PlayHandle::Type::NotePlayHandle | PlayHandle::Type::InstrumentPlayHandle);
 }
 
-void Vst3Instrument::play(SampleFrame* buf)
+void Vst3Instrument::play(SampleFrame*)
 {
 	if (!m_bridge || !m_bridge->isValid())
 	{
@@ -110,16 +110,11 @@ void Vst3Instrument::play(SampleFrame* buf)
 	}
 
 	m_bridge->run(frames);
-	if (m_outputBuffer)
-	{
-		m_bridge->copyBuffersToLmms(logicalBuffers(*m_outputBuffer, m_outputLayout),
-			m_outputLayout, frames);
-		m_outputBuffer->updateAllSilenceFlags();
-		return;
-	}
+	if (!m_outputBuffer) { return; }
 
-	// No bus metadata: keep the legacy interleaved stereo path.
-	m_bridge->copyBuffersToLmms(buf, frames);
+	m_bridge->copyBuffersToLmms(logicalBuffers(*m_outputBuffer, m_outputLayout),
+		m_outputLayout, frames);
+	m_outputBuffer->updateAllSilenceFlags();
 }
 
 auto Vst3Instrument::multichannelBuffer() -> AudioBuffer*

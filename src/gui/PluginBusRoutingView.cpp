@@ -183,7 +183,8 @@ struct RouteRow
 void showPluginBusRoutingDialog(QWidget* parent, MxmPluginBridge* bridge,
 	const PluginBusRouteList& current,
 	const std::function<QString(const PluginBusRoute&)>& apply,
-	const std::function<QString(bridge::BusDirection, const QString&)>& remove)
+	const std::function<QString(bridge::BusDirection, const QString&)>& remove,
+	bool includeMainInput)
 {
 	if (!bridge) { return; }
 	auto* mixer = Engine::mixer();
@@ -192,12 +193,24 @@ void showPluginBusRoutingDialog(QWidget* parent, MxmPluginBridge* bridge,
 	QDialog dialog(parent);
 	dialog.setWindowTitle(QObject::tr("Plugin bus routing"));
 	auto* layout = new QVBoxLayout(&dialog);
-	auto* description = new QLabel(QObject::tr(
-		"Connect auxiliary plugin inputs (sidechains) from mixer channels, and "
-		"route auxiliary plugin outputs into mixer channels. Main plugin I/O is "
-		"already connected to the hosting track or mixer channel."), &dialog);
+	auto* description = new QLabel(includeMainInput
+		? QObject::tr(
+			"Connect the main and auxiliary plugin inputs from mixer channels, "
+			"and route auxiliary plugin outputs into mixer channels. The main "
+			"output is already connected to the hosting track or mixer channel.")
+		: QObject::tr(
+			"Connect auxiliary plugin inputs (sidechains) from mixer channels, and "
+			"route auxiliary plugin outputs into mixer channels. Main plugin I/O is "
+			"already connected to the hosting track or mixer channel."), &dialog);
 	description->setWordWrap(true);
 	layout->addWidget(description);
+	const auto limitations = bridge->audioBusLimitations();
+	if (!limitations.isEmpty())
+	{
+		auto* warning = new QLabel(limitations.join(QLatin1Char('\n')), &dialog);
+		warning->setWordWrap(true);
+		layout->addWidget(warning);
+	}
 
 	auto* table = new QTableWidget(0, 5, &dialog);
 	table->setHorizontalHeaderLabels({
@@ -213,8 +226,10 @@ void showPluginBusRoutingDialog(QWidget* parent, MxmPluginBridge* bridge,
 		for (int index = 0; index < bridge->audioBusCount(direction); ++index)
 		{
 			bridge::AudioBusInfo info;
+			const bool mainInput = includeMainInput
+				&& direction == bridge::BusDirection::Input;
 			if (!bridge->audioBusInfo(direction, index, info)
-				|| info.isMain || info.channels <= 0)
+				|| (info.isMain && !mainInput) || info.channels <= 0)
 			{
 				continue;
 			}
@@ -294,7 +309,10 @@ void showPluginBusRoutingDialog(QWidget* parent, MxmPluginBridge* bridge,
 	for (const PluginBusRoute& route : current.routes())
 	{
 		bridge::AudioBusInfo info;
-		if (!bridge->audioBusInfoById(route.direction, route.busId, info) || info.isMain)
+		const bool found = bridge->audioBusInfoById(route.direction, route.busId, info);
+		const bool acceptedMainInput = found && includeMainInput
+			&& route.direction == bridge::BusDirection::Input && info.isMain;
+		if (!found || (info.isMain && !acceptedMainInput))
 		{
 			unavailable.push_back(route);
 		}

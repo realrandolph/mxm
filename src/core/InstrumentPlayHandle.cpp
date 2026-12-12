@@ -62,10 +62,14 @@ void InstrumentPlayHandle::play(SampleFrame* working_buffer)
 	}
 	while (nphsLeft);
 
+	const f_cnt_t frames = Engine::audioEngine()->framesPerPeriod();
+
+	// The owning bus runs this handle only after every routed input channel
+	// has rendered its current block, so sidechain/main input is not stale.
+	m_instrument->copyPluginBusInputs(frames);
 	m_instrument->play(working_buffer);
 
 	// Process the audio buffer that the instrument has just worked on...
-	const f_cnt_t frames = Engine::audioEngine()->framesPerPeriod();
 	instrumentTrack->processAudioBuffer(working_buffer, frames, nullptr);
 }
 

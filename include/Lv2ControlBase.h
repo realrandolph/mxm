@@ -32,8 +32,12 @@
 #include <lilv/lilv.h>
 #include <functional>
 #include <memory>
+#include <vector>
+
+#include <QStringList>
 
 #include "LinkedModelGroups.h"
+#include "MxmBridge.h"
 #include "mxm_export.h"
 #include "Plugin.h"
 
@@ -42,15 +46,22 @@ namespace mxm
 
 
 class Lv2Proc;
+class MxmPluginBridge;
 class PluginIssue;
-class SampleFrame;
+
+namespace Lv2Ports
+{
+struct Audio;
+}
 
 /**
 	Common base class for Lv2 plugins
 
-	This class contains a vector of Lv2Proc, usually 1 (for stereo plugins) or
-	2 (for mono plugins). Most of the logic is done there, this class primarily
-	forwards work to the Lv2Proc and collects the results.
+	This class owns one Lv2Proc, or two linked instances for mono effects that
+	need independent stereo channels. The plugin's audio ports are exposed as
+	explicit main/auxiliary input and output buses (built from LV2 port groups
+	and channel designations), so mono, stereo and multi-channel plugins share
+	the same channel-aware host contract.
 
 	This class provides everything Lv2 plugins have in common. It's not
 	named Lv2Plugin, because
@@ -78,14 +89,44 @@ public:
 	static Plugin::Type check(const LilvPlugin* m_plugin,
 		std::vector<PluginIssue> &issues);
 
-	void shutdown();
 	void init(Model* meAsModel);
 
 	const LilvPlugin* getPlugin() const { return m_plugin; }
 
-	Lv2Proc *control(std::size_t idx) { return m_procs[idx].get(); }
-	const Lv2Proc *control(std::size_t idx) const { return m_procs[idx].get(); }
+	Lv2Proc *control(std::size_t idx)
+	{
+		return idx < m_procs.size() ? m_procs[idx].get() : nullptr;
+	}
+	const Lv2Proc *control(std::size_t idx) const
+	{
+		return idx < m_procs.size() ? m_procs[idx].get() : nullptr;
+	}
 	std::size_t processorCount() const { return m_procs.size(); }
+
+	//! Wraps this host in the format-neutral bridge used by MXM routing.
+	std::unique_ptr<MxmPluginBridge> createBridge(Model* owner);
+
+	// --- plugin bus metadata (also served through the bridge adapter) ---
+	int audioBusCount(bridge::BusDirection direction) const;
+	bool audioBusInfo(bridge::BusDirection direction, int index,
+		bridge::AudioBusInfo& out) const;
+	int audioInputCount() const { return m_inputChannels; }
+	int audioOutputCount() const { return m_outputChannels; }
+	QStringList audioBusLimitations() const { return m_busLimitations; }
+	bool isValid() const;
+	QString pluginName() const;
+	bool hasNoteInput() const;
+	void handleMidiInputEvent(const class MidiEvent &event,
+		const class TimePos &time, f_cnt_t offset);
+
+	//! Called after a reload rebuilt the ports and buses.
+	void setReloadCallback(std::function<void()> callback)
+	{
+		m_reloadCallback = std::move(callback);
+	}
+
+	//! Copy flat bridge buses into LV2 ports, run the instance and copy back.
+	void processAudio(float* const* inputs, float* const* outputs, f_cnt_t frames);
 
 	bool hasGui() const { return m_hasGUI; }
 	void setHasGui(bool val) { m_hasGUI = val; }
@@ -115,22 +156,6 @@ protected:
 	const LinkedModelGroup* getGroup(std::size_t idx) const override;
 
 	/*
-		utils for the run thread
-	*/
-	//! Copy values from the MXM core (connected models, MIDI events, ...) into
-	//! the respective ports
-	void copyModelsFromLmms();
-	//! Bring values from all ports to the MXM core
-	void copyModelsToLmms() const;
-
-	//! Copy buffer passed by MXM into our ports
-	void copyBuffersFromLmms(const SampleFrame* buf, f_cnt_t frames);
-	//! Copy our ports into buffers passed by MXM
-	void copyBuffersToLmms(SampleFrame* buf, f_cnt_t frames) const;
-	//! Run the Lv2 plugin instance for @param frames frames
-	void run(f_cnt_t frames);
-
-	/*
 		load/save, must be called from virtuals
 	*/
 	void saveSettings(QDomDocument &doc, QDomElement &that);
@@ -142,19 +167,33 @@ protected:
 	*/
 	std::size_t controlCount() const;
 	QString nodeName() const { return "lv2controls"; }
-	bool hasNoteInput() const;
-	void handleMidiInputEvent(const class MidiEvent &event,
-		const class TimePos &time, f_cnt_t offset);
 
 private:
-	//! Independent processors
-	//! If this is a mono effect, the vector will have size 2 in order to
-	//! fulfill MXM's requirement of having stereo input and output
+	struct AudioBus
+	{
+		bridge::AudioBusInfo info;
+		std::vector<Lv2Ports::Audio*> ports;
+		bool isSidechain = false;
+		int firstPortIndex = 0;
+	};
+
+	void buildAudioBuses();
+	void buildAudioBusesForProc(Lv2Proc& proc, std::vector<AudioBus>& inputBuses,
+		std::vector<AudioBus>& outputBuses, QStringList& limitations);
+	void copyModelsFromLmms();
+	void copyModelsToLmms() const;
+	void run(f_cnt_t frames);
+
 	std::vector<std::unique_ptr<Lv2Proc>> m_procs;
+	std::vector<AudioBus> m_inputBuses;
+	std::vector<AudioBus> m_outputBuses;
+	int m_inputChannels = 0;
+	int m_outputChannels = 0;
+	QStringList m_busLimitations;
 
 	bool m_hasGUI = false;
 	std::function<void()> m_uiCloseCallback;
-	unsigned m_channelsPerProc;
+	std::function<void()> m_reloadCallback;
 
 	const LilvPlugin* m_plugin;
 };

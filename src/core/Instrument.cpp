@@ -32,6 +32,7 @@
 #include "Engine.h"
 #include "InstrumentTrack.h"
 #include "Mixer.h"
+#include "MxmPluginBridge.h"
 #include "MxmTypes.h"
 
 #include <QDomDocument>
@@ -206,6 +207,29 @@ void Instrument::applyRelease( SampleFrame* buf, const NotePlayHandle * _n )
 float Instrument::computeReleaseTimeMsByFrameCount(f_cnt_t frames) const
 {
 	return frames / getSampleRate() * 1000.;
+}
+
+
+void Instrument::copyPluginBusInputs(f_cnt_t frames)
+{
+	auto* bridge = pluginBridge();
+	auto* mixer = Engine::mixer();
+	if (!bridge || !mixer) { return; }
+
+	for (const PluginBusRoute& route : m_pluginBusRoutes.routes())
+	{
+		if (route.direction != bridge::BusDirection::Input
+			|| !route.active || route.busIndex < 0)
+		{
+			continue;
+		}
+
+		AudioChannelLayout sourceLayout;
+		const auto source = mixer->channelBuffer(route.channel, sourceLayout);
+		if (source.empty()) { continue; }
+		bridge->copyBuffersFromLmms(source, sourceLayout, frames,
+			route.busIndex, route.mapping, route.amount);
+	}
 }
 
 

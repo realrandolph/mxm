@@ -102,6 +102,16 @@ public:
 	virtual auto pluginBridge() -> MxmPluginBridge* { return nullptr; }
 	virtual auto pluginBridge() const -> const MxmPluginBridge* { return nullptr; }
 
+	/**
+	 * @brief Feeds routed mixer channels into this instrument's plugin input buses.
+	 *
+	 * Called on the audio thread after every source channel has rendered its
+	 * current block. Main and auxiliary input assignments are copied into the
+	 * bridge by their prepared bus index, mapping and amount. This path does
+	 * not allocate.
+	 */
+	void copyPluginBusInputs(f_cnt_t frames);
+
 	//! Persistent assignments between mixer channels and this instrument's buses.
 	auto pluginBusRoutes() const -> const PluginBusRouteList& { return m_pluginBusRoutes; }
 	auto setPluginBusRoute(const PluginBusRoute& route) -> QString;

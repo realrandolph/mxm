@@ -28,6 +28,7 @@
 #include <QByteArray>
 #include <QSize>
 #include <QString>
+#include <QStringList>
 
 #include <functional>
 
@@ -43,8 +44,8 @@ namespace mxm
 	plugin environment and a modern plugin format. A format adapter (e.g. the
 	VST3 adapter) implements `bridge::IPlugin` and translates its native model
 	into the subset of concepts every modern plugin host has to move around:
-	audio ports, note/events, parameters, state, transport/process information,
-	GUI lifetime and capabilities.
+	audio buses and their channels, note/events, parameters, state,
+	transport/process information, GUI lifetime and capabilities.
 
 	Nothing in this header refers to a concrete plugin format, so future
 	adapters (CLAP, ...) reuse the exact same bridge and the LMMS-side mapping
@@ -96,24 +97,6 @@ struct AudioBusInfo
 	bool isMain = false;
 	QString id;                         //!< stable endpoint id within the instance
 	AudioChannelLayout layout;          //!< empty layout = infer from channels
-};
-
-/**
-	Optional additive interface for adapters that expose their audio bus layout.
-
-	`IPlugin` still carries the flat, deinterleaved channel lists that existing
-	adapters process. This interface only adds the bus identities on top, so
-	implementing it does not change the plugin processing ABI. The flat channel
-	counts reported by `IPlugin` cover every bus in bus order; the bridge maps
-	the flat ranges back onto the buses described here.
-*/
-class IAudioBusInfoProvider
-{
-public:
-	virtual ~IAudioBusInfoProvider() = default;
-
-	virtual int32_t audioBusCount(BusDirection direction) const = 0;
-	virtual bool audioBusInfo(BusDirection direction, int32_t index, AudioBusInfo& out) const = 0;
 };
 
 //! Transport/process information supplied with each processing call.
@@ -170,10 +153,19 @@ public:
 	virtual void terminate() = 0;
 
 	// --- audio ports (valid after initialize()) ---
+	//! Number of physical audio buses in @a direction.
+	virtual int32_t audioBusCount(BusDirection direction) const = 0;
+	//! Identity and channel layout of one bus. Buses are indexed in channel
+	//! order, so the flat input/output channel lists below cover the buses in
+	//! ascending index order without gaps.
+	virtual bool audioBusInfo(BusDirection direction, int32_t index,
+		AudioBusInfo& out) const = 0;
 	//! Total channels over all input buses, in bus order (0 for instruments).
 	virtual int audioInputCount() const = 0;
 	//! Total channels over all output buses, in bus order.
 	virtual int audioOutputCount() const = 0;
+	//! Adapter-specific bus limitations that the host must surface.
+	virtual QStringList audioBusLimitations() const { return {}; }
 	virtual bool hasEventInput() const = 0;
 
 	// --- audio processing (audio thread) ---

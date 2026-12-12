@@ -132,14 +132,27 @@ selected by default; auxiliary inputs such as sidechains are addressed by their
 stable bus index, and auxiliary outputs can be read independently instead of
 being truncated into the main output.
 
+LV2 buses come from the port-groups extension: group symbols are the stable
+endpoint ids, `pg:mainInput`/`pg:mainOutput` select the main buses, and
+`pg:element` channel designations determine channel order and speaker roles.
+Sidechain ports or groups become auxiliary inputs. Ports without group metadata
+form a single bus per direction and use conventional mono/stereo layouts for
+one or two channels, or a discrete layout for wider buses. Ambisonic and
+mid-side groups, and designations without an MXM speaker role, are exposed as
+discrete channels and reported through `audioBusLimitations()` rather than
+being guessed. A mono LV2 effect is run as two linked instances whose channels
+form one stereo bus endpoint, so left and right are still processed
+independently and both instance states are saved and restored. Their controls
+remain linked, and instance-access UIs stay disabled when two instances exist.
+
 Plugin channels are converted with the same speaker-role rules as mixer sends.
 Input channels the plug-in does not consume stay untouched on the host side;
 output channels the host layout cannot represent fold into the front pair.
 Effect wet/dry mixing is applied only to channels the plug-in writes, so
-unprocessed surround channels remain pass-through. Adapters that expose no bus
-metadata keep the legacy single-main-bus behaviour, and layouts or channel
-counts the bridge cannot represent are reported explicitly through
-`audioBusLimitations()`.
+unprocessed surround channels remain pass-through. Native adapters must report
+their audio buses; the bridge never synthesizes a main bus as a fallback. A
+missing or inconsistent flat channel list is reported explicitly through
+`audioBusLimitations()`, and the unrepresented channels are not connected.
 
 ## Plugin bus routing
 
@@ -154,6 +167,12 @@ and track buses into one prepared execution graph:
 * sidechain inputs are scheduled after their source channel has rendered, so
   track effects and instruments receive the current block rather than stale
   audio from an earlier period;
+* an instrument has no hosting audio signal, so both its main and auxiliary
+  input buses are assignable; an effect's main input remains implicitly fed by
+  the hosting track or mixer channel;
+* instruments run inside their track bus's graph job. The bus is queued only
+  after every routed input channel has rendered, and the instrument's main
+  output still reaches the same bus in that block;
 * cycles that pass through plugin buses are rejected together with ordinary
   mixer-send cycles;
 * invalid saved buses or mappings stay visible in the plugin's routing editor

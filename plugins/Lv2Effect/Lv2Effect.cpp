@@ -26,7 +26,11 @@
 
 #include <QDebug>
 
+#include "AudioChannelBuffer.h"
+#include "Engine.h"
 #include "Lv2SubPluginFeatures.h"
+#include "Mixer.h"
+#include "MxmPluginBridge.h"
 
 #include "embed.h"
 #include "plugin_export.h"
@@ -60,38 +64,85 @@ Plugin::Descriptor PLUGIN_EXPORT lv2effect_plugin_descriptor =
 
 Lv2Effect::Lv2Effect(Model* parent, const Descriptor::SubPluginFeatures::Key *key) :
 	Effect(&lv2effect_plugin_descriptor, parent, key),
-	m_controls(this, key->attributes["uri"]),
-	m_tmpOutputSmps(Engine::audioEngine()->framesPerPeriod())
+	m_controls(this, key->attributes["uri"])
 {
+	m_bridge = m_controls.createBridge(this);
+	if (m_bridge)
+	{
+		m_bridge->init();
+		setDontRun(!m_bridge->isValid());
+	}
+	else
+	{
+		setDontRun(true);
+	}
+
+	m_controls.setReloadCallback([this]()
+	{
+		if (m_bridge) { m_bridge->refresh(); }
+	});
+	connect(&m_controls, &Lv2FxControls::modelChanged, this, [this]()
+	{
+		if (auto* mixer = Engine::mixer()) { mixer->refreshPluginBusRoutes(); }
+	});
+}
+
+Lv2Effect::~Lv2Effect() = default;
+
+
+
+
+Effect::ProcessStatus Lv2Effect::processImpl(SampleFrame* /*buf*/, const f_cnt_t /*frames*/)
+{
+	// MXM always supplies a channel layout, so LV2 effects run through
+	// processAudioBufferImpl(). This override only satisfies the base class.
+	return ProcessStatus::ContinueIfNotQuiet;
 }
 
 
 
 
-Effect::ProcessStatus Lv2Effect::processImpl(SampleFrame* buf, const f_cnt_t frames)
+bool Lv2Effect::processAudioBufferImpl(AudioBuffer& inOut,
+	const AudioChannelLayout& layout, ProcessStatus& status)
 {
-	Q_ASSERT(frames <= static_cast<f_cnt_t>(m_tmpOutputSmps.size()));
-
-	m_controls.copyBuffersFromLmms(buf, frames);
-	m_controls.copyModelsFromLmms();
-
-//	m_pluginMutex.lock();
-	m_controls.run(frames);
-//	m_pluginMutex.unlock();
-
-	m_controls.copyModelsToLmms();
-	m_controls.copyBuffersToLmms(m_tmpOutputSmps.data(), frames);
-
-	bool corrupt = wetLevel() < 0; // #3261 - if w < 0, bash w := 0, d := 1
-	const float d = corrupt ? 1 : dryLevel();
-	const float w = corrupt ? 0 : wetLevel();
-	for(f_cnt_t f = 0; f < frames; ++f)
+	if (!m_bridge || !m_bridge->isValid() || m_bridge->audioOutputBus().empty())
 	{
-		buf[f][0] = d * buf[f][0] + w * m_tmpOutputSmps[f][0];
-		buf[f][1] = d * buf[f][1] + w * m_tmpOutputSmps[f][1];
+		return false;
 	}
 
-	return ProcessStatus::ContinueIfNotQuiet;
+	const auto buffers = logicalBuffers(inOut, layout);
+	if (buffers.empty()) { return false; }
+
+	const f_cnt_t frames = inOut.frames();
+	m_bridge->copyBuffersFromLmms(buffers, layout, frames);
+
+	if (auto* mixer = Engine::mixer())
+	{
+		for (const PluginBusRoute& route : pluginBusRoutes().routes())
+		{
+			if (route.direction != bridge::BusDirection::Input
+				|| !route.active || route.busIndex < 0)
+			{
+				continue;
+			}
+			AudioChannelLayout sourceLayout;
+			const auto source = mixer->channelBuffer(route.channel, sourceLayout);
+			if (source.empty()) { continue; }
+			m_bridge->copyBuffersFromLmms(source, sourceLayout, frames,
+				route.busIndex, route.mapping, route.amount);
+		}
+	}
+
+	m_bridge->run(frames);
+
+	// #3261 - if w < 0, bash w := 0, d := 1
+	const bool corrupt = wetLevel() < 0;
+	const float wet = corrupt ? 0.0f : wetLevel();
+	const float dry = corrupt ? 1.0f : dryLevel();
+	m_bridge->mixBuffersToLmms(buffers, layout, frames, wet, dry);
+
+	status = ProcessStatus::ContinueIfNotQuiet;
+	return true;
 }
 
 

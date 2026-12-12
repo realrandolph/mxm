@@ -12,6 +12,7 @@ set(MXM_TESTS
 	src/core/AudioEngineTrackInputTest.cpp
 	src/core/AutomatableModelTest.cpp
 	src/core/MathTest.cpp
+	src/core/InstrumentRoutingTest.cpp
 	src/core/MixerLayoutTest.cpp
 	src/core/MxmPluginBridgeTest.cpp
 	src/core/NoteTest.cpp
@@ -34,6 +35,10 @@ endif()
 
 if(MXM_HAVE_PORTAUDIO)
 	list(APPEND MXM_TESTS src/core/AudioPortAudioTrackInputTest.cpp)
+endif()
+
+if(MXM_HAVE_LV2)
+	list(APPEND MXM_TESTS src/core/Lv2PortBufferTest.cpp)
 endif()
 
 foreach(MXM_TEST_SRC IN LISTS MXM_TESTS)

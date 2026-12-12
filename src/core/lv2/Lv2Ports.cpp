@@ -27,6 +27,8 @@
 
 #ifdef MXM_HAVE_LV2
 
+#include <algorithm>
+
 #include <lv2/atom/atom.h>
 #include <lv2/port-props/port-props.h>
 
@@ -34,7 +36,6 @@
 #include "Lv2Basics.h"
 #include "Lv2Manager.h"
 #include "Lv2Evbuf.h"
-#include "SampleFrame.h"
 
 
 namespace mxm::Lv2Ports
@@ -312,37 +313,31 @@ Audio::Audio(std::size_t bufferSize, bool isSidechain)
 
 
 
-void Audio::copyBuffersFromCore(const SampleFrame* mxmBuf,
-	unsigned channel, f_cnt_t frames)
+void Audio::copyBuffersFromCore(const float* src, f_cnt_t frames)
 {
-	for (std::size_t f = 0; f < static_cast<unsigned>(frames); ++f)
-	{
-		m_buffer[f] = mxmBuf[f][channel];
-	}
+	const auto count = std::min(static_cast<std::size_t>(frames), m_buffer.size());
+	if (src) { std::copy_n(src, count, m_buffer.begin()); }
+	else { std::fill_n(m_buffer.begin(), count, 0.0f); }
+	std::fill(m_buffer.begin() + count, m_buffer.end(), 0.0f);
 }
 
 
 
 
-void Audio::averageWithBuffersFromCore(const SampleFrame* mxmBuf,
-	unsigned channel, f_cnt_t frames)
+void Audio::copyBuffersToCore(float* dst, f_cnt_t frames) const
 {
-	for (std::size_t f = 0; f < static_cast<unsigned>(frames); ++f)
-	{
-		m_buffer[f] = (m_buffer[f] + mxmBuf[f][channel]) / 2.0f;
-	}
+	if (!dst) { return; }
+	const auto count = std::min(static_cast<std::size_t>(frames), m_buffer.size());
+	std::copy_n(m_buffer.begin(), count, dst);
 }
 
 
 
 
-void Audio::copyBuffersToCore(SampleFrame* mxmBuf,
-	unsigned channel, f_cnt_t frames) const
+void Audio::silence(f_cnt_t frames)
 {
-	for (std::size_t f = 0; f < static_cast<unsigned>(frames); ++f)
-	{
-		mxmBuf[f][channel] = m_buffer[f];
-	}
+	const auto count = std::min(static_cast<std::size_t>(frames), m_buffer.size());
+	std::fill_n(m_buffer.begin(), count, 0.0f);
 }
 
 

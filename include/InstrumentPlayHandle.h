@@ -51,6 +51,10 @@ public:
 		return false;
 	}
 
+	//! The owning bus schedules instruments itself so routed sidechain input
+	//! from other mixer channels is available before the plugin runs.
+	bool requiresProcessing() const override { return false; }
+
 	bool isFromTrack(const Track* track) const override;
 
 private:

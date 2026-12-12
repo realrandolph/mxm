@@ -256,6 +256,17 @@ void AudioBusHandle::applyVolumeAndPan()
 
 void AudioBusHandle::doProcessing()
 {
+	// Instruments are part of this bus's graph job: all sidechain/main input
+	// sources have rendered before the bus is queued. Run them even while
+	// muted so queued MIDI events are consumed instead of bursting on unmute.
+	for (PlayHandle* ph : m_playHandles)
+	{
+		if (ph->type() != PlayHandle::Type::InstrumentPlayHandle) { continue; }
+		ph->reset();
+		ph->queue();
+		ph->process();
+	}
+
 	if (m_mutedModel && m_mutedModel->value())
 	{
 		if (auto* mixer = Engine::mixer()) { mixer->processedBus(*this); }

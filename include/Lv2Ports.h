@@ -41,8 +41,6 @@
 namespace mxm
 {
 
-class SampleFrame;
-
 struct ConnectPortVisitor;
 using LV2_Evbuf = struct LV2_Evbuf_Impl;
 
@@ -183,27 +181,16 @@ struct Audio : public VisitablePort<Audio, PortBase>
 {
 	Audio(std::size_t bufferSize, bool isSidechain);
 
-	//! @brief Copy buffer passed by MXM into our ports
-	//! @param mxmBuf The buffer to copy from
-	//! @param channel channel index into each sample frame
-	//! @param frames The length of the buffer @p mxmBuf
-	void copyBuffersFromCore(const SampleFrame* mxmBuf, unsigned channel, f_cnt_t frames);
+	//! @brief Copy one host channel into this port buffer.
+	void copyBuffersFromCore(const float* src, f_cnt_t frames);
 
-	//! @brief Add buffer passed by MXM into our ports, and halve the result
-	//! @param mxmBuf The buffer to average from
-	//! @param channel channel index into each sample frame
-	//! @param frames The length of the buffer @p mxmBuf
-	void averageWithBuffersFromCore(const SampleFrame* mxmBuf, unsigned channel, f_cnt_t frames);
+	//! @brief Copy this port buffer into one host channel.
+	void copyBuffersToCore(float* dst, f_cnt_t frames) const;
 
-	//! @brief Copy our ports into buffers passed by MXM
-	//! @param mxmBuf The buffer to copy into
-	//! @param channel channel index into each sample frame
-	//! @param frames The length of the buffer @p mxmBuf
-	void copyBuffersToCore(SampleFrame* mxmBuf, unsigned channel, f_cnt_t frames) const;
+	//! @brief Silence the port buffer for the current block.
+	void silence(f_cnt_t frames);
 
 	bool isSideChain() const { return m_sidechain; }
-	bool isOptional() const { return m_optional; }
-	bool mustBeUsed() const { return !isSideChain() && !isOptional(); }
 	std::size_t bufferSize() const { return m_buffer.size(); }
 
 private:

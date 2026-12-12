@@ -36,7 +36,6 @@
 #include "AudioChannelLayout.h"
 #include "Engine.h"
 #include "PluginBusRouting.h"
-#include "SampleFrame.h"
 
 using namespace mxm;
 
@@ -50,8 +49,8 @@ struct FakeBus
 	bool isMain = false;
 };
 
-//! Minimal passthrough adapter with optional audio bus metadata.
-class FakePlugin : public bridge::IPlugin, public bridge::IAudioBusInfoProvider
+//! Minimal passthrough adapter with explicit audio bus metadata.
+class FakePlugin : public bridge::IPlugin
 {
 public:
 	FakePlugin(int inputs, int outputs, int extraInputBuses = 0, int extraOutputBuses = 0)
@@ -157,6 +156,48 @@ private:
 	std::vector<FakeBus> m_outputBuses;
 };
 
+//! Adapter that declares flat channels but no bus metadata.
+class NoBusPlugin : public FakePlugin
+{
+public:
+	NoBusPlugin() : FakePlugin(2, 2) {}
+
+	int32_t audioBusCount(bridge::BusDirection) const override { return 0; }
+	bool audioBusInfo(bridge::BusDirection, int32_t, bridge::AudioBusInfo&) const override
+	{
+		return false;
+	}
+};
+
+//! Stereo bus backed by two independent mono processing instances.
+class DualMonoPlugin : public FakePlugin
+{
+public:
+	DualMonoPlugin() : FakePlugin(2, 2) {}
+
+	void process(float* const* inputs, float* const* outputs,
+		int32_t frames, const bridge::ProcessContext&) override
+	{
+		for (int32_t frame = 0; frame < frames; ++frame)
+		{
+			outputs[0][frame] = inputs[0][frame] * 2.0f;
+			outputs[1][frame] = inputs[1][frame] * 3.0f;
+		}
+	}
+};
+
+//! Adapter that reports its own unsupported-bus limitations.
+class LimitingPlugin : public FakePlugin
+{
+public:
+	LimitingPlugin() : FakePlugin(2, 2) {}
+
+	QStringList audioBusLimitations() const override
+	{
+		return {QStringLiteral("adapter limitation")};
+	}
+};
+
 struct BusView
 {
 	std::vector<std::vector<float>> channels;
@@ -200,29 +241,26 @@ private slots:
 	void initTestCase() { Engine::init(true); }
 	void cleanupTestCase() { Engine::destroy(); }
 
-	//! The legacy interleaved stereo path keeps its existing channel mapping.
-	void LegacyStereoRoundTrip()
+	//! The main bus round-trips through the bus-indexed planar API.
+	void MainBusRoundTrip()
 	{
 		auto bridge = makeBridge(2, 2);
 		constexpr f_cnt_t frames = 16;
 		bridge->run(frames);
 
-		SampleFrame input[frames];
-		SampleFrame output[frames];
-		for (f_cnt_t frame = 0; frame < frames; ++frame)
-		{
-			input[frame].setLeft(0.25f);
-			input[frame].setRight(-0.5f);
-		}
+		BusView input(2, frames);
+		input.channels[0].assign(frames, 0.25f);
+		input.channels[1].assign(frames, -0.5f);
+		BusView output(2, frames);
 
-		bridge->copyBuffersFromLmms(input, frames);
+		bridge->copyBuffersFromLmms(input.view(), AudioChannelLayout::stereo(), frames);
 		bridge->run(frames);
-		bridge->copyBuffersToLmms(output, frames);
+		bridge->copyBuffersToLmms(output.view(), AudioChannelLayout::stereo(), frames);
 
 		for (f_cnt_t frame = 0; frame < frames; ++frame)
 		{
-			QCOMPARE(output[frame].left(), 0.25f);
-			QCOMPARE(output[frame].right(), -0.5f);
+			QCOMPARE(output.channels[0][frame], 0.25f);
+			QCOMPARE(output.channels[1][frame], -0.5f);
 		}
 	}
 
@@ -250,29 +288,26 @@ private slots:
 		}
 	}
 
-	//! A mono plugin input reads the left channel and its output feeds both sides.
-	void LegacyMonoRoundTrip()
+	//! A mono plugin fed from a stereo host consumes the front-pair fold.
+	void MainBusMonoRoundTrip()
 	{
 		auto bridge = makeBridge(1, 1);
 		constexpr f_cnt_t frames = 8;
 		bridge->run(frames);
 
-		SampleFrame input[frames];
-		SampleFrame output[frames];
-		for (f_cnt_t frame = 0; frame < frames; ++frame)
-		{
-			input[frame].setLeft(0.4f);
-			input[frame].setRight(0.8f);
-		}
+		BusView input(2, frames);
+		input.channels[0].assign(frames, 0.4f);
+		input.channels[1].assign(frames, 0.8f);
+		BusView output(2, frames);
 
-		bridge->copyBuffersFromLmms(input, frames);
+		bridge->copyBuffersFromLmms(input.view(), AudioChannelLayout::stereo(), frames);
 		bridge->run(frames);
-		bridge->copyBuffersToLmms(output, frames);
+		bridge->copyBuffersToLmms(output.view(), AudioChannelLayout::stereo(), frames);
 
 		for (f_cnt_t frame = 0; frame < frames; ++frame)
 		{
-			QCOMPARE(output[frame].left(), 0.4f);
-			QCOMPARE(output[frame].right(), 0.4f);
+			QVERIFY(isClose(output.channels[0][frame], 0.6f));
+			QVERIFY(isClose(output.channels[1][frame], 0.6f));
 		}
 	}
 
@@ -358,6 +393,71 @@ private slots:
 			QCOMPARE(output.channels[0][frame], 9.0f);
 			QCOMPARE(output.channels[1][frame], 9.0f);
 		}
+	}
+
+	//! Missing bus metadata is reported, never replaced by a synthetic main bus.
+	void MissingBusMetadataIsNotInvented()
+	{
+		auto bridge = std::make_unique<MxmPluginBridge>(
+			nullptr, std::make_unique<NoBusPlugin>());
+		bridge->init();
+
+		QCOMPARE(bridge->audioBusCount(bridge::BusDirection::Input), 0);
+		QCOMPARE(bridge->audioBusCount(bridge::BusDirection::Output), 0);
+		QVERIFY(bridge->audioInputBus().empty());
+		QVERIFY(bridge->audioOutputBus().empty());
+		QVERIFY(bridge->audioBusLimitations().size() >= 2);
+
+		BusView input(2, 4);
+		BusView output(2, 4);
+		output.channels[0].assign(4, 1.0f);
+		bridge->copyBuffersFromLmms(input.view(), AudioChannelLayout::stereo(), 4);
+		bridge->run(4);
+		bridge->copyBuffersToLmms(output.view(), AudioChannelLayout::stereo(), 4);
+
+		// No bus means the output view is silenced, not silently mapped to a
+		// synthesized main bus.
+		for (f_cnt_t frame = 0; frame < 4; ++frame)
+		{
+			QCOMPARE(output.channels[0][frame], 0.0f);
+			QCOMPARE(output.channels[1][frame], 0.0f);
+		}
+	}
+
+	//! A single stereo bus may be backed by two independent mono instances.
+	void MonoPairBusKeepsChannelsIndependent()
+	{
+		auto bridge = std::make_unique<MxmPluginBridge>(
+			nullptr, std::make_unique<DualMonoPlugin>());
+		bridge->init();
+
+		constexpr f_cnt_t frames = 8;
+		bridge->run(frames);
+		BusView input(2, frames);
+		input.channels[0].assign(frames, 0.2f);
+		input.channels[1].assign(frames, 0.4f);
+		BusView output(2, frames);
+
+		bridge->copyBuffersFromLmms(input.view(), AudioChannelLayout::stereo(), frames);
+		bridge->run(frames);
+		bridge->copyBuffersToLmms(output.view(), AudioChannelLayout::stereo(), frames);
+
+		for (f_cnt_t frame = 0; frame < frames; ++frame)
+		{
+			QVERIFY(isClose(output.channels[0][frame], 0.4f));
+			QVERIFY(isClose(output.channels[1][frame], 1.2f));
+		}
+	}
+
+	//! Adapter-reported limitations are surfaced by the bridge.
+	void AdapterBusLimitationsAreSurfaced()
+	{
+		auto bridge = std::make_unique<MxmPluginBridge>(
+			nullptr, std::make_unique<LimitingPlugin>());
+		bridge->init();
+
+		QVERIFY(bridge->audioBusLimitations().contains(
+			QStringLiteral("adapter limitation")));
 	}
 
 	//! Auxiliary buses keep their identities and are addressable by bus index.

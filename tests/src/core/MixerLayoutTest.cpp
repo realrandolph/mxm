@@ -110,7 +110,7 @@ auto readWave(const QString& path, ch_cnt_t channels) -> std::vector<float>
 }
 
 //! Minimal native plugin with a main bus plus one auxiliary input/output.
-class RoutingTestPlugin : public bridge::IPlugin, public bridge::IAudioBusInfoProvider
+class RoutingTestPlugin : public bridge::IPlugin
 {
 public:
 	void setHost(bridge::IHost*) override {}

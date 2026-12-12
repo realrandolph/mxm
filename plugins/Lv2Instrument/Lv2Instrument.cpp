@@ -26,13 +26,19 @@
 
 #include <QDebug>
 #include <QDragEnterEvent>
+#include <QHBoxLayout>
 #include <QPushButton>
 
+#include "AudioChannelBuffer.h"
 #include "AudioEngine.h"
 #include "Engine.h"
 #include "InstrumentPlayHandle.h"
 #include "InstrumentTrack.h"
 #include "Lv2SubPluginFeatures.h"
+#include "Mixer.h"
+#include "MxmPluginBridge.h"
+#include "PluginBusRouting.h"
+#include "PluginBusRoutingView.h"
 #include "StringPairDrag.h"
 #include "Clipboard.h"
 
@@ -82,6 +88,15 @@ Lv2Instrument::Lv2Instrument(InstrumentTrack *instrumentTrackArg,
 	),
 	Lv2ControlBase(this, key->attributes["uri"])
 {
+	m_bridge = createBridge(this);
+	if (m_bridge) { m_bridge->init(); }
+	setReloadCallback([this]()
+	{
+		if (m_bridge) { m_bridge->refresh(); }
+		updateOutputBus();
+	});
+	updateOutputBus();
+
 	clearRunningNotes();
 
 	connect(instrumentTrack()->pitchRangeModel(), SIGNAL(dataChanged()),
@@ -99,6 +114,7 @@ Lv2Instrument::Lv2Instrument(InstrumentTrack *instrumentTrackArg,
 
 Lv2Instrument::~Lv2Instrument()
 {
+	clearPluginBusRoutes();
 	Engine::audioEngine()->removePlayHandlesOfTypes(instrumentTrack(),
 		PlayHandle::Type::NotePlayHandle | PlayHandle::Type::InstrumentPlayHandle);
 }
@@ -110,6 +126,7 @@ void Lv2Instrument::reload()
 {
 	Lv2ControlBase::reload();
 	clearRunningNotes();
+	if (auto* mixer = Engine::mixer()) { mixer->refreshPluginBusRoutes(); }
 	emit modelChanged();
 }
 
@@ -140,6 +157,7 @@ void Lv2Instrument::onSampleRateChanged()
 void Lv2Instrument::saveSettings(QDomDocument &doc, QDomElement &that)
 {
 	Lv2ControlBase::saveSettings(doc, that);
+	savePluginBusRoutes(doc, that);
 }
 
 
@@ -148,6 +166,7 @@ void Lv2Instrument::saveSettings(QDomDocument &doc, QDomElement &that)
 void Lv2Instrument::loadSettings(const QDomElement &that)
 {
 	Lv2ControlBase::loadSettings(that);
+	loadPluginBusRoutes(that);
 }
 
 
@@ -185,16 +204,57 @@ void Lv2Instrument::playNote(NotePlayHandle *nph, SampleFrame*)
 
 
 
-void Lv2Instrument::play(SampleFrame* buf)
+void Lv2Instrument::play(SampleFrame* /*buf*/)
 {
-	copyModelsFromLmms();
+	if (!m_bridge || !m_bridge->isValid()) { return; }
 
-	f_cnt_t fpp = Engine::audioEngine()->framesPerPeriod();
+	const f_cnt_t frames = Engine::audioEngine()->framesPerPeriod();
+	if (!m_outputBuffer || m_outputBuffer->frames() != frames)
+	{
+		updateOutputBus();
+	}
 
-	run(fpp);
+	m_bridge->run(frames);
+	if (!m_outputBuffer) { return; }
 
-	copyModelsToLmms();
-	copyBuffersToLmms(buf, fpp);
+	m_bridge->copyBuffersToLmms(
+		logicalBuffers(*m_outputBuffer, m_outputLayout), m_outputLayout, frames);
+	m_outputBuffer->updateAllSilenceFlags();
+}
+
+
+
+
+void Lv2Instrument::updateOutputBus()
+{
+	m_outputBuffer.reset();
+	m_outputLayout = AudioChannelLayout::stereo();
+	if (!m_bridge || !m_bridge->isValid()) { return; }
+
+	int mainIndex = -1;
+	for (int index = 0; index < m_bridge->audioBusCount(bridge::BusDirection::Output);
+		++index)
+	{
+		bridge::AudioBusInfo info;
+		if (m_bridge->audioBusInfo(bridge::BusDirection::Output, index, info)
+			&& info.isMain)
+		{
+			mainIndex = index;
+			break;
+		}
+	}
+	if (mainIndex < 0) { mainIndex = 0; }
+
+	bridge::AudioBusInfo info;
+	if (!m_bridge->audioBusInfo(bridge::BusDirection::Output, mainIndex, info)
+		|| info.channels <= 0)
+	{
+		return;
+	}
+
+	m_outputLayout = info.layout;
+	const auto frames = Engine::audioEngine()->framesPerPeriod();
+	m_outputBuffer = createChannelBuffer(frames, m_outputLayout);
 }
 
 
@@ -249,6 +309,27 @@ Lv2InsView::Lv2InsView(Lv2Instrument *_instrument, QWidget *_parent) :
 	if (m_helpButton) {
 		connect(m_helpButton, &QPushButton::toggled,
 			this, [this](bool visible){ toggleHelp(visible); });
+	}
+
+	Lv2Instrument* instrument = castModel<Lv2Instrument>();
+	MxmPluginBridge* bridge = instrument->pluginBridge();
+	if (bridge && m_buttonLayout)
+	{
+		auto* routingButton = new QPushButton(tr("Plugin bus routing..."), this);
+		connect(routingButton, &QPushButton::clicked, this, [this, instrument, bridge]
+		{
+			showPluginBusRoutingDialog(this, bridge, instrument->pluginBusRoutes(),
+				[instrument](const PluginBusRoute& route)
+				{
+					return instrument->setPluginBusRoute(route);
+				},
+				[instrument](bridge::BusDirection direction, const QString& busId)
+				{
+					return instrument->removePluginBusRoute(direction, busId);
+				},
+				true);
+		});
+		m_buttonLayout->addWidget(routingButton);
 	}
 }
 

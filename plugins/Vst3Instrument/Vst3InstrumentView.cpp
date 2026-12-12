@@ -72,7 +72,8 @@ Vst3InstrumentView::Vst3InstrumentView(Vst3Instrument* instrument, QWidget* pare
 			[this](bridge::BusDirection direction, const QString& busId)
 			{
 				return m_instrument->removePluginBusRoute(direction, busId);
-			});
+			},
+			true);
 	});
 	layout->addWidget(m_routingButton);
 

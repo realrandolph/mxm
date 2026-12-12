@@ -53,15 +53,19 @@ namespace mxm
 
 class MidiEvent;
 class Model;
-class SampleFrame;
 
 /**
 	Format-neutral mapping of the plugin bridge into MXM's plugin environment.
 
 	This class owns a single `bridge::IPlugin` (a format adapter) and exposes the
-	subset of it that MXM understands: automatable parameters, audio processing,
-	note/event input, state save/restore and editor lifetime. It contains no
-	format-specific code, so CLAP and other adapters reuse it unchanged.
+	subset of it that MXM understands: automatable parameters, bus-indexed audio
+	processing, note/event input, state save/restore and editor lifetime. It
+	contains no format-specific code, so CLAP and other adapters reuse it
+	unchanged.
+
+	Adapters must report their audio buses. The bridge never invents a main bus
+	for an adapter that omits bus metadata; doing so would hide a broken adapter
+	behind a second, stereo-only processing path.
 */
 class MXM_EXPORT MxmPluginBridge : public bridge::IHost
 {
@@ -90,10 +94,9 @@ public:
 	// --- audio thread helpers ---
 	//! Setup processing and bus buffers. Must be called from the UI thread.
 	void prepare();
-	//! Copy an interleaved stereo MXM buffer into the plugin's main input bus.
-	void copyBuffersFromLmms(const SampleFrame* buf, f_cnt_t frames);
-	//! Copy the plugin's main output bus into an interleaved stereo MXM buffer.
-	void copyBuffersToLmms(SampleFrame* buf, f_cnt_t frames) const;
+	//! Rebuild bus topology and buffers after the adapter changed its buses.
+	//! Must be called from the UI thread while the engine is paused.
+	void refresh();
 	//! Copy a host bus view into a plugin input bus by speaker role.
 	//! Plugin channels without a matching host role (or discrete channel
 	//! index) are silenced; host channels the plugin cannot consume are left
@@ -122,8 +125,7 @@ public:
 	void handleMidiEvent(const MidiEvent& event, f_cnt_t offset);
 
 	// --- audio buses ---
-	//! Number of audio buses reported by the adapter. Adapters without bus
-	//! metadata report one main bus per non-empty direction.
+	//! Number of audio buses reported by the adapter.
 	int audioBusCount(bridge::BusDirection direction) const;
 	//! Identity of one audio bus. Returns false past the reported bus count.
 	bool audioBusInfo(bridge::BusDirection direction, int index,

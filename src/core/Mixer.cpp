@@ -1016,9 +1016,22 @@ auto Mixer::pluginBusRouteErrorImpl(const void* owner, const PluginBusRoute& rou
 	}
 	if (info.isMain)
 	{
-		return route.direction == bridge::BusDirection::Input
-			? tr("The main input is already fed by the hosting signal; choose an auxiliary input bus.")
-			: tr("The main output is already routed to the hosting channel; choose an auxiliary output bus.");
+		// Effects receive their hosting signal on the main input automatically.
+		// Instruments have no hosting audio signal, so their main input bus is
+		// an ordinary assignable route. Main outputs are always implicit.
+		const bool assignableMainInput = route.direction == bridge::BusDirection::Input
+			&& dynamic_cast<const Instrument*>(host->owner) != nullptr;
+		if (!assignableMainInput)
+		{
+			return route.direction == bridge::BusDirection::Input
+				? tr("The main input is already fed by the hosting signal; choose an auxiliary input bus.")
+				: tr("The main output is already routed to the hosting channel; choose an auxiliary output bus.");
+		}
+	}
+
+	if (route.direction == bridge::BusDirection::Input && route.channel == 0)
+	{
+		return tr("The master channel is rendered after every plugin and cannot feed a plugin input.");
 	}
 
 	auto* channel = m_mixerChannels[route.channel];
@@ -1136,13 +1149,19 @@ void Mixer::refreshPluginBusRoutes()
 			{
 				error = tr("The saved plugin bus is not available in this plugin instance.");
 			}
-			else if (info.isMain)
+			else if (info.isMain && !(prepared.instrument != nullptr
+				&& assignment.direction == bridge::BusDirection::Input))
 			{
 				error = tr("Only auxiliary plugin buses can be assigned.");
 			}
 			else if (assignment.channel >= numChannels())
 			{
 				error = tr("The mixer channel does not exist.");
+			}
+			else if (assignment.direction == bridge::BusDirection::Input
+				&& assignment.channel == 0)
+			{
+				error = tr("The master channel is rendered after every plugin and cannot feed a plugin input.");
 			}
 			else
 			{
@@ -1238,7 +1257,8 @@ void Mixer::processGraph(const std::vector<AudioBusHandle*>& buses)
 		}
 	}
 
-	// Plugin bus routes contribute scheduling edges.
+	// Plugin bus routes contribute scheduling edges. Instrument inputs delay
+	// the hosting bus, which runs the instrument only after this point.
 	for (const MixerPluginRoute& route : m_pluginRoutes)
 	{
 		if (!route.valid) { continue; }
