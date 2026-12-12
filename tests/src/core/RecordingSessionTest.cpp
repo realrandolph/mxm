@@ -30,6 +30,7 @@
 #include <chrono>
 #include <cmath>
 #include <memory>
+#include <optional>
 #include <thread>
 #include <vector>
 
@@ -283,10 +284,14 @@ private slots:
 
 	void init()
 	{
+		// Tests render periods explicitly and use stack-owned tracks. Exclude the
+		// dummy device thread until those tracks have been destroyed.
+		guard.emplace(engine->requestChangesGuard());
 		song->stop();
 		song->clearErrors();
 		song->recording().setHardwareLatencyFrames(0);
 	}
+	void cleanup() { guard.reset(); }
 
 	void CountIn_GatesCaptureAndCancelIsEmpty()
 	{
@@ -1120,6 +1125,7 @@ private slots:
 private:
 	Song* song = nullptr;
 	AudioEngine* engine = nullptr;
+	std::optional<AudioEngine::RequestChangesGuard> guard;
 };
 
 QTEST_GUILESS_MAIN(RecordingSessionTest)
