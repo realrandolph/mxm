@@ -205,8 +205,6 @@ protected slots:
 	bool toggleStepRecording();
 	void stop();
 
-	void startRecordNote( const mxm::Note & n );
-	void finishRecordNote( const mxm::Note & n );
 	void updateRecordingState();
 
 	void horScrolled( int new_pos );

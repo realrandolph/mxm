@@ -918,8 +918,10 @@ void PianoRoll::setCurrentMidiClip( MidiClip* newMidiClip )
 	// make sure to always get informed about the MIDI clip being destroyed
 	connect( m_midiClip, SIGNAL(destroyedMidiClip(mxm::MidiClip*)), this, SLOT(hideMidiClip(mxm::MidiClip*)));
 
-	connect( m_midiClip->instrumentTrack(), SIGNAL( midiNoteOn( const mxm::Note& ) ), this, SLOT( startRecordNote( const mxm::Note& ) ) );
-	connect( m_midiClip->instrumentTrack(), SIGNAL( midiNoteOff( const mxm::Note& ) ), this, SLOT( finishRecordNote( const mxm::Note& ) ) );
+	connect(m_midiClip->instrumentTrack(), &InstrumentTrack::midiNoteOn, this,
+		[this](const Note& note) { if (m_stepRecorder.isRecording()) { m_stepRecorder.notePressed(note); } });
+	connect(m_midiClip->instrumentTrack(), &InstrumentTrack::midiNoteOff, this,
+		[this](const Note& note) { if (m_stepRecorder.isRecording()) { m_stepRecorder.noteReleased(note); } });
 	connect( m_midiClip, SIGNAL(dataChanged()), this, SLOT(update()));
 	connect( m_midiClip->instrumentTrack()->pianoModel(), SIGNAL(dataChanged()), this, SLOT(update()));
 
@@ -4472,27 +4474,6 @@ void PianoRoll::updateRecordingState()
 }
 
 
-
-
-
-void PianoRoll::startRecordNote(const Note & n )
-{
-	// Live take notes are captured on the sample clock by RecordingSession.
-	// This signal path remains for the mutually exclusive step recorder.
-	if (m_stepRecorder.isRecording())
-	{
-		m_stepRecorder.notePressed(n);
-	}
-}
-
-
-void PianoRoll::finishRecordNote(const Note & n )
-{
-	if (m_stepRecorder.isRecording())
-	{
-		m_stepRecorder.noteReleased(n);
-	}
-}
 
 
 

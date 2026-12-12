@@ -355,20 +355,10 @@ public:
 	 *
 	 * @param dst An audio buffer view to write into. Both interleaved and planar overloads are provided.
 	 */
-	void renderNextBuffer(InterleavedBufferView<float> dst)
-	{
-		beginRenderCallback();
-		renderNextBuffer<InterleavedBufferView<float>>(dst);
-		endRenderCallback();
-	}
+	void renderNextBuffer(InterleavedBufferView<float> dst) { renderNextBuffer<InterleavedBufferView<float>>(dst); }
 
 	//! @copydoc renderNextBuffer(InterleavedBufferView<float>)
-	void renderNextBuffer(PlanarBufferView<float> dst)
-	{
-		beginRenderCallback();
-		renderNextBuffer<PlanarBufferView<float>>(dst);
-		endRenderCallback();
-	}
+	void renderNextBuffer(PlanarBufferView<float> dst) { renderNextBuffer<PlanarBufferView<float>>(dst); }
 
 	/**
 	 * @brief Changes the master bus layout used for rendering and export.
@@ -416,9 +406,13 @@ signals:
 
 
 private:
+	template<typename Buffer>
+	void pushTrackInputFramesImpl(quint64 id, Buffer frames, std::uint64_t startSample);
+
 	void renderNextBuffer(AudioBufferView<float> auto dst)
 	{
 		if (!m_masterBufferRead || dst.channels() == 0) { return; }
+		beginRenderCallback();
 
 		const auto source = logicalBuffers(*m_masterBufferRead, m_masterLayout);
 		const auto sourceChannels = source.channels();
@@ -432,7 +426,7 @@ private:
 				// A period starts at this offset in the device callback. Keep
 				// that offset so its sample/time correlation is not compressed
 				// when several periods are rendered in one callback.
-				if (m_renderCallbackActive) { m_renderCallbackFrame = frame; }
+				m_renderCallbackFrame = frame;
 				renderNextPeriod();
 			}
 
@@ -473,6 +467,7 @@ private:
 
 			++m_outputBufferReadIndex;
 		}
+		endRenderCallback();
 	}
 
 	AudioEngine( bool renderOnly );

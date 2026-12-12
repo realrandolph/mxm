@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <type_traits>
 
 #include <QMetaObject>
 
@@ -401,7 +402,8 @@ void AudioEngine::pushTrackInputFrames(quint64 id, PlanarBufferView<const float>
 }
 
 
-void AudioEngine::pushTrackInputFrames(quint64 id, PlanarBufferView<const float> frames, std::uint64_t startSample)
+template<typename Buffer>
+void AudioEngine::pushTrackInputFramesImpl(quint64 id, Buffer frames, std::uint64_t startSample)
 {
 	if (id == 0 || frames.empty() || frames.channels() == 0) { return; }
 
@@ -423,10 +425,25 @@ void AudioEngine::pushTrackInputFrames(quint64 id, PlanarBufferView<const float>
 		[&](std::uint32_t write, f_cnt_t frameOffset, f_cnt_t copied) {
 			for (ch_cnt_t channel = 0; channel < slot->channels; ++channel)
 			{
-				std::copy_n(frames.bufferPtr(channel) + frameOffset, copied,
-					slot->queue->buffer(channel).data() + write * slot->queueBlockFrames);
+				auto* destination = slot->queue->buffer(channel).data() + write * slot->queueBlockFrames;
+				if constexpr (std::is_same_v<Buffer, PlanarBufferView<const float>>)
+				{
+					std::copy_n(frames.bufferPtr(channel) + frameOffset, copied, destination);
+				}
+				else
+				{
+					for (f_cnt_t frame = 0; frame < copied; ++frame)
+					{
+						destination[frame] = frames.framePtr(frameOffset + frame)[channel];
+					}
+				}
 			}
 		});
+}
+
+void AudioEngine::pushTrackInputFrames(quint64 id, PlanarBufferView<const float> frames, std::uint64_t startSample)
+{
+	pushTrackInputFramesImpl(id, frames, startSample);
 }
 
 void AudioEngine::pushTrackInputFrames(quint64 id, InterleavedBufferView<const float> frames)
@@ -437,29 +454,7 @@ void AudioEngine::pushTrackInputFrames(quint64 id, InterleavedBufferView<const f
 
 void AudioEngine::pushTrackInputFrames(quint64 id, InterleavedBufferView<const float> frames, std::uint64_t startSample)
 {
-	if (id == 0 || frames.empty() || frames.channels() == 0) { return; }
-
-	const auto found = std::ranges::find_if(m_trackInputs, [id](const auto& slot) {
-		return slot.id.load(std::memory_order_acquire) == id;
-	});
-	if (found == m_trackInputs.end() || !found->queue || found->queueBlockFrames == 0) { return; }
-	if (frames.channels() != found->channels)
-	{
-		found->droppedFrames.fetch_add(frames.frames(), std::memory_order_relaxed);
-		return;
-	}
-
-	enqueueTrackInputBlocks(*found, frames.frames(), InputCaptureBlocks, startSample,
-		[&](std::uint32_t write, f_cnt_t frameOffset, f_cnt_t copied) {
-			for (ch_cnt_t channel = 0; channel < found->channels; ++channel)
-			{
-				auto* destination = found->queue->buffer(channel).data() + write * found->queueBlockFrames;
-				for (f_cnt_t frame = 0; frame < copied; ++frame)
-				{
-					destination[frame] = frames.framePtr(frameOffset + frame)[channel];
-				}
-			}
-		});
+	pushTrackInputFramesImpl(id, frames, startSample);
 }
 
 
@@ -624,19 +619,14 @@ void AudioEngine::setInputClockAnchor(std::uint64_t sample, InputClockTime time)
 	m_inputClockTime.store(
 		std::chrono::duration_cast<std::chrono::nanoseconds>(time.time_since_epoch()).count(),
 		std::memory_order_relaxed);
-	m_inputClockRate.store(outputSampleRate(), std::memory_order_relaxed);
+	m_inputClockRate.store(time == InputClockTime{} ? 0 : outputSampleRate(), std::memory_order_relaxed);
 	m_inputClockGeneration.store(generation + 2, std::memory_order_release);
 }
 
 
 void AudioEngine::resetInputClockAnchor()
 {
-	const auto generation = m_inputClockGeneration.load(std::memory_order_relaxed);
-	m_inputClockGeneration.store(generation + 1, std::memory_order_relaxed);
-	m_inputClockSample.store(0, std::memory_order_relaxed);
-	m_inputClockTime.store(0, std::memory_order_relaxed);
-	m_inputClockRate.store(0, std::memory_order_relaxed);
-	m_inputClockGeneration.store(generation + 2, std::memory_order_release);
+	setInputClockAnchor(0, {});
 }
 
 
