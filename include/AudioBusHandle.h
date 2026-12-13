@@ -103,10 +103,13 @@ public:
 
 	//! Graph scheduling used by Mixer::processGraph().
 	void prepareGraph();
+	void setGraphDependencyCount(std::size_t count) { m_graphDependencyCount = count; }
 	void addGraphDependency() { ++m_graphDependencyCount; }
 	auto graphDependencyCount() const -> std::size_t { return m_graphDependencyCount; }
 	void incrementGraphDependencies();
 	void queueGraphJob();
+	void setTopologyIndex(std::size_t index) { m_topologyIndex = index; }
+	auto topologyIndex() const -> std::size_t { return m_topologyIndex; }
 
 	//! Delay compensation prepared on the model thread by Mixer::recalculateLatency().
 	void prepareLatencyCompensation(f_cnt_t inputDelaySamples, f_cnt_t outputDelaySamples);
@@ -146,6 +149,7 @@ private:
 	std::atomic<bool> m_corrupted = false;
 
 	std::size_t m_graphDependencyCount = 0;
+	std::size_t m_topologyIndex = static_cast<std::size_t>(-1);
 	std::atomic<std::size_t> m_graphDependenciesMet{0};
 	std::atomic<bool> m_graphQueued{false};
 

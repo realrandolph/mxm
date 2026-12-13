@@ -436,6 +436,32 @@ private:
 	//! Prepared plugin-bus routing edges. Persistent assignments live on hosts.
 	std::vector<MixerPluginRoute> m_pluginRoutes;
 
+	//! Precompiled RT-safe execution adjacency rebuilt under requestChangesGuard().
+	struct CompiledTopology
+	{
+		struct ChannelNode
+		{
+			std::size_t pluginDeps = 0;
+			std::vector<MixerChannel*> pluginOutChannels;
+			std::vector<AudioBusHandle*> pluginOutBuses;
+			std::vector<std::size_t> auxOutputRoutes;
+		};
+
+		struct BusNode
+		{
+			const AudioBusHandle* bus = nullptr;
+			std::size_t pluginDeps = 0;
+			std::vector<MixerChannel*> auxOutChannels;
+			std::vector<std::size_t> auxOutputRoutes;
+		};
+
+		std::vector<ChannelNode> channels;
+		std::vector<BusNode> buses;
+	};
+	CompiledTopology m_topology;
+
+	auto compiledBus(const AudioBusHandle* bus) const -> const CompiledTopology::BusNode*;
+
 	using RoutingGraph = std::unordered_map<const void*, std::vector<const void*>>;
 
 	struct PluginHostRef
@@ -459,7 +485,7 @@ private:
 
 	void remapPluginBusChannels(const std::function<mix_ch_t(mix_ch_t)>& remap);
 	void recalculateLatencyLocked();
-	void processPluginBusOutputsForNode(const void* hostNode);
+	void processPluginBusOutputRoutes(const std::vector<std::size_t>& routeIndices);
 	auto validatePluginBusRoute(const PluginHostRef& host, const PluginBusRoute& route,
 		const RoutingGraph& graph, bridge::AudioBusInfo& info) const -> QString;
 	auto buildBaseRoutingGraph(const std::vector<PluginHostRef>& hosts) const -> RoutingGraph;

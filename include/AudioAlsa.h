@@ -102,6 +102,7 @@ private:
 	void run() override;
 
 	auto supportsTrackInputPorts() const -> bool override;
+	auto hardwareLatencyFrames() const -> f_cnt_t override { return static_cast<f_cnt_t>(m_bufferSize); }
 	auto registerTrackInputPort(quint64 id, const QString& name, ch_cnt_t channels) -> bool override;
 	void unregisterTrackInputPort(quint64 id) override;
 	auto inputSources() const -> std::vector<AudioInputSource> override;

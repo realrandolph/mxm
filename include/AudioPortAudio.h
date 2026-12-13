@@ -89,6 +89,7 @@ private:
 	void stopProcessingImpl() override;
 
 	auto supportsTrackInputPorts() const -> bool override { return m_supportsCapture; }
+	auto hardwareLatencyFrames() const -> f_cnt_t override;
 	auto registerTrackInputPort(quint64 id, const QString& name, ch_cnt_t channels) -> bool override;
 	void unregisterTrackInputPort(quint64 id) override;
 	auto inputSources() const -> std::vector<AudioInputSource> override;

@@ -288,6 +288,29 @@ void AudioJack::resizeTrackInputBuffers(jack_nframes_t nframes)
 	}
 }
 
+auto AudioJack::hardwareLatencyFrames() const -> f_cnt_t
+{
+	jack_nframes_t playbackLatency = 0;
+	if (!m_outputPorts.empty() && m_outputPorts.front())
+	{
+		jack_latency_range_t range{};
+		jack_port_get_latency_range(m_outputPorts.front(), JackPlaybackLatency, &range);
+		playbackLatency = range.max;
+	}
+	jack_nframes_t captureLatency = 0;
+	for (const auto& trackInput : m_trackInputPorts)
+	{
+		if (!trackInput.ports.empty() && trackInput.ports.front())
+		{
+			jack_latency_range_t range{};
+			jack_port_get_latency_range(trackInput.ports.front(), JackCaptureLatency, &range);
+			captureLatency = std::max(captureLatency, range.max);
+		}
+	}
+	const auto total = playbackLatency + captureLatency;
+	return total > 0 ? static_cast<f_cnt_t>(total) : static_cast<f_cnt_t>(m_bufferFrames);
+}
+
 void AudioJack::attemptToConnect(size_t index, const char *mxm_port_type, const char *source_port, const char *destination_port)
 {
 	std::printf("Attempting to reconnect %s port %u: %s -> %s", mxm_port_type, static_cast<unsigned int>(index), source_port, destination_port);

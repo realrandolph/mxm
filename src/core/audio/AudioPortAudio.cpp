@@ -24,6 +24,7 @@
  */
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <iostream>
 #include <memory>
@@ -251,6 +252,15 @@ AudioPortAudio::AudioPortAudio(bool& successful, AudioEngine* engine)
 
 	QObject::connect(&m_streamMonitor, &QTimer::timeout, [this] { checkStreamStatus(); });
 	m_streamMonitor.start(1000);
+}
+
+auto AudioPortAudio::hardwareLatencyFrames() const -> f_cnt_t
+{
+	if (!m_paStream) { return 0; }
+	const auto* info = Pa_GetStreamInfo(m_paStream);
+	if (!info) { return 0; }
+	const double totalSeconds = std::max(0.0, info->outputLatency) + std::max(0.0, info->inputLatency);
+	return static_cast<f_cnt_t>(std::llround(totalSeconds * static_cast<double>(sampleRate())));
 }
 
 AudioPortAudio::~AudioPortAudio()

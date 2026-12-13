@@ -70,6 +70,7 @@ public:
 	//! PulseAudio capture sources are routed directly to per-track input
 	//! streams, independent of the playback channel configuration.
 	auto supportsTrackInputPorts() const -> bool override { return m_supportsCapture; }
+	auto hardwareLatencyFrames() const -> f_cnt_t override;
 	auto registerTrackInputPort(quint64 id, const QString& name, ch_cnt_t channels) -> bool override;
 	void unregisterTrackInputPort(quint64 id) override;
 	auto inputSources() const -> std::vector<AudioInputSource> override;
@@ -132,6 +133,7 @@ private:
 	mutable std::mutex m_monitoredDeviceMutex;
 	QString m_monitoredDevice;
 	std::atomic_bool m_streamFailureReported{false};
+	std::atomic<f_cnt_t> m_reportedLatencyFrames{0};
 
 	std::unordered_map<quint64, TrackInput> m_trackInputs;
 	pa_threaded_mainloop* m_captureMainLoop = nullptr;

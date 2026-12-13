@@ -1017,6 +1017,7 @@ void AudioEngine::removeAudioBusHandle(AudioBusHandle* busHandle)
 		m_audioBusHandles.erase(it);
 	}
 	doneChangeInModel();
+	if (auto* mixer = Engine::mixer()) { mixer->recalculateLatency(); }
 }
 
 

@@ -73,19 +73,16 @@ enum class GraphEdgeKind
 	PluginOutput,
 };
 
-//! Single authoritative execution-edge enumerator shared by Mixer::processGraph()
-//! and Mixer::recalculateLatencyLocked() (zero allocation; RT-safe).
+//! Single authoritative execution-edge enumerator used on the model thread by
+//! Mixer::recalculateLatencyLocked() to compute PDC and build the RT topology snapshot.
 template<typename Visitor>
 void forEachExecutionEdge(const std::vector<AudioBusHandle*>& buses,
 	const std::vector<MixerChannel*>& channels,
 	const MixerRouteVector& mixerRoutes,
 	const std::vector<MixerPluginRoute>& pluginRoutes,
+	const std::unordered_map<const void*, std::size_t>& nodeIndex,
 	Visitor&& visit)
 {
-	const auto hasBus = [&buses](const AudioBusHandle* bus)
-	{
-		return bus != nullptr && std::find(buses.begin(), buses.end(), bus) != buses.end();
-	};
 	for (AudioBusHandle* bus : buses)
 	{
 		if (bus && bus->nextMixerChannel() < channels.size())
@@ -101,7 +98,10 @@ void forEachExecutionEdge(const std::vector<AudioBusHandle*>& buses,
 	{
 		const MixerPluginRoute& route = pluginRoutes[i];
 		if (!route.valid() || route.assignment.channel >= channels.size()) { continue; }
-		if (!route.hostChannel && !hasBus(route.hostBus)) { continue; }
+		if (!route.hostChannel && (!route.hostBus || nodeIndex.find(route.hostBus) == nodeIndex.end()))
+		{
+			continue;
+		}
 		auto* channel = channels[route.assignment.channel];
 		if (route.assignment.direction == bridge::BusDirection::Input)
 		{
@@ -1232,14 +1232,23 @@ void Mixer::recalculateLatencyLocked()
 		for (Track* track : Engine::patternStore()->tracks()) { collectTrackInstLatency(track); }
 	}
 
-	// Build indexed adjacency, reverse adjacency, and outgoing plugin-route index
-	// in a single pass over the shared execution topology.
+	// Build indexed adjacency, reverse adjacency, outgoing plugin-route index,
+	// and the precompiled RT execution snapshot in one pass over the topology.
 	std::vector<std::vector<std::size_t>> adj(nodeCount);
 	std::vector<std::vector<std::size_t>> revAdj(nodeCount);
 	std::vector<std::vector<std::size_t>> outPluginRoutes(nodeCount);
 	std::vector<std::size_t> inDegree(nodeCount, 0);
 
-	forEachExecutionEdge(buses, m_mixerChannels, m_mixerRoutes, m_pluginRoutes,
+	CompiledTopology compiled;
+	compiled.channels.resize(channelCount);
+	compiled.buses.resize(busCount);
+	for (std::size_t b = 0; b < busCount; ++b)
+	{
+		compiled.buses[b].bus = buses[b];
+		if (buses[b]) { buses[b]->setTopologyIndex(b); }
+	}
+
+	forEachExecutionEdge(buses, m_mixerChannels, m_mixerRoutes, m_pluginRoutes, nodeIndex,
 		[&](const void* from, const void* to, GraphEdgeKind kind, std::size_t routeIdx)
 	{
 		const auto fromIt = nodeIndex.find(from);
@@ -1248,14 +1257,45 @@ void Mixer::recalculateLatencyLocked()
 		{
 			return;
 		}
-		adj[fromIt->second].push_back(toIt->second);
-		revAdj[toIt->second].push_back(fromIt->second);
-		++inDegree[toIt->second];
-		if (kind == GraphEdgeKind::PluginInput || kind == GraphEdgeKind::PluginOutput)
+		const std::size_t u = fromIt->second;
+		const std::size_t v = toIt->second;
+		adj[u].push_back(v);
+		revAdj[v].push_back(u);
+		++inDegree[v];
+
+		if (kind == GraphEdgeKind::PluginInput)
 		{
-			outPluginRoutes[fromIt->second].push_back(routeIdx);
+			outPluginRoutes[u].push_back(routeIdx);
+			const std::size_t srcCh = u - busCount;
+			if (v < busCount)
+			{
+				compiled.channels[srcCh].pluginOutBuses.push_back(buses[v]);
+				++compiled.buses[v].pluginDeps;
+			}
+			else
+			{
+				compiled.channels[srcCh].pluginOutChannels.push_back(m_mixerChannels[v - busCount]);
+				++compiled.channels[v - busCount].pluginDeps;
+			}
+		}
+		else if (kind == GraphEdgeKind::PluginOutput)
+		{
+			outPluginRoutes[u].push_back(routeIdx);
+			const std::size_t dstCh = v - busCount;
+			++compiled.channels[dstCh].pluginDeps;
+			if (u < busCount)
+			{
+				compiled.buses[u].auxOutChannels.push_back(m_mixerChannels[dstCh]);
+				compiled.buses[u].auxOutputRoutes.push_back(routeIdx);
+			}
+			else
+			{
+				compiled.channels[u - busCount].pluginOutChannels.push_back(m_mixerChannels[dstCh]);
+				compiled.channels[u - busCount].auxOutputRoutes.push_back(routeIdx);
+			}
 		}
 	});
+	m_topology = std::move(compiled);
 
 	// Kahn's topological sort in O(V + E).
 	std::vector<std::size_t> topoOrder;
@@ -1593,36 +1633,49 @@ void Mixer::refreshPluginBusRoutes()
 }
 
 
+auto Mixer::compiledBus(const AudioBusHandle* bus) const -> const CompiledTopology::BusNode*
+{
+	if (!bus) { return nullptr; }
+	const auto idx = bus->topologyIndex();
+	if (idx < m_topology.buses.size() && m_topology.buses[idx].bus == bus)
+	{
+		return &m_topology.buses[idx];
+	}
+	return nullptr;
+}
+
+
 void Mixer::processGraph(const std::vector<AudioBusHandle*>& buses)
 {
 	AudioEngineWorkerThread::resetJobQueue(
 		AudioEngineWorkerThread::JobQueue::OperationMode::Dynamic);
 
-	for (auto* channel : m_mixerChannels)
+	const std::size_t channelCount = m_mixerChannels.size();
+	for (std::size_t c = 0; c < channelCount; ++c)
 	{
+		auto* channel = m_mixerChannels[c];
 		channel->m_dependenciesMet = 0;
 		channel->m_queued = false;
 		channel->reset();
 		channel->m_muted = channel->m_muteModel.value();
-		channel->m_graphDependencyCount = 0;
+		channel->m_graphDependencyCount = c < m_topology.channels.size()
+			? m_topology.channels[c].pluginDeps : 0;
 	}
 
-	// Track bus main outputs and plugin routes are graph predecessors; mixer
-	// sends are already accounted for in channel->m_receives.size().
-	for (auto* bus : buses) { bus->prepareGraph(); }
-	forEachExecutionEdge(buses, m_mixerChannels, m_mixerRoutes, m_pluginRoutes,
-		[this](const void*, const void* to, GraphEdgeKind kind, std::size_t routeIdx)
+	// Track bus main outputs and precompiled plugin-route dependencies are
+	// combined here; mixer sends are already counted by channel->m_receives.
+	for (auto* bus : buses)
 	{
-		if (kind == GraphEdgeKind::ChannelSend) { return; }
-		if (kind == GraphEdgeKind::PluginInput && m_pluginRoutes[routeIdx].hostBus)
+		bus->prepareGraph();
+		if (const auto* bNode = compiledBus(bus))
 		{
-			m_pluginRoutes[routeIdx].hostBus->addGraphDependency();
+			bus->setGraphDependencyCount(bNode->pluginDeps);
 		}
-		else
+		if (bus->nextMixerChannel() < channelCount)
 		{
-			++static_cast<MixerChannel*>(const_cast<void*>(to))->m_graphDependencyCount;
+			++m_mixerChannels[bus->nextMixerChannel()]->m_graphDependencyCount;
 		}
-	});
+	}
 
 	for (auto* bus : buses)
 	{
@@ -1641,11 +1694,12 @@ void Mixer::processGraph(const std::vector<AudioBusHandle*>& buses)
 }
 
 
-void Mixer::processPluginBusOutputsForNode(const void* hostNode)
+void Mixer::processPluginBusOutputRoutes(const std::vector<std::size_t>& routeIndices)
 {
-	for (MixerPluginRoute& route : m_pluginRoutes)
+	for (const std::size_t idx : routeIndices)
 	{
-		if (route.hostNode() != hostNode) { continue; }
+		if (idx >= m_pluginRoutes.size()) { continue; }
+		MixerPluginRoute& route = m_pluginRoutes[idx];
 		if (!route.valid() || !route.owner || !route.bridge
 			|| route.assignment.direction != bridge::BusDirection::Output)
 		{
@@ -1683,13 +1737,23 @@ void Mixer::processPluginBusOutputsForNode(const void* hostNode)
 
 void Mixer::processPluginBusOutputs(AudioBusHandle& bus)
 {
-	processPluginBusOutputsForNode(&bus);
+	if (const auto* bNode = compiledBus(&bus))
+	{
+		if (!bNode->auxOutputRoutes.empty())
+		{
+			processPluginBusOutputRoutes(bNode->auxOutputRoutes);
+		}
+	}
 }
 
 
 void Mixer::processPluginBusOutputs(MixerChannel& channel)
 {
-	processPluginBusOutputsForNode(&channel);
+	const auto idx = static_cast<std::size_t>(channel.index());
+	if (idx < m_topology.channels.size() && !m_topology.channels[idx].auxOutputRoutes.empty())
+	{
+		processPluginBusOutputRoutes(m_topology.channels[idx].auxOutputRoutes);
+	}
 }
 
 
@@ -1699,13 +1763,11 @@ void Mixer::processedBus(AudioBusHandle& bus)
 	{
 		m_mixerChannels[bus.nextMixerChannel()]->incrementDeps();
 	}
-	for (const MixerPluginRoute& route : m_pluginRoutes)
+	if (const auto* bNode = compiledBus(&bus))
 	{
-		if (route.valid() && route.hostBus == &bus
-			&& route.assignment.direction == bridge::BusDirection::Output
-			&& route.assignment.channel < numChannels())
+		for (MixerChannel* dependent : bNode->auxOutChannels)
 		{
-			m_mixerChannels[route.assignment.channel]->incrementDeps();
+			dependent->incrementDeps();
 		}
 	}
 }
@@ -1717,20 +1779,17 @@ void Mixer::processedChannel(MixerChannel& channel)
 	{
 		send->receiver()->incrementDeps();
 	}
-	for (const MixerPluginRoute& route : m_pluginRoutes)
+	const auto idx = static_cast<std::size_t>(channel.index());
+	if (idx < m_topology.channels.size())
 	{
-		if (!route.valid()) { continue; }
-		if (route.assignment.direction == bridge::BusDirection::Output
-			&& route.hostChannel == &channel
-			&& route.assignment.channel < numChannels())
+		const auto& cNode = m_topology.channels[idx];
+		for (MixerChannel* dependent : cNode.pluginOutChannels)
 		{
-			m_mixerChannels[route.assignment.channel]->incrementDeps();
+			dependent->incrementDeps();
 		}
-		else if (route.assignment.direction == bridge::BusDirection::Input
-			&& route.assignment.channel == static_cast<mix_ch_t>(channel.index()))
+		for (AudioBusHandle* dependentBus : cNode.pluginOutBuses)
 		{
-			if (route.hostChannel) { route.hostChannel->incrementDeps(); }
-			else if (route.hostBus) { route.hostBus->incrementGraphDependencies(); }
+			dependentBus->incrementGraphDependencies();
 		}
 	}
 }

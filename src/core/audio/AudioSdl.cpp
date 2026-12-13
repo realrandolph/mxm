@@ -214,6 +214,7 @@ AudioSdl::AudioSdl(bool& _success_ful, AudioEngine* _audioEngine)
 		qCritical( "Couldn't open SDL-audio: %s\n", SDL_GetError() );
 		return;
 	}
+	if (actual.samples > 0) { m_audioHandle.samples = actual.samples; }
 	m_activePlaybackUsesDefault = isDefaultPlayback || !configuredPlaybackOpened;
 	m_activePlaybackDevice = m_activePlaybackUsesDefault
 		? QString{} : m_configuredPlaybackDevice;

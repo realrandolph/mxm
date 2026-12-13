@@ -149,9 +149,24 @@ auto RecordingSession::beatInBar() const -> int
 }
 
 
+auto RecordingSession::hardwareLatencyFrames() const -> int
+{
+	const int overrideFrames = m_latencyFrames.load(std::memory_order_relaxed);
+	if (overrideFrames >= 0) { return overrideFrames; }
+	if (auto* engine = Engine::audioEngine())
+	{
+		if (auto* dev = engine->audioDev())
+		{
+			return static_cast<int>(dev->hardwareLatencyFrames());
+		}
+	}
+	return 0;
+}
+
+
 void RecordingSession::setHardwareLatencyFrames(int frames)
 {
-	m_latencyFrames.store(std::max(0, frames), std::memory_order_relaxed);
+	m_latencyFrames.store(frames < 0 ? -1 : frames, std::memory_order_relaxed);
 }
 
 

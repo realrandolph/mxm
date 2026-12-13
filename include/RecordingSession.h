@@ -112,7 +112,10 @@ public:
 	auto beatInBar() const -> int;
 	auto beatsPerBar() const -> int;
 
-	auto hardwareLatencyFrames() const -> int { return m_latencyFrames.load(std::memory_order_relaxed); }
+	//! Hardware I/O latency in frames: explicit override if set (>= 0), otherwise
+	//! queried from the active AudioDevice::hardwareLatencyFrames().
+	auto hardwareLatencyFrames() const -> int;
+	//! Sets an explicit hardware latency override in frames, or passes < 0 to auto-query.
 	void setHardwareLatencyFrames(int frames);
 	//! Net playback-graph PDC offset for capturing onto @a track (in samples):
 	//! - Unmonitored audio capture uses Master playback latency (totalLatencySamples).
@@ -233,7 +236,7 @@ private:
 	std::atomic<f_cnt_t> m_countInRemaining{0};
 	//! Frames between the take's clip origin and the transport at capture start.
 	std::atomic<f_cnt_t> m_captureLead{0};
-	std::atomic<int> m_latencyFrames{0};
+	std::atomic<int> m_latencyFrames{-1};
 	std::atomic_bool m_gated{false};
 	std::atomic_bool m_loopError{false};
 	std::atomic_bool m_loopErrorReported{false};

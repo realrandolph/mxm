@@ -65,8 +65,8 @@ AudioBusHandle::AudioBusHandle(const QString& name, bool hasEffectChain,
 AudioBusHandle::~AudioBusHandle()
 {
 	setExtOutputEnabled(false);
-	Engine::audioEngine()->removeAudioBusHandle(this);
 	if (m_effects) { m_effects->clear(); }
+	Engine::audioEngine()->removeAudioBusHandle(this);
 	if (auto* mixer = Engine::mixer()) { mixer->refreshPluginBusRoutes(); }
 }
 

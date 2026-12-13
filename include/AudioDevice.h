@@ -91,6 +91,9 @@ public:
 		return m_sampleRate;
 	}
 
+	//! Estimated hardware/backend I/O latency in sample frames (0 when unknown or dummy).
+	virtual auto hardwareLatencyFrames() const -> f_cnt_t { return 0; }
+
 	void startProcessing();
 
 	void stopProcessing();

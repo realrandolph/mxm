@@ -23,6 +23,7 @@
  */
 
 #include <algorithm>
+#include <cmath>
 
 #include <QFormLayout>
 #include <QLineEdit>
@@ -454,8 +455,27 @@ void AudioPulseAudio::run()
 	pa_mainloop_free( mainLoop );
 }
 
+auto AudioPulseAudio::hardwareLatencyFrames() const -> f_cnt_t
+{
+	const auto reported = m_reportedLatencyFrames.load(std::memory_order_relaxed);
+	if (reported > 0) { return reported; }
+	return static_cast<f_cnt_t>(std::llround(std::max(0.0, m_latency) * static_cast<double>(sampleRate())));
+}
+
 void AudioPulseAudio::streamWriteCallback(pa_stream*, size_t)
 {
+	if (m_s)
+	{
+		pa_usec_t usec = 0;
+		int negative = 0;
+		if (pa_stream_get_latency(m_s, &usec, &negative) == 0 && !negative)
+		{
+			const auto frames = static_cast<f_cnt_t>(
+				(static_cast<double>(usec) / static_cast<double>(PA_USEC_PER_SEC))
+				* static_cast<double>(sampleRate()));
+			m_reportedLatencyFrames.store(frames, std::memory_order_relaxed);
+		}
+	}
 	auto buf = static_cast<void*>(nullptr);
 	auto maxBufSizeInBytes = audioEngine()->framesPerAudioBuffer() * channels() * sizeof(float);
 
