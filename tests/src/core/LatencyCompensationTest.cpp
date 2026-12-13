@@ -364,14 +364,22 @@ private slots:
 
 	void cleanupTestCase()
 	{
+		m_guard.reset();
 		Engine::destroy();
+	}
+
+	void init()
+	{
+		m_guard.emplace(Engine::audioEngine()->requestChangesGuard());
 	}
 
 	void cleanup()
 	{
+		if (!m_guard) { m_guard.emplace(Engine::audioEngine()->requestChangesGuard()); }
 		Engine::getSong()->clearProject();
 		Engine::mixer()->clear();
 		Engine::mixer()->recalculateLatency();
+		m_guard.reset();
 	}
 
 	void DelayLineMultichannelAndTailFlush()
@@ -768,8 +776,13 @@ private slots:
 		QCOMPARE(mixer->totalLatencySamples(), f_cnt_t{24});
 
 		// 1. Trigger a latency change inside the actual render callback (renderNextPeriod)
-		//    where AudioEngine::isRenderingThread() is true: recalculation must be
-		//    deferred (no RT allocation/recalc), then applied by serviceLatencyChanges().
+		//    where AudioEngine::isRenderingThread() is true (including worker threads):
+		//    recalculation must be deferred (no RT allocation/recalc), then applied by
+		//    serviceLatencyChanges().
+		const auto layout = AudioChannelLayout::stereo();
+		const auto fpp = Engine::audioEngine()->framesPerPeriod();
+		auto impulse = makeImpulseBuffer(layout, fpp, 0.5f);
+		mixer->mixToChannel(*impulse, layout, ch);
 		effect->rawPlugin()->scheduleProcessLatencyChange(0, 88);
 		Engine::audioEngine()->renderNextPeriod();
 		QVERIFY(mixer->hasPendingLatencyChange());
@@ -824,12 +837,19 @@ private slots:
 
 		auto exportToWav = [&](const QString& path) -> WavReadResult
 		{
+			m_guard.reset();
 			Engine::audioEngine()->storeAudioDevice();
 			ProjectRenderer renderer(settings, ProjectRenderer::ExportFileFormat::Wave, path);
-			if (!renderer.isReady()) { return {}; }
+			if (!renderer.isReady())
+			{
+				Engine::audioEngine()->restoreAudioDevice();
+				m_guard.emplace(Engine::audioEngine()->requestChangesGuard());
+				return {};
+			}
 			renderer.startProcessing();
 			renderer.wait();
 			Engine::audioEngine()->restoreAudioDevice();
+			m_guard.emplace(Engine::audioEngine()->requestChangesGuard());
 			return readWav(path);
 		};
 
@@ -936,6 +956,9 @@ private slots:
 
 		session.setHardwareLatencyFrames(0);
 	}
+
+private:
+	std::optional<AudioEngine::RequestChangesGuard> m_guard;
 };
 
 QTEST_GUILESS_MAIN(LatencyCompensationTest)

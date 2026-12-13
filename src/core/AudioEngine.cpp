@@ -1145,6 +1145,11 @@ auto AudioEngine::isRenderingThread() -> bool
 	return s_renderingThread;
 }
 
+void AudioEngine::setRenderingThread(bool rendering)
+{
+	s_renderingThread = rendering;
+}
+
 void AudioEngine::requestChangeInModel()
 {
 	if (s_renderingThread) { return; }

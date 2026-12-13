@@ -380,6 +380,7 @@ public:
 	void doneChangeInModel();
 	auto tryRequestChangeInModel() -> bool;
 	static auto isRenderingThread() -> bool;
+	static void setRenderingThread(bool rendering);
 
 	RequestChangesGuard requestChangesGuard()
 	{

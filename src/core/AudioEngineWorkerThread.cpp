@@ -159,6 +159,7 @@ void AudioEngineWorkerThread::startAndWaitForJobs()
 void AudioEngineWorkerThread::run()
 {
 	disableDenormals();
+	AudioEngine::setRenderingThread(true);
 
 	QMutex m;
 	while( m_quit == false )
@@ -168,6 +169,7 @@ void AudioEngineWorkerThread::run()
 		globalJobQueue.run();
 		m.unlock();
 	}
+	AudioEngine::setRenderingThread(false);
 }
 
 } // namespace mxm
