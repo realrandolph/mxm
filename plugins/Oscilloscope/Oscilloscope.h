@@ -32,12 +32,12 @@
 namespace mxm
 {
 
-class Oscilloscope : public Effect
+class Oscilloscope : public StereoEffectAdapter
 {
 public:
 	Oscilloscope(Model* parent, const Descriptor::SubPluginFeatures::Key* key);
 
-	ProcessStatus processImpl(SampleFrame* buf, const f_cnt_t frames) override;
+	ProcessStatus processStereo(SampleFrame* buf, const f_cnt_t frames) override;
 
 	EffectControls* controls() override { return &m_controls; }
 

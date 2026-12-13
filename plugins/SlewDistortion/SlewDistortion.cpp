@@ -48,7 +48,7 @@ Plugin::Descriptor PLUGIN_EXPORT slewdistortion_plugin_descriptor =
 
 
 SlewDistortion::SlewDistortion(Model* parent, const Descriptor::SubPluginFeatures::Key* key) :
-	Effect(&slewdistortion_plugin_descriptor, parent, key),
+	StereoEffectAdapter(&slewdistortion_plugin_descriptor, parent, key),
 	m_sampleRate(Engine::audioEngine()->outputSampleRate()),
 	m_lp(m_sampleRate),
 	m_hp(m_sampleRate),
@@ -60,7 +60,7 @@ SlewDistortion::SlewDistortion(Model* parent, const Descriptor::SubPluginFeature
 
 
 #ifdef __SSE2__
-Effect::ProcessStatus SlewDistortion::processImpl(SampleFrame* buf, const f_cnt_t frames)
+Effect::ProcessStatus SlewDistortion::processStereo(SampleFrame* buf, const f_cnt_t frames)
 {
 	const float d = dryLevel();
 	const float w = wetLevel();
@@ -439,7 +439,7 @@ Effect::ProcessStatus SlewDistortion::processImpl(SampleFrame* buf, const f_cnt_
 
 
 #else
-Effect::ProcessStatus SlewDistortion::processImpl(SampleFrame* buf, const f_cnt_t frames)
+Effect::ProcessStatus SlewDistortion::processStereo(SampleFrame* buf, const f_cnt_t frames)
 {
 	const float d = dryLevel();
 	const float w = wetLevel();

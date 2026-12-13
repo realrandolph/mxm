@@ -56,7 +56,7 @@ Plugin::Descriptor PLUGIN_EXPORT stereomatrix_plugin_descriptor =
 StereoMatrixEffect::StereoMatrixEffect(
 			Model * _parent,
 			const Descriptor::SubPluginFeatures::Key * _key ) :
-	Effect( &stereomatrix_plugin_descriptor, _parent, _key ),
+	StereoEffectAdapter( &stereomatrix_plugin_descriptor, _parent, _key ),
 	m_smControls( this )
 {
 }
@@ -64,7 +64,7 @@ StereoMatrixEffect::StereoMatrixEffect(
 
 
 
-Effect::ProcessStatus StereoMatrixEffect::processImpl(SampleFrame* buf, const f_cnt_t frames)
+Effect::ProcessStatus StereoMatrixEffect::processStereo(SampleFrame* buf, const f_cnt_t frames)
 {
 	for (f_cnt_t f = 0; f < frames; ++f)
 	{	

@@ -55,7 +55,7 @@ Plugin::Descriptor PLUGIN_EXPORT compressor_plugin_descriptor =
 
 
 CompressorEffect::CompressorEffect(Model* parent, const Descriptor::SubPluginFeatures::Key* key) :
-	Effect(&compressor_plugin_descriptor, parent, key),
+	StereoEffectAdapter(&compressor_plugin_descriptor, parent, key),
 	m_compressorControls(this)
 {
 	m_sampleRate = Engine::audioEngine()->outputSampleRate();
@@ -236,7 +236,7 @@ void CompressorEffect::calcMix()
 
 
 
-Effect::ProcessStatus CompressorEffect::processImpl(SampleFrame* buf, const f_cnt_t frames)
+Effect::ProcessStatus CompressorEffect::processStereo(SampleFrame* buf, const f_cnt_t frames)
 {
 	m_cleanedBuffers = false;
 

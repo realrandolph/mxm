@@ -51,13 +51,13 @@ Plugin::Descriptor PLUGIN_EXPORT amplifier_plugin_descriptor =
 
 
 AmplifierEffect::AmplifierEffect(Model* parent, const Descriptor::SubPluginFeatures::Key* key) :
-	Effect(&amplifier_plugin_descriptor, parent, key),
+	StereoEffectAdapter(&amplifier_plugin_descriptor, parent, key),
 	m_ampControls(this)
 {
 }
 
 
-Effect::ProcessStatus AmplifierEffect::processImpl(SampleFrame* buf, const f_cnt_t frames)
+Effect::ProcessStatus AmplifierEffect::processStereo(SampleFrame* buf, const f_cnt_t frames)
 {
 	const float d = dryLevel();
 	const float w = wetLevel();

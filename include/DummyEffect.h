@@ -88,12 +88,12 @@ public:
 
 
 
-class DummyEffect : public Effect
+class DummyEffect : public StereoEffectAdapter
 {
 	Q_OBJECT
 public:
 	DummyEffect( Model * _parent, const QDomElement& originalPluginData ) :
-		Effect( nullptr, _parent, nullptr ),
+		StereoEffectAdapter( nullptr, _parent, nullptr ),
 		m_controls( this ),
 		m_originalPluginData( originalPluginData )
 	{
@@ -108,7 +108,7 @@ public:
 		return &m_controls;
 	}
 
-	ProcessStatus processImpl(SampleFrame*, const f_cnt_t) override
+	ProcessStatus processStereo(SampleFrame*, const f_cnt_t) override
 	{
 		return ProcessStatus::Sleep;
 	}

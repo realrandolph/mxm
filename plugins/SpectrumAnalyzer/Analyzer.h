@@ -39,13 +39,13 @@ namespace mxm
 
 
 //! Top level class; handles MXM interface and feeds data to the data processor.
-class Analyzer : public Effect
+class Analyzer : public StereoEffectAdapter
 {
 public:
 	Analyzer(Model *parent, const Descriptor::SubPluginFeatures::Key *key);
 	~Analyzer() override;
 
-	ProcessStatus processImpl(SampleFrame* buf, const f_cnt_t frames) override;
+	ProcessStatus processStereo(SampleFrame* buf, const f_cnt_t frames) override;
 
 	EffectControls *controls() override {return &m_controls;}
 

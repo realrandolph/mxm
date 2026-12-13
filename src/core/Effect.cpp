@@ -26,12 +26,12 @@
 #include "Effect.h"
 
 #include <algorithm>
+#include <array>
 
 #include <QDomDocument>
 #include <QDomElement>
 
 #include "AudioBuffer.h"
-#include "AudioChannelBuffer.h"
 #include "ConfigManager.h"
 #include "EffectChain.h"
 #include "EffectControls.h"
@@ -41,6 +41,49 @@
 
 namespace mxm
 {
+
+namespace
+{
+
+struct StereoPair
+{
+	ch_cnt_t left;
+	ch_cnt_t right;
+};
+
+auto stereoPair(const AudioChannelLayout& layout) -> StereoPair
+{
+	StereoPair pair{0, 1};
+	bool haveLeft = false;
+	bool haveRight = false;
+	for (ch_cnt_t channel = 0; channel < layout.channels(); ++channel)
+	{
+		switch (layout.role(channel))
+		{
+			case SpeakerRole::FrontLeft:
+				pair.left = channel;
+				haveLeft = true;
+				break;
+			case SpeakerRole::FrontRight:
+				pair.right = channel;
+				haveRight = true;
+				break;
+			default:
+				break;
+		}
+	}
+	// Mono and discrete layouts have no front roles; the host keeps the
+	// duplicated physical pair in channels 0 and 1.
+	if (haveLeft && !haveRight) { pair.right = pair.left == 0 ? 1 : 0; }
+	else if (!haveLeft && haveRight) { pair.left = pair.right == 0 ? 1 : 0; }
+	return pair;
+}
+
+//! Scratch for adapting the host's planar channels to a stereo effect. The
+//! audio engine caps a period at MAXIMUM_BUFFER_SIZE frames.
+thread_local std::array<SampleFrame, MAXIMUM_BUFFER_SIZE> stereoScratch;
+
+} // namespace
 
 
 Effect::Effect( const Plugin::Descriptor * _desc,
@@ -116,6 +159,72 @@ bool Effect::processAudioBuffer(AudioBuffer& inOut, const AudioChannelLayout& la
 	return processAudioBufferCommon(inOut, &layout);
 }
 
+auto Effect::processedChannels(const AudioChannelLayout& layout) const -> AudioBuffer::ChannelFlags
+{
+	AudioBuffer::ChannelFlags channels;
+	for (ch_cnt_t channel = 0; channel < layout.channels(); ++channel)
+	{
+		channels.set(channel);
+	}
+	return channels;
+}
+
+bool StereoEffectAdapter::processAudioBufferImpl(AudioBuffer& inOut,
+	const AudioChannelLayout& layout, ProcessStatus& status)
+{
+	const auto frames = inOut.frames();
+	const auto totalChannels = inOut.totalChannels();
+	if (layout.channels() == 0 || totalChannels == 0 || frames > MAXIMUM_BUFFER_SIZE)
+	{
+		return false;
+	}
+
+	auto pair = stereoPair(layout);
+	const auto lastChannel = static_cast<ch_cnt_t>(totalChannels - 1);
+	pair.left = std::min(pair.left, lastChannel);
+	pair.right = std::min(pair.right, lastChannel);
+
+	auto left = inOut.buffer(pair.left);
+	auto right = inOut.buffer(pair.right);
+	for (f_cnt_t frame = 0; frame < frames; ++frame)
+	{
+		stereoScratch[frame] = SampleFrame(left[frame], right[frame]);
+	}
+
+	status = processStereo(stereoScratch.data(), frames);
+
+	if (pair.left == pair.right)
+	{
+		for (f_cnt_t frame = 0; frame < frames; ++frame)
+		{
+			left[frame] = 0.5f
+				* (stereoScratch[frame].left() + stereoScratch[frame].right());
+		}
+	}
+	else
+	{
+		for (f_cnt_t frame = 0; frame < frames; ++frame)
+		{
+			left[frame] = stereoScratch[frame].left();
+			right[frame] = stereoScratch[frame].right();
+		}
+	}
+
+	return true;
+}
+
+auto StereoEffectAdapter::processedChannels(const AudioChannelLayout& layout) const
+	-> AudioBuffer::ChannelFlags
+{
+	AudioBuffer::ChannelFlags channels;
+	if (layout.channels() == 0) { return channels; }
+
+	const auto pair = stereoPair(layout);
+	channels.set(pair.left);
+	channels.set(pair.right);
+	return channels;
+}
+
 auto Effect::setPluginBusRoute(const PluginBusRoute& route) -> QString
 {
 	const auto error = pluginBusRouteError(route);
@@ -189,12 +298,7 @@ bool Effect::processAudioBufferCommon(AudioBuffer& inOut, const AudioChannelLayo
 	bool silentOutput = false;
 	if (channelAware)
 	{
-		AudioBuffer::ChannelFlags channels;
-		for (ch_cnt_t channel = 0;
-			channel < std::min(layout->channels(), inOut.totalChannels()); ++channel)
-		{
-			channels.set(channel);
-		}
+		const auto channels = processedChannels(*layout);
 		const auto sanitized = Engine::audioEngine()->sanitizationEnabled()
 			? inOut.sanitize(channels) : false;
 		m_corrupted.store(sanitized, std::memory_order_relaxed);

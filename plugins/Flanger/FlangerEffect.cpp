@@ -58,7 +58,7 @@ Plugin::Descriptor PLUGIN_EXPORT flanger_plugin_descriptor =
 
 
 FlangerEffect::FlangerEffect( Model *parent, const Plugin::Descriptor::SubPluginFeatures::Key *key ) :
-	Effect( &flanger_plugin_descriptor, parent, key ),
+	StereoEffectAdapter( &flanger_plugin_descriptor, parent, key ),
 	m_flangerControls( this )
 {
 	m_lfo = new QuadratureLfo( Engine::audioEngine()->outputSampleRate() );
@@ -88,7 +88,7 @@ FlangerEffect::~FlangerEffect()
 
 
 
-Effect::ProcessStatus FlangerEffect::processImpl(SampleFrame* buf, const f_cnt_t frames)
+Effect::ProcessStatus FlangerEffect::processStereo(SampleFrame* buf, const f_cnt_t frames)
 {
 	const float d = dryLevel();
 	const float w = wetLevel();

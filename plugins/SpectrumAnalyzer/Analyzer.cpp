@@ -57,7 +57,7 @@ extern "C" {
 
 
 Analyzer::Analyzer(Model *parent, const Plugin::Descriptor::SubPluginFeatures::Key *key) :
-	Effect(&analyzer_plugin_descriptor, parent, key),
+	StereoEffectAdapter(&analyzer_plugin_descriptor, parent, key),
 	m_processor(&m_controls),
 	m_controls(this),
 	m_processorThread(m_processor, m_inputBuffer),
@@ -77,7 +77,7 @@ Analyzer::~Analyzer()
 }
 
 // Take audio data and pass them to the spectrum processor.
-Effect::ProcessStatus Analyzer::processImpl(SampleFrame* buf, const f_cnt_t frames)
+Effect::ProcessStatus Analyzer::processStereo(SampleFrame* buf, const f_cnt_t frames)
 {
 	// Measure time spent in audio thread; both average and peak should be well under 1 ms.
 	#ifdef SA_DEBUG

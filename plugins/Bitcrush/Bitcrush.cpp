@@ -58,7 +58,7 @@ Plugin::Descriptor PLUGIN_EXPORT bitcrush_plugin_descriptor =
 }
 
 BitcrushEffect::BitcrushEffect( Model * parent, const Descriptor::SubPluginFeatures::Key * key ) :
-	Effect( &bitcrush_plugin_descriptor, parent, key ),
+	StereoEffectAdapter( &bitcrush_plugin_descriptor, parent, key ),
 	m_controls( this ),
 	m_sampleRate( Engine::audioEngine()->outputSampleRate() ),
 	m_filter( m_sampleRate )
@@ -101,7 +101,7 @@ inline float BitcrushEffect::noise( float amt )
 	return fastRandInc(-amt, +amt);
 }
 
-Effect::ProcessStatus BitcrushEffect::processImpl(SampleFrame* buf, const f_cnt_t frames)
+Effect::ProcessStatus BitcrushEffect::processStereo(SampleFrame* buf, const f_cnt_t frames)
 {
 	// update values
 	if( m_needsUpdate || m_controls.m_rateEnabled.isValueChanged() )

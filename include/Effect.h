@@ -180,7 +180,9 @@ protected:
 	};
 
 	/**
-	 * The main audio processing method that runs when plugin is awake and running
+	 * Legacy interleaved stereo processing method used by the fallback path.
+	 * In-tree effects use StereoEffectAdapter; LADSPA and VST2 still implement
+	 * this method until they migrate.
 	 */
 	virtual ProcessStatus processImpl(SampleFrame* buf, const f_cnt_t frames) = 0;
 
@@ -197,6 +199,14 @@ protected:
 		Q_UNUSED(status)
 		return false;
 	}
+
+	/**
+	 * Channels this effect writes for @a layout. The host limits sanitization
+	 * and silence tracking to these channels, so any other channel passes
+	 * through untouched.
+	 */
+	virtual auto processedChannels(const AudioChannelLayout& layout) const
+		-> AudioBuffer::ChannelFlags;
 
 	/**
 	 * Optional method that runs instead of `processImpl` when an effect
@@ -253,6 +263,35 @@ private:
 	friend class EffectChain;
 
 } ;
+
+/**
+ * Shared adapter for effects that process a single stereo stream.
+ *
+ * The host places @ref processStereo on the front left/right pair of any
+ * channel layout. Every other channel passes through untouched.
+ */
+class MXM_EXPORT StereoEffectAdapter : public Effect
+{
+	Q_OBJECT
+public:
+	using Effect::Effect;
+
+protected:
+	//! Processes one stereo block in place. Implementations apply their own
+	//! wet/dry mix and return the processing status.
+	virtual ProcessStatus processStereo(SampleFrame* buf, f_cnt_t frames) = 0;
+
+	bool processAudioBufferImpl(AudioBuffer& inOut, const AudioChannelLayout& layout,
+		ProcessStatus& status) final;
+	auto processedChannels(const AudioChannelLayout& layout) const
+		-> AudioBuffer::ChannelFlags final;
+
+	//! Legacy interleaved path, retained until LADSPA and VST2 migrate.
+	ProcessStatus processImpl(SampleFrame* buf, f_cnt_t frames) final
+	{
+		return processStereo(buf, frames);
+	}
+};
 
 using EffectKey = Effect::Descriptor::SubPluginFeatures::Key;
 using EffectKeyList = Effect::Descriptor::SubPluginFeatures::KeyList;

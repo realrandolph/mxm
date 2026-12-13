@@ -54,7 +54,7 @@ Plugin::Descriptor PLUGIN_EXPORT delay_plugin_descriptor =
 
 
 DelayEffect::DelayEffect( Model* parent, const Plugin::Descriptor::SubPluginFeatures::Key* key ) :
-	Effect( &delay_plugin_descriptor, parent, key ),
+	StereoEffectAdapter( &delay_plugin_descriptor, parent, key ),
 	m_delayControls( this )
 {
 	m_delay = 0;
@@ -81,7 +81,7 @@ DelayEffect::~DelayEffect()
 
 
 
-Effect::ProcessStatus DelayEffect::processImpl(SampleFrame* buf, const f_cnt_t frames)
+Effect::ProcessStatus DelayEffect::processStereo(SampleFrame* buf, const f_cnt_t frames)
 {
 	const float sr = Engine::audioEngine()->outputSampleRate();
 	const float d = dryLevel();
