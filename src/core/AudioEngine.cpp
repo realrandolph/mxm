@@ -1131,6 +1131,11 @@ void AudioEngine::removePlayHandlesOfTypes(Track * track, PlayHandle::Types type
 
 
 
+auto AudioEngine::isRenderingThread() -> bool
+{
+	return s_renderingThread;
+}
+
 void AudioEngine::requestChangeInModel()
 {
 	if (s_renderingThread) { return; }

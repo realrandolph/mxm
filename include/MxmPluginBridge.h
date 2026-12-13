@@ -150,6 +150,11 @@ public:
 	PlanarBufferView<const float> audioOutputBus(int busIndex = -1) const;
 	//! Describes bus layouts or channel counts this bridge cannot represent.
 	QStringList audioBusLimitations() const;
+	//! Current processing latency reported by the underlying adapter, in samples.
+	f_cnt_t latencySamples() const
+	{
+		return static_cast<f_cnt_t>(m_latencySamples.load(std::memory_order_relaxed));
+	}
 
 	// --- state ---
 	void saveSettings(QDomDocument& doc, QDomElement& that);
@@ -165,6 +170,7 @@ public:
 	// --- bridge::IHost (called from the plugin's own editor / UI thread) ---
 	void parameterEdited(uint32_t id, float valueNormalized) override;
 	void restartRequested(int32_t flags) override;
+	void latencyChanged() override;
 
 private:
 	void ensureInitialized();
@@ -176,6 +182,9 @@ private:
 	float normalizedValue(int index) const;
 	float fromModelValue(int index, float modelValue) const;
 	void setModelFromNormalized(int index, float normalized);
+
+	void queueLatencyNotification();
+	void notifyLatencyChangedOnModelThread();
 
 	struct Bus
 	{
@@ -229,6 +238,8 @@ private:
 	bool m_loading = false;
 	std::atomic<bool> m_syncingFromPlugin{false};
 	std::atomic<quint64> m_processGeneration{0};
+	std::atomic<uint32_t> m_latencySamples{0};
+	std::atomic<bool> m_latencyNotifyPending{false};
 };
 
 } // namespace mxm

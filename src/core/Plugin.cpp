@@ -77,6 +77,17 @@ Plugin::~Plugin()
 	clearPluginBusRoutes();
 }
 
+auto Plugin::latencySamples() const -> f_cnt_t
+{
+	const auto* bridge = pluginBridge();
+	return bridge ? bridge->latencySamples() : 0;
+}
+
+void Plugin::notifyLatencyChanged()
+{
+	if (auto* mixer = Engine::mixer()) { mixer->recalculateLatency(); }
+}
+
 void Plugin::copyPluginBusInputs(f_cnt_t frames)
 {
 	auto* bridge = pluginBridge();

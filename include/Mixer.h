@@ -317,6 +317,8 @@ public:
 	}
 	//! Rebuilds prepared plugin-bus routes from all plugin hosts. Model thread.
 	void refreshPluginBusRoutes();
+	//! Recomputes graph delay compensation from the authoritative topology. Model thread.
+	void recalculateLatency();
 	//! Renders all track buses and mixer channels as one dependency graph.
 	void processGraph(const std::vector<AudioBusHandle*>& buses);
 	//! Explains why a plugin-bus assignment cannot be used right now.

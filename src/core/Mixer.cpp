@@ -1057,6 +1057,12 @@ auto Mixer::pluginBusRouteError(const Plugin* owner, const PluginBusRoute& route
 }
 
 
+void Mixer::recalculateLatency()
+{
+	refreshPluginBusRoutes();
+}
+
+
 void Mixer::refreshPluginBusRoutes()
 {
 	std::optional<AudioEngine::RequestChangesGuard> guard;

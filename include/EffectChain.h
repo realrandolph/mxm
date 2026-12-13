@@ -69,6 +69,13 @@ public:
 	auto effects() const -> const std::vector<Effect*>& { return m_effects; }
 	auto isEnabled() const -> bool { return m_enabledModel.value(); }
 
+	//! Total processing latency of all enabled effects in this chain, in samples.
+	auto latencySamples() const -> f_cnt_t;
+	//! Cumulative latency of enabled effects strictly preceding @a target.
+	auto effectLatencyPrefix(const Effect* target) const -> f_cnt_t;
+	void prepareLatencyCompensation(const AudioChannelLayout& layout);
+	void resetLatencyCompensation();
+
 	void clear();
 
 
