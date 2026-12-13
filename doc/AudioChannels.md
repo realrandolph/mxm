@@ -188,6 +188,25 @@ The plugin routing editor is available from an effect's context menu and from
 the native instrument view. Assignments are saved in the plugin/effect state,
 while the mixer-owned prepared graph is rebuilt outside the render callback.
 
+## Dependency-aware multicore execution
+
+`AudioEngine::renderStageGraph()` and `Mixer::processGraph()` execute each
+render period as a single dependency-aware DAG without a global
+instrument-to-effect barrier:
+
+* active play handles (`NotePlayHandle`, `SamplePlayHandle`, `SampleRecordHandle`)
+  register as dependencies of their owning `AudioBusHandle`;
+* as soon as a track's play handles and routed sidechain inputs complete, its
+  `AudioBusHandle` (instrument + track effects) becomes immediately runnable and
+  feeds downstream `MixerChannel`s into Master through `Mixer::CompiledTopology`;
+* `AudioEngineWorkerThread::JobQueue` uses a bounded, lock-free Vyukov MPMC ring
+  (`LockFreeRing`) with epoch-based worker wakeups and a dedicated render-thread
+  affinity ring (`ThreadableJob::requiresRenderThread()`), eliminating $O(N^2)$
+  global job-array scanning and lost wakeups;
+* `MxmPluginBridge` uses the same bounded `LockFreeRing` for multi-producer MIDI
+  event handoff and stably orders events by `sampleOffset` on the audio thread
+  with zero mutexes and zero heap allocations.
+
 ## Plugin delay compensation
 
 `Mixer` derives sample-accurate plugin delay compensation (PDC) directly from

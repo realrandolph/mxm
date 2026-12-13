@@ -15,6 +15,7 @@ set(MXM_TESTS
 	src/core/InstrumentRoutingTest.cpp
 	src/core/LatencyCompensationTest.cpp
 	src/core/MixerLayoutTest.cpp
+	src/core/MulticoreSchedulerTest.cpp
 	src/core/MxmPluginBridgeTest.cpp
 	src/core/NoteTest.cpp
 	src/core/PerTrackRecordingTest.cpp
