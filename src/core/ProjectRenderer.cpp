@@ -23,9 +23,13 @@
  */
 
 
+#include <algorithm>
+#include <array>
+
 #include <QFile>
 
 #include "ProjectRenderer.h"
+#include "AudioChannelBuffer.h"
 #include "AudioEngine.h"
 #include "Engine.h"
 #include "Mixer.h"
@@ -168,6 +172,13 @@ void ProjectRenderer::run()
 	PerfLogTimer perfLog("Project Render");
 
 	Engine::getSong()->startExport();
+	if (auto* mixer = Engine::mixer())
+	{
+		mixer->recalculateLatency();
+		mixer->resetDelayLines();
+	}
+	const f_cnt_t latencyFrames = Engine::mixer() ? Engine::mixer()->totalLatencySamples() : 0;
+
 	// Skip first empty buffer.
 	Engine::audioEngine()->renderNextPeriod();
 
@@ -176,12 +187,50 @@ void ProjectRenderer::run()
 	// Now start processing
 	Engine::audioEngine()->startProcessing();
 
+	f_cnt_t skipRemaining = latencyFrames;
+	f_cnt_t renderedFrames = 0;
+	f_cnt_t writtenFrames = 0;
+
+	const auto writeAligned = [&](PlanarBufferView<const float> buffer,
+		const AudioChannelLayout& layout, f_cnt_t maxFramesToWrite)
+	{
+		if (buffer.empty() || maxFramesToWrite == 0) { return; }
+		f_cnt_t offset = 0;
+		f_cnt_t remaining = buffer.frames();
+		if (skipRemaining > 0)
+		{
+			const f_cnt_t drop = std::min(skipRemaining, remaining);
+			skipRemaining -= drop;
+			offset += drop;
+			remaining -= drop;
+		}
+		const f_cnt_t toWrite = std::min(remaining, maxFramesToWrite);
+		if (toWrite == 0) { return; }
+		if (offset == 0 && toWrite == buffer.frames())
+		{
+			m_fileDev->writeBuffer(buffer, layout);
+		}
+		else
+		{
+			std::array<const float*, MaxChannelsPerAudioBuffer> ptrs{};
+			const auto channels = std::min<ch_cnt_t>(buffer.channels(), MaxChannelsPerAudioBuffer);
+			for (ch_cnt_t ch = 0; ch < channels; ++ch)
+			{
+				ptrs[ch] = buffer.bufferPtr(ch) + offset;
+			}
+			m_fileDev->writeBuffer(
+				PlanarBufferView<const float>{ptrs.data(), channels, toWrite}, layout);
+		}
+		writtenFrames += toWrite;
+	};
+
 	// Continually track and emit progress percentage to listeners.
 	while (!Engine::getSong()->isExportDone() && !m_abort)
 	{
 		Engine::audioEngine()->renderNextPeriod();
-		m_fileDev->writeBuffer(Engine::audioEngine()->renderedMasterBuffer(),
-			Engine::audioEngine()->masterLayout());
+		const auto masterBuffer = Engine::audioEngine()->renderedMasterBuffer();
+		renderedFrames += masterBuffer.frames();
+		writeAligned(masterBuffer, Engine::audioEngine()->masterLayout(), masterBuffer.frames());
 
 		const int nprog = Engine::getSong()->getExportProgress();
 		if (m_progress != nprog)
@@ -189,6 +238,16 @@ void ProjectRenderer::run()
 			m_progress = nprog;
 			emit progressChanged( m_progress );
 		}
+	}
+
+	// Flush the compensated pipeline tail so offline output aligns with frame 0
+	// and matches the exact length of an unshifted render.
+	while (writtenFrames < renderedFrames && !m_abort)
+	{
+		Engine::audioEngine()->renderNextPeriod();
+		const auto masterBuffer = Engine::audioEngine()->renderedMasterBuffer();
+		writeAligned(masterBuffer, Engine::audioEngine()->masterLayout(),
+			renderedFrames - writtenFrames);
 	}
 
 	// Notify the audio engine of the end of processing.

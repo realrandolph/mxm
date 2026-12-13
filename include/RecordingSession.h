@@ -114,6 +114,10 @@ public:
 
 	auto hardwareLatencyFrames() const -> int { return m_latencyFrames.load(std::memory_order_relaxed); }
 	void setHardwareLatencyFrames(int frames);
+	//! Total compensated playback graph latency reported by Mixer PDC.
+	auto graphLatencyFrames() const -> f_cnt_t;
+	//! Combined hardware + playback graph latency applied once for overdub alignment.
+	auto totalLatencyFrames() const -> f_cnt_t;
 	//! Playback frame where takes are placed. Latency is applied once, here.
 	auto clipStartFrame() const -> f_cnt_t;
 

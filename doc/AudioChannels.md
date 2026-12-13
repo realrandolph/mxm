@@ -182,6 +182,29 @@ The plugin routing editor is available from an effect's context menu and from
 the native instrument view. Assignments are saved in the plugin/effect state,
 while the mixer-owned prepared graph is rebuilt outside the render callback.
 
+## Plugin delay compensation
+
+`Mixer` derives sample-accurate plugin delay compensation (PDC) directly from
+its authoritative routing topology (track buses, mixer sends, and prepared
+plugin bus routes) without maintaining a second mutable graph:
+
+* plugin latency and dynamic latency-change notifications flow through the
+  common `MxmBridge` capability contract (`IPlugin::latencySamples()`,
+  `IPlugin::refreshLatency()`, `IHost::latencyChanged()`), implemented by
+  VST3, VST2, LV2, LADSPA, and built-in plugins with lookahead;
+* channel-count-independent planar delay lines (`AudioDelayLine` and
+  `AudioDelayCompensator`) are prepared outside the render callback under
+  `AudioEngine::requestChangesGuard()`, preserving ring-buffer contents when
+  parameters do not change and allocating nothing when delay is zero;
+* parallel tracks, mixer sends, sidechain/main plugin inputs, auxiliary plugin
+  outputs, effect wet/dry mixes, and pass-through surround channels are all
+  aligned in phase across mono, stereo, surround, and discrete layouts;
+* `ProjectRenderer` trims the leading `Mixer::totalLatencySamples()` preroll
+  and flushes the matching tail so offline exports align with timeline frame 0;
+* `Mixer` exposes a single sample-based latency view (`totalLatencySamples()`,
+  `channelLatencySamples()`, `busLatencySamples()`, `pathLatencyToMaster()`)
+  consumed by `RecordingSession` alongside hardware latency without double-counting.
+
 ## Playback and monitoring
 
 Sample playback preserves the native sample channel layout when the track bus

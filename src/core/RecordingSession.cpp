@@ -37,6 +37,7 @@
 #include "InstrumentTrack.h"
 #include "Metronome.h"
 #include "MidiClip.h"
+#include "Mixer.h"
 #include "Note.h"
 #include "PatternStore.h"
 #include "SampleTrack.h"
@@ -154,9 +155,22 @@ void RecordingSession::setHardwareLatencyFrames(int frames)
 }
 
 
+auto RecordingSession::graphLatencyFrames() const -> f_cnt_t
+{
+	auto* mixer = Engine::mixer();
+	return mixer ? mixer->totalLatencySamples() : 0;
+}
+
+
+auto RecordingSession::totalLatencyFrames() const -> f_cnt_t
+{
+	return static_cast<f_cnt_t>(std::max(0, hardwareLatencyFrames())) + graphLatencyFrames();
+}
+
+
 auto RecordingSession::clipStartFrame() const -> f_cnt_t
 {
-	const auto latency = static_cast<f_cnt_t>(std::max(0, hardwareLatencyFrames()));
+	const auto latency = totalLatencyFrames();
 	return m_playbackFrame > latency ? m_playbackFrame - latency : 0;
 }
 
@@ -372,7 +386,7 @@ auto RecordingSession::startTargets(ArmMode mode, MidiClip* clip, Transport tran
 	// the take stays eligible until the main thread extends the clip in service().
 	const auto periodFrames = engine ? engine->framesPerPeriod() : f_cnt_t{0};
 	const auto automationLength = TimePos(TimePos::ticksPerBar()
-		+ TimePos::fromFrames(static_cast<f_cnt_t>(hardwareLatencyFrames()) + periodFrames,
+		+ TimePos::fromFrames(totalLatencyFrames() + periodFrames,
 			framesPerTick).getTicks() + 1);
 
 	for (auto& target : m_targets)
