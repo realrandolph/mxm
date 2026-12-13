@@ -205,8 +205,9 @@ public:
 
 	bool isValid() const override { return true; }
 	QString name() const override { return QStringLiteral("RecordingMidiPlugin"); }
-	int32_t inputChannelCount() const override { return 0; }
-	int32_t outputChannelCount() const override { return 2; }
+	int audioInputCount() const override { return 0; }
+	int audioOutputCount() const override { return 2; }
+	bool hasEventInput() const override { return true; }
 	int32_t audioBusCount(bridge::BusDirection dir) const override
 	{
 		return dir == bridge::BusDirection::Output ? 1 : 0;
@@ -223,12 +224,6 @@ public:
 		return true;
 	}
 	bool initialize(double, int32_t) override { return true; }
-	void setActive(bool) override {}
-	void terminate() override {}
-	int32_t parameterCount() const override { return 0; }
-	bool parameterInfo(int32_t, bridge::ParameterInfo&) const override { return false; }
-	float parameterValue(uint32_t) const override { return 0.f; }
-	void setParameterValue(uint32_t, float) override {}
 	void process(float* const*, float* const* outputs, int32_t numFrames,
 		const bridge::ProcessContext&) override
 	{
@@ -246,15 +241,6 @@ public:
 	{
 		delivered.push_back({false, sampleOffset, channel, pitch, velocity});
 	}
-	bool saveState(QByteArray&) const override { return true; }
-	bool loadState(const QByteArray&) override { return true; }
-	bool hasEditor() const override { return false; }
-	bool openEditor(void*) override { return false; }
-	void closeEditor() override {}
-	QSize editorSize() const override { return {}; }
-	bool editorIsResizable() const override { return false; }
-	void setEditorResizeCallback(std::function<void(int32_t, int32_t)>) override {}
-	void setHost(bridge::IHost*) override {}
 
 	std::vector<DeliveredEvent> delivered;
 };
@@ -325,6 +311,7 @@ private slots:
 	//! Verifies render-thread-affine jobs always execute on the render thread.
 	void RenderThreadAffinityHonored()
 	{
+		const auto guard = Engine::audioEngine()->requestChangesGuard();
 		const QThread* renderThread = QThread::currentThread();
 		std::vector<std::unique_ptr<AffinityJob>> jobs;
 		for (int i = 0; i < 32; ++i)
