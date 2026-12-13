@@ -90,12 +90,12 @@ public:
 	int audioInputCount() const override { return m_mainChannels + m_sidechainChannels; }
 	int audioOutputCount() const override { return m_mainChannels + m_auxOutputChannels; }
 
-	int32_t latencySamples() const override
+	uint32_t latencySamples() const override
 	{
 		return m_latency.load(std::memory_order_acquire);
 	}
 
-	void setLatency(int32_t newLatency, bool notifyHost)
+	void setLatency(uint32_t newLatency, bool notifyHost)
 	{
 		m_latency.store(newLatency, std::memory_order_release);
 		m_delay.prepare(static_cast<ch_cnt_t>(m_mainChannels), static_cast<f_cnt_t>(newLatency));
@@ -202,7 +202,7 @@ private:
 	int m_mainChannels = 2;
 	int m_sidechainChannels = 0;
 	int m_auxOutputChannels = 0;
-	std::atomic<int32_t> m_latency{0};
+	std::atomic<uint32_t> m_latency{0};
 	AudioDelayLine m_delay;
 	int m_processedFrames = 0;
 	int m_firstMainImpulse = -1;
@@ -526,7 +526,7 @@ private slots:
 			sc.direction = bridge::BusDirection::Input;
 			sc.busId = QStringLiteral("sidechain");
 			sc.channel = static_cast<mix_ch_t>(chSrc);
-			QVERIFY(receiver->setPluginBusRoute(sc));
+			QVERIFY(receiver->setPluginBusRoute(sc).isEmpty());
 
 			QCOMPARE(mixer->totalLatencySamples(), f_cnt_t{70});
 			QCOMPARE(mixer->sendCompensationSamples(chSrc, 0), f_cnt_t{55});
@@ -559,7 +559,7 @@ private slots:
 			sc.direction = bridge::BusDirection::Input;
 			sc.busId = QStringLiteral("sidechain");
 			sc.channel = static_cast<mix_ch_t>(chSrc);
-			QVERIFY(receiver->setPluginBusRoute(sc));
+			QVERIFY(receiver->setPluginBusRoute(sc).isEmpty());
 
 			// ChHost's arrival must be pushed up to 90, so chUpstream -> chHost gets 90-sample delay.
 			QCOMPARE(mixer->channelCompensationSamples(chHost), f_cnt_t{90});
@@ -594,7 +594,7 @@ private slots:
 		aux.direction = bridge::BusDirection::Output;
 		aux.busId = QStringLiteral("aux_out");
 		aux.channel = static_cast<mix_ch_t>(chAuxDst);
-		QVERIFY(auxProducer->setPluginBusRoute(aux));
+		QVERIFY(auxProducer->setPluginBusRoute(aux).isEmpty());
 
 		QCOMPARE(mixer->totalLatencySamples(), f_cnt_t{70});
 		QCOMPARE(mixer->sendCompensationSamples(chHost, 0), f_cnt_t{0});
@@ -626,7 +626,7 @@ private slots:
 		constexpr int32_t latency = 50;
 		// Stereo effect inserted on a 5.1 Master channel with 50/50 wet/dry mix.
 		auto* stereoEffect = new LatentBridgeEffect(latency, 2);
-		stereoEffect->wetDryModel()->setValue(0.5f);
+		stereoEffect->setWetLevel(0.5f);
 		mixer->mixerChannel(0)->m_fxChain.appendEffect(stereoEffect);
 		mixer->recalculateLatency();
 
@@ -667,11 +667,11 @@ private slots:
 		QCOMPARE(mixer->totalLatencySamples(), f_cnt_t{40});
 
 		// Bypassing the effect removes its latency from PDC.
-		effect->enabledModel()->setValue(false);
+		effect->setEnabled(false);
 		QCOMPARE(mixer->totalLatencySamples(), f_cnt_t{0});
 
 		// Re-enabling restores latency.
-		effect->enabledModel()->setValue(true);
+		effect->setEnabled(true);
 		QCOMPARE(mixer->totalLatencySamples(), f_cnt_t{40});
 
 		// Disabling the whole chain removes its latency.
@@ -766,7 +766,7 @@ private slots:
 		makeTrackWithImpulse(chLatent);
 		makeTrackWithImpulse(chDry);
 
-		const OutputSettings settings(sampleRate, OutputSettings::BitRateSettings(160, false),
+		const OutputSettings settings(sampleRate, 160,
 			OutputSettings::BitDepth::Depth32Bit);
 
 		auto exportToWav = [&](const QString& path) -> WavReadResult
@@ -823,7 +823,7 @@ private slots:
 		QCOMPARE(mixer->pathLatencyToMaster(trackToMaster->audioBusHandle()), f_cnt_t{60});
 		QCOMPARE(mixer->pathLatencyToMaster(trackIsolated->audioBusHandle()), f_cnt_t{0});
 
-		auto& session = song->recordingSession();
+		auto& session = song->recording();
 		session.setHardwareLatencyFrames(25);
 		QCOMPARE(session.hardwareLatencyFrames(), 25);
 		QCOMPARE(session.graphLatencyFrames(), f_cnt_t{60});

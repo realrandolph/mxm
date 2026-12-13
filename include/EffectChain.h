@@ -68,6 +68,7 @@ public:
 	//! All effects in processing order.
 	auto effects() const -> const std::vector<Effect*>& { return m_effects; }
 	auto isEnabled() const -> bool { return m_enabledModel.value(); }
+	void setEnabled(bool enabled) { m_enabledModel.setValue(enabled); }
 
 	//! Total processing latency of all enabled effects in this chain, in samples.
 	auto latencySamples() const -> f_cnt_t;

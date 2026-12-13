@@ -427,6 +427,7 @@ Mixer::Mixer() :
 	m_mixerChannels(),
 	m_lastSoloed(-1)
 {
+	qRegisterMetaType<mxm::f_cnt_t>("mxm::f_cnt_t");
 	// create master channel
 	createChannel();
 	if (auto* audioEngine = Engine::audioEngine())

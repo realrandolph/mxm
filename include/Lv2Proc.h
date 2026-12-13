@@ -58,6 +58,7 @@ class Lv2UiMessageQueue;
 namespace Lv2Ports
 {
 	struct Audio;
+	struct Control;
 	struct PortBase;
 	struct AtomSeq;
 }
