@@ -201,36 +201,17 @@ void VestigeInstrument::loadSettings( const QDomElement & _this )
 			return;
 		}
 
-		// Projects saved before the bridge stored the plugin state as direct
-		// attributes and parameter automation as direct <paramN> children.
-		// Restore both before the bridge syncs its models.
-		const bool bridged = !_this.firstChildElement( "state" ).isNull();
-		QDomElement source = _this;
-		QDomDocument legacy;
-		if( !bridged )
-		{
-			if( m_vst2 != nullptr )
-			{
-				m_vst2->loadLegacySettings( _this );
-			}
-			QDomElement models = legacyVst2ParameterModels( _this, legacy );
-			if( !models.isNull() )
-			{
-				auto root = legacy.createElement( "legacy" );
-				legacy.appendChild( root );
-				root.appendChild( models );
-				source = root;
-			}
-		}
-		m_bridge->loadSettings( source );
+		loadVst2BridgeSettings( m_bridge.get(), m_vst2, _this );
 
 		if( VstPlugin* vst = vstPlugin() )
 		{
+			const bool visible = m_vst2 != nullptr
+				&& m_vst2->savedEditorVisible().value_or( false );
 			if( instrumentTrack() != nullptr && instrumentTrack()->isPreviewMode() )
 			{
 				vst->hideUI();
 			}
-			else if( _this.attribute( "guivisible" ).toInt() )
+			else if( visible )
 			{
 				vst->showUI();
 			}
@@ -621,31 +602,14 @@ void VestigeInstrumentView::showRouting( void )
 
 void VestigeInstrumentView::updateMenu( void )
 {
-	if( m_vi == nullptr || m_vi->vstPlugin() == nullptr )
-	{
-		return;
-	}
+	if( m_vi == nullptr ) { return; }
 
-	m_vi->vstPlugin()->loadProgramNames();
-	const QStringList programs = m_vi->vstPlugin()->allProgramNames().split( "|" );
-
-	QMenu * to_menu = m_selPresetButton->menu();
-	to_menu->clear();
-
-	QVector<QAction*> presetActions(programs.size());
-
-	for( int i = 0; i < programs.size(); i++ )
-	{
-		presetActions[i] = new QAction(this);
-		connect(presetActions[i], SIGNAL(triggered()), this, SLOT(selPreset()));
-
-		presetActions[i]->setText(QString("%1. %2").arg(QString::number(i+1), programs.at(i)));
-		presetActions[i]->setData(i);
-		if (i == lastPosInMenu) {
-			presetActions[i]->setIcon(embed::getIconPixmap( "sample_file", 16, 16 ));
-		} else  presetActions[i]->setIcon(embed::getIconPixmap( "edit_copy", 16, 16 ));
-		to_menu->addAction( presetActions[i] );
-	}
+	populateVst2ProgramMenu( m_selPresetButton->menu(), m_vi->vstPlugin(),
+		lastPosInMenu, this, [this]( int index )
+		{
+			lastPosInMenu = index;
+			if( Vst2Plugin* vst2 = m_vi->vst2Plugin() ) { vst2->setProgram( index ); }
+		} );
 }
 
 
@@ -707,47 +671,36 @@ void VestigeInstrumentView::openPlugin()
 
 void VestigeInstrumentView::openPreset()
 {
-	if( m_vi->vstPlugin() != nullptr )
+	if( Vst2Plugin* vst2 = m_vi->vst2Plugin() )
 	{
-		m_vi->vstPlugin()->openPreset();
+		vst2->openPreset();
 	}
 }
 
 
 void VestigeInstrumentView::savePreset()
 {
-	if( m_vi->vstPlugin() != nullptr )
+	if( Vst2Plugin* vst2 = m_vi->vst2Plugin() )
 	{
-		m_vi->vstPlugin()->savePreset();
+		vst2->savePreset();
 	}
 }
 
 
 void VestigeInstrumentView::nextProgram()
 {
-	if( m_vi->vstPlugin() != nullptr )
+	if( Vst2Plugin* vst2 = m_vi->vst2Plugin() )
 	{
-		m_vi->vstPlugin()->rotateProgram( 1 );
+		vst2->rotateProgram( 1 );
 	}
 }
 
 
 void VestigeInstrumentView::previousProgram()
 {
-	if( m_vi->vstPlugin() != nullptr )
+	if( Vst2Plugin* vst2 = m_vi->vst2Plugin() )
 	{
-		m_vi->vstPlugin()->rotateProgram( -1 );
-	}
-}
-
-
-void VestigeInstrumentView::selPreset( void )
-{
-	auto action = qobject_cast<QAction*>(sender());
-	if (action && m_vi->vstPlugin() != nullptr)
-	{
-		lastPosInMenu = action->data().toInt();
-		m_vi->vstPlugin()->setProgram(action->data().toInt());
+		vst2->rotateProgram( -1 );
 	}
 }
 

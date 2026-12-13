@@ -64,7 +64,6 @@ protected slots:
 	void savePreset();
 	void rollPreset();
 	void rolrPreset();
-	void selPreset();
 
 private:
 	VstEffect * m_effect;

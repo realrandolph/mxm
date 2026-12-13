@@ -27,10 +27,10 @@
 
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <utility>
 #include <vector>
 
-#include <QMutex>
 #include <QSharedPointer>
 #include <QStringList>
 
@@ -45,12 +45,14 @@ class QDomElement;
 namespace mxm
 {
 
+class MxmPluginBridge;
+class Vst2Plugin;
 class VstPlugin;
 
-//! Rebuilds a `<models>` element from pre-bridge `<paramN>` children so that
-//! VST2 parameter automation survives projects saved before the bridge.
-VSTBASE_EXPORT auto legacyVst2ParameterModels(const QDomElement& source,
-	QDomDocument& doc) -> QDomElement;
+//! Restores bridged VST2 settings, migrating pre-bridge XML attributes and
+//! `<paramN>` children when no `<state>` element is present.
+VSTBASE_EXPORT void loadVst2BridgeSettings(MxmPluginBridge* bridge,
+	Vst2Plugin* vst2, const QDomElement& element);
 
 /**
  * Format adapter turning the legacy VST2/VeSTige host into the MXM bridge.
@@ -73,8 +75,16 @@ public:
 
 	//! Restores the direct attributes used by projects saved before the bridge.
 	void loadLegacySettings(const QDomElement& element);
+	//! Editor visibility restored from the most recent loadState/loadLegacySettings.
+	auto savedEditorVisible() const -> std::optional<bool> { return m_savedEditorVisible; }
 	//! Re-reads parameter values and updates the host's automatable models.
 	void syncParameters();
+
+	//! Preset/program operations that keep bridge parameter models synchronized.
+	void openPreset();
+	void savePreset();
+	void setProgram(int index);
+	void rotateProgram(int offset);
 
 	// --- bridge::IPlugin ---
 	void setHost(bridge::IHost* host) override { m_host = host; }
@@ -146,7 +156,6 @@ private:
 	void flushParameterChanges();
 
 	QSharedPointer<VstPlugin> m_vst;
-	QMutex m_remoteMutex;
 
 	std::vector<vst2::BusLayout> m_inputBuses;
 	std::vector<vst2::BusLayout> m_outputBuses;
@@ -163,6 +172,7 @@ private:
 
 	bridge::IHost* m_host = nullptr;
 	double m_sampleRate = 0.0;
+	std::optional<bool> m_savedEditorVisible;
 };
 
 } // namespace mxm

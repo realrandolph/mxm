@@ -25,17 +25,13 @@
 
 #include "VstEffectControls.h"
 
-#include <QAction>
-#include <QDomDocument>
 #include <QDomElement>
-#include <QMenu>
 #include <QPushButton>
-#include <QStringList>
 
 #include "MxmPluginBridge.h"
+#include "Vst2ParameterView.h"
 #include "Vst2Plugin.h"
 #include "VstEffect.h"
-#include "embed.h"
 #include "VstEffectControlDialog.h"
 #include "VstPlugin.h"
 
@@ -58,30 +54,9 @@ void VstEffectControls::loadSettings( const QDomElement & _this )
 		return;
 	}
 
-	m_vstGuiVisible = _this.attribute( "guivisible", "1" ).toInt() != 0;
-
-	// Projects saved before the bridge stored the plugin state as direct
-	// attributes and parameter automation as direct <paramN> children.
-	// Restore both before the bridge syncs its models.
-	const bool bridged = !_this.firstChildElement( "state" ).isNull();
-	QDomElement source = _this;
-	QDomDocument legacy;
-	if( !bridged )
-	{
-		if( auto* plugin = m_effect->vst2Plugin() )
-		{
-			plugin->loadLegacySettings( _this );
-		}
-		QDomElement models = legacyVst2ParameterModels( _this, legacy );
-		if( !models.isNull() )
-		{
-			auto root = legacy.createElement( "legacy" );
-			legacy.appendChild( root );
-			root.appendChild( models );
-			source = root;
-		}
-	}
-	m_effect->bridge()->loadSettings( source );
+	loadVst2BridgeSettings( m_effect->bridge().get(), m_effect->vst2Plugin(), _this );
+	const auto* vst2 = m_effect->vst2Plugin();
+	m_vstGuiVisible = vst2 != nullptr ? vst2->savedEditorVisible().value_or( true ) : true;
 }
 
 
@@ -119,28 +94,14 @@ gui::EffectControlDialog* VstEffectControls::createView()
 
 void VstEffectControls::updateMenu()
 {
-	VstPlugin* plugin = m_effect->vstPlugin();
-	if( plugin == nullptr || m_selPresetButton == nullptr )
-	{
-		return;
-	}
+	if( m_selPresetButton == nullptr ) { return; }
 
-	plugin->loadProgramNames();
-	const QStringList programs = plugin->allProgramNames().split( "|" );
-	QMenu* menu = m_selPresetButton->menu();
-	menu->clear();
-
-	for( int i = 0; i < programs.size(); ++i )
-	{
-		auto* action = new QAction( this );
-		connect( action, SIGNAL( triggered() ), this, SLOT( selPreset() ) );
-		action->setText( QString( "%1. %2" )
-			.arg( QString::number( i + 1 ), programs.at( i ) ) );
-		action->setData( i );
-		action->setIcon( embed::getIconPixmap(
-			i == m_lastPosInMenu ? "sample_file" : "edit_copy", 16, 16 ) );
-		menu->addAction( action );
-	}
+	populateVst2ProgramMenu( m_selPresetButton->menu(), m_effect->vstPlugin(),
+		m_lastPosInMenu, this, [this]( int index )
+		{
+			m_lastPosInMenu = index;
+			if( Vst2Plugin* vst2 = m_effect->vst2Plugin() ) { vst2->setProgram( index ); }
+		} );
 }
 
 
@@ -148,9 +109,9 @@ void VstEffectControls::updateMenu()
 
 void VstEffectControls::openPreset()
 {
-	if( VstPlugin* plugin = m_effect->vstPlugin() )
+	if( Vst2Plugin* vst2 = m_effect->vst2Plugin() )
 	{
-		plugin->openPreset();
+		vst2->openPreset();
 	}
 }
 
@@ -159,9 +120,9 @@ void VstEffectControls::openPreset()
 
 void VstEffectControls::savePreset()
 {
-	if( VstPlugin* plugin = m_effect->vstPlugin() )
+	if( Vst2Plugin* vst2 = m_effect->vst2Plugin() )
 	{
-		plugin->savePreset();
+		vst2->savePreset();
 	}
 }
 
@@ -170,9 +131,9 @@ void VstEffectControls::savePreset()
 
 void VstEffectControls::rollPreset()
 {
-	if( VstPlugin* plugin = m_effect->vstPlugin() )
+	if( Vst2Plugin* vst2 = m_effect->vst2Plugin() )
 	{
-		plugin->rotateProgram( 1 );
+		vst2->rotateProgram( 1 );
 	}
 }
 
@@ -181,26 +142,9 @@ void VstEffectControls::rollPreset()
 
 void VstEffectControls::rolrPreset()
 {
-	if( VstPlugin* plugin = m_effect->vstPlugin() )
+	if( Vst2Plugin* vst2 = m_effect->vst2Plugin() )
 	{
-		plugin->rotateProgram( -1 );
-	}
-}
-
-
-
-
-void VstEffectControls::selPreset()
-{
-	auto* action = qobject_cast<QAction*>( sender() );
-	if( action == nullptr )
-	{
-		return;
-	}
-	if( VstPlugin* plugin = m_effect->vstPlugin() )
-	{
-		m_lastPosInMenu = action->data().toInt();
-		plugin->setProgram( m_lastPosInMenu );
+		vst2->rotateProgram( -1 );
 	}
 }
 

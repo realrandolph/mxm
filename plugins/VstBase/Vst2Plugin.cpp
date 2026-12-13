@@ -31,6 +31,7 @@
 #include <QDomElement>
 #include <QMap>
 
+#include "MxmPluginBridge.h"
 #include "VstPlugin.h"
 
 namespace mxm
@@ -38,6 +39,40 @@ namespace mxm
 
 namespace
 {
+
+struct RemoteLock
+{
+	explicit RemoteLock(VstPlugin* plugin) : m_plugin(plugin)
+	{
+		if (m_plugin) { m_plugin->lock(); }
+	}
+	~RemoteLock()
+	{
+		if (m_plugin) { m_plugin->unlock(); }
+	}
+	RemoteLock(const RemoteLock&) = delete;
+	RemoteLock& operator=(const RemoteLock&) = delete;
+
+	VstPlugin* m_plugin;
+};
+
+auto legacyVst2ParameterModels(const QDomElement& source, QDomDocument& doc) -> QDomElement
+{
+	QDomElement models;
+	for (auto element = source.firstChildElement();
+		!element.isNull(); element = element.nextSiblingElement())
+	{
+		const QString tag = element.tagName();
+		if (!tag.startsWith(QStringLiteral("param"))) { continue; }
+		bool ok = false;
+		tag.mid(5).toInt(&ok);
+		if (!ok) { continue; }
+
+		if (models.isNull()) { models = doc.createElement(QStringLiteral("models")); }
+		models.appendChild(doc.importNode(element, true));
+	}
+	return models;
+}
 
 auto dumpName(const QString& entry) -> QString
 {
@@ -58,22 +93,30 @@ auto dumpValue(const QString& entry, float fallback) -> float
 
 } // namespace
 
-QDomElement legacyVst2ParameterModels(const QDomElement& source, QDomDocument& doc)
+void loadVst2BridgeSettings(MxmPluginBridge* bridge, Vst2Plugin* vst2,
+	const QDomElement& element)
 {
-	QDomElement models;
-	for (auto element = source.firstChildElement();
-		!element.isNull(); element = element.nextSiblingElement())
-	{
-		const QString tag = element.tagName();
-		if (!tag.startsWith(QStringLiteral("param"))) { continue; }
-		bool ok = false;
-		tag.mid(5).toInt(&ok);
-		if (!ok) { continue; }
+	if (bridge == nullptr) { return; }
 
-		if (models.isNull()) { models = doc.createElement(QStringLiteral("models")); }
-		models.appendChild(doc.importNode(element, true));
+	// Projects saved before the bridge stored the plugin state as direct
+	// attributes and parameter automation as direct <paramN> children.
+	// Restore both before the bridge syncs its models.
+	const bool bridged = !element.firstChildElement(QStringLiteral("state")).isNull();
+	QDomElement source = element;
+	QDomDocument legacy;
+	if (!bridged)
+	{
+		if (vst2 != nullptr) { vst2->loadLegacySettings(element); }
+		QDomElement models = legacyVst2ParameterModels(element, legacy);
+		if (!models.isNull())
+		{
+			auto root = legacy.createElement(QStringLiteral("legacy"));
+			legacy.appendChild(root);
+			root.appendChild(models);
+			source = root;
+		}
 	}
-	return models;
+	bridge->loadSettings(source);
 }
 
 Vst2Plugin::Vst2Plugin(QSharedPointer<VstPlugin> plugin)
@@ -119,7 +162,7 @@ bool Vst2Plugin::initialize(double sampleRate, int32_t /*blockSize*/)
 {
 	if (!isValid()) { return false; }
 
-	QMutexLocker lock(&m_remoteMutex);
+	RemoteLock lock(m_vst.data());
 	if (sampleRate > 0.0 && sampleRate != m_sampleRate)
 	{
 		m_vst->updateSampleRate();
@@ -178,7 +221,7 @@ void Vst2Plugin::process(float* const* inputs, float* const* outputs,
 		return;
 	}
 
-	QMutexLocker lock(&m_remoteMutex);
+	RemoteLock lock(m_vst.data());
 	flushEvents();
 	flushParameterChanges();
 	m_vst->process(inputs, outputs);
@@ -277,7 +320,7 @@ void Vst2Plugin::setParameterValue(uint32_t id, float valueNormalized)
 {
 	if (id >= m_parameters.size()) { return; }
 	const auto value = std::clamp(valueNormalized, 0.0f, 1.0f);
-	QMutexLocker lock(&m_remoteMutex);
+	RemoteLock lock(m_vst.data());
 	m_vst->setParam(static_cast<int>(id), value);
 	m_parameters[id].value = value;
 }
@@ -317,14 +360,41 @@ void Vst2Plugin::refreshParameters(bool notifyHost)
 
 void Vst2Plugin::syncParameters()
 {
-	QMutexLocker lock(&m_remoteMutex);
+	RemoteLock lock(m_vst.data());
 	refreshParameters(true);
+}
+
+void Vst2Plugin::openPreset()
+{
+	if (!isValid()) { return; }
+	m_vst->openPreset();
+	syncParameters();
+}
+
+void Vst2Plugin::savePreset()
+{
+	if (!isValid()) { return; }
+	m_vst->savePreset();
+}
+
+void Vst2Plugin::setProgram(int index)
+{
+	if (!isValid()) { return; }
+	m_vst->setProgram(index);
+	syncParameters();
+}
+
+void Vst2Plugin::rotateProgram(int offset)
+{
+	if (!isValid()) { return; }
+	m_vst->rotateProgram(offset);
+	syncParameters();
 }
 
 bool Vst2Plugin::saveState(QByteArray& out)
 {
 	if (!isValid()) { return false; }
-	QMutexLocker lock(&m_remoteMutex);
+	RemoteLock lock(m_vst.data());
 	QDomDocument doc;
 	auto root = doc.createElement(QStringLiteral("vst2state"));
 	doc.appendChild(root);
@@ -338,8 +408,14 @@ bool Vst2Plugin::loadState(const QByteArray& in)
 	if (!isValid()) { return false; }
 	QDomDocument doc;
 	if (!doc.setContent(in)) { return false; }
-	QMutexLocker lock(&m_remoteMutex);
-	m_vst->loadSettings(doc.documentElement());
+	const auto root = doc.documentElement();
+	m_savedEditorVisible.reset();
+	if (root.hasAttribute(QStringLiteral("guivisible")))
+	{
+		m_savedEditorVisible = root.attribute(QStringLiteral("guivisible")).toInt() != 0;
+	}
+	RemoteLock lock(m_vst.data());
+	m_vst->loadSettings(root);
 	refreshParameters(false);
 	return true;
 }
@@ -347,7 +423,12 @@ bool Vst2Plugin::loadState(const QByteArray& in)
 void Vst2Plugin::loadLegacySettings(const QDomElement& element)
 {
 	if (!isValid()) { return; }
-	QMutexLocker lock(&m_remoteMutex);
+	m_savedEditorVisible.reset();
+	if (element.hasAttribute(QStringLiteral("guivisible")))
+	{
+		m_savedEditorVisible = element.attribute(QStringLiteral("guivisible")).toInt() != 0;
+	}
+	RemoteLock lock(m_vst.data());
 	m_vst->loadSettings(element);
 	refreshParameters(false);
 }

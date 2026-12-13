@@ -25,6 +25,8 @@
 
 #include "VstEffect.h"
 
+#include <QSharedPointer>
+
 #include "AudioChannelBuffer.h"
 #include "Engine.h"
 #include "GuiApplication.h"
@@ -96,17 +98,16 @@ bool VstEffect::openPlugin(const QString& plugin)
 				PLUGIN_NAME::getIconPixmap( "logo", 24, 24 ), 0 );
 	}
 
-	m_plugin = QSharedPointer<VstPlugin>(new VstPlugin(plugin));
-	if( m_plugin->failed() )
+	auto vst = QSharedPointer<VstPlugin>(new VstPlugin(plugin));
+	if( vst->failed() )
 	{
-		m_plugin.clear();
 		delete tf;
 		collectErrorForUI(VstPlugin::tr("The VST plugin %1 could not be loaded.").arg(plugin));
 		return false;
 	}
 
 	m_bridge = std::make_unique<MxmPluginBridge>(this,
-		std::make_unique<Vst2Plugin>(m_plugin));
+		std::make_unique<Vst2Plugin>(vst));
 	m_vst2 = static_cast<Vst2Plugin*>(m_bridge->plugin());
 	m_bridge->init();
 
@@ -156,6 +157,11 @@ bool VstEffect::processAudioBufferImpl(AudioBuffer& inOut,
 
 
 
+
+VstPlugin* VstEffect::vstPlugin() const
+{
+	return m_vst2 != nullptr ? m_vst2->vstPlugin() : nullptr;
+}
 
 auto VstEffect::pluginBridge() -> MxmPluginBridge*
 {

@@ -25,14 +25,24 @@
 #ifndef MXM_VST2_PARAMETER_VIEW_H
 #define MXM_VST2_PARAMETER_VIEW_H
 
+#include <functional>
+
 #include <QDialog>
 
 #include "vstbase_export.h"
+
+class QMenu;
+class QObject;
 
 namespace mxm
 {
 
 class MxmPluginBridge;
+class VstPlugin;
+
+//! Rebuilds a VST2 program selector menu and invokes @p onSelect with the chosen index.
+VSTBASE_EXPORT void populateVst2ProgramMenu(QMenu* menu, VstPlugin* plugin,
+	int currentIndex, QObject* parent, std::function<void(int)> onSelect);
 
 /**
  * A compact host-side control surface for the bridge's VST2 parameters.

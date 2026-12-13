@@ -274,9 +274,9 @@ void VstPlugin::saveSettings( QDomDocument & _doc, QDomElement & _this )
 {
 	if ( m_embedMethod != "none" )
 	{
-		if( pluginWidget() != nullptr )
+		if( QWidget* w = editor() )
 		{
-			_this.setAttribute( "guivisible", pluginWidget()->isVisible() );
+			_this.setAttribute( "guivisible", w->isVisible() );
 		}
 	}
 	else

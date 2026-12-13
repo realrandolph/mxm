@@ -28,8 +28,6 @@
 
 #include <memory>
 
-#include <QSharedPointer>
-
 #include "Effect.h"
 #include "VstEffectControls.h"
 
@@ -51,7 +49,7 @@ public:
 	auto pluginBridge() -> MxmPluginBridge* override;
 	auto pluginBridge() const -> const MxmPluginBridge* override;
 
-	VstPlugin* vstPlugin() const { return m_plugin.data(); }
+	VstPlugin* vstPlugin() const;
 	Vst2Plugin* vst2Plugin() const { return m_vst2; }
 	auto bridge() -> std::unique_ptr<MxmPluginBridge>& { return m_bridge; }
 	auto bridge() const -> const std::unique_ptr<MxmPluginBridge>& { return m_bridge; }
@@ -63,7 +61,6 @@ protected:
 private:
 	bool openPlugin(const QString& plugin);
 
-	QSharedPointer<VstPlugin> m_plugin;
 	Vst2Plugin* m_vst2 = nullptr;
 	std::unique_ptr<MxmPluginBridge> m_bridge;
 	VstEffectControls m_vstControls;

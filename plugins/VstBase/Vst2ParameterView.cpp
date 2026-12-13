@@ -24,19 +24,47 @@
 
 #include "Vst2ParameterView.h"
 
+#include <QAction>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QMenu>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QStringList>
 #include <QVBoxLayout>
 
+#include "embed.h"
 #include "Knob.h"
 #include "MxmPluginBridge.h"
 #include "Vst2Plugin.h"
+#include "VstPlugin.h"
 
 namespace mxm
 {
+
+void populateVst2ProgramMenu(QMenu* menu, VstPlugin* plugin, int currentIndex,
+	QObject* parent, std::function<void(int)> onSelect)
+{
+	if (menu == nullptr || plugin == nullptr) { return; }
+
+	plugin->loadProgramNames();
+	const QStringList programs = plugin->allProgramNames().split(QLatin1Char('|'));
+	menu->clear();
+
+	for (int i = 0; i < programs.size(); ++i)
+	{
+		auto* action = new QAction(parent);
+		action->setText(QStringLiteral("%1. %2").arg(i + 1).arg(programs.at(i)));
+		action->setIcon(embed::getIconPixmap(
+			i == currentIndex ? "sample_file" : "edit_copy", 16, 16));
+		QObject::connect(action, &QAction::triggered, parent, [onSelect, i]
+		{
+			if (onSelect) { onSelect(i); }
+		});
+		menu->addAction(action);
+	}
+}
 
 Vst2ParameterView::Vst2ParameterView(MxmPluginBridge* bridge, QWidget* parent)
 	: QDialog(parent)

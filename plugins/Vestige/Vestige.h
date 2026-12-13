@@ -116,7 +116,6 @@ protected slots:
 	void savePreset();
 	void nextProgram();
 	void previousProgram();
-	void selPreset();
 	void toggleGUI();
 	void noteOffAll();
 
