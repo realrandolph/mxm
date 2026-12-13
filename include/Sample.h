@@ -163,6 +163,9 @@ public:
 	void setReversed(bool reversed) { m_reversed.store(reversed, std::memory_order_relaxed); }
 
 private:
+	template<typename ConsumeFn>
+	auto playChunks(PlaybackState* state, size_t numFrames, Loop loop, double ratio,
+		bool downmixToStereo, bool bypassUnity, ConsumeFn&& consume) const -> size_t;
 	auto advancePlaybackFrame(PlaybackState* state, Loop loop) const -> int;
 	auto renderInterleaved(float* dst, f_cnt_t size, bool downmixToStereo, PlaybackState* state, Loop loop) const -> f_cnt_t;
 	std::shared_ptr<const SampleBuffer> m_buffer = SampleBuffer::emptyBuffer();
