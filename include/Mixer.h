@@ -488,10 +488,8 @@ private:
 	void processPluginBusOutputRoutes(const std::vector<std::size_t>& routeIndices);
 	auto validatePluginBusRoute(const PluginHostRef& host, const PluginBusRoute& route,
 		const RoutingGraph& graph, bridge::AudioBusInfo& info) const -> QString;
-	auto buildBaseRoutingGraph(const std::vector<PluginHostRef>& hosts) const -> RoutingGraph;
-	void addPluginRouteEdges(RoutingGraph& graph, const void* owner, const void* hostNode,
-		const PluginBusRoute& route) const;
-	auto buildRoutingGraph(const void* excludedOwner = nullptr,
+	auto buildRoutingGraph(bool includePluginRoutes = true,
+		const void* excludedOwner = nullptr,
 		bridge::BusDirection excludedDirection = bridge::BusDirection::Input,
 		const QString& excludedBus = {}) const -> RoutingGraph;
 	static auto hasPath(const RoutingGraph& graph, const void* from, const void* to) -> bool;

@@ -73,14 +73,14 @@ enum class GraphEdgeKind
 	PluginOutput,
 };
 
-//! Single authoritative execution-edge enumerator used on the model thread by
-//! Mixer::recalculateLatencyLocked() to compute PDC and build the RT topology snapshot.
+//! Single authoritative topology-edge enumerator shared by cycle checks,
+//! plugin-route validation, PDC calculation, and RT topology compilation.
 template<typename Visitor>
 void forEachExecutionEdge(const std::vector<AudioBusHandle*>& buses,
 	const std::vector<MixerChannel*>& channels,
 	const MixerRouteVector& mixerRoutes,
 	const std::vector<MixerPluginRoute>& pluginRoutes,
-	const std::unordered_map<const void*, std::size_t>& nodeIndex,
+	const std::unordered_map<const void*, std::size_t>* busFilter,
 	Visitor&& visit)
 {
 	for (AudioBusHandle* bus : buses)
@@ -98,7 +98,8 @@ void forEachExecutionEdge(const std::vector<AudioBusHandle*>& buses,
 	{
 		const MixerPluginRoute& route = pluginRoutes[i];
 		if (!route.valid() || route.assignment.channel >= channels.size()) { continue; }
-		if (!route.hostChannel && (!route.hostBus || nodeIndex.find(route.hostBus) == nodeIndex.end()))
+		if (!route.hostChannel && (!route.hostBus
+			|| (busFilter && busFilter->find(route.hostBus) == busFilter->end())))
 		{
 			continue;
 		}
@@ -948,62 +949,30 @@ void Mixer::remapPluginBusChannels(const std::function<mix_ch_t(mix_ch_t)>& rema
 }
 
 
-auto Mixer::buildBaseRoutingGraph(const std::vector<PluginHostRef>& hosts) const -> RoutingGraph
-{
-	RoutingGraph graph;
-	for (const MixerRoute* route : m_mixerRoutes)
-	{
-		graph[route->sender()].push_back(route->receiver());
-	}
-	for (const auto& host : hosts)
-	{
-		if (host.hostChannel < numChannels())
-		{
-			const void* hostNode = host.hostNode();
-			graph[host.owner].push_back(hostNode);
-			if (hostNode != m_mixerChannels[host.hostChannel])
-			{
-				graph[hostNode].push_back(m_mixerChannels[host.hostChannel]);
-			}
-		}
-	}
-	return graph;
-}
-
-
-void Mixer::addPluginRouteEdges(RoutingGraph& graph, const void* owner, const void* hostNode,
-	const PluginBusRoute& route) const
-{
-	if (route.channel >= numChannels()) { return; }
-	auto* channel = m_mixerChannels[route.channel];
-	if (route.direction == bridge::BusDirection::Input)
-	{
-		graph[channel].push_back(owner);
-		graph[channel].push_back(hostNode);
-	}
-	else
-	{
-		graph[owner].push_back(channel);
-		graph[hostNode].push_back(channel);
-	}
-}
-
-
-auto Mixer::buildRoutingGraph(const void* excludedOwner,
+auto Mixer::buildRoutingGraph(bool includePluginRoutes, const void* excludedOwner,
 	bridge::BusDirection excludedDirection, const QString& excludedBus) const -> RoutingGraph
 {
-	auto graph = buildBaseRoutingGraph(collectPluginHosts());
-	for (const MixerPluginRoute& route : m_pluginRoutes)
+	RoutingGraph graph;
+	const auto* engine = Engine::audioEngine();
+	const auto buses = engine ? engine->audioBusHandles() : std::vector<AudioBusHandle*>{};
+	static const std::vector<MixerPluginRoute> emptyPluginRoutes{};
+	const auto& pluginRoutes = includePluginRoutes ? m_pluginRoutes : emptyPluginRoutes;
+
+	forEachExecutionEdge(buses, m_mixerChannels, m_mixerRoutes, pluginRoutes, nullptr,
+		[&](const void* from, const void* to, GraphEdgeKind kind, std::size_t routeIdx)
 	{
-		if (!route.valid()) { continue; }
-		if (route.owner.data() == excludedOwner
-			&& route.assignment.direction == excludedDirection
-			&& route.assignment.busId == excludedBus)
+		if (kind == GraphEdgeKind::PluginInput || kind == GraphEdgeKind::PluginOutput)
 		{
-			continue;
+			const auto& route = pluginRoutes[routeIdx];
+			if (route.owner.data() == excludedOwner
+				&& route.assignment.direction == excludedDirection
+				&& route.assignment.busId == excludedBus)
+			{
+				return;
+			}
 		}
-		addPluginRouteEdges(graph, route.owner.data(), route.hostNode(), route.assignment);
-	}
+		graph[from].push_back(to);
+	});
 	return graph;
 }
 
@@ -1079,10 +1048,6 @@ auto Mixer::validatePluginBusRoute(const PluginHostRef& host, const PluginBusRou
 		}
 		if (hasPath(graph, channel, host.hostNode()))
 		{
-			return tr("This auxiliary output route would create a scheduling loop.");
-		}
-		if (hasPath(graph, channel, host.owner))
-		{
 			return tr("This auxiliary output route would create a feedback loop.");
 		}
 		return {};
@@ -1099,9 +1064,6 @@ auto Mixer::validatePluginBusRoute(const PluginHostRef& host, const PluginBusRou
 auto Mixer::pluginBusRouteError(const Plugin* owner, const PluginBusRoute& route) const -> QString
 {
 	if (!owner) { return tr("The plugin host is not available."); }
-	if (route.busId.isEmpty()) { return tr("No plugin bus is selected."); }
-	if (!std::isfinite(route.amount)) { return tr("The route amount is not finite."); }
-	if (route.channel >= numChannels()) { return tr("The mixer channel does not exist."); }
 
 	const auto hosts = collectPluginHosts();
 	const PluginHostRef* host = nullptr;
@@ -1109,10 +1071,10 @@ auto Mixer::pluginBusRouteError(const Plugin* owner, const PluginBusRoute& route
 	{
 		if (candidate.owner == owner) { host = &candidate; break; }
 	}
-	if (!host || !host->bridge) { return tr("The plugin audio buses are not available."); }
+	if (!host) { return tr("The plugin audio buses are not available."); }
 
 	bridge::AudioBusInfo info;
-	const auto graph = buildRoutingGraph(owner, route.direction, route.busId);
+	const auto graph = buildRoutingGraph(true, owner, route.direction, route.busId);
 	return validatePluginBusRoute(*host, route, graph, info);
 }
 
@@ -1248,7 +1210,7 @@ void Mixer::recalculateLatencyLocked()
 		if (buses[b]) { buses[b]->setTopologyIndex(b); }
 	}
 
-	forEachExecutionEdge(buses, m_mixerChannels, m_mixerRoutes, m_pluginRoutes, nodeIndex,
+	forEachExecutionEdge(buses, m_mixerChannels, m_mixerRoutes, m_pluginRoutes, &nodeIndex,
 		[&](const void* from, const void* to, GraphEdgeKind kind, std::size_t routeIdx)
 	{
 		const auto fromIt = nodeIndex.find(from);
@@ -1572,10 +1534,10 @@ void Mixer::refreshPluginBusRoutes()
 	}
 	const auto hosts = collectPluginHosts();
 
-	// Base topology: mixer sends plus each plugin host's main output path.
+	// Base topology: track buses + mixer sends via the shared edge enumerator.
 	// Plugin bus edges are added incrementally so invalid/cyclic saved
 	// assignments never enter the execution graph.
-	auto graph = buildBaseRoutingGraph(hosts);
+	auto graph = buildRoutingGraph(false);
 
 	auto previousRoutes = std::move(m_pluginRoutes);
 	m_pluginRoutes.clear();
@@ -1618,7 +1580,15 @@ void Mixer::refreshPluginBusRoutes()
 						break;
 					}
 				}
-				addPluginRouteEdges(graph, host.owner, host.hostNode(), assignment);
+				auto* targetChannel = m_mixerChannels[assignment.channel];
+				if (assignment.direction == bridge::BusDirection::Input)
+				{
+					graph[targetChannel].push_back(host.hostNode());
+				}
+				else
+				{
+					graph[host.hostNode()].push_back(targetChannel);
+				}
 			}
 			else
 			{
