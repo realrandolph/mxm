@@ -663,9 +663,9 @@ void Mixer::deleteChannel( int index )
 			? static_cast<mix_ch_t>(channel - 1) : channel;
 	});
 
-	// actually delete the channel
+	// Remove and renumber first: destroying the effect chain refreshes routing
+	// and latency, which require channel indices to match the vector.
 	m_mixerChannels.erase(m_mixerChannels.begin() + index);
-	delete ch;
 
 	for (auto i = static_cast<std::size_t>(index); i < m_mixerChannels.size(); ++i)
 	{
@@ -674,6 +674,7 @@ void Mixer::deleteChannel( int index )
 		// set correct channel index
 		m_mixerChannels[i]->setIndex(i);
 	}
+	delete ch;
 	refreshPluginBusRoutes();
 	updateRouteNames();
 

@@ -366,6 +366,21 @@ private slots:
 		QVERIFY(channelB->m_receives.empty());
 	}
 
+	void DeleteChannel_RenumbersBeforeLatencyRefresh()
+	{
+		const auto guard = Engine::audioEngine()->requestChangesGuard();
+		auto* mixer = Engine::mixer();
+		const auto removed = mixer->createChannel();
+		const auto source = mixer->createChannel();
+		const auto destination = mixer->createChannel();
+		QVERIFY(mixer->createChannelSend(source, destination, 1.f));
+
+		mixer->deleteChannel(removed);
+		QVERIFY(mixer->channelSendModel(source - 1, destination - 1));
+		QCOMPARE(mixer->mixerChannel(destination - 1)->index(), static_cast<int>(destination - 1));
+		mixer->recalculateLatency();
+	}
+
 	//! Cycle checks reject self, master-origin and multi-hop feedback routes.
 	void ChannelSend_RejectsCycles()
 	{
