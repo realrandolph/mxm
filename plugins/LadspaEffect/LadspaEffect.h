@@ -26,72 +26,52 @@
 #ifndef _LADSPA_EFFECT_H
 #define _LADSPA_EFFECT_H
 
-#include <QMutex>
+#include <memory>
 
 #include "Effect.h"
-#include "ladspa.h"
+#include "LadspaBridge.h"
 #include "LadspaControls.h"
-#include "LadspaManager.h"
 
 namespace mxm
 {
 
-struct port_desc_t;
-using multi_proc_t = QVector<port_desc_t*>;
+class MxmPluginBridge;
 
 class LadspaEffect : public Effect
 {
 	Q_OBJECT
 public:
-	LadspaEffect( Model * _parent,
-			const Descriptor::SubPluginFeatures::Key * _key );
+	LadspaEffect(Model* parent, const Descriptor::SubPluginFeatures::Key* key);
 	~LadspaEffect() override;
 
+	void saveSettings(QDomDocument& doc, QDomElement& parent) override;
+	void loadSettings(const QDomElement& element) override;
+
 	ProcessStatus processImpl(SampleFrame* buf, const f_cnt_t frames) override;
+	bool processAudioBufferImpl(AudioBuffer& inOut,
+		const AudioChannelLayout& layout, ProcessStatus& status) override;
 
-	void setControl( int _control, LADSPA_Data _data );
+	auto pluginBridge() -> MxmPluginBridge* override { return m_bridge.get(); }
+	auto pluginBridge() const -> const MxmPluginBridge* override { return m_bridge.get(); }
 
-	EffectControls * controls() override
-	{
-		return m_controls;
-	}
+	void setControl(int control, LADSPA_Data data);
+	const multi_proc_t& getPortControls() const { return m_ladspa->portControls(); }
+	ch_cnt_t processorCount() const { return m_ladspa->processorCount(); }
 
-	inline const multi_proc_t & getPortControls()
-	{
-		return m_portControls;
-	}
+	EffectControls* controls() override { return m_controls; }
 
-	ch_cnt_t processorCount() const
-	{
-		return m_processors;
-	}
+protected:
+	auto processedChannels(const AudioChannelLayout& layout) const
+		-> AudioBuffer::ChannelFlags override;
 
 private slots:
 	void changeSampleRate();
 
-
 private:
-	void pluginInstantiation();
-	void pluginDestruction();
-
-	static sample_rate_t maxSamplerate( const QString & _name );
-
-	QMutex m_pluginMutex;
-	LadspaControls * m_controls;
-
-	ladspa_key_t m_key;
-	int m_portCount;
-	bool m_inPlaceBroken;
-
-	const LADSPA_Descriptor * m_descriptor;
-	QVector<LADSPA_Handle> m_handles;
-
-	QVector<multi_proc_t> m_ports;
-	multi_proc_t m_portControls;
-
-	ch_cnt_t m_processors = 1;
+	LadspaControls* m_controls = nullptr;
+	LadspaBridge* m_ladspa = nullptr;
+	std::unique_ptr<MxmPluginBridge> m_bridge;
 };
-
 
 } // namespace mxm
 

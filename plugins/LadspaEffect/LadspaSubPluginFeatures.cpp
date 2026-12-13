@@ -33,7 +33,7 @@
 #include "Engine.h"
 #include "Ladspa2MXM.h"
 #include "LadspaBase.h"
-#include "mxm_constants.h"
+#include "LadspaBridge.h"
 
 namespace mxm
 {
@@ -63,6 +63,13 @@ void LadspaSubPluginFeatures::fillDescriptionWidget( QWidget * _parent,
 	const ladspa_key_t & lkey = subPluginKeyToLadspaKey( _key );
 	Ladspa2MXM * lm = Engine::getLADSPAManager();
 	const auto ldesc = lm->getDescription(lkey);
+	const auto* descriptor = lm->getDescriptor(lkey);
+	const int inputChannels = descriptor
+		? LadspaBridge::audioPortCount(descriptor, true)
+		: (ldesc ? ldesc->inputChannels : 0);
+	const int outputChannels = descriptor
+		? LadspaBridge::audioPortCount(descriptor, false)
+		: (ldesc ? ldesc->outputChannels : 0);
 
 	// HACK: Markup inside translation strings due to RTL not being handled correctly.
 	// Move the markup out of the translation strings and into the QString template as soon as RTL layout works properly
@@ -77,7 +84,7 @@ void LadspaSubPluginFeatures::fillDescriptionWidget( QWidget * _parent,
 		QWidget::tr("<b>File: </b>"), lkey.first,
 		QWidget::tr("<b>Author: </b>"), lm->getMaker(lkey).replace(" at ", "@").replace(" dot ", ".").toHtmlEscaped(),
 		QWidget::tr("<b>Copyright: </b>"), lm->getCopyright(lkey),
-		QWidget::tr("<b>Channels: </b>"), QWidget::tr("%1 in, %2 out").arg(ldesc->inputChannels).arg(ldesc->outputChannels)
+		QWidget::tr("<b>Channels: </b>"), QWidget::tr("%1 in, %2 out").arg(inputChannels).arg(outputChannels)
 	);
 
 	if (lm->hasRealTimeDependency(lkey))
@@ -109,32 +116,33 @@ void LadspaSubPluginFeatures::listSubPluginKeys(
 {
 	Ladspa2MXM * lm = Engine::getLADSPAManager();
 
-	l_sortable_plugin_t plugins;
-	switch( m_type )
-	{
-		case Plugin::Type::Instrument:
-			plugins = lm->getInstruments();
-			break;
-		case Plugin::Type::Effect:
-			plugins = lm->getValidEffects();
-			//plugins += lm->getInvalidEffects();
-			break;
-		case Plugin::Type::Tool:
-			plugins = lm->getAnalysisTools();
-			break;
-		case Plugin::Type::Other:
-			plugins = lm->getOthers();
-			break;
-		default:
-			break;
-	}
-
+	// LADSPA has no plugin category metadata. Classify by the actual audio
+	// ports, not by whether a port name happens to contain "IN"/"OUT": many
+	// plugins use names such as "Left", "Right" or "Sidechain".
+	const l_sortable_plugin_t plugins = lm->getSortedPlugins();
 	for( l_sortable_plugin_t::const_iterator it = plugins.begin();
 						it != plugins.end(); ++it )
 	{
-		if (lm->getDescription((*it).second)->inputChannels <= DEFAULT_CHANNELS)
+		const auto* descriptor = lm->getDescriptor((*it).second);
+		if (!descriptor || !descriptor->run || !descriptor->instantiate)
 		{
-			_kl.push_back( ladspaKeyToSubPluginKey( _desc, ( *it ).first, ( *it ).second ) );
+			continue;
+		}
+
+		const int inputs = LadspaBridge::audioPortCount(descriptor, true);
+		const int outputs = LadspaBridge::audioPortCount(descriptor, false);
+
+		const bool wanted = m_type == Plugin::Type::Instrument
+			? inputs == 0 && outputs > 0
+			: m_type == Plugin::Type::Effect
+			? LadspaBridge::isEffect(descriptor)
+			: m_type == Plugin::Type::Tool
+			? inputs > 0 && outputs == 0
+			: inputs == 0 && outputs == 0;
+		if (wanted)
+		{
+			_kl.push_back( ladspaKeyToSubPluginKey( _desc, ( *it ).first,
+				( *it ).second ) );
 		}
 	}
 }
