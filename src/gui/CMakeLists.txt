@@ -125,6 +125,7 @@ SET(MXM_SRCS
 	gui/widgets/PeakIndicator.cpp
 	gui/widgets/PixmapButton.cpp
 	gui/widgets/SimpleTextFloat.cpp
+	gui/widgets/SurroundPannerWidget.cpp
 	gui/widgets/TabBar.cpp
 	gui/widgets/TabWidget.cpp
 	gui/widgets/TempoSyncBarModelEditor.cpp

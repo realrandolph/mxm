@@ -68,6 +68,7 @@
 #include "Song.h"
 #include "StringPairDrag.h"
 #include "SubWindow.h"
+#include "SurroundPannerWidget.h"
 #include "TabWidget.h"
 #include "TrackContainerView.h"
 #include "TrackLabelButton.h"
@@ -247,6 +248,10 @@ InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
 
 	generalSettingsLayout->addLayout( basicControlsLayout );
 
+	m_surroundPanner = new SurroundPannerWidget(generalSettingsWidget);
+	m_surroundPanner->hide();
+	generalSettingsLayout->addWidget(m_surroundPanner);
+
 
 	m_tabWidget = new TabWidget( "", this, true, true );
 	// "-1" :
@@ -422,6 +427,11 @@ void InstrumentTrackWindow::modelChanged()
 	m_panningKnob->setModel( &m_track->m_panningModel );
 	m_mixerChannelNumber->setModel( &m_track->m_mixerChannelModel );
 	m_channelLayoutComboBox->setModel( m_track->channelLayoutModel() );
+	connect(m_track->channelLayoutModel(), &ComboBoxModel::dataChanged,
+		this, &InstrumentTrackWindow::updateSurroundPanner, Qt::UniqueConnection);
+	m_surroundPanner->setModels(&m_track->m_panningModel,
+		&m_track->m_surroundFrontBackModel, &m_track->m_lfeSendModel);
+	updateSurroundPanner();
 	m_pianoView->setModel( &m_track->m_piano );
 	{
 		const QSignalBlocker blocker(m_recordChannelComboBox);
@@ -845,6 +855,20 @@ QMdiSubWindow* InstrumentTrackWindow::findSubWindowInParents()
 
 	return nullptr;
 }
+
+void InstrumentTrackWindow::updateSurroundPanner()
+{
+	if (!m_track || !m_surroundPanner) { return; }
+	const auto& layout = m_track->channelLayout();
+	m_surroundPanner->setChannelLayout(layout);
+	const bool showSurround = layout.channels() > DEFAULT_CHANNELS;
+	if (m_surroundPanner->isVisible() != showSurround)
+	{
+		m_surroundPanner->setVisible(showSurround);
+		updateSubWindow();
+	}
+}
+
 
 void InstrumentTrackWindow::updateSubWindow()
 {

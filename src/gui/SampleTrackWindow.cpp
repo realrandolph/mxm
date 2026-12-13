@@ -48,6 +48,7 @@
 #include "SampleTrackView.h"
 #include "Song.h"
 #include "SubWindow.h"
+#include "SurroundPannerWidget.h"
 #include "TrackLabelButton.h"
 
 namespace mxm::gui
@@ -166,6 +167,10 @@ SampleTrackWindow::SampleTrackWindow(SampleTrackView* stv)
 
 	generalSettingsLayout->addLayout(basicControlsLayout);
 
+	m_surroundPanner = new SurroundPannerWidget(generalSettingsWidget);
+	m_surroundPanner->hide();
+	generalSettingsLayout->addWidget(m_surroundPanner);
+
 	auto recordingControlsLayout = new QFormLayout;
 	recordingControlsLayout->setContentsMargins(0, 2, 0, 0);
 	recordingControlsLayout->setHorizontalSpacing(6);
@@ -275,6 +280,11 @@ void SampleTrackWindow::modelChanged()
 	m_panningKnob->setModel(&m_track->m_panningModel);
 	m_mixerChannelNumber->setModel(&m_track->m_mixerChannelModel);
 	m_channelLayoutComboBox->setModel(m_track->channelLayoutModel());
+	connect(m_track->channelLayoutModel(), &ComboBoxModel::dataChanged,
+		this, &SampleTrackWindow::updateSurroundPanner, Qt::UniqueConnection);
+	m_surroundPanner->setModels(&m_track->m_panningModel,
+		&m_track->m_surroundFrontBackModel, &m_track->m_lfeSendModel);
+	updateSurroundPanner();
 	{
 		const QSignalBlocker blocker(m_recordChannelComboBox);
 		auto recordIndex = m_recordChannelComboBox->findData(m_track->recordChannel());
@@ -295,6 +305,15 @@ void SampleTrackWindow::modelChanged()
 	updateName();
 }
 
+
+
+void SampleTrackWindow::updateSurroundPanner()
+{
+	if (!m_track || !m_surroundPanner) { return; }
+	const auto& layout = m_track->channelLayout();
+	m_surroundPanner->setChannelLayout(layout);
+	m_surroundPanner->setVisible(layout.channels() > DEFAULT_CHANNELS);
+}
 
 
 void SampleTrackWindow::refreshInputSources()

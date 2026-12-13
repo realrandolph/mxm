@@ -59,6 +59,7 @@ class LcdSpinBox;
 class LeftRightNav;
 class PianoView;
 class PluginView;
+class SurroundPannerWidget;
 class TabWidget;
 
 
@@ -139,6 +140,7 @@ private:
 
 	QMdiSubWindow* findSubWindowInParents();
 	void updateSubWindow();
+	void updateSurroundPanner();
 	void setRecordChannel(int channel);
 
 	InstrumentTrack * m_track;
@@ -157,6 +159,7 @@ private:
 	QLabel * m_pitchRangeLabel;
 	MixerChannelLcdSpinBox * m_mixerChannelNumber;
 	ComboBox* m_channelLayoutComboBox;
+	SurroundPannerWidget* m_surroundPanner = nullptr;
 	QToolButton* m_recordButton;
 	QComboBox* m_recordChannelComboBox;
 

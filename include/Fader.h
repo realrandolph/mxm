@@ -47,11 +47,15 @@
 #ifndef MXM_GUI_FADER_H
 #define MXM_GUI_FADER_H
 
+#include <array>
+#include <span>
+
 #include <QElapsedTimer>
 #include <QPixmap>
 #include <QWidget>
 
 
+#include "AudioChannelLayout.h"
 #include "AutomatableModelView.h"
 #include "embed.h"
 #include "mxm_math.h"
@@ -79,10 +83,19 @@ public:
 	~Fader() override = default;
 
 	void setPeak_L(float fPeak);
-	float getPeak_L() {	return m_fPeakValue_L;	}
+	float getPeak_L() { return m_meters[0].peak; }
 
 	void setPeak_R(float fPeak);
-	float getPeak_R() {	return m_fPeakValue_R;	}
+	float getPeak_R() { return m_meters[1].peak; }
+
+	//! Configures per-channel metering for mono, stereo, or surround layouts.
+	void setChannelLayout(const AudioChannelLayout& layout);
+	auto channelLayout() const -> const AudioChannelLayout& { return m_channelLayout; }
+	void setChannelPeaks(std::span<const float> peaks);
+	auto channelPeak(ch_cnt_t channel) const -> float
+	{
+		return channel < MaxChannelsPerAudioBuffer ? m_meters[channel].peak : 0.f;
+	}
 
 	inline float getMinPeak() const { return m_fMinPeak; }
 	inline void setMinPeak(float minPeak) { m_fMinPeak = minPeak; }
@@ -150,7 +163,16 @@ private:
 	 */
 	float computeScaledRatio(float dBValue) const;
 
-	void setPeak(float fPeak, float& targetPeak, float& persistentPeak, QElapsedTimer& lastPeakTimer);
+	struct ChannelMeter
+	{
+		float peak = 0.f;
+		float persistentPeak = 0.f;
+		QElapsedTimer lastPeakTimer;
+	};
+
+	bool updateChannelPeak(ChannelMeter& meter, float fPeak);
+	void updateToolTipText();
+	int minimumWidthForLayout() const;
 
 	void updateTextFloat();
 	void modelValueChanged();
@@ -160,15 +182,10 @@ private:
 
 	// Private members
 private:
-	float m_fPeakValue_L {0.};
-	float m_fPeakValue_R {0.};
-	float m_persistentPeak_L {0.};
-	float m_persistentPeak_R {0.};
+	AudioChannelLayout m_channelLayout = AudioChannelLayout::stereo();
+	std::array<ChannelMeter, MaxChannelsPerAudioBuffer> m_meters{};
 	float m_fMinPeak {dbfsToAmp(-42)};
 	float m_fMaxPeak {dbfsToAmp(9)};
-
-	QElapsedTimer m_lastPeakTimer_L;
-	QElapsedTimer m_lastPeakTimer_R;
 
 	QPixmap m_knob {embed::getIconPixmap("fader_knob")};
 	QSize m_knobSize;

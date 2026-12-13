@@ -24,6 +24,9 @@
 
 #include "MixerView.h"
 
+#include <array>
+#include <span>
+
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLayout>
@@ -346,7 +349,7 @@ void MixerView::updateMixerChannel(int index)
 	const auto currentName = mixer->mixerChannel(currentIndex)->m_name;
 	const auto thisName = mixer->mixerChannel(index)->m_name;
 
-	thisLine->updateToolTip();
+	thisLine->updateChannelLayoutUi();
 
 	auto* sendRoute = mixer->channelSendRoute(currentIndex, index);
 	const auto sendModelCurrentToThis = sendRoute ? sendRoute->amount() : nullptr;
@@ -605,18 +608,23 @@ void MixerView::clear()
 void MixerView::updateFaders()
 {
 	Mixer * m = getMixer();
+	std::array<float, MaxChannelsPerAudioBuffer> smoothedPeaks{};
 
 	for (int i = 0; i < m_mixerChannelViews.size(); ++i)
 	{
 		MixerChannel* ch = m->mixerChannel(i);
 		if (!ch->takePeaksUpdated()) { continue; }
-		const float peakL = ch->peak(0);
-		const float peakR = ch->channelLayout().channels() > 1 ? ch->peak(1) : peakL;
-		const float opl = m_mixerChannelViews[i]->m_fader->getPeak_L();
-		const float opr = m_mixerChannelViews[i]->m_fader->getPeak_R();
+		auto* fader = m_mixerChannelViews[i]->m_fader;
+		const auto channels = std::min<ch_cnt_t>(
+			std::max<ch_cnt_t>(1, ch->channelLayout().channels()), MaxChannelsPerAudioBuffer);
 		constexpr float fallOff = 1.25f;
-		m_mixerChannelViews[i]->m_fader->setPeak_L(peakL >= opl / fallOff ? peakL : opl / fallOff);
-		m_mixerChannelViews[i]->m_fader->setPeak_R(peakR >= opr / fallOff ? peakR : opr / fallOff);
+		for (ch_cnt_t c = 0; c < channels; ++c)
+		{
+			const float peak = ch->peak(c);
+			const float prev = fader->channelPeak(c);
+			smoothedPeaks[c] = peak >= prev / fallOff ? peak : prev / fallOff;
+		}
+		fader->setChannelPeaks(std::span<const float>{smoothedPeaks.data(), channels});
 	}
 }
 

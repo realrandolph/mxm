@@ -35,6 +35,7 @@
 #include <QMessageBox>
 #include <QPainter>
 #include <QStackedWidget>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 #include "AutomatableButton.h"
@@ -100,9 +101,8 @@ MixerChannelView::MixerChannelView(QWidget* parent, MixerView* mixerView, int ch
 
 	const auto mixerChannel = Engine::mixer()->mixerChannel(channelIndex);
 	const auto mixerName = mixerChannel->m_name;
-	updateToolTip();
 	connect(&mixerChannel->m_channelLayoutModel, &ComboBoxModel::dataChanged,
-		this, &MixerChannelView::updateToolTip);
+		this, &MixerChannelView::updateChannelLayoutUi);
 
 	m_renameLineEdit = new QLineEdit{mixerName, nullptr};
 	m_renameLineEdit->setFixedWidth(65);
@@ -139,6 +139,13 @@ MixerChannelView::MixerChannelView(QWidget* parent, MixerView* mixerView, int ch
 	soloMuteLayout->addWidget(m_soloButton, 0, Qt::AlignHCenter);
 	soloMuteLayout->addWidget(m_muteButton, 0, Qt::AlignHCenter);
 
+	m_layoutBadge = new QToolButton(this);
+	m_layoutBadge->setCursor(Qt::PointingHandCursor);
+	m_layoutBadge->setAutoRaise(false);
+	m_layoutBadge->setFixedHeight(15);
+	m_layoutBadge->setFocusPolicy(Qt::NoFocus);
+	connect(m_layoutBadge, &QToolButton::clicked, this, &MixerChannelView::openChannelLayoutMenu);
+
 	m_fader = new Fader{&mixerChannel->m_volumeModel, tr("Fader %1").arg(channelIndex), this};
 
 	m_peakIndicator = new PeakIndicator(this);
@@ -157,8 +164,11 @@ MixerChannelView::MixerChannelView(QWidget* parent, MixerView* mixerView, int ch
 	mainLayout->addWidget(m_channelNumberLcd, 0, Qt::AlignHCenter);
 	mainLayout->addWidget(m_renameLineEditView, 0, Qt::AlignHCenter);
 	mainLayout->addLayout(soloMuteLayout);
+	mainLayout->addWidget(m_layoutBadge, 0, Qt::AlignHCenter);
 	mainLayout->addWidget(m_peakIndicator);
 	mainLayout->addWidget(m_fader, 1, Qt::AlignHCenter);
+
+	updateChannelLayoutUi();
 
 	connect(m_renameLineEdit, &QLineEdit::editingFinished, this, &MixerChannelView::renameFinished);
 
@@ -179,23 +189,7 @@ void MixerChannelView::contextMenuEvent(QContextMenuEvent*)
 
 	auto layoutMenu = QMenu{tr("Channel layout"), this};
 	layoutMenu.setIcon(embed::getIconPixmap("setup_audio"));
-	auto* layoutGroup = new QActionGroup(&layoutMenu);
-	layoutGroup->setExclusive(true);
-	const auto& presets = AudioChannelLayout::presets();
-	const auto currentLayout = AudioChannelLayout::presetIndex(mixerChannel()->channelLayout());
-	for (int index = 0; index < static_cast<int>(presets.size()); ++index)
-	{
-		auto* action = layoutMenu.addAction(presets[static_cast<std::size_t>(index)].name);
-		action->setCheckable(true);
-		action->setChecked(index == currentLayout);
-		layoutGroup->addAction(action);
-		connect(action, &QAction::triggered, this, [this, index] {
-			mixerChannel()->setChannelLayout(AudioChannelLayout::fromPresetIndex(index));
-			Engine::getSong()->setModified();
-			// A layout change can invalidate sends in either direction.
-			m_mixerView->setCurrentMixerChannel(m_channelIndex);
-		});
-	}
+	populateChannelLayoutMenu(layoutMenu);
 	contextMenu->addMenu(&layoutMenu);
 
 	if (!isMasterChannel())
@@ -378,6 +372,7 @@ void MixerChannelView::setChannelIndex(int index)
 {
 	m_channelNumberLcd->setValue(index);
 	m_channelIndex = index;
+	updateChannelLayoutUi();
 }
 
 void MixerChannelView::renameChannel()
@@ -530,6 +525,78 @@ void MixerChannelView::updateToolTip()
 		channel->channelLayout().displayName()));
 }
 
+void MixerChannelView::updateChannelLayoutUi()
+{
+	updateToolTip();
+	const auto* channel = mixerChannel();
+	if (!channel) { return; }
+
+	const auto& layout = channel->channelLayout();
+	if (m_fader) { m_fader->setChannelLayout(layout); }
+	if (!m_layoutBadge) { return; }
+
+	QString badgeText;
+	if (layout == AudioChannelLayout::mono()) { badgeText = tr("M"); }
+	else if (layout == AudioChannelLayout::stereo()) { badgeText = tr("ST"); }
+	else if (layout.isDiscrete()) { badgeText = QStringLiteral("%1ch").arg(layout.channels()); }
+	else { badgeText = layout.toString(); }
+
+	m_layoutBadge->setText(badgeText);
+	m_layoutBadge->setToolTip(tr("Channel layout: %1\nClick to change layout").arg(layout.displayName()));
+
+	const bool surround = layout.channels() > DEFAULT_CHANNELS;
+	const bool mono = layout.channels() == 1;
+	if (surround)
+	{
+		m_layoutBadge->setStyleSheet(QStringLiteral(
+			"QToolButton { background: #14281f; color: #3be88c; border: 1px solid #0ad45c;"
+			" border-radius: 3px; font-size: 8px; font-weight: bold; padding: 0px 4px; }"
+			"QToolButton:hover { background: #1b382a; }"));
+	}
+	else if (mono)
+	{
+		m_layoutBadge->setStyleSheet(QStringLiteral(
+			"QToolButton { background: #1c2430; color: #8ab4f8; border: 1px solid #446491;"
+			" border-radius: 3px; font-size: 8px; font-weight: bold; padding: 0px 4px; }"
+			"QToolButton:hover { background: #253040; }"));
+	}
+	else
+	{
+		m_layoutBadge->setStyleSheet(QStringLiteral(
+			"QToolButton { background: #1b1f25; color: #8a95a5; border: 1px solid #2b313a;"
+			" border-radius: 3px; font-size: 8px; padding: 0px 4px; }"
+			"QToolButton:hover { background: #252b33; color: #d1d8e4; }"));
+	}
+}
+
+void MixerChannelView::populateChannelLayoutMenu(QMenu& layoutMenu)
+{
+	auto* layoutGroup = new QActionGroup(&layoutMenu);
+	layoutGroup->setExclusive(true);
+	const auto& presets = AudioChannelLayout::presets();
+	const auto currentLayout = AudioChannelLayout::presetIndex(mixerChannel()->channelLayout());
+	for (int index = 0; index < static_cast<int>(presets.size()); ++index)
+	{
+		auto* action = layoutMenu.addAction(presets[static_cast<std::size_t>(index)].name);
+		action->setCheckable(true);
+		action->setChecked(index == currentLayout);
+		layoutGroup->addAction(action);
+		connect(action, &QAction::triggered, this, [this, index] {
+			mixerChannel()->setChannelLayout(AudioChannelLayout::fromPresetIndex(index));
+			Engine::getSong()->setModified();
+			// A layout change can invalidate sends in either direction.
+			m_mixerView->setCurrentMixerChannel(m_channelIndex);
+		});
+	}
+}
+
+void MixerChannelView::openChannelLayoutMenu()
+{
+	QMenu layoutMenu(this);
+	populateChannelLayoutMenu(layoutMenu);
+	layoutMenu.exec(m_layoutBadge->mapToGlobal(QPoint(0, m_layoutBadge->height())));
+}
+
 MixerChannel* MixerChannelView::mixerChannel() const
 {
 	return Engine::mixer()->mixerChannel(m_channelIndex);
@@ -538,6 +605,7 @@ MixerChannel* MixerChannelView::mixerChannel() const
 void MixerChannelView::reset()
 {
 	m_peakIndicator->resetPeakToMinusInf();
+	updateChannelLayoutUi();
 }
 
 } // namespace mxm::gui

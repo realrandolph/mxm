@@ -456,40 +456,118 @@ float Fader::computeScaledRatio(float dBValue) const
 ///
 /// Set peak value (0.0 .. 1.0)
 ///
-void Fader::setPeak(float fPeak, float& targetPeak, float& persistentPeak, QElapsedTimer& lastPeakTimer)
+bool Fader::updateChannelPeak(ChannelMeter& meter, float fPeak)
 {
-	if (targetPeak != fPeak)
+	bool dirty = false;
+	if (meter.peak != fPeak)
 	{
-		targetPeak = fPeak;
-		if (targetPeak >= persistentPeak)
+		meter.peak = fPeak;
+		if (meter.peak >= meter.persistentPeak)
 		{
-			persistentPeak = targetPeak;
-			lastPeakTimer.restart();
-			emit peakChanged(persistentPeak);
+			meter.persistentPeak = meter.peak;
+			meter.lastPeakTimer.restart();
 		}
-		update();
+		dirty = true;
 	}
 
-	if (persistentPeak > 0 && lastPeakTimer.elapsed() > 1500)
+	if (meter.persistentPeak > 0.f && meter.lastPeakTimer.elapsed() > 1500)
 	{
-		persistentPeak = qMax<float>(0, persistentPeak-0.05);
-		emit peakChanged(persistentPeak);
-		update();
+		meter.persistentPeak = qMax<float>(0.f, meter.persistentPeak - 0.05f);
+		dirty = true;
 	}
+	return dirty;
 }
 
 
 
 void Fader::setPeak_L(float fPeak)
 {
-	setPeak(fPeak, m_fPeakValue_L, m_persistentPeak_L, m_lastPeakTimer_L);
+	if (updateChannelPeak(m_meters[0], fPeak))
+	{
+		emit peakChanged(std::max(m_meters[0].persistentPeak, m_meters[1].persistentPeak));
+		update();
+	}
 }
 
 
 
 void Fader::setPeak_R(float fPeak)
 {
-	setPeak(fPeak, m_fPeakValue_R, m_persistentPeak_R, m_lastPeakTimer_R);
+	if (updateChannelPeak(m_meters[1], fPeak))
+	{
+		emit peakChanged(std::max(m_meters[0].persistentPeak, m_meters[1].persistentPeak));
+		update();
+	}
+}
+
+
+
+int Fader::minimumWidthForLayout() const
+{
+	const auto count = std::max<ch_cnt_t>(1, m_channelLayout.channels());
+	if (count <= DEFAULT_CHANNELS) { return 23; }
+	// Compact per-channel bar spacing (4-6px per bar + 1px gap + bay border).
+	const int barWidth = count <= 4 ? 6 : (count <= 6 ? 5 : 4);
+	return std::clamp(static_cast<int>(count) * (barWidth + 1) + 5, 32, 68);
+}
+
+
+
+void Fader::setChannelLayout(const AudioChannelLayout& layout)
+{
+	const auto validLayout = layout.channels() > 0 ? layout : AudioChannelLayout::stereo();
+	if (validLayout == m_channelLayout) { return; }
+	m_channelLayout = validLayout;
+	for (auto& meter : m_meters)
+	{
+		meter.peak = 0.f;
+		meter.persistentPeak = 0.f;
+	}
+	const int minW = minimumWidthForLayout();
+	setMinimumWidth(minW);
+	if (width() != minW) { resize(minW, height()); }
+	updateGeometry();
+	updateToolTipText();
+	update();
+}
+
+
+
+void Fader::setChannelPeaks(std::span<const float> peaks)
+{
+	const auto count = std::min<std::size_t>(
+		std::max<std::size_t>(1, m_channelLayout.channels()),
+		std::min<std::size_t>(peaks.size(), MaxChannelsPerAudioBuffer));
+	bool dirty = false;
+	float maxPersistent = 0.f;
+	for (std::size_t ch = 0; ch < count; ++ch)
+	{
+		dirty |= updateChannelPeak(m_meters[ch], peaks[ch]);
+		maxPersistent = std::max(maxPersistent, m_meters[ch].persistentPeak);
+	}
+	if (dirty)
+	{
+		emit peakChanged(maxPersistent);
+		update();
+	}
+}
+
+
+
+void Fader::updateToolTipText()
+{
+	QString tip = getModelValueAsDbString();
+	if (m_channelLayout.channels() > DEFAULT_CHANNELS)
+	{
+		QStringList labels;
+		for (ch_cnt_t ch = 0; ch < m_channelLayout.channels(); ++ch)
+		{
+			labels.push_back(speakerRoleShortLabel(m_channelLayout.role(ch), ch));
+		}
+		tip += QStringLiteral("\n%1 (%2)").arg(
+			m_channelLayout.displayName(), labels.join(QStringLiteral(" · ")));
+	}
+	setToolTip(tip);
 }
 
 
@@ -512,7 +590,7 @@ void Fader::updateTextFloat()
 
 void Fader::modelValueChanged()
 {
-	setToolTip(getModelValueAsDbString());
+	updateToolTipText();
 }
 
 QString Fader::getModelValueAsDbString() const
@@ -561,7 +639,7 @@ void Fader::paintEvent(QPaintEvent* ev)
 	painter.drawPixmap((width() - m_knobSize.width()) / 2, calculateKnobPosYFromModel() - m_knobSize.height(), m_knob);
 }
 
-void Fader::paintLevels(QPaintEvent* ev, QPainter& painter, bool linear)
+void Fader::paintLevels(QPaintEvent* /*ev*/, QPainter& painter, bool linear)
 {
 	const auto mapper = linear
 		? +[](float value) -> float { return value; }
@@ -569,146 +647,147 @@ void Fader::paintLevels(QPaintEvent* ev, QPainter& painter, bool linear)
 
 	const float mappedMinPeak = mapper(m_fMinPeak);
 	const float mappedMaxPeak = mapper(m_fMaxPeak);
-	const float mappedPeakL = mapper(m_fPeakValue_L);
-	const float mappedPeakR = mapper(m_fPeakValue_R);
-	const float mappedPersistentPeakL = mapper(m_persistentPeak_L);
-	const float mappedPersistentPeakR = mapper(m_persistentPeak_R);
 	const float mappedUnity = mapper(1.f);
 
 	painter.save();
 
 	const QRect baseRect = rect();
-
-	const int height = baseRect.height();
+	const int h = baseRect.height();
+	const int channelCount = std::clamp<int>(m_channelLayout.channels(), 1, MaxChannelsPerAudioBuffer);
+	const bool multichannel = channelCount > DEFAULT_CHANNELS;
 
 	const int margin = 1;
-	const int distanceBetweenMeters = 2;
+	const int gap = multichannel ? 1 : 2;
+	QRect bayRect = baseRect.adjusted(margin, margin, -margin, -margin);
 
-	const int numberOfMeters = 2;
-
-	// Compute the width of a single meter by removing the margins and the space between meters
-	const int leftAndRightMargin = 2 * margin;
-	const int pixelsBetweenAllMeters = distanceBetweenMeters * (numberOfMeters - 1);
-	const int remainingPixelsForMeters = baseRect.width() - leftAndRightMargin - pixelsBetweenAllMeters;
-	const int meterWidth = remainingPixelsForMeters / numberOfMeters;
-
-	QRect leftMeterOutlineRect(margin, margin, meterWidth, height - 2 * margin);
-	QRect rightMeterOutlineRect(baseRect.width() - margin - meterWidth, margin, meterWidth, height - 2 * margin);
-
-	QMargins removedMargins(1, 1, 1, 1);
-	QRect leftMeterRect = leftMeterOutlineRect.marginsRemoved(removedMargins);
-	QRect rightMeterRect = rightMeterOutlineRect.marginsRemoved(removedMargins);
-
-	QPainterPath path;
-	qreal radius = 2;
-	path.addRoundedRect(leftMeterOutlineRect, radius, radius);
-	path.addRoundedRect(rightMeterOutlineRect, radius, radius);
-	painter.fillPath(path, Qt::black);
-
-	// Now clip everything to the paths of the meters
-	painter.setClipPath(path);
-
-	// This linear map performs the following mapping:
-	// Value (dbFS or linear) -> window coordinates of the widget
-	// It is for example used to determine the height of peaks, markers and to define the gradient for the levels
-	const LinearMap<float> valuesToWindowCoordinates(mappedMaxPeak, leftMeterRect.y(), mappedMinPeak, leftMeterRect.y() + leftMeterRect.height());
-
-	// This lambda takes a value (in dbFS or linear) and a rectangle and computes a rectangle
-	// that represent the value within the rectangle. It is for example used to compute the unity indicators.
-	const auto computeLevelMarkerRect = [&valuesToWindowCoordinates](const QRect& rect, float peak) -> QRect
+	if (multichannel)
 	{
-		return QRect(rect.x(), valuesToWindowCoordinates.map(peak), rect.width(), 1);
-	};
-
-	// This lambda takes a peak value (in dbFS or linear) and a rectangle and computes a rectangle
-	// that represent the peak value within the rectangle. It's used to compute the peak indicators
-	// which "dance" on top of the level meters.
-	const auto computePeakRect = [&valuesToWindowCoordinates](const QRect& rect, float peak) -> QRect
-	{
-		return QRect(rect.x(), valuesToWindowCoordinates.map(peak), rect.width(), 1);
-	};
-
-	// This lambda takes a peak value (in dbFS or linear) and a rectangle and returns an adjusted copy of the
-	// rectangle that represents the peak value. It is used to compute the level meters themselves.
-	const auto computeLevelRect = [&valuesToWindowCoordinates](const QRect& rect, float peak) -> QRect
-	{
-		QRect result(rect);
-		result.setTop(valuesToWindowCoordinates.map(peak));
-
-		return result;
-	};
-
-	// Draw left and right level markers for the unity lines (0 dbFS, 1.0 amplitude)
-	if (getRenderUnityLine())
-	{
-		const auto unityRectL = computeLevelMarkerRect(leftMeterRect, mappedUnity);
-		painter.fillRect(unityRectL, m_unityMarker);
-
-		const auto unityRectR = computeLevelMarkerRect(rightMeterRect, mappedUnity);
-		painter.fillRect(unityRectR, m_unityMarker);
+		// Unified dark recessed meter bay for surround / discrete channel banks.
+		painter.setRenderHint(QPainter::Antialiasing, true);
+		painter.setPen(QPen(QColor(0x28, 0x2f, 0x38), 1.0));
+		painter.setBrush(QColor(0x0a, 0x0c, 0x10));
+		painter.drawRoundedRect(QRectF(bayRect).adjusted(0.5, 0.5, -0.5, -0.5), 3.0, 3.0);
+		bayRect = bayRect.adjusted(2, 2, -2, -2);
 	}
 
-	// These values define where the gradient changes values, i.e. the ranges
-	// for clipping, warning and ok.
-	// Please ensure that "clip starts" is the maximum value and that "ok ends"
-	// is the minimum value and that all other values lie inbetween. Otherwise
-	// there will be warnings when the gradient is defined.
+	const int totalGap = gap * (channelCount - 1);
+	const int availWidth = std::max(channelCount, bayRect.width() - totalGap);
+	const int meterTop = multichannel ? bayRect.y() : (margin + 1);
+	const int meterHeight = multichannel ? bayRect.height() : (h - 2 * margin - 2);
+
+	const LinearMap<float> valuesToWindowCoordinates(
+		mappedMaxPeak, static_cast<float>(meterTop),
+		mappedMinPeak, static_cast<float>(meterTop + meterHeight));
+
 	const float mappedClipStarts = mapper(dbfsToAmp(0.f));
 	const float mappedWarnEnd = mapper(dbfsToAmp(-0.01f));
 	const float mappedWarnStart = mapper(dbfsToAmp(-6.f));
 	const float mappedOkEnd = mapper(dbfsToAmp(-12.f));
 
-	// Prepare the gradient for the meters
-	//
-	// The idea is the following. We want to be able to render arbitrary ranges of min and max values.
-	// Therefore we first compute the start and end point of the gradient in window coordinates.
-	// The gradient is assumed to start with the clip color and to end with the ok color with warning values in between.
-	// We know the min and max peaks that map to a rectangle where we draw the levels. We can use the values of the min and max peaks
-	// as well as the Y-coordinates of the rectangle to compute a map which will give us the coordinates of the value where the clipping
-	// starts and where the ok area end. These coordinates are used to initialize the gradient. Please note that the gradient might thus
-	// extend the rectangle into which we paint.
-	float clipStartYCoord = valuesToWindowCoordinates.map(mappedClipStarts);
-	float okEndYCoord = valuesToWindowCoordinates.map(mappedOkEnd);
-
-	QLinearGradient linearGrad(0, clipStartYCoord, 0, okEndYCoord);
-
-	// We already know for the gradient that the clip color will be at 0 and that the ok color is at 1.
-	// What's left to do is to map the inbetween values into the interval [0,1].
+	const float clipStartYCoord = valuesToWindowCoordinates.map(mappedClipStarts);
+	const float okEndYCoord = valuesToWindowCoordinates.map(mappedOkEnd);
 	const LinearMap<float> mapBetweenClipAndOk(mappedClipStarts, 0.f, mappedOkEnd, 1.f);
 
+	QLinearGradient linearGrad(0, clipStartYCoord, 0, okEndYCoord);
 	linearGrad.setColorAt(0, m_peakClip);
 	linearGrad.setColorAt(mapBetweenClipAndOk.map(mappedWarnEnd), m_peakWarn);
 	linearGrad.setColorAt(mapBetweenClipAndOk.map(mappedWarnStart), m_peakWarn);
 	linearGrad.setColorAt(1, m_peakOk);
 
-	// Draw left levels
-	if (mappedPeakL > mappedMinPeak)
+	// Warm amber-coral gradient makes the LFE channel immediately recognizable.
+	QLinearGradient lfeGrad(0, clipStartYCoord, 0, okEndYCoord);
+	lfeGrad.setColorAt(0, m_peakClip);
+	lfeGrad.setColorAt(mapBetweenClipAndOk.map(mappedWarnStart), QColor(0xff, 0x7a, 0x3b));
+	lfeGrad.setColorAt(1, QColor(0xf0, 0x9c, 0x1a));
+
+	const auto channelSlotRect = [&](int ch) -> QRect {
+		if (!multichannel && channelCount == 2)
+		{
+			const int w = (baseRect.width() - 2 * margin - gap) / 2;
+			const int x = ch == 0 ? margin : (baseRect.width() - margin - w);
+			return QRect(x, margin, w, h - 2 * margin);
+		}
+		if (!multichannel && channelCount == 1)
+		{
+			return QRect(margin + 3, margin, std::max(6, baseRect.width() - 2 * (margin + 3)), h - 2 * margin);
+		}
+		const int x0 = bayRect.x() + (ch * availWidth) / channelCount + ch * gap;
+		const int x1 = bayRect.x() + ((ch + 1) * availWidth) / channelCount + ch * gap;
+		return QRect(x0, bayRect.y(), std::max(2, x1 - x0), bayRect.height());
+	};
+
+	const qreal radius = multichannel ? 1.0 : 2.0;
+
+	if (!multichannel)
 	{
-		QPainterPath leftMeterPath;
-		leftMeterPath.addRoundedRect(computeLevelRect(leftMeterRect, mappedPeakL), radius, radius);
-		painter.fillPath(leftMeterPath, linearGrad);
+		QPainterPath bgPath;
+		for (int ch = 0; ch < channelCount; ++ch)
+		{
+			bgPath.addRoundedRect(channelSlotRect(ch), radius, radius);
+		}
+		painter.fillPath(bgPath, Qt::black);
+		painter.setClipPath(bgPath);
+	}
+	else
+	{
+		painter.setClipRect(bayRect);
 	}
 
-	// Draw left peaks
-	if (mappedPersistentPeakL > mappedMinPeak)
+	const int unityY = static_cast<int>(valuesToWindowCoordinates.map(mappedUnity));
+	if (getRenderUnityLine())
 	{
-		const auto peakRectL = computePeakRect(leftMeterRect, mappedPersistentPeakL);
-		painter.fillRect(peakRectL, linearGrad);
+		if (multichannel)
+		{
+			painter.fillRect(QRect(bayRect.x(), unityY, bayRect.width(), 1), QColor(0x46, 0x50, 0x5e, 180));
+		}
+		else
+		{
+			for (int ch = 0; ch < channelCount; ++ch)
+			{
+				const QRect inner = channelSlotRect(ch).marginsRemoved(QMargins(1, 1, 1, 1));
+				painter.fillRect(QRect(inner.x(), unityY, inner.width(), 1), m_unityMarker);
+			}
+		}
 	}
 
-	// Draw right levels
-	if (mappedPeakR > mappedMinPeak)
+	for (int ch = 0; ch < channelCount; ++ch)
 	{
-		QPainterPath rightMeterPath;
-		rightMeterPath.addRoundedRect(computeLevelRect(rightMeterRect, mappedPeakR), radius, radius);
-		painter.fillPath(rightMeterPath, linearGrad);
-	}
+		const QRect slot = channelSlotRect(ch);
+		const QRect meterRect = multichannel ? slot : slot.marginsRemoved(QMargins(1, 1, 1, 1));
 
-	// Draw right peaks
-	if (mappedPersistentPeakR > mappedMinPeak)
-	{
-		const auto peakRectR = computePeakRect(rightMeterRect, mappedPersistentPeakR);
-		painter.fillRect(peakRectR, linearGrad);
+		if (multichannel)
+		{
+			// Subtle recessed channel well inside the unified meter bay.
+			painter.fillRect(meterRect, QColor(0x13, 0x17, 0x1e));
+		}
+
+		const bool isLfe = m_channelLayout.role(static_cast<ch_cnt_t>(ch)) == SpeakerRole::Lfe;
+		const QLinearGradient& grad = isLfe ? lfeGrad : linearGrad;
+
+		const float mappedPeak = mapper(m_meters[ch].peak);
+		const float mappedPersistent = mapper(m_meters[ch].persistentPeak);
+
+		if (mappedPeak > mappedMinPeak)
+		{
+			QRect levelRect(meterRect);
+			levelRect.setTop(static_cast<int>(valuesToWindowCoordinates.map(mappedPeak)));
+			if (multichannel)
+			{
+				painter.fillRect(levelRect, grad);
+			}
+			else
+			{
+				QPainterPath meterPath;
+				meterPath.addRoundedRect(levelRect, radius, radius);
+				painter.fillPath(meterPath, grad);
+			}
+		}
+
+		if (mappedPersistent > mappedMinPeak)
+		{
+			const int peakY = static_cast<int>(valuesToWindowCoordinates.map(mappedPersistent));
+			painter.fillRect(QRect(meterRect.x(), peakY, meterRect.width(), multichannel ? 2 : 1), grad);
+		}
 	}
 
 	painter.restore();
