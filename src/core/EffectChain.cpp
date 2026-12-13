@@ -52,7 +52,7 @@ EffectChain::EffectChain( Model * _parent ) :
 {
 	connect(&m_enabledModel, &BoolModel::dataChanged, this, []
 	{
-		if (auto* mixer = Engine::mixer()) { mixer->recalculateLatency(); }
+		if (auto* mixer = Engine::mixer()) { mixer->requestLatencyRecalculation(); }
 	});
 }
 

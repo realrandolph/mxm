@@ -333,6 +333,15 @@ public:
 	void refreshPluginBusRoutes();
 	//! Recomputes graph delay compensation from the authoritative topology. Model thread.
 	void recalculateLatency();
+	//! Marks latency dirty from any thread (lock-free & allocation-free on the RT thread).
+	void requestLatencyRecalculation();
+	//! Drains pending latency recalculations off the audio callback. Returns true if updated.
+	bool serviceLatencyChanges();
+	//! True when an audio/worker thread has requested a deferred latency recalculation.
+	auto hasPendingLatencyChange() const -> bool
+	{
+		return m_latencyDirty.load(std::memory_order_acquire);
+	}
 	//! Zeroes all compensation delay lines without reallocating (RT-safe).
 	void resetDelayLines();
 
@@ -465,6 +474,8 @@ private:
 	int m_lastSoloed;
 
 	// Published latency snapshot (updated under AudioEngine::requestChangesGuard).
+	std::atomic<bool> m_latencyDirty{false};
+	std::atomic<bool> m_latencyServiceQueued{false};
 	std::atomic<f_cnt_t> m_totalLatencySamples{0};
 	std::vector<f_cnt_t> m_channelArrivalLatency;
 	std::vector<f_cnt_t> m_channelOutputLatency;

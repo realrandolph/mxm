@@ -85,7 +85,7 @@ auto Plugin::latencySamples() const -> f_cnt_t
 
 void Plugin::notifyLatencyChanged()
 {
-	if (auto* mixer = Engine::mixer()) { mixer->recalculateLatency(); }
+	if (auto* mixer = Engine::mixer()) { mixer->requestLatencyRecalculation(); }
 }
 
 void Plugin::copyPluginBusInputs(f_cnt_t frames)

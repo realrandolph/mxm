@@ -30,8 +30,6 @@
 
 #include <QDomDocument>
 #include <QDomElement>
-#include <QMetaObject>
-#include <QPointer>
 
 #include "AudioEngine.h"
 #include "Engine.h"
@@ -302,55 +300,21 @@ void MxmPluginBridge::restartRequested(int32_t /*flags*/)
 {
 }
 
-void MxmPluginBridge::queueLatencyNotification()
-{
-	if (!m_latencyNotifyPending.exchange(true, std::memory_order_acq_rel) && m_meAsModel)
-	{
-		QPointer<Model> owner(m_meAsModel);
-		QMetaObject::invokeMethod(m_meAsModel, [this, owner]()
-		{
-			if (owner) { notifyLatencyChangedOnModelThread(); }
-		}, Qt::QueuedConnection);
-	}
-}
-
 void MxmPluginBridge::latencyChanged()
 {
 	if (!m_plugin || !m_plugin->isValid()) { return; }
-
-	// If called from the audio thread, defer the model-thread refresh safely.
-	if (AudioEngine::isRenderingThread())
-	{
-		queueLatencyNotification();
-		return;
-	}
-
-	notifyLatencyChangedOnModelThread();
+	m_latencyRefreshNeeded.store(true, std::memory_order_release);
+	if (auto* mixer = Engine::mixer()) { mixer->requestLatencyRecalculation(); }
 }
 
-void MxmPluginBridge::notifyLatencyChangedOnModelThread()
+void MxmPluginBridge::syncLatencyOnModelThread()
 {
-	m_latencyNotifyPending.store(false, std::memory_order_release);
 	if (!m_plugin || !m_plugin->isValid()) { return; }
-
+	if (m_latencyRefreshNeeded.exchange(false, std::memory_order_acq_rel))
 	{
-		std::optional<AudioEngine::RequestChangesGuard> guard;
-		if (auto* audioEngine = Engine::audioEngine())
-		{
-			guard.emplace(audioEngine->requestChangesGuard());
-		}
 		m_plugin->refreshLatency();
-		m_latencySamples.store(m_plugin->latencySamples(), std::memory_order_relaxed);
 	}
-
-	if (auto* plugin = dynamic_cast<Plugin*>(m_meAsModel))
-	{
-		plugin->notifyLatencyChanged();
-	}
-	else if (auto* mixer = Engine::mixer())
-	{
-		mixer->recalculateLatency();
-	}
+	m_latencySamples.store(m_plugin->latencySamples(), std::memory_order_release);
 }
 
 void MxmPluginBridge::queueAllPendingParameters()
@@ -767,12 +731,12 @@ void MxmPluginBridge::run(f_cnt_t frames)
 	m_processGeneration.fetch_add(1, std::memory_order_relaxed);
 
 	// Detect audio-thread latency updates (e.g. LV2/LADSPA control-output ports)
-	// without locking or allocating on the audio thread.
+	// with a lock-free atomic flag; never allocate or post Qt events here.
 	const auto reportedLatency = m_plugin->latencySamples();
 	if (reportedLatency != m_latencySamples.load(std::memory_order_relaxed))
 	{
-		m_latencySamples.store(reportedLatency, std::memory_order_relaxed);
-		queueLatencyNotification();
+		m_latencySamples.store(reportedLatency, std::memory_order_release);
+		if (auto* mixer = Engine::mixer()) { mixer->requestLatencyRecalculation(); }
 	}
 }
 

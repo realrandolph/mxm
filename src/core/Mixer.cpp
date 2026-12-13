@@ -26,6 +26,8 @@
 
 #include <QDebug>
 #include <QDomElement>
+#include <QMetaObject>
+#include <QThread>
 #include <array>
 #include <algorithm>
 #include <optional>
@@ -1078,19 +1080,65 @@ auto Mixer::pluginBusRouteError(const Plugin* owner, const PluginBusRoute& route
 }
 
 
+void Mixer::requestLatencyRecalculation()
+{
+	m_latencyDirty.store(true, std::memory_order_release);
+	// Never allocate, lock, or post Qt events from the audio render callback.
+	if (AudioEngine::isRenderingThread()) { return; }
+	if (QThread::currentThread() == thread())
+	{
+		serviceLatencyChanges();
+		return;
+	}
+	if (!m_latencyServiceQueued.exchange(true, std::memory_order_acq_rel))
+	{
+		QPointer<Mixer> self(this);
+		QMetaObject::invokeMethod(this, [self]()
+		{
+			if (self)
+			{
+				self->m_latencyServiceQueued.store(false, std::memory_order_release);
+				self->serviceLatencyChanges();
+			}
+		}, Qt::QueuedConnection);
+	}
+}
+
+
+bool Mixer::serviceLatencyChanges()
+{
+	if (AudioEngine::isRenderingThread()) { return false; }
+	if (!m_latencyDirty.exchange(false, std::memory_order_acq_rel)) { return false; }
+	recalculateLatency();
+	return true;
+}
+
+
 void Mixer::recalculateLatency()
 {
+	if (AudioEngine::isRenderingThread())
+	{
+		m_latencyDirty.store(true, std::memory_order_release);
+		return;
+	}
 	std::optional<AudioEngine::RequestChangesGuard> guard;
 	if (auto* audioEngine = Engine::audioEngine())
 	{
 		guard.emplace(audioEngine->requestChangesGuard());
 	}
+	m_latencyDirty.store(false, std::memory_order_release);
 	recalculateLatencyLocked();
 }
 
 
 void Mixer::recalculateLatencyLocked()
 {
+	// Sync pending latency refreshes on live bridges under requestChangesGuard().
+	for (const auto& host : collectPluginHosts())
+	{
+		if (host.bridge) { host.bridge->syncLatencyOnModelThread(); }
+	}
+
 	auto* audioEngine = Engine::audioEngine();
 	const f_cnt_t fpp = audioEngine ? audioEngine->framesPerPeriod() : DEFAULT_BUFFER_SIZE;
 	const auto buses = audioEngine ? audioEngine->audioBusHandles() : std::vector<AudioBusHandle*>{};
