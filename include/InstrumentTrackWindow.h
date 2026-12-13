@@ -159,6 +159,7 @@ private:
 	QLabel * m_pitchRangeLabel;
 	MixerChannelLcdSpinBox * m_mixerChannelNumber;
 	ComboBox* m_channelLayoutComboBox;
+	QWidget* m_surroundPannerContainer = nullptr;
 	SurroundPannerWidget* m_surroundPanner = nullptr;
 	QToolButton* m_recordButton;
 	QComboBox* m_recordChannelComboBox;

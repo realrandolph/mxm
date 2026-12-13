@@ -248,9 +248,14 @@ InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
 
 	generalSettingsLayout->addLayout( basicControlsLayout );
 
-	m_surroundPanner = new SurroundPannerWidget(generalSettingsWidget);
-	m_surroundPanner->hide();
-	generalSettingsLayout->addWidget(m_surroundPanner);
+	m_surroundPannerContainer = new QWidget(this);
+	m_surroundPannerContainer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+	auto surroundPannerLayout = new QVBoxLayout(m_surroundPannerContainer);
+	surroundPannerLayout->setContentsMargins(6, 0, 6, 4);
+	surroundPannerLayout->setSpacing(0);
+	m_surroundPanner = new SurroundPannerWidget(m_surroundPannerContainer);
+	surroundPannerLayout->addWidget(m_surroundPanner);
+	m_surroundPannerContainer->hide();
 
 
 	m_tabWidget = new TabWidget( "", this, true, true );
@@ -348,9 +353,10 @@ InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
 	m_tabWidget->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 
 	vlayout->addWidget( generalSettingsWidget );
+	vlayout->addWidget(m_surroundPannerContainer);
 	// Use QWidgetItem explicitly to make the size hint change on instrument changes
 	// QLayout::addWidget() uses QWidgetItemV2 with size hint caching
-	vlayout->insertItem(1, new QWidgetItem(m_tabWidget));
+	vlayout->insertItem(2, new QWidgetItem(m_tabWidget));
 	vlayout->addWidget(pianoSection);
 	setModel( _itv->model() );
 	updateRecordingControls();
@@ -858,14 +864,23 @@ QMdiSubWindow* InstrumentTrackWindow::findSubWindowInParents()
 
 void InstrumentTrackWindow::updateSurroundPanner()
 {
-	if (!m_track || !m_surroundPanner) { return; }
+	if (!m_track || !m_surroundPanner || !m_surroundPannerContainer) { return; }
 	const auto& layout = m_track->channelLayout();
 	m_surroundPanner->setChannelLayout(layout);
 	const bool showSurround = layout.channels() > DEFAULT_CHANNELS;
-	if (m_surroundPanner->isVisible() != showSurround)
+	if (m_surroundPannerContainer->isVisible() != showSurround)
 	{
-		m_surroundPanner->setVisible(showSurround);
+		const int deltaH = m_surroundPannerContainer->sizeHint().height();
+		m_surroundPannerContainer->setVisible(showSurround);
+		if (auto* l = this->layout()) { l->activate(); }
 		updateSubWindow();
+		if (auto* subWindow = findSubWindowInParents())
+		{
+			const int targetH = showSurround
+				? subWindow->height() + deltaH
+				: std::max(subWindow->minimumSizeHint().height(), subWindow->height() - deltaH);
+			subWindow->resize(subWindow->width(), targetH);
+		}
 	}
 }
 

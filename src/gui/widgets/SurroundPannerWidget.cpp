@@ -79,6 +79,7 @@ SurroundPannerWidget::SurroundPannerWidget(QWidget* parent)
 	: QWidget(parent)
 {
 	setMouseTracking(true);
+	setFixedHeight(152);
 	setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 	setToolTip(tr("2D Surround Panner — Drag puck to position in the speaker field.\n"
 		"Shift: fine adjust • Ctrl: snap axis • Double-click: reset to center • Right-click: automation"));
