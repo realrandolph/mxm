@@ -37,6 +37,7 @@
 #include <QVBoxLayout>
 
 #include "Engine.h"
+#include "Mixer.h"
 #include "ProjectRenderer.h"
 #include "Song.h"
 
@@ -69,6 +70,7 @@ ExportProjectDialog::ExportProjectDialog(const QString& path, Mode mode, QWidget
 	, m_fileFormatSettingsLayout(new QFormLayout(m_fileFormatSettingsGroupBox))
 	, m_exportAsLoopBox(new QCheckBox(tr("Export as loop (remove extra bar)")))
 	, m_exportBetweenLoopMarkersBox(new QCheckBox(tr("Export between loop markers")))
+	, m_hrtfBinauralBox(new QCheckBox(tr("Mastered stereo (HRTF binaural)")))
 	, m_loopRepeatLabel(new QLabel(tr("Render looped section:")))
 	, m_loopRepeatBox(new QSpinBox())
 	, m_startButton(new QPushButton(tr("Start")))
@@ -157,10 +159,20 @@ ExportProjectDialog::ExportProjectDialog(const QString& path, Mode mode, QWidget
 	loopRepeatLayout->addWidget(m_loopRepeatLabel);
 	loopRepeatLayout->addWidget(m_loopRepeatBox);
 
+	const auto masterLayout = Engine::mixer() ? Engine::mixer()->masterLayout() : AudioChannelLayout::stereo();
+	const bool masterIsSurround = masterLayout.channels() > DEFAULT_CHANNELS;
+	m_hrtfBinauralBox->setEnabled(masterIsSurround);
+	m_hrtfBinauralBox->setChecked(false);
+	m_hrtfBinauralBox->setToolTip(masterIsSurround
+		? tr("Spatializes the %1 surround master bus into a mastered stereo binaural headphone mix using HRTF.")
+			.arg(masterLayout.displayName())
+		: tr("Available when the Master mixer channel uses a surround layout (4.0, 5.1, 7.1, 7.1.2)."));
+
 	auto exportSettingsGroupBox = new QGroupBox(tr("Export settings"));
 	auto exportSettingsLayout = new QVBoxLayout{exportSettingsGroupBox};
 	exportSettingsLayout->addWidget(m_exportAsLoopBox);
 	exportSettingsLayout->addWidget(m_exportBetweenLoopMarkersBox);
+	exportSettingsLayout->addWidget(m_hrtfBinauralBox);
 	exportSettingsLayout->addLayout(loopRepeatLayout);
 
 	m_fileFormatSettingsLayout->addRow(m_fileFormatLabel, m_fileFormatComboBox);
@@ -251,6 +263,7 @@ void ExportProjectDialog::onStartButtonClicked()
 
 	const auto compressionLevel = m_compressionLevelComboBox->currentData().toDouble();
 	outputSettings.setCompressionLevel(compressionLevel);
+	outputSettings.setHrtfBinaural(m_hrtfBinauralBox->isEnabled() && m_hrtfBinauralBox->isChecked());
 
 	const auto format = static_cast<ProjectRenderer::ExportFileFormat>(m_fileFormatComboBox->currentData().toInt());
 	m_renderManager = std::make_unique<RenderManager>(outputSettings, format, m_path);

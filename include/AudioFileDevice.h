@@ -32,6 +32,7 @@
 #include "AudioBuffer.h"
 #include "AudioChannelLayout.h"
 #include "AudioDevice.h"
+#include "HrtfBinauralRenderer.h"
 #include "OutputSettings.h"
 
 namespace mxm
@@ -88,6 +89,7 @@ private:
 	OutputSettings m_outputSettings;
 	AudioChannelLayout m_channelLayout;
 	std::unique_ptr<AudioBuffer> m_conversionBuffer;
+	HrtfBinauralRenderer m_hrtfRenderer;
 } ;
 
 using AudioFileDeviceInstantiaton

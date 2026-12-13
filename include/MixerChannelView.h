@@ -105,6 +105,7 @@ private:
 	QString elideName(const QString& name);
 	void updateToolTip();
 	void updateChannelLayoutUi();
+	void updateHrtfUi();
 	void populateChannelLayoutMenu(QMenu& menu);
 	void openChannelLayoutMenu();
 	MixerChannel* mixerChannel() const;
@@ -125,6 +126,7 @@ private:
 	AutomatableButton* m_muteButton;
 	AutomatableButton* m_soloButton;
 	QToolButton* m_layoutBadge = nullptr;
+	QToolButton* m_hrtfButton = nullptr;
 	PeakIndicator* m_peakIndicator = nullptr;
 	Fader* m_fader;
 	EffectRackView* m_effectRackView;

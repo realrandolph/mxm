@@ -44,6 +44,7 @@
 #include "AudioChannelLayout.h"
 #include "AudioInputSource.h"
 #include "AudioDevice.h"
+#include "HrtfBinauralRenderer.h"
 #include "MxmTypes.h"
 #include "SampleFrame.h"
 #include "LocklessList.h"
@@ -394,10 +395,15 @@ public:
 	//! Enable/disable sanitization of inf/nan values
 	void setSanitizationEnabled(bool enabled) { m_sanitizationEnabled.store(enabled, std::memory_order_relaxed); }
 
+	//! Optional live HRTF binaural monitoring when listening to surround projects on stereo headphones.
+	auto hrtfEnabled() const -> bool { return m_hrtfEnabled.load(std::memory_order_acquire); }
+	void setHrtfEnabled(bool enabled);
+
 signals:
 	void qualitySettingsChanged();
 	void sampleRateChanged();
 	void inputSourcesChanged();
+	void hrtfChanged(bool enabled);
 	void audioDeviceChanged(
 		bool input, const QString& previousDevice, const QString& currentDevice, bool available);
 
@@ -411,8 +417,8 @@ private:
 		if (!m_masterBufferRead || dst.channels() == 0) { return; }
 		beginRenderCallback();
 
-		const auto source = logicalBuffers(*m_masterBufferRead, m_masterLayout);
-		const auto sourceChannels = source.channels();
+		auto source = logicalBuffers(*m_masterBufferRead, m_masterLayout);
+		auto sourceChannels = source.channels();
 		std::array<float, MaxChannelsPerAudioBuffer> sourceFrame{};
 
 		for (auto frame = f_cnt_t{0}; frame < dst.frames(); ++frame)
@@ -425,6 +431,22 @@ private:
 				// when several periods are rendered in one callback.
 				m_renderCallbackFrame = frame;
 				renderNextPeriod();
+				source = logicalBuffers(*m_masterBufferRead, m_masterLayout);
+				sourceChannels = source.channels();
+			}
+
+			const bool useHrtf = dst.channels() == DEFAULT_CHANNELS
+				&& m_hrtfEnabled.load(std::memory_order_acquire)
+				&& m_masterLayout.channels() > DEFAULT_CHANNELS
+				&& m_hrtfOutputRead.size() >= static_cast<std::size_t>(m_framesPerPeriod);
+
+			if (useHrtf)
+			{
+				const auto& binaural = m_hrtfOutputRead[static_cast<std::size_t>(m_outputBufferReadIndex)];
+				dst.sample(0, frame) = binaural[0];
+				dst.sample(1, frame) = binaural[1];
+				++m_outputBufferReadIndex;
+				continue;
 			}
 
 			for (ch_cnt_t channel = 0; channel < sourceChannels; ++channel)
@@ -489,6 +511,7 @@ private:
 
 
 	void swapBuffers();
+	void prepareHrtfRendererLocked();
 
 	void clearInternal();
 
@@ -547,6 +570,9 @@ private:
 	AudioChannelLayout m_masterLayout;
 	std::unique_ptr<AudioBuffer> m_masterBufferRead;
 	std::unique_ptr<AudioBuffer> m_masterBufferWrite;
+	std::atomic<bool> m_hrtfEnabled{false};
+	HrtfBinauralRenderer m_hrtfRenderer;
+	std::vector<SampleFrame> m_hrtfOutputRead;
 
 	// worker thread stuff
 	std::vector<AudioEngineWorkerThread *> m_workers;

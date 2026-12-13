@@ -106,7 +106,24 @@ void AudioFileDevice::writeBuffer(PlanarBufferView<const float> buffer,
 	auto fullConverted = logicalBuffers(*m_conversionBuffer, m_channelLayout);
 	auto converted = PlanarBufferView<float>{fullConverted.data(), fullConverted.channels(), buffer.frames()};
 	m_conversionBuffer->silenceAllChannels();
-	addPlanarConverted(buffer, sourceLayout, converted, m_channelLayout);
+
+	if (m_outputSettings.hrtfBinaural()
+		&& sourceLayout.channels() > DEFAULT_CHANNELS
+		&& m_channelLayout.channels() == DEFAULT_CHANNELS)
+	{
+		const auto rate = m_outputSettings.getSampleRate();
+		if (!m_hrtfRenderer.isPrepared() || m_hrtfRenderer.layout() != sourceLayout
+			|| m_hrtfRenderer.sampleRate() != rate)
+		{
+			m_hrtfRenderer.prepare(sourceLayout, rate);
+		}
+		m_hrtfRenderer.process(buffer, converted);
+	}
+	else
+	{
+		addPlanarConverted(buffer, sourceLayout, converted, m_channelLayout);
+	}
+
 	writeBufferImpl(PlanarBufferView<const float>{
 		const_cast<const float* const*>(converted.data()), converted.channels(), buffer.frames()});
 }

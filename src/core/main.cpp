@@ -192,6 +192,7 @@ void printHelp()
 		"          Default: 160.\n"
 		"  -f, --format <format>         Specify format of render-output where\n"
 		"          Format is either 'wav', 'flac', 'ogg' or 'mp3'.\n"
+		"      --hrtf                     Render surround master as stereo HRTF binaural audio\n"
 		"  -l, --loop                     Render as a loop\n"
 		"  -m, --mode                     Stereo mode used for MP3 export\n"
 		"          Possible values: s, j, m\n"
@@ -614,6 +615,10 @@ int main( int argc, char * * argv )
 		else if( arg =="--float" || arg == "-a" )
 		{
 			os.setBitDepth(OutputSettings::BitDepth::Depth32Bit);
+		}
+		else if (arg == "--hrtf")
+		{
+			os.setHrtfBinaural(true);
 		}
 		else if( arg == "--import" )
 		{

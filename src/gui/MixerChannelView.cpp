@@ -34,10 +34,12 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QPainter>
+#include <QSignalBlocker>
 #include <QStackedWidget>
 #include <QToolButton>
 #include <QVBoxLayout>
 
+#include "AudioEngine.h"
 #include "AutomatableButton.h"
 #include "CaptionMenu.h"
 #include "ColorChooser.h"
@@ -146,6 +148,27 @@ MixerChannelView::MixerChannelView(QWidget* parent, MixerView* mixerView, int ch
 	m_layoutBadge->setFocusPolicy(Qt::NoFocus);
 	connect(m_layoutBadge, &QToolButton::clicked, this, &MixerChannelView::openChannelLayoutMenu);
 
+	if (isMasterChannel())
+	{
+		m_hrtfButton = new QToolButton(this);
+		m_hrtfButton->setCheckable(true);
+		m_hrtfButton->setCursor(Qt::PointingHandCursor);
+		m_hrtfButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+		m_hrtfButton->setIcon(embed::getIconPixmap("headphones"));
+		m_hrtfButton->setIconSize(QSize(10, 10));
+		m_hrtfButton->setText(tr("HRTF"));
+		m_hrtfButton->setFixedHeight(16);
+		m_hrtfButton->setFocusPolicy(Qt::NoFocus);
+		if (auto* engine = Engine::audioEngine())
+		{
+			m_hrtfButton->setChecked(engine->hrtfEnabled());
+			connect(m_hrtfButton, &QToolButton::toggled, this, [engine](bool checked) {
+				engine->setHrtfEnabled(checked);
+			});
+			connect(engine, &AudioEngine::hrtfChanged, this, &MixerChannelView::updateHrtfUi);
+		}
+	}
+
 	m_fader = new Fader{&mixerChannel->m_volumeModel, tr("Fader %1").arg(channelIndex), this};
 
 	m_peakIndicator = new PeakIndicator(this);
@@ -165,6 +188,7 @@ MixerChannelView::MixerChannelView(QWidget* parent, MixerView* mixerView, int ch
 	mainLayout->addWidget(m_renameLineEditView, 0, Qt::AlignHCenter);
 	mainLayout->addLayout(soloMuteLayout);
 	mainLayout->addWidget(m_layoutBadge, 0, Qt::AlignHCenter);
+	if (m_hrtfButton) { mainLayout->addWidget(m_hrtfButton, 0, Qt::AlignHCenter); }
 	mainLayout->addWidget(m_peakIndicator);
 	mainLayout->addWidget(m_fader, 1, Qt::AlignHCenter);
 
@@ -191,6 +215,21 @@ void MixerChannelView::contextMenuEvent(QContextMenuEvent*)
 	layoutMenu.setIcon(embed::getIconPixmap("setup_audio"));
 	populateChannelLayoutMenu(layoutMenu);
 	contextMenu->addMenu(&layoutMenu);
+
+	if (isMasterChannel())
+	{
+		if (auto* engine = Engine::audioEngine())
+		{
+			auto* hrtfAction = contextMenu->addAction(
+				embed::getIconPixmap("headphones"),
+				tr("HRTF binaural headphone monitoring"));
+			hrtfAction->setCheckable(true);
+			hrtfAction->setChecked(engine->hrtfEnabled());
+			connect(hrtfAction, &QAction::toggled, this, [engine](bool checked) {
+				engine->setHrtfEnabled(checked);
+			});
+		}
+	}
 
 	if (!isMasterChannel())
 	{
@@ -566,6 +605,42 @@ void MixerChannelView::updateChannelLayoutUi()
 			"QToolButton { background: #1b1f25; color: #8a95a5; border: 1px solid #2b313a;"
 			" border-radius: 3px; font-size: 8px; padding: 0px 4px; }"
 			"QToolButton:hover { background: #252b33; color: #d1d8e4; }"));
+	}
+
+	updateHrtfUi();
+}
+
+void MixerChannelView::updateHrtfUi()
+{
+	if (!m_hrtfButton) { return; }
+	const auto* channel = mixerChannel();
+	const bool surround = channel && channel->channelLayout().channels() > DEFAULT_CHANNELS;
+	m_hrtfButton->setVisible(surround);
+	const bool enabled = Engine::audioEngine() && Engine::audioEngine()->hrtfEnabled();
+	if (m_hrtfButton->isChecked() != enabled)
+	{
+		const QSignalBlocker blocker(m_hrtfButton);
+		m_hrtfButton->setChecked(enabled);
+	}
+	if (enabled)
+	{
+		m_hrtfButton->setStyleSheet(QStringLiteral(
+			"QToolButton { background: #132836; color: #56ccf2; border: 1px solid #38bdf8;"
+			" border-radius: 3px; font-size: 8px; font-weight: bold; padding: 0px 3px; }"
+			"QToolButton:hover { background: #1a374a; }"));
+		m_hrtfButton->setToolTip(tr("HRTF Binaural Monitoring: ON\n"
+			"Spatializing %1 surround output for stereo headphones.\n"
+			"Does not affect native surround project export.")
+			.arg(channel ? channel->channelLayout().displayName() : tr("surround")));
+	}
+	else
+	{
+		m_hrtfButton->setStyleSheet(QStringLiteral(
+			"QToolButton { background: #1b1f25; color: #8a95a5; border: 1px solid #2b313a;"
+			" border-radius: 3px; font-size: 8px; padding: 0px 3px; }"
+			"QToolButton:hover { background: #252b33; color: #d1d8e4; }"));
+		m_hrtfButton->setToolTip(tr("HRTF Binaural Monitoring: OFF\n"
+			"Enable for headphone-accurate surround spatialization during playback."));
 	}
 }
 

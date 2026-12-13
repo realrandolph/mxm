@@ -95,11 +95,12 @@ ProjectRenderer::ProjectRenderer(
 	{
 		bool successful = false;
 
-		// WAV and FLAC store the native master layout. Encoders that only
-		// support stereo receive the master layout and convert explicitly in
-		// AudioFileDevice instead of truncating channels at the source.
-		auto layout = exportFileFormat == ExportFileFormat::Wave
-				|| exportFileFormat == ExportFileFormat::Flac
+		// WAV and FLAC store the native master layout unless mastered stereo
+		// HRTF binaural export was requested. Stereo-only encoders and HRTF
+		// binaural exports convert explicitly in AudioFileDevice.
+		auto layout = !outputSettings.hrtfBinaural()
+				&& (exportFileFormat == ExportFileFormat::Wave
+					|| exportFileFormat == ExportFileFormat::Flac)
 			? Engine::mixer()->masterLayout()
 			: AudioChannelLayout::stereo();
 		if (layout.channels() == 0) { layout = AudioChannelLayout::stereo(); }

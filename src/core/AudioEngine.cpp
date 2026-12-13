@@ -92,11 +92,14 @@ AudioEngine::AudioEngine(bool renderOnly)
 	, m_profiler()
 	, m_clearSignal(false)
 	, m_sanitizationEnabled(ConfigManager::inst()->value("audioengine", "sanitizemix", "1").toInt())
+	, m_hrtfEnabled(ConfigManager::inst()->value("audioengine", "hrtf", "0").toInt() != 0)
 {
 	BufferManager::init( m_framesPerPeriod );
 	m_masterLayout = AudioChannelLayout::stereo();
 	m_masterBufferRead = createChannelBuffer(m_framesPerPeriod, m_masterLayout);
 	m_masterBufferWrite = createChannelBuffer(m_framesPerPeriod, m_masterLayout);
+	m_hrtfOutputRead.assign(static_cast<std::size_t>(m_framesPerPeriod), SampleFrame{});
+	prepareHrtfRendererLocked();
 
 
 	for( int i = 0; i < m_numWorkers+1; ++i )
@@ -149,6 +152,7 @@ void AudioEngine::initDevices()
 		m_midiClient = tryMidiClients();
 	}
 	// Loading audio device may have changed the sample rate
+	prepareHrtfRendererLocked();
 	emit sampleRateChanged();
 }
 
@@ -859,15 +863,59 @@ auto AudioEngine::copyRenderedMasterStereo(SampleFrame* dst, f_cnt_t maxFrames) 
 	std::unique_lock<std::recursive_mutex> lock(m_changeMutex, std::try_to_lock);
 	if (!lock.owns_lock() || !m_masterBufferRead) { return false; }
 	const f_cnt_t frames = std::min(maxFrames, m_framesPerPeriod);
+	if (m_hrtfEnabled.load(std::memory_order_acquire)
+		&& m_masterLayout.channels() > DEFAULT_CHANNELS
+		&& m_hrtfOutputRead.size() >= static_cast<std::size_t>(frames))
+	{
+		std::copy_n(m_hrtfOutputRead.data(), frames, dst);
+		return true;
+	}
 	const auto source = logicalBuffers(*m_masterBufferRead, m_masterLayout);
 	downmixToStereo(source, m_masterLayout, InterleavedBufferView<float, 2>{dst, frames});
 	return true;
+}
+
+void AudioEngine::prepareHrtfRendererLocked()
+{
+	const auto rate = outputSampleRate() > 0 ? outputSampleRate() : m_baseSampleRate;
+	m_hrtfRenderer.prepare(m_masterLayout, rate);
+	if (m_hrtfOutputRead.size() != static_cast<std::size_t>(m_framesPerPeriod))
+	{
+		m_hrtfOutputRead.assign(static_cast<std::size_t>(m_framesPerPeriod), SampleFrame{});
+	}
+	else
+	{
+		std::fill(m_hrtfOutputRead.begin(), m_hrtfOutputRead.end(), SampleFrame{});
+	}
+}
+
+void AudioEngine::setHrtfEnabled(bool enabled)
+{
+	const bool previous = m_hrtfEnabled.load(std::memory_order_acquire);
+	ConfigManager::inst()->setValue("audioengine", "hrtf", enabled ? "1" : "0");
+	if (previous == enabled) { return; }
+
+	{
+		const auto guard = requestChangesGuard();
+		m_hrtfEnabled.store(enabled, std::memory_order_release);
+		prepareHrtfRendererLocked();
+	}
+	emit hrtfChanged(enabled);
 }
 
 void AudioEngine::swapBuffers()
 {
 	std::swap(m_masterBufferRead, m_masterBufferWrite);
 	if (m_masterBufferWrite) { m_masterBufferWrite->silenceAllChannels(); }
+	if (m_masterBufferRead && m_hrtfEnabled.load(std::memory_order_acquire)
+		&& m_masterLayout.channels() > DEFAULT_CHANNELS
+		&& m_hrtfRenderer.isPrepared()
+		&& m_hrtfOutputRead.size() >= static_cast<std::size_t>(m_framesPerPeriod))
+	{
+		m_hrtfRenderer.process(
+			logicalBuffers(*m_masterBufferRead, m_masterLayout),
+			InterleavedBufferView<float, 2>{m_hrtfOutputRead.data(), m_framesPerPeriod});
+	}
 }
 
 
@@ -881,6 +929,7 @@ void AudioEngine::setMasterLayout(const AudioChannelLayout& layout)
 	m_masterLayout = layout;
 	m_masterBufferRead = createChannelBuffer(m_framesPerPeriod, m_masterLayout);
 	m_masterBufferWrite = createChannelBuffer(m_framesPerPeriod, m_masterLayout);
+	prepareHrtfRendererLocked();
 }
 
 void AudioEngine::clear()
@@ -924,6 +973,8 @@ void AudioEngine::clearInternal()
 		}
 	}
 	if (auto* mixer = Engine::mixer()) { mixer->resetDelayLines(); }
+	m_hrtfRenderer.reset();
+	std::fill(m_hrtfOutputRead.begin(), m_hrtfOutputRead.end(), SampleFrame{});
 }
 
 void AudioEngine::doSetAudioDevice( AudioDevice * _dev )
@@ -953,6 +1004,7 @@ void AudioEngine::setAudioDevice(AudioDevice* _dev, bool startNow)
 	stopProcessing();
 
 	doSetAudioDevice( _dev );
+	prepareHrtfRendererLocked();
 
 	emit qualitySettingsChanged();
 	emit sampleRateChanged();
@@ -988,6 +1040,7 @@ void AudioEngine::restoreAudioDevice()
 		delete m_audioDev;
 
 		m_audioDev = m_oldAudioDev;
+		prepareHrtfRendererLocked();
 		emit inputSourcesChanged();
 		emit sampleRateChanged();
 
