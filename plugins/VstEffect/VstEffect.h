@@ -54,10 +54,6 @@ public:
 	auto bridge() -> std::unique_ptr<MxmPluginBridge>& { return m_bridge; }
 	auto bridge() const -> const std::unique_ptr<MxmPluginBridge>& { return m_bridge; }
 
-protected:
-	bool processAudioBufferImpl(AudioBuffer& inOut, const AudioChannelLayout& layout,
-		ProcessStatus& status) override;
-
 private:
 	bool openPlugin(const QString& plugin);
 

@@ -41,7 +41,6 @@
 #include <string_view>
 
 #include "AudioChannelLayout.h"
-#include "PluginBusRouting.h"
 
 namespace mxm
 {
@@ -53,7 +52,6 @@ class NotePlayHandle;
 class Track;
 class SampleFrame;
 class AudioBuffer;
-class MxmPluginBridge;
 
 
 class MXM_EXPORT Instrument : public Plugin
@@ -73,7 +71,7 @@ public:
 			const Descriptor * _descriptor,
 			const Descriptor::SubPluginFeatures::Key * key = nullptr,
 			Flags flags = Flag::NoFlags);
-	~Instrument() override = default;
+	~Instrument() override;
 
 	// --------------------------------------------------------------------
 	// functions that can/should be re-implemented:
@@ -90,46 +88,23 @@ public:
 	 * @brief Optional native multichannel output from @ref play.
 	 *
 	 * Instruments that render more than stereo return the buffer they filled
-	 * here. The owning audio bus adds it with an explicit layout conversion
-	 * instead of reading the interleaved stereo working buffer.
+	 * here. Bridge-backed instruments populate this via @ref updateBridgeOutputBus.
 	 */
-	virtual auto multichannelBuffer() -> AudioBuffer* { return nullptr; }
+	virtual auto multichannelBuffer() -> AudioBuffer* { return m_bridgeOutputBuffer.get(); }
 	virtual auto multichannelLayout() const -> AudioChannelLayout
 	{
-		return AudioChannelLayout::stereo();
+		return m_bridgeOutputLayout;
 	}
 
-	//! Native plugin bridge serving this instrument, or nullptr for in-tree instruments.
-	virtual auto pluginBridge() -> MxmPluginBridge* { return nullptr; }
-	virtual auto pluginBridge() const -> const MxmPluginBridge* { return nullptr; }
-
-	/**
-	 * @brief Feeds routed mixer channels into this instrument's plugin input buses.
-	 *
-	 * Called on the audio thread after every source channel has rendered its
-	 * current block. Main and auxiliary input assignments are copied into the
-	 * bridge by their prepared bus index, mapping and amount. This path does
-	 * not allocate.
-	 */
-	void copyPluginBusInputs(f_cnt_t frames);
-
-	//! Persistent assignments between mixer channels and this instrument's buses.
-	auto pluginBusRoutes() const -> const PluginBusRouteList& { return m_pluginBusRoutes; }
-	auto setPluginBusRoute(const PluginBusRoute& route) -> QString;
-	auto removePluginBusRoute(bridge::BusDirection direction, const QString& busId) -> QString;
-	auto pluginBusRouteError(const PluginBusRoute& route) const -> QString;
-	void clearPluginBusRoutes();
+	bool allowsMainInputRoute() const override { return true; }
 
 protected:
-	//! Helpers for native plugin instruments that persist their bus routing.
-	void savePluginBusRoutes(QDomDocument& doc, QDomElement& element) const;
-	void loadPluginBusRoutes(const QDomElement& element);
-
-	//! Shared main-bus buffer allocation and render helpers for bridge-backed instruments.
-	void updateBridgeOutputBus(std::unique_ptr<AudioBuffer>& outputBuffer,
-		AudioChannelLayout& outputLayout);
-	void playPluginBridge(std::unique_ptr<AudioBuffer>& outputBuffer,
-		AudioChannelLayout& outputLayout);
+	//! Prepares or clears the main-bus output buffer for bridge-backed instruments.
+	//! Must be called on the model thread (never inside the audio render callback).
+	void updateBridgeOutputBus();
+	//! Runs the attached plugin bridge and copies its main output bus into the
+	//! prepared multichannel buffer without allocating on the audio thread.
+	void playPluginBridge();
 
 public:
 
@@ -242,7 +217,8 @@ protected:
 private:
 	InstrumentTrack * m_instrumentTrack;
 	Flags m_flags;
-	PluginBusRouteList m_pluginBusRoutes;
+	std::unique_ptr<AudioBuffer> m_bridgeOutputBuffer;
+	AudioChannelLayout m_bridgeOutputLayout;
 };
 
 

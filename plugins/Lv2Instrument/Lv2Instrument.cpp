@@ -29,7 +29,6 @@
 #include <QHBoxLayout>
 #include <QPushButton>
 
-#include "AudioChannelBuffer.h"
 #include "AudioEngine.h"
 #include "Engine.h"
 #include "InstrumentPlayHandle.h"
@@ -93,9 +92,9 @@ Lv2Instrument::Lv2Instrument(InstrumentTrack *instrumentTrackArg,
 	setReloadCallback([this]()
 	{
 		if (m_bridge) { m_bridge->refresh(); }
-		updateOutputBus();
+		updateBridgeOutputBus();
 	});
-	updateOutputBus();
+	updateBridgeOutputBus();
 
 	clearRunningNotes();
 
@@ -204,22 +203,6 @@ void Lv2Instrument::playNote(NotePlayHandle *nph, SampleFrame*)
 
 
 
-void Lv2Instrument::play(SampleFrame* /*buf*/)
-{
-	playPluginBridge(m_outputBuffer, m_outputLayout);
-}
-
-
-
-
-void Lv2Instrument::updateOutputBus()
-{
-	updateBridgeOutputBus(m_outputBuffer, m_outputLayout);
-}
-
-
-
-
 gui::PluginView* Lv2Instrument::instantiateView(QWidget *parent)
 {
 	return new gui::Lv2InsView(this, parent);
@@ -272,22 +255,12 @@ Lv2InsView::Lv2InsView(Lv2Instrument *_instrument, QWidget *_parent) :
 	}
 
 	Lv2Instrument* instrument = castModel<Lv2Instrument>();
-	MxmPluginBridge* bridge = instrument->pluginBridge();
-	if (bridge && m_buttonLayout)
+	if (instrument->pluginBridge() && m_buttonLayout)
 	{
 		auto* routingButton = new QPushButton(tr("Plugin bus routing..."), this);
-		connect(routingButton, &QPushButton::clicked, this, [this, instrument, bridge]
+		connect(routingButton, &QPushButton::clicked, this, [this, instrument]
 		{
-			showPluginBusRoutingDialog(this, bridge, instrument->pluginBusRoutes(),
-				[instrument](const PluginBusRoute& route)
-				{
-					return instrument->setPluginBusRoute(route);
-				},
-				[instrument](bridge::BusDirection direction, const QString& busId)
-				{
-					return instrument->removePluginBusRoute(direction, busId);
-				},
-				true);
+			showPluginBusRoutingDialog(this, instrument);
 		});
 		m_buttonLayout->addWidget(routingButton);
 	}

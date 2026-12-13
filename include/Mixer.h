@@ -50,6 +50,7 @@ namespace mxm
 
 class Effect;
 class Instrument;
+class Plugin;
 class AudioBusHandle;
 class MxmPluginBridge;
 class MixerRoute;
@@ -315,9 +316,7 @@ public:
 	//! Renders all track buses and mixer channels as one dependency graph.
 	void processGraph(const std::vector<AudioBusHandle*>& buses);
 	//! Explains why a plugin-bus assignment cannot be used right now.
-	auto pluginBusRouteError(const Effect* owner, const PluginBusRoute& route) const -> QString;
-	auto pluginBusRouteError(const Instrument* owner, const PluginBusRoute& route) const -> QString;
-	auto pluginBusRouteErrorImpl(const void* owner, const PluginBusRoute& route) const -> QString;
+	auto pluginBusRouteError(const Plugin* owner, const PluginBusRoute& route) const -> QString;
 	//! Mixes prepared auxiliary outputs hosted by a bus or mixer channel.
 	void processPluginBusOutputs(AudioBusHandle& bus);
 	void processPluginBusOutputs(MixerChannel& channel);

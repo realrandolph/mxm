@@ -39,7 +39,6 @@
 #include <QtGlobal>
 #include <memory>
 
-#include "AudioChannelBuffer.h"
 #include "AudioEngine.h"
 #include "Clipboard.h"
 #include "ConfigManager.h"
@@ -162,8 +161,6 @@ private:
 VestigeInstrument::VestigeInstrument( InstrumentTrack * _instrument_track ) :
 	Instrument(_instrument_track, &vestige_plugin_descriptor, nullptr, Flag::IsSingleStreamed | Flag::IsMidiBased)
 {
-	m_outputLayout = AudioChannelLayout::stereo();
-
 	// now we need a play-handle which cares for calling play()
 	auto iph = new InstrumentPlayHandle(this, _instrument_track);
 	Engine::audioEngine()->addPlayHandle( iph );
@@ -323,7 +320,7 @@ void VestigeInstrument::loadFile( const QString & _file )
 			instrumentTrack()->setName( plugin->name() );
 		}
 
-		updateOutputBus();
+		updateBridgeOutputBus();
 	}
 
 	if( auto* mixer = Engine::mixer() )
@@ -344,7 +341,7 @@ void VestigeInstrument::play( SampleFrame* )
 		return;
 	}
 
-	playPluginBridge( m_outputBuffer, m_outputLayout );
+	playPluginBridge();
 
 	m_pluginMutex.unlock();
 }
@@ -380,21 +377,12 @@ bool VestigeInstrument::handleMidiEvent( const MidiEvent& event, const TimePos& 
 
 
 
-void VestigeInstrument::updateOutputBus()
-{
-	updateBridgeOutputBus( m_outputBuffer, m_outputLayout );
-}
-
-
-
-
 void VestigeInstrument::closePlugin( void )
 {
 	QMutexLocker lock( &m_pluginMutex );
 	m_bridge.reset();
 	m_vst2 = nullptr;
-	m_outputBuffer.reset();
-	m_outputLayout = AudioChannelLayout::stereo();
+	updateBridgeOutputBus();
 	if( auto* mixer = Engine::mixer() )
 	{
 		mixer->refreshPluginBusRoutes();
@@ -556,16 +544,7 @@ void VestigeInstrumentView::showRouting( void )
 		return;
 	}
 
-	showPluginBusRoutingDialog( this, m_vi->bridge().get(), m_vi->pluginBusRoutes(),
-		[this]( const PluginBusRoute& route )
-		{
-			return m_vi->setPluginBusRoute( route );
-		},
-		[this]( bridge::BusDirection direction, const QString& busId )
-		{
-			return m_vi->removePluginBusRoute( direction, busId );
-		},
-		true );
+	showPluginBusRoutingDialog( this, m_vi );
 }
 
 

@@ -24,7 +24,6 @@
 
 #include "Vst3Instrument.h"
 
-#include "AudioChannelBuffer.h"
 #include "AudioEngine.h"
 #include "Engine.h"
 #include "InstrumentPlayHandle.h"
@@ -83,7 +82,7 @@ Vst3Instrument::Vst3Instrument(InstrumentTrack* instrumentTrack,
 		collectErrorForUI(tr("The VST3 instrument could not be loaded."));
 	}
 
-	updateOutputBus();
+	updateBridgeOutputBus();
 
 	auto iph = new InstrumentPlayHandle(this, instrumentTrack);
 	Engine::audioEngine()->addPlayHandle(iph);
@@ -94,26 +93,6 @@ Vst3Instrument::~Vst3Instrument()
 	clearPluginBusRoutes();
 	Engine::audioEngine()->removePlayHandlesOfTypes(instrumentTrack(),
 		PlayHandle::Type::NotePlayHandle | PlayHandle::Type::InstrumentPlayHandle);
-}
-
-void Vst3Instrument::play(SampleFrame*)
-{
-	playPluginBridge(m_outputBuffer, m_outputLayout);
-}
-
-auto Vst3Instrument::multichannelBuffer() -> AudioBuffer*
-{
-	return m_outputBuffer.get();
-}
-
-auto Vst3Instrument::multichannelLayout() const -> AudioChannelLayout
-{
-	return m_outputLayout;
-}
-
-void Vst3Instrument::updateOutputBus()
-{
-	updateBridgeOutputBus(m_outputBuffer, m_outputLayout);
 }
 
 bool Vst3Instrument::handleMidiEvent(const MidiEvent& event, const TimePos& time, f_cnt_t offset)

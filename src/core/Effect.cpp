@@ -37,7 +37,6 @@
 #include "EffectChain.h"
 #include "EffectControls.h"
 #include "EffectView.h"
-#include "Mixer.h"
 #include "MxmPluginBridge.h"
 #include "SampleFrame.h"
 
@@ -108,19 +107,12 @@ Effect::Effect( const Plugin::Descriptor * _desc,
 	connect(&m_enabledModel, &BoolModel::dataChanged, [this] { onEnabledChanged(); });
 }
 
-Effect::~Effect()
-{
-	if (m_pluginBusRoutes.routes().empty()) { return; }
-	m_pluginBusRoutes.clear();
-	if (auto* mixer = Engine::mixer()) { mixer->refreshPluginBusRoutes(); }
-}
-
 void Effect::saveSettings( QDomDocument & _doc, QDomElement & _this )
 {
 	m_enabledModel.saveSettings( _doc, _this, "on" );
 	m_wetDryModel.saveSettings( _doc, _this, "wet" );
 	m_autoQuitModel.saveSettings( _doc, _this, "autoquit" );
-	m_pluginBusRoutes.save(_doc, _this);
+	savePluginBusRoutes(_doc, _this);
 	controls()->saveState( _doc, _this );
 }
 
@@ -132,7 +124,7 @@ void Effect::loadSettings( const QDomElement & _this )
 	m_enabledModel.loadSettings( _this, "on" );
 	m_wetDryModel.loadSettings( _this, "wet" );
 	m_autoQuitModel.loadSettings( _this, "autoquit" );
-	m_pluginBusRoutes.load(_this);
+	loadPluginBusRoutes(_this);
 
 	QDomNode node = _this.firstChild();
 	while( !node.isNull() )
@@ -212,6 +204,12 @@ bool Effect::processAudioBuffer(AudioBuffer& inOut, const AudioChannelLayout& la
 	return isAwake();
 }
 
+bool Effect::processAudioBufferImpl(AudioBuffer& inOut,
+	const AudioChannelLayout& layout, ProcessStatus& status)
+{
+	return processPluginBridge(inOut, layout, status);
+}
+
 bool Effect::processPluginBridge(AudioBuffer& inOut, const AudioChannelLayout& layout,
 	ProcessStatus& status, float wet, float dry)
 {
@@ -226,23 +224,7 @@ bool Effect::processPluginBridge(AudioBuffer& inOut, const AudioChannelLayout& l
 
 	const f_cnt_t frames = inOut.frames();
 	bridge->copyBuffersFromLmms(buffers, layout, frames);
-
-	if (auto* mixer = Engine::mixer())
-	{
-		for (const PluginBusRoute& route : m_pluginBusRoutes.routes())
-		{
-			if (route.direction != bridge::BusDirection::Input
-				|| !route.active || route.busIndex < 0)
-			{
-				continue;
-			}
-			AudioChannelLayout sourceLayout;
-			const auto source = mixer->channelBuffer(route.channel, sourceLayout);
-			if (source.empty()) { continue; }
-			bridge->copyBuffersFromLmms(source, sourceLayout, frames,
-				route.busIndex, route.mapping, route.amount);
-		}
-	}
+	copyPluginBusInputs(frames);
 
 	bridge->run(frames);
 	bridge->mixBuffersToLmms(buffers, layout, frames, wet, dry);
@@ -323,50 +305,6 @@ auto StereoEffectAdapter::processedChannels(const AudioChannelLayout& layout) co
 	channels.set(pair.right);
 	return channels;
 }
-
-auto Effect::setPluginBusRoute(const PluginBusRoute& route) -> QString
-{
-	const auto error = pluginBusRouteError(route);
-	if (!error.isEmpty()) { return error; }
-	if (!m_pluginBusRoutes.set(route)) { return tr("The plugin bus assignment is invalid."); }
-	if (auto* mixer = Engine::mixer())
-	{
-		if (auto* audioEngine = Engine::audioEngine())
-		{
-			const auto guard = audioEngine->requestChangesGuard();
-			mixer->refreshPluginBusRoutes();
-		}
-		else { mixer->refreshPluginBusRoutes(); }
-	}
-	return {};
-}
-
-auto Effect::removePluginBusRoute(bridge::BusDirection direction, const QString& busId) -> QString
-{
-	if (!m_pluginBusRoutes.remove(direction, busId))
-	{
-		return tr("The plugin bus assignment does not exist.");
-	}
-	if (auto* mixer = Engine::mixer())
-	{
-		if (auto* audioEngine = Engine::audioEngine())
-		{
-			const auto guard = audioEngine->requestChangesGuard();
-			mixer->refreshPluginBusRoutes();
-		}
-		else { mixer->refreshPluginBusRoutes(); }
-	}
-	return {};
-}
-
-auto Effect::pluginBusRouteError(const PluginBusRoute& route) const -> QString
-{
-	auto* mixer = Engine::mixer();
-	return mixer ? mixer->pluginBusRouteError(this, route) : QString{};
-}
-
-
-
 
 Effect * Effect::instantiate( const QString& pluginName,
 				Model * _parent,

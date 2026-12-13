@@ -42,6 +42,7 @@
 #include "Engine.h"
 #include "Mixer.h"
 #include "MxmPluginBridge.h"
+#include "Plugin.h"
 #include "PluginBusRouting.h"
 #include "Song.h"
 
@@ -189,15 +190,16 @@ auto editAudioChannelMapping(QWidget* parent, const QString& title,
 }
 
 
-void showPluginBusRoutingDialog(QWidget* parent, MxmPluginBridge* bridge,
-	const PluginBusRouteList& current,
-	const std::function<QString(const PluginBusRoute&)>& apply,
-	const std::function<QString(bridge::BusDirection, const QString&)>& remove,
-	bool includeMainInput)
+void showPluginBusRoutingDialog(QWidget* parent, Plugin* plugin)
 {
+	if (!plugin) { return; }
+	auto* bridge = plugin->pluginBridge();
 	if (!bridge) { return; }
 	auto* mixer = Engine::mixer();
 	if (!mixer) { return; }
+
+	const auto& current = plugin->pluginBusRoutes();
+	const bool includeMainInput = plugin->allowsMainInputRoute();
 
 	QDialog dialog(parent);
 	dialog.setWindowTitle(QObject::tr("Plugin bus routing"));
@@ -343,11 +345,14 @@ void showPluginBusRoutingDialog(QWidget* parent, MxmPluginBridge* bridge,
 			QObject::tr("Remove unavailable assignments"), &dialog);
 		layout->addWidget(removeUnavailable);
 		QObject::connect(removeUnavailable, &QPushButton::clicked, &dialog,
-			[&unavailable, &remove, &dialog]
+			[&unavailable, plugin, &dialog]
 			{
 				for (const PluginBusRoute& route : unavailable)
 				{
-					if (!remove(route.direction, route.busId).isEmpty()) { return; }
+					if (!plugin->removePluginBusRoute(route.direction, route.busId).isEmpty())
+					{
+						return;
+					}
 				}
 				if (auto* song = Engine::getSong()) { song->setModified(); }
 				dialog.accept();
@@ -367,7 +372,10 @@ void showPluginBusRoutingDialog(QWidget* parent, MxmPluginBridge* bridge,
 			{
 				if (existing)
 				{
-					if (!remove(row.direction, row.info.id).isEmpty()) { return; }
+					if (!plugin->removePluginBusRoute(row.direction, row.info.id).isEmpty())
+					{
+						return;
+					}
 					if (auto* song = Engine::getSong()) { song->setModified(); }
 				}
 				continue;
@@ -379,7 +387,7 @@ void showPluginBusRoutingDialog(QWidget* parent, MxmPluginBridge* bridge,
 			route.channel = static_cast<mix_ch_t>(channel);
 			route.amount = static_cast<float>(row.amount->value());
 			route.mapping = row.channelMapping;
-			const auto error = apply(route);
+			const auto error = plugin->setPluginBusRoute(route);
 			if (!error.isEmpty())
 			{
 				QMessageBox::warning(&dialog, QObject::tr("Invalid plugin bus route"), error);

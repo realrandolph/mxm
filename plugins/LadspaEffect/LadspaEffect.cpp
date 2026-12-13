@@ -100,12 +100,6 @@ LadspaEffect::~LadspaEffect()
 	m_controls = nullptr;
 }
 
-bool LadspaEffect::processAudioBufferImpl(AudioBuffer& inOut,
-	const AudioChannelLayout& layout, ProcessStatus& status)
-{
-	return processPluginBridge(inOut, layout, status);
-}
-
 void LadspaEffect::changeSampleRate()
 {
 	if (!m_bridge || !m_ladspa) { return; }

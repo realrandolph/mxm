@@ -32,12 +32,8 @@
 #include "DummyInstrument.h"
 #include "Engine.h"
 #include "InstrumentTrack.h"
-#include "Mixer.h"
 #include "MxmPluginBridge.h"
 #include "MxmTypes.h"
-
-#include <QDomDocument>
-#include <QDomElement>
 
 namespace mxm
 {
@@ -49,12 +45,16 @@ Instrument::Instrument(InstrumentTrack * _instrument_track,
 			Flags flags) :
 	Plugin(_descriptor, nullptr/* _instrument_track*/, key),
 	m_instrumentTrack( _instrument_track ),
-	m_flags(flags)
+	m_flags(flags),
+	m_bridgeOutputLayout(AudioChannelLayout::stereo())
 {
 }
 
+Instrument::~Instrument() = default;
+
 void Instrument::play( SampleFrame* )
 {
+	if (pluginBridge()) { playPluginBridge(); }
 }
 
 
@@ -211,103 +211,10 @@ float Instrument::computeReleaseTimeMsByFrameCount(f_cnt_t frames) const
 }
 
 
-void Instrument::copyPluginBusInputs(f_cnt_t frames)
+void Instrument::updateBridgeOutputBus()
 {
-	auto* bridge = pluginBridge();
-	auto* mixer = Engine::mixer();
-	if (!bridge || !mixer) { return; }
-
-	for (const PluginBusRoute& route : m_pluginBusRoutes.routes())
-	{
-		if (route.direction != bridge::BusDirection::Input
-			|| !route.active || route.busIndex < 0)
-		{
-			continue;
-		}
-
-		AudioChannelLayout sourceLayout;
-		const auto source = mixer->channelBuffer(route.channel, sourceLayout);
-		if (source.empty()) { continue; }
-		bridge->copyBuffersFromLmms(source, sourceLayout, frames,
-			route.busIndex, route.mapping, route.amount);
-	}
-}
-
-
-auto Instrument::setPluginBusRoute(const PluginBusRoute& route) -> QString
-{
-	const auto error = pluginBusRouteError(route);
-	if (!error.isEmpty()) { return error; }
-	if (!m_pluginBusRoutes.set(route)) { return tr("The plugin bus assignment is invalid."); }
-	if (auto* mixer = Engine::mixer())
-	{
-		if (auto* audioEngine = Engine::audioEngine())
-		{
-			const auto guard = audioEngine->requestChangesGuard();
-			mixer->refreshPluginBusRoutes();
-		}
-		else { mixer->refreshPluginBusRoutes(); }
-	}
-	return {};
-}
-
-
-auto Instrument::removePluginBusRoute(bridge::BusDirection direction, const QString& busId) -> QString
-{
-	if (!m_pluginBusRoutes.remove(direction, busId))
-	{
-		return tr("The plugin bus assignment does not exist.");
-	}
-	if (auto* mixer = Engine::mixer())
-	{
-		if (auto* audioEngine = Engine::audioEngine())
-		{
-			const auto guard = audioEngine->requestChangesGuard();
-			mixer->refreshPluginBusRoutes();
-		}
-		else { mixer->refreshPluginBusRoutes(); }
-	}
-	return {};
-}
-
-
-auto Instrument::pluginBusRouteError(const PluginBusRoute& route) const -> QString
-{
-	auto* mixer = Engine::mixer();
-	return mixer ? mixer->pluginBusRouteError(this, route) : QString{};
-}
-
-
-void Instrument::clearPluginBusRoutes()
-{
-	if (m_pluginBusRoutes.routes().empty()) { return; }
-	m_pluginBusRoutes.clear();
-	if (auto* mixer = Engine::mixer()) { mixer->refreshPluginBusRoutes(); }
-}
-
-
-void Instrument::savePluginBusRoutes(QDomDocument& doc, QDomElement& element) const
-{
-	m_pluginBusRoutes.save(doc, element);
-}
-
-
-void Instrument::loadPluginBusRoutes(const QDomElement& element)
-{
-	const bool hadRoutes = !m_pluginBusRoutes.routes().empty();
-	m_pluginBusRoutes.load(element);
-	if (hadRoutes || !m_pluginBusRoutes.routes().empty())
-	{
-		if (auto* mixer = Engine::mixer()) { mixer->refreshPluginBusRoutes(); }
-	}
-}
-
-
-void Instrument::updateBridgeOutputBus(std::unique_ptr<AudioBuffer>& outputBuffer,
-	AudioChannelLayout& outputLayout)
-{
-	outputBuffer.reset();
-	outputLayout = AudioChannelLayout::stereo();
+	m_bridgeOutputBuffer.reset();
+	m_bridgeOutputLayout = AudioChannelLayout::stereo();
 	auto* bridge = pluginBridge();
 	if (!bridge || !bridge->isValid()) { return; }
 
@@ -318,30 +225,25 @@ void Instrument::updateBridgeOutputBus(std::unique_ptr<AudioBuffer>& outputBuffe
 		return;
 	}
 
-	outputLayout = info.layout;
+	m_bridgeOutputLayout = info.layout;
 	const auto frames = Engine::audioEngine() ? Engine::audioEngine()->framesPerPeriod() : 256;
-	outputBuffer = createChannelBuffer(frames, outputLayout);
+	m_bridgeOutputBuffer = createChannelBuffer(frames, m_bridgeOutputLayout);
 }
 
 
-void Instrument::playPluginBridge(std::unique_ptr<AudioBuffer>& outputBuffer,
-	AudioChannelLayout& outputLayout)
+void Instrument::playPluginBridge()
 {
 	auto* bridge = pluginBridge();
 	if (!bridge || !bridge->isValid()) { return; }
 
 	const f_cnt_t frames = Engine::audioEngine()->framesPerPeriod();
-	if (!outputBuffer || outputBuffer->frames() != frames)
-	{
-		updateBridgeOutputBus(outputBuffer, outputLayout);
-	}
-
 	bridge->run(frames);
-	if (!outputBuffer) { return; }
+	if (!m_bridgeOutputBuffer || m_bridgeOutputBuffer->frames() < frames) { return; }
 
 	bridge->copyBuffersToLmms(
-		logicalBuffers(*outputBuffer, outputLayout), outputLayout, frames);
-	outputBuffer->updateAllSilenceFlags();
+		logicalBuffers(*m_bridgeOutputBuffer, m_bridgeOutputLayout),
+		m_bridgeOutputLayout, frames);
+	m_bridgeOutputBuffer->updateAllSilenceFlags();
 }
 
 

@@ -24,11 +24,9 @@
 #ifndef MXM_GUI_PLUGIN_BUS_ROUTING_VIEW_H
 #define MXM_GUI_PLUGIN_BUS_ROUTING_VIEW_H
 
-#include <functional>
 #include <optional>
 
 #include "AudioChannelMapping.h"
-#include "MxmBridge.h"
 #include "mxm_export.h"
 
 class QWidget;
@@ -36,9 +34,7 @@ class QWidget;
 namespace mxm
 {
 
-class MxmPluginBridge;
-struct PluginBusRoute;
-class PluginBusRouteList;
+class Plugin;
 
 namespace gui
 {
@@ -55,19 +51,10 @@ MXM_EXPORT auto editAudioChannelMapping(QWidget* parent, const QString& title,
 /**
  * @brief Shows the bus input/output routing editor for one native plugin.
  *
- * @a apply receives a complete route and returns an empty string on success.
- * @a remove disconnects one bus. Both callbacks persist the assignment and
- * refresh the authoritative mixer routing graph.
- *
- * Instruments have no hosting audio signal, so @a includeMainInput exposes
- * their main input bus as an assignable route. Effects keep their main input
- * implicit and leave this false.
+ * Instruments expose their main input bus as an assignable route because they
+ * have no hosting audio signal; effects keep their main input implicit.
  */
-MXM_EXPORT void showPluginBusRoutingDialog(QWidget* parent, MxmPluginBridge* bridge,
-	const PluginBusRouteList& current,
-	const std::function<QString(const PluginBusRoute&)>& apply,
-	const std::function<QString(bridge::BusDirection, const QString&)>& remove,
-	bool includeMainInput = false);
+MXM_EXPORT void showPluginBusRoutingDialog(QWidget* parent, Plugin* plugin);
 
 } // namespace gui
 } // namespace mxm

@@ -39,11 +39,8 @@ public:
 	Vst3Instrument(InstrumentTrack* instrumentTrack, const Descriptor::SubPluginFeatures::Key* key);
 	~Vst3Instrument() override;
 
-	void play(SampleFrame* buf) override;
 	bool handleMidiEvent(const MidiEvent& event, const TimePos& time, f_cnt_t offset) override;
 
-	auto multichannelBuffer() -> AudioBuffer* override;
-	auto multichannelLayout() const -> AudioChannelLayout override;
 	auto pluginBridge() -> MxmPluginBridge* override;
 	auto pluginBridge() const -> const MxmPluginBridge* override;
 
@@ -56,11 +53,7 @@ public:
 	std::unique_ptr<MxmPluginBridge>& bridge() { return m_bridge; }
 
 private:
-	void updateOutputBus();
-
 	std::unique_ptr<MxmPluginBridge> m_bridge;
-	std::unique_ptr<AudioBuffer> m_outputBuffer;
-	AudioChannelLayout m_outputLayout;
 };
 
 } // namespace mxm

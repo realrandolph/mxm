@@ -34,7 +34,6 @@
 #include "AutomatableModel.h"
 #include "Engine.h"
 #include "Plugin.h"
-#include "PluginBusRouting.h"
 #include "TempoSyncKnobModel.h"
 
 namespace mxm
@@ -43,7 +42,6 @@ namespace mxm
 class AudioBuffer;
 class EffectChain;
 class EffectControls;
-class MxmPluginBridge;
 
 namespace gui
 {
@@ -60,7 +58,7 @@ public:
 	Effect( const Plugin::Descriptor * _desc,
 			Model * _parent,
 			const Descriptor::SubPluginFeatures::Key * _key );
-	~Effect() override;
+	~Effect() override = default;
 
 	void saveSettings( QDomDocument & _doc, QDomElement & _parent ) override;
 	void loadSettings( const QDomElement & _this ) override;
@@ -75,19 +73,6 @@ public:
 	//! Mono layouts are presented as the host's duplicated stereo pair and are
 	//! folded back to mono after the effect chain.
 	bool processAudioBuffer(AudioBuffer& inOut, const AudioChannelLayout& layout);
-
-	//! Native plugin bridge serving this effect, or nullptr for in-tree effects.
-	virtual auto pluginBridge() -> MxmPluginBridge* { return nullptr; }
-	virtual auto pluginBridge() const -> const MxmPluginBridge* { return nullptr; }
-
-	//! Persistent assignments between mixer channels and this plugin's buses.
-	auto pluginBusRoutes() const -> const PluginBusRouteList& { return m_pluginBusRoutes; }
-	//! Creates/replaces one assignment. Returns an empty string on success,
-	//! otherwise a user-facing reason. Invalid routes are not stored.
-	auto setPluginBusRoute(const PluginBusRoute& route) -> QString;
-	auto removePluginBusRoute(bridge::BusDirection direction, const QString& busId) -> QString;
-	//! Explains why @a route cannot currently be used.
-	auto pluginBusRouteError(const PluginBusRoute& route) const -> QString;
 
 	inline bool isOkay() const
 	{
@@ -181,12 +166,11 @@ protected:
 
 	/**
 	 * Channel-aware processing. Runs for the host's full channel layout and
-	 * applies the effect's wet/dry mix. Returns true when the block was
-	 * handled; a false return skips the block without falling back to a
-	 * stereo-only path.
+	 * applies the effect's wet/dry mix. Defaults to @ref processPluginBridge
+	 * for bridge-backed effects; returns false when no bridge is attached.
 	 */
 	virtual bool processAudioBufferImpl(AudioBuffer& inOut, const AudioChannelLayout& layout,
-		ProcessStatus& status) = 0;
+		ProcessStatus& status);
 
 	/**
 	 * Channels this effect writes for @a layout. The host limits sanitization
@@ -239,9 +223,6 @@ private:
 	 * turned off and won't be processed again until it receives new audio input.
 	 */
 	void handleAutoQuit(bool silentOutput);
-
-	PluginBusRouteList m_pluginBusRoutes;
-
 
 	EffectChain * m_parent;
 

@@ -81,12 +81,9 @@ public:
 #else
 	void playNote(NotePlayHandle *nph, SampleFrame*) override;
 #endif
-	void play(SampleFrame* buf) override;
 
 	auto pluginBridge() -> MxmPluginBridge* override { return m_bridge.get(); }
 	auto pluginBridge() const -> const MxmPluginBridge* override { return m_bridge.get(); }
-	auto multichannelBuffer() -> AudioBuffer* override { return m_outputBuffer.get(); }
-	auto multichannelLayout() const -> AudioChannelLayout override { return m_outputLayout; }
 
 	/*
 		misc
@@ -98,10 +95,7 @@ private slots:
 
 private:
 	QString nodeName() const override;
-	void updateOutputBus();
 
-	std::unique_ptr<AudioBuffer> m_outputBuffer;
-	AudioChannelLayout m_outputLayout;
 	std::unique_ptr<MxmPluginBridge> m_bridge;
 
 #ifdef LV2_INSTRUMENT_USE_MIDI

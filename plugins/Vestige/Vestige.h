@@ -32,7 +32,6 @@
 
 #include <QMutex>
 
-#include "AudioChannelLayout.h"
 #include "Instrument.h"
 #include "InstrumentView.h"
 
@@ -41,7 +40,6 @@ class QPushButton;
 namespace mxm
 {
 
-class AudioBuffer;
 class MxmPluginBridge;
 class Vst2Plugin;
 class VstPlugin;
@@ -73,9 +71,6 @@ public:
 
 	gui::PluginView* instantiateView( QWidget * _parent ) override;
 
-	auto multichannelBuffer() -> AudioBuffer* override { return m_outputBuffer.get(); }
-	auto multichannelLayout() const -> AudioChannelLayout override { return m_outputLayout; }
-
 	auto pluginBridge() -> MxmPluginBridge* override;
 	auto pluginBridge() const -> const MxmPluginBridge* override;
 	auto bridge() -> std::unique_ptr<MxmPluginBridge>& { return m_bridge; }
@@ -84,13 +79,10 @@ public:
 	Vst2Plugin* vst2Plugin() const { return m_vst2; }
 
 private:
-	void updateOutputBus();
 	void closePlugin();
 
 	std::unique_ptr<MxmPluginBridge> m_bridge;
 	Vst2Plugin* m_vst2 = nullptr;
-	std::unique_ptr<AudioBuffer> m_outputBuffer;
-	AudioChannelLayout m_outputLayout;
 	QString m_pluginDLL;
 	QMutex m_pluginMutex;
 

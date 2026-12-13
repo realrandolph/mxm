@@ -971,18 +971,6 @@ auto Mixer::hasPath(
 }
 
 
-auto Mixer::pluginBusRouteError(const Effect* owner, const PluginBusRoute& route) const -> QString
-{
-	return pluginBusRouteErrorImpl(static_cast<const void*>(owner), route);
-}
-
-
-auto Mixer::pluginBusRouteError(const Instrument* owner, const PluginBusRoute& route) const -> QString
-{
-	return pluginBusRouteErrorImpl(static_cast<const void*>(owner), route);
-}
-
-
 auto Mixer::validatePluginBusRoute(const PluginHostRef& host, const PluginBusRoute& route,
 	const std::unordered_map<const void*, std::vector<const void*>>& graph,
 	bridge::AudioBusInfo& info) const -> QString
@@ -1054,7 +1042,7 @@ auto Mixer::validatePluginBusRoute(const PluginHostRef& host, const PluginBusRou
 }
 
 
-auto Mixer::pluginBusRouteErrorImpl(const void* owner, const PluginBusRoute& route) const -> QString
+auto Mixer::pluginBusRouteError(const Plugin* owner, const PluginBusRoute& route) const -> QString
 {
 	if (!owner) { return tr("The plugin host is not available."); }
 	if (route.busId.isEmpty()) { return tr("No plugin bus is selected."); }

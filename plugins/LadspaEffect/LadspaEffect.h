@@ -44,9 +44,6 @@ public:
 	LadspaEffect(Model* parent, const Descriptor::SubPluginFeatures::Key* key);
 	~LadspaEffect() override;
 
-	bool processAudioBufferImpl(AudioBuffer& inOut,
-		const AudioChannelLayout& layout, ProcessStatus& status) override;
-
 	auto pluginBridge() -> MxmPluginBridge* override { return m_bridge.get(); }
 	auto pluginBridge() const -> const MxmPluginBridge* override { return m_bridge.get(); }
 

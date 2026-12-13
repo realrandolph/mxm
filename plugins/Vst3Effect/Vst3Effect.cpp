@@ -95,12 +95,6 @@ EffectControls* Vst3Effect::controls()
 	return m_controls;
 }
 
-bool Vst3Effect::processAudioBufferImpl(AudioBuffer& inOut,
-	const AudioChannelLayout& layout, ProcessStatus& status)
-{
-	return processPluginBridge(inOut, layout, status);
-}
-
 extern "C"
 {
 

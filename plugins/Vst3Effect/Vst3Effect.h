@@ -47,10 +47,6 @@ public:
 	auto pluginBridge() -> MxmPluginBridge* override { return m_bridge.get(); }
 	auto pluginBridge() const -> const MxmPluginBridge* override { return m_bridge.get(); }
 
-protected:
-	bool processAudioBufferImpl(AudioBuffer& inOut, const AudioChannelLayout& layout,
-		ProcessStatus& status) override;
-
 private:
 	std::unique_ptr<MxmPluginBridge> m_bridge;
 	Vst3EffectControls* m_controls = nullptr;

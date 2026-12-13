@@ -118,15 +118,6 @@ bool VstEffect::openPlugin(const QString& plugin)
 
 
 
-bool VstEffect::processAudioBufferImpl(AudioBuffer& inOut,
-	const AudioChannelLayout& layout, ProcessStatus& status)
-{
-	return processPluginBridge(inOut, layout, status);
-}
-
-
-
-
 VstPlugin* VstEffect::vstPlugin() const
 {
 	return m_vst2 != nullptr ? m_vst2->vstPlugin() : nullptr;
