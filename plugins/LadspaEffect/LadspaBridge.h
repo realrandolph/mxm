@@ -25,6 +25,8 @@
 #ifndef MXM_LADSPA_BRIDGE_H
 #define MXM_LADSPA_BRIDGE_H
 
+#include <vector>
+
 #include <QByteArray>
 #include <QStringList>
 #include <QVector>
@@ -41,14 +43,15 @@ using multi_proc_t = QVector<port_desc_t *>;
  * LADSPA adapter for the format-neutral plugin bridge.
  *
  * LADSPA has no bus, MIDI or GUI model. Every audio port is a channel, so the
- * adapter exposes one main audio bus in each direction. A one-in/one-out effect
+ * adapter exposes the first pair (or mono port) as the main bus and groups any
+ * remaining ports into stereo/mono auxiliary buses so multi-I/O and sidechain
+ * LADSPA effects can be routed through the mixer graph. A one-in/one-out effect
  * is run as two independent instances (one per stereo side), preserving MXM's
- * historical mono-to-stereo effect behaviour. All other port counts are mapped
- * through the same bus in port order.
+ * historical mono-to-stereo effect behaviour.
  *
  * Control ports stay owned by MXM's LADSPA controls: the adapter writes their
- * current values into the LADSPA control buffers and persists them through the
- * bridge state API. LADSPA itself has no preset state.
+ * current values into the LADSPA control buffers and supports bridge state
+ * serialization for direct/headless bridge consumers.
  */
 class LadspaBridge final : public bridge::IPlugin
 {
@@ -132,6 +135,8 @@ private:
 	QVector<LADSPA_Handle> m_handles;
 	QVector<multi_proc_t> m_ports;
 	multi_proc_t m_portControls;
+	std::vector<bridge::AudioBusInfo> m_inputBuses;
+	std::vector<bridge::AudioBusInfo> m_outputBuses;
 	QStringList m_limitations;
 	QString m_error;
 

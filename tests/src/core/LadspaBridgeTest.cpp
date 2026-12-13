@@ -174,7 +174,7 @@ struct FakeDefinition
 	std::vector<unsigned long> audioOutputs;
 	std::vector<unsigned long> controlInputs;
 	std::vector<float> gains;
-	int nextGain = 0;
+	std::size_t nextGain = 0;
 	LADSPA_Descriptor descriptor{};
 };
 
@@ -234,6 +234,22 @@ private slots:
 		QVERIFY(adapter.initialize(44100.0, 16));
 		QCOMPARE(adapter.audioInputCount(), 3);
 		QCOMPARE(adapter.audioOutputCount(), 2);
+		QCOMPARE(adapter.audioBusCount(bridge::BusDirection::Input), 2);
+		QCOMPARE(adapter.audioBusCount(bridge::BusDirection::Output), 1);
+
+		bridge::AudioBusInfo mainIn;
+		bridge::AudioBusInfo auxIn;
+		QVERIFY(adapter.audioBusInfo(bridge::BusDirection::Input, 0, mainIn));
+		QVERIFY(adapter.audioBusInfo(bridge::BusDirection::Input, 1, auxIn));
+		QCOMPARE(mainIn.id, QStringLiteral("input:0"));
+		QVERIFY(mainIn.isMain);
+		QCOMPARE(mainIn.channels, 2);
+		QVERIFY(mainIn.layout == AudioChannelLayout::stereo());
+		QCOMPARE(auxIn.id, QStringLiteral("input:aux:0"));
+		QVERIFY(!auxIn.isMain);
+		QCOMPARE(auxIn.channels, 1);
+		QVERIFY(auxIn.layout == AudioChannelLayout::mono());
+		QVERIFY(adapter.audioBusLimitations().size() >= 2);
 
 		std::vector<std::vector<float>> inputs(3, std::vector<float>(16));
 		inputs[0].assign(16, 1.0f);
@@ -244,6 +260,33 @@ private slots:
 		// The fake copies input N to output N for the two shared indices.
 		QCOMPARE(outputs[0][0], 1.0f);
 		QCOMPARE(outputs[1][0], 2.0f);
+	}
+
+	void MultiChannelOutputsExposeAuxiliaryBuses()
+	{
+		FakeDefinition definition(4, 4, 0);
+		LadspaBridge adapter(&definition.descriptor);
+		QVERIFY(adapter.initialize(44100.0, 8));
+		QCOMPARE(adapter.audioBusCount(bridge::BusDirection::Input), 2);
+		QCOMPARE(adapter.audioBusCount(bridge::BusDirection::Output), 2);
+
+		bridge::AudioBusInfo auxOut;
+		QVERIFY(adapter.audioBusInfo(bridge::BusDirection::Output, 1, auxOut));
+		QCOMPARE(auxOut.id, QStringLiteral("output:aux:0"));
+		QVERIFY(!auxOut.isMain);
+		QCOMPARE(auxOut.channels, 2);
+		QVERIFY(auxOut.layout == AudioChannelLayout::stereo());
+
+		std::vector<std::vector<float>> inputs(4, std::vector<float>(8));
+		inputs[0].assign(8, 1.0f);
+		inputs[1].assign(8, 2.0f);
+		inputs[2].assign(8, 3.0f);
+		inputs[3].assign(8, 4.0f);
+		auto outputs = process(adapter, 8, inputs);
+		QCOMPARE(outputs[0][0], 1.0f);
+		QCOMPARE(outputs[1][0], 2.0f);
+		QCOMPARE(outputs[2][0], 3.0f);
+		QCOMPARE(outputs[3][0], 4.0f);
 	}
 
 	void MonoEffectRunsIndependentStereoSides()

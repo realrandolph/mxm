@@ -100,18 +100,6 @@ LadspaEffect::~LadspaEffect()
 	m_controls = nullptr;
 }
 
-void LadspaEffect::saveSettings(QDomDocument& doc, QDomElement& parent)
-{
-	Effect::saveSettings(doc, parent);
-	if (m_bridge) { m_bridge->saveSettings(doc, parent); }
-}
-
-void LadspaEffect::loadSettings(const QDomElement& element)
-{
-	Effect::loadSettings(element);
-	if (m_bridge) { m_bridge->loadSettings(element); }
-}
-
 bool LadspaEffect::processAudioBufferImpl(AudioBuffer& inOut,
 	const AudioChannelLayout& layout, ProcessStatus& status)
 {

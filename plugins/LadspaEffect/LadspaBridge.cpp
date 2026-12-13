@@ -48,91 +48,47 @@ constexpr quint32 StateMagic = 0x4d584c44; // "MXLD"
 constexpr quint16 StateVersion = 1;
 constexpr int MaxStateControls = 1 << 16;
 
-auto isSampleRateDependent(const LADSPA_Descriptor* descriptor, uint32_t port) -> bool
+auto busLayoutForChannels(int channels) -> AudioChannelLayout
 {
-	const auto& hint = descriptor->PortRangeHints[port].HintDescriptor;
-	return LADSPA_IS_HINT_SAMPLE_RATE(hint);
+	return channels == 1 ? AudioChannelLayout::mono() : AudioChannelLayout::stereo();
 }
 
-auto lowerBound(const LADSPA_Descriptor* descriptor, uint32_t port) -> float
+auto buildBuses(int channels, bridge::BusDirection direction)
+	-> std::vector<bridge::AudioBusInfo>
 {
-	const auto& hint = descriptor->PortRangeHints[port];
-	return LADSPA_IS_HINT_BOUNDED_BELOW(hint.HintDescriptor)
-		? hint.LowerBound : NOHINT;
-}
+	std::vector<bridge::AudioBusInfo> buses;
+	if (channels <= 0) { return buses; }
 
-auto upperBound(const LADSPA_Descriptor* descriptor, uint32_t port) -> float
-{
-	const auto& hint = descriptor->PortRangeHints[port];
-	return LADSPA_IS_HINT_BOUNDED_ABOVE(hint.HintDescriptor)
-		? hint.UpperBound : NOHINT;
-}
+	const bool input = direction == bridge::BusDirection::Input;
+	const QString prefix = input ? QStringLiteral("input") : QStringLiteral("output");
+	const QString auxLabel = input ? QStringLiteral("Input") : QStringLiteral("Output");
 
-auto isToggled(const LADSPA_Descriptor* descriptor, uint32_t port) -> bool
-{
-	return LADSPA_IS_HINT_TOGGLED(descriptor->PortRangeHints[port].HintDescriptor);
-}
+	const int mainChannels = std::min(channels, 2);
+	bridge::AudioBusInfo main;
+	main.index = 0;
+	main.id = prefix + QStringLiteral(":0");
+	main.name = input ? QStringLiteral("Audio In") : QStringLiteral("Audio Out");
+	main.channels = mainChannels;
+	main.isMain = true;
+	main.layout = busLayoutForChannels(mainChannels);
+	buses.push_back(main);
 
-auto isInteger(const LADSPA_Descriptor* descriptor, uint32_t port) -> bool
-{
-	return LADSPA_IS_HINT_INTEGER(descriptor->PortRangeHints[port].HintDescriptor);
-}
-
-auto isEnum(const LADSPA_Descriptor* descriptor, uint32_t port) -> bool
-{
-	return isInteger(descriptor, port) && isToggled(descriptor, port);
-}
-
-auto isLogarithmic(const LADSPA_Descriptor* descriptor, uint32_t port) -> bool
-{
-	return LADSPA_IS_HINT_LOGARITHMIC(
-		descriptor->PortRangeHints[port].HintDescriptor);
-}
-
-auto defaultSetting(const LADSPA_Descriptor* descriptor, uint32_t port) -> float
-{
-	const auto& hint = descriptor->PortRangeHints[port];
-	const auto descriptorBits = hint.HintDescriptor;
-	switch (descriptorBits & LADSPA_HINT_DEFAULT_MASK)
+	int offset = mainChannels;
+	int aux = 0;
+	while (offset < channels)
 	{
-	case LADSPA_HINT_DEFAULT_NONE:
-		return NOHINT;
-	case LADSPA_HINT_DEFAULT_MINIMUM:
-		return hint.LowerBound;
-	case LADSPA_HINT_DEFAULT_LOW:
-		return LADSPA_IS_HINT_LOGARITHMIC(descriptorBits)
-			? std::exp(std::log(hint.LowerBound) * 0.75f
-				+ std::log(hint.UpperBound) * 0.25f)
-			: hint.LowerBound * 0.75f + hint.UpperBound * 0.25f;
-	case LADSPA_HINT_DEFAULT_MIDDLE:
-		return LADSPA_IS_HINT_LOGARITHMIC(descriptorBits)
-			? std::sqrt(hint.LowerBound * hint.UpperBound)
-			: 0.5f * (hint.LowerBound + hint.UpperBound);
-	case LADSPA_HINT_DEFAULT_HIGH:
-		return LADSPA_IS_HINT_LOGARITHMIC(descriptorBits)
-			? std::exp(std::log(hint.LowerBound) * 0.25f
-				+ std::log(hint.UpperBound) * 0.75f)
-			: hint.LowerBound * 0.25f + hint.UpperBound * 0.75f;
-	case LADSPA_HINT_DEFAULT_MAXIMUM:
-		return hint.UpperBound;
-	case LADSPA_HINT_DEFAULT_0:
-		return 0.0f;
-	case LADSPA_HINT_DEFAULT_1:
-		return 1.0f;
-	case LADSPA_HINT_DEFAULT_100:
-		return 100.0f;
-	case LADSPA_HINT_DEFAULT_440:
-		return 440.0f;
-	default:
-		return NOHINT;
+		const int auxChannels = std::min(channels - offset, 2);
+		bridge::AudioBusInfo bus;
+		bus.index = static_cast<int32_t>(buses.size());
+		bus.id = prefix + QStringLiteral(":aux:") + QString::number(aux);
+		bus.name = QStringLiteral("Aux %1 %2").arg(auxLabel).arg(++aux);
+		bus.channels = auxChannels;
+		bus.isMain = false;
+		bus.layout = busLayoutForChannels(auxChannels);
+		buses.push_back(bus);
+		offset += auxChannels;
 	}
-}
-
-auto layoutForChannels(int channels) -> AudioChannelLayout
-{
-	if (channels == 1) { return AudioChannelLayout::mono(); }
-	if (channels == 2) { return AudioChannelLayout::stereo(); }
-	return AudioChannelLayout::discrete(static_cast<ch_cnt_t>(channels));
+	return buses;
 }
 
 auto descriptorError(const LADSPA_Descriptor* descriptor) -> QString
@@ -290,11 +246,23 @@ void LadspaBridge::buildPorts()
 			"LADSPA has %1 audio outputs; only the first %2 are connected.")
 			.arg(m_audioOutputs).arg(maxChannels);
 	}
-	if (m_audioInputs > 2 || m_audioOutputs > 2)
+	if (m_busInputChannels > 2 || m_busOutputChannels > 2)
 	{
 		m_limitations << QStringLiteral(
-			"LADSPA ports carry no speaker metadata; channels are exposed as discrete channels.");
+			"LADSPA reports a flat audio port list. Channels after the main "
+			"stereo pair are exposed as stereo auxiliary buses.");
 	}
+	if (m_busInputChannels % 2 != 0 && m_busInputChannels > 1)
+	{
+		m_limitations << QStringLiteral("The last LADSPA input auxiliary bus is mono.");
+	}
+	if (m_busOutputChannels % 2 != 0 && m_busOutputChannels > 1)
+	{
+		m_limitations << QStringLiteral("The last LADSPA output auxiliary bus is mono.");
+	}
+
+	m_inputBuses = buildBuses(m_busInputChannels, bridge::BusDirection::Input);
+	m_outputBuses = buildBuses(m_busOutputChannels, bridge::BusDirection::Output);
 
 	if (m_audioOutputs == 0)
 	{
@@ -350,9 +318,9 @@ void LadspaBridge::buildPorts()
 
 BufferDataType LadspaBridge::dataType(uint32_t port, float& scale, QString& name) const
 {
-	if (isEnum(m_descriptor, port)) { return BufferDataType::Enum; }
-	if (isToggled(m_descriptor, port)) { return BufferDataType::Toggled; }
-	if (isInteger(m_descriptor, port)) { return BufferDataType::Integer; }
+	if (LadspaManager::isPortEnum(m_descriptor, port)) { return BufferDataType::Enum; }
+	if (LadspaManager::isPortToggled(m_descriptor, port)) { return BufferDataType::Toggled; }
+	if (LadspaManager::isPortInteger(m_descriptor, port)) { return BufferDataType::Integer; }
 
 	const auto upperName = name.toUpper();
 	for (const auto& unit : {QStringLiteral("(SECONDS)"), QStringLiteral("(S)")})
@@ -398,13 +366,13 @@ void LadspaBridge::updatePortMetadata()
 			info->data_type = dataType(info->port_id, scale, name);
 			info->name = name;
 			info->scale = scale;
-			info->suggests_logscale = isLogarithmic(m_descriptor, info->port_id);
+			info->suggests_logscale = LadspaManager::isPortLogarithmic(m_descriptor, info->port_id);
 
-			const auto sampleRateDependent = isSampleRateDependent(
+			const auto sampleRateDependent = LadspaManager::isPortSampleRateDependent(
 				m_descriptor, info->port_id);
 			const auto sampleRate = static_cast<float>(m_sampleRate);
 
-			info->max = upperBound(m_descriptor, info->port_id);
+			info->max = LadspaManager::upperBound(m_descriptor, info->port_id);
 			if (info->max == NOHINT)
 			{
 				info->max = info->name.compare(QStringLiteral("GAIN"),
@@ -412,11 +380,11 @@ void LadspaBridge::updatePortMetadata()
 			}
 			if (sampleRateDependent) { info->max *= sampleRate; }
 
-			info->min = lowerBound(m_descriptor, info->port_id);
+			info->min = LadspaManager::lowerBound(m_descriptor, info->port_id);
 			if (info->min == NOHINT) { info->min = 0.0f; }
 			if (sampleRateDependent) { info->min *= sampleRate; }
 
-			info->def = defaultSetting(m_descriptor, info->port_id);
+			info->def = LadspaManager::defaultSetting(m_descriptor, info->port_id);
 			if (info->def == NOHINT)
 			{
 				info->def = info->data_type == BufferDataType::Toggled
@@ -581,27 +549,18 @@ void LadspaBridge::terminate()
 
 int32_t LadspaBridge::audioBusCount(bridge::BusDirection direction) const
 {
-	return (direction == bridge::BusDirection::Input
-		? m_busInputChannels : m_busOutputChannels) > 0 ? 1 : 0;
+	const auto& buses = direction == bridge::BusDirection::Input
+		? m_inputBuses : m_outputBuses;
+	return static_cast<int32_t>(buses.size());
 }
 
 bool LadspaBridge::audioBusInfo(bridge::BusDirection direction, int32_t index,
 	bridge::AudioBusInfo& out) const
 {
-	if (index != 0) { return false; }
-	const auto channels = direction == bridge::BusDirection::Input
-		? m_busInputChannels : m_busOutputChannels;
-	if (channels <= 0) { return false; }
-
-	out = {};
-	out.index = 0;
-	out.id = direction == bridge::BusDirection::Input
-		? QStringLiteral("input:0") : QStringLiteral("output:0");
-	out.name = direction == bridge::BusDirection::Input
-		? QStringLiteral("Audio In") : QStringLiteral("Audio Out");
-	out.channels = channels;
-	out.isMain = true;
-	out.layout = layoutForChannels(channels);
+	const auto& buses = direction == bridge::BusDirection::Input
+		? m_inputBuses : m_outputBuses;
+	if (index < 0 || index >= static_cast<int32_t>(buses.size())) { return false; }
+	out = buses[static_cast<std::size_t>(index)];
 	return true;
 }
 

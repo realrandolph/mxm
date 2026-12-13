@@ -44,9 +44,6 @@ public:
 	LadspaEffect(Model* parent, const Descriptor::SubPluginFeatures::Key* key);
 	~LadspaEffect() override;
 
-	void saveSettings(QDomDocument& doc, QDomElement& parent) override;
-	void loadSettings(const QDomElement& element) override;
-
 	bool processAudioBufferImpl(AudioBuffer& inOut,
 		const AudioChannelLayout& layout, ProcessStatus& status) override;
 
