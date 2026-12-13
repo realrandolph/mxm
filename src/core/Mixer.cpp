@@ -424,26 +424,7 @@ void MixerChannel::doProcessing()
 			}
 		}
 
-		// Mono is processed as a duplicated stereo pair so stereo effects
-		// still receive both sides; off-front channels pass through untouched.
-		if (m_channelLayout.channels() == 1)
-		{
-			std::copy_n(destination.bufferPtr(0), fpp, m_buffer->buffer(1).data());
-		}
-
 		m_stillRunning = m_fxChain.processAudioBuffer(*m_buffer, m_channelLayout);
-
-		if (m_channelLayout.channels() == 1)
-		{
-			auto* mono = m_buffer->buffer(0).data();
-			const auto* side = m_buffer->buffer(1).data();
-			for (f_cnt_t frame = 0; frame < fpp; ++frame)
-			{
-				mono[frame] = 0.5f * (mono[frame] + side[frame]);
-			}
-			m_buffer->silenceChannels(0b10, 2);
-		}
-
 		m_buffer->updateAllSilenceFlags();
 
 		if (auto* mixer = Engine::mixer()) { mixer->processPluginBusOutputs(*this); }

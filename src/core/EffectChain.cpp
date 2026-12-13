@@ -25,6 +25,7 @@
 
 #include "EffectChain.h"
 
+#include <algorithm>
 #include <QDomElement>
 #include <cassert>
 
@@ -245,15 +246,34 @@ void EffectChain::resetLatencyCompensation()
 
 bool EffectChain::processAudioBuffer(AudioBuffer& buffer, const AudioChannelLayout& layout)
 {
-	if( m_enabledModel.value() == false )
+	if (!m_enabledModel.value() || m_effects.empty())
 	{
 		return false;
+	}
+
+	const bool foldMono = layout.channels() == 1 && buffer.channels() >= DEFAULT_CHANNELS;
+	if (foldMono)
+	{
+		// Duplicate mono into the stereo pair so stereo-only effects receive both sides.
+		std::copy_n(buffer.buffer(0).data(), buffer.frames(), buffer.buffer(1).data());
+		buffer.updateAllSilenceFlags();
 	}
 
 	bool moreEffects = false;
 	for (Effect* effect : m_effects)
 	{
 		moreEffects |= effect->processAudioBuffer(buffer, layout);
+	}
+
+	if (foldMono)
+	{
+		auto* mono = buffer.buffer(0).data();
+		const auto* side = buffer.buffer(1).data();
+		for (f_cnt_t frame = 0; frame < buffer.frames(); ++frame)
+		{
+			mono[frame] = 0.5f * (mono[frame] + side[frame]);
+		}
+		buffer.silenceChannels(0b10, 2);
 	}
 
 	return moreEffects;

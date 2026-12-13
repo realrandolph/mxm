@@ -78,8 +78,16 @@ void AudioBusHandle::setChannelLayout(const AudioChannelLayout& layout)
 	if (layout.channels() == 0 || layout == m_channelLayout) { return; }
 
 	const auto guard = Engine::audioEngine()->requestChangesGuard();
+	const auto fpp = Engine::audioEngine()->framesPerPeriod();
 	m_channelLayout = layout;
-	m_buffer = createChannelBuffer(Engine::audioEngine()->framesPerPeriod(), m_channelLayout);
+	m_buffer = createChannelBuffer(fpp, m_channelLayout);
+	{
+		QMutexLocker lockGuard(&m_playHandleLock);
+		for (PlayHandle* handle : m_playHandles)
+		{
+			if (handle) { handle->prepareForBusLayout(m_channelLayout, fpp); }
+		}
+	}
 
 	// Recreate hardware ports so every logical channel gets its own port.
 	if (m_extOutputEnabled && Engine::audioEngine()->audioDev())
@@ -185,23 +193,9 @@ bool AudioBusHandle::processEffects()
 
 void AudioBusHandle::applyVolumeAndPan()
 {
-	// Panners are stereo controls in the existing model contract. They affect
-	// the front left/right pair of a surround bus and leave centre, LFE and
-	// surround channels at the bus volume. Duplicating the mono channel
-	// before effects lets stereo-only effects process mono tracks usefully.
 	auto logical = logicalBuffers(*m_buffer, m_channelLayout);
-	const auto logicalChannels = logical.channels();
-	if (logicalChannels == 0) { return; }
-
-	// Mono is processed as a duplicated stereo pair so stereo-only effects
-	// still receive both sides. The pair is folded back afterwards.
-	const auto channels = m_channelLayout.channels() == 1
-		? static_cast<ch_cnt_t>(DEFAULT_CHANNELS) : logicalChannels;
-
-	if (m_channelLayout.channels() == 1)
-	{
-		std::copy_n(logical.bufferPtr(0), m_buffer->frames(), m_buffer->buffer(1).data());
-	}
+	const auto channels = logical.channels();
+	if (channels == 0) { return; }
 
 	ValueBuffer* volBuf = m_volumeModel ? m_volumeModel->valueBuffer() : nullptr;
 	ValueBuffer* panBuf = m_panningModel ? m_panningModel->valueBuffer() : nullptr;
@@ -368,10 +362,6 @@ void AudioBusHandle::doProcessing()
 	{
 		if (!m_bufferUsage) { m_buffer->silenceAllChannels(); }
 		m_inputDelay.processInPlace(logical, m_bufferUsage);
-		if (m_channelLayout.channels() == 1)
-		{
-			std::copy_n(logical.bufferPtr(0), fpp, m_buffer->buffer(1).data());
-		}
 		m_buffer->updateAllSilenceFlags();
 		m_bufferUsage = m_buffer->hasAnySignal();
 	}
@@ -383,18 +373,6 @@ void AudioBusHandle::doProcessing()
 
 	if (m_bufferUsage || anyOutputAfterEffects)
 	{
-		// Collapse the duplicated mono channel after stereo effects.
-		if (m_channelLayout.channels() == 1)
-		{
-			auto* mono = logical.bufferPtr(0);
-			const auto* side = m_buffer->buffer(1).data();
-			for (f_cnt_t frame = 0; frame < fpp; ++frame)
-			{
-				mono[frame] = 0.5f * (mono[frame] + side[frame]);
-			}
-			m_buffer->silenceChannels(0b10, 2);
-		}
-
 		m_buffer->updateAllSilenceFlags();
 	}
 
@@ -424,6 +402,10 @@ void AudioBusHandle::doProcessing()
 
 void AudioBusHandle::addPlayHandle(PlayHandle* handle)
 {
+	if (handle && !AudioEngine::isRenderingThread())
+	{
+		handle->prepareForBusLayout(m_channelLayout, Engine::audioEngine()->framesPerPeriod());
+	}
 	QMutexLocker lockGuard(&m_playHandleLock);
 	m_playHandles.append(handle);
 }

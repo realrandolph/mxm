@@ -108,19 +108,17 @@ bool Sample::play(SampleFrame* dst, PlaybackState* state, size_t numFrames, Loop
 	const auto freqRatio = frequency() / DefaultBaseFreq;
 	state->m_resampler.setRatio(sampleRateRatio * freqRatio * ratio);
 
-	// TODO: These kind of playback pipelines/graphs are repeated within other parts of the codebase that work with
-	// audio samples. We should find a way to unify this but the right abstraction is not so clear yet.
 	while (numFrames > 0)
 	{
 		if (state->m_bufferView.empty())
 		{
-			const auto rendered = render(reinterpret_cast<SampleFrame*>(state->m_buffer.data()), DEFAULT_BUFFER_SIZE, state, loop);
-			state->m_bufferView = {state->m_buffer.data(), rendered * state->m_channels};
+			const auto rendered = renderInterleaved(state->m_buffer.data(), DEFAULT_BUFFER_SIZE, true, state, loop);
+			state->m_bufferView = {state->m_buffer.data(), static_cast<size_t>(rendered) * state->m_channels};
 		}
- 
+
 		const auto [inputFramesUsed, outputFramesGenerated] = state->m_resampler.process(
 			{state->m_bufferView.data(), state->m_channels, static_cast<f_cnt_t>(state->m_bufferView.size() / state->m_channels)},
-			{&dst[0][0], 2, static_cast<f_cnt_t>(numFrames)});
+			{&dst[0][0], DEFAULT_CHANNELS, static_cast<f_cnt_t>(numFrames)});
 
 		if (inputFramesUsed == 0 && outputFramesGenerated == 0)
 		{
@@ -128,7 +126,7 @@ bool Sample::play(SampleFrame* dst, PlaybackState* state, size_t numFrames, Loop
 			break;
 		}
 
-		state->m_bufferView = state->m_bufferView.subspan(inputFramesUsed * state->m_channels);
+		state->m_bufferView = state->m_bufferView.subspan(static_cast<size_t>(inputFramesUsed) * state->m_channels);
 		dst += outputFramesGenerated;
 		numFrames -= outputFramesGenerated;
 	}
@@ -154,41 +152,47 @@ bool Sample::play(PlanarBufferView<float> dst, const AudioChannelLayout& dstLayo
 	state->m_resampler.setRatio(sampleRateRatio * freqRatio * ratio);
 
 	std::array<float, MaxChannelsPerAudioBuffer> destinationFrame{};
-	const auto convertFrame = [&](const float* srcFrame, f_cnt_t dstFrame) {
-		std::fill_n(destinationFrame.begin(), dstLayout.channels(), 0.0f);
-		addFrameConverted(srcFrame, m_buffer->layout(), destinationFrame.data(), dstLayout);
-		for (ch_cnt_t ch = 0; ch < dstLayout.channels() && ch < dst.channels(); ++ch)
+	const auto convertChunk = [&](const float* srcInterleaved, f_cnt_t count, size_t dstStart) {
+		for (f_cnt_t f = 0; f < count; ++f)
 		{
-			dst.sample(ch, dstFrame) += destinationFrame[ch];
+			const auto dstFrame = static_cast<f_cnt_t>(dstStart + f);
+			if (dstFrame >= dst.frames()) { break; }
+			std::fill_n(destinationFrame.begin(), dstLayout.channels(), 0.0f);
+			addFrameConverted(srcInterleaved + static_cast<size_t>(f) * nativeChannels,
+				m_buffer->layout(), destinationFrame.data(), dstLayout);
+			for (ch_cnt_t ch = 0; ch < dstLayout.channels() && ch < dst.channels(); ++ch)
+			{
+				dst.sample(ch, dstFrame) += destinationFrame[ch];
+			}
 		}
 	};
+
+	size_t currentDstFrame = 0;
+	size_t remainingFrames = numFrames;
 
 	// libsamplerate introduces a frame of latency even at unity ratio. A
 	// unity-ratio native read avoids that and keeps sample identity exact.
 	if (state->m_resampler.ratio() == 1.0)
 	{
-		const auto rendered = renderNative(state->m_buffer.data(),
-			static_cast<f_cnt_t>(std::min<size_t>(numFrames, DEFAULT_BUFFER_SIZE)), state, loopMode);
-		for (f_cnt_t frame = 0; frame < rendered; ++frame)
-		{
-			if (frame < dst.frames())
-			{
-				convertFrame(state->m_buffer.data() + static_cast<size_t>(frame) * nativeChannels, frame);
-			}
-		}
 		state->m_bufferView = {};
-		return rendered < Engine::audioEngine()->framesPerPeriod();
+		while (remainingFrames > 0)
+		{
+			const auto chunkFrames = static_cast<f_cnt_t>(std::min<size_t>(remainingFrames, DEFAULT_BUFFER_SIZE));
+			const auto rendered = renderInterleaved(state->m_buffer.data(), chunkFrames, false, state, loopMode);
+			if (rendered == 0) { break; }
+			convertChunk(state->m_buffer.data(), rendered, currentDstFrame);
+			currentDstFrame += rendered;
+			remainingFrames -= rendered;
+		}
+		return remainingFrames < Engine::audioEngine()->framesPerPeriod();
 	}
-
-	size_t currentDstFrame = 0;
-	size_t remainingFrames = numFrames;
 
 	while (remainingFrames > 0)
 	{
 		if (state->m_bufferView.empty())
 		{
-			const auto rendered = renderNative(state->m_buffer.data(), DEFAULT_BUFFER_SIZE, state, loopMode);
-			state->m_bufferView = {state->m_buffer.data(), rendered * nativeChannels};
+			const auto rendered = renderInterleaved(state->m_buffer.data(), DEFAULT_BUFFER_SIZE, false, state, loopMode);
+			state->m_bufferView = {state->m_buffer.data(), static_cast<size_t>(rendered) * nativeChannels};
 		}
 
 		const auto chunkFrames = static_cast<f_cnt_t>(std::min<size_t>(remainingFrames, DEFAULT_BUFFER_SIZE));
@@ -196,22 +200,10 @@ bool Sample::play(PlanarBufferView<float> dst, const AudioChannelLayout& dstLayo
 			{state->m_bufferView.data(), nativeChannels, static_cast<f_cnt_t>(state->m_bufferView.size() / nativeChannels)},
 			{state->m_resampledBuffer.data(), nativeChannels, chunkFrames});
 
-		if (inputFramesUsed == 0 && outputFramesGenerated == 0)
-		{
-			break;
-		}
+		if (inputFramesUsed == 0 && outputFramesGenerated == 0) { break; }
 
-		state->m_bufferView = state->m_bufferView.subspan(inputFramesUsed * nativeChannels);
-
-		for (f_cnt_t f = 0; f < outputFramesGenerated; ++f)
-		{
-			if (currentDstFrame + f < dst.frames())
-			{
-				convertFrame(state->m_resampledBuffer.data() + static_cast<size_t>(f) * nativeChannels,
-					static_cast<f_cnt_t>(currentDstFrame + f));
-			}
-		}
-
+		state->m_bufferView = state->m_bufferView.subspan(static_cast<size_t>(inputFramesUsed) * nativeChannels);
+		convertChunk(state->m_resampledBuffer.data(), outputFramesGenerated, currentDstFrame);
 		currentDstFrame += outputFramesGenerated;
 		remainingFrames -= outputFramesGenerated;
 	}
@@ -219,103 +211,70 @@ bool Sample::play(PlanarBufferView<float> dst, const AudioChannelLayout& dstLayo
 	return remainingFrames < Engine::audioEngine()->framesPerPeriod();
 }
 
-f_cnt_t Sample::renderNative(float* dst, f_cnt_t size, PlaybackState* state, Loop loop) const
+auto Sample::advancePlaybackFrame(PlaybackState* state, Loop loop) const -> int
+{
+	switch (loop)
+	{
+	case Loop::Off:
+		if (state->m_frameIndex < 0 || state->m_frameIndex >= m_endFrame) { return -1; }
+		break;
+	case Loop::On:
+		if (state->m_frameIndex < m_loopStartFrame && state->m_backwards)
+		{
+			state->m_frameIndex = m_loopEndFrame - 1;
+		}
+		else if (state->m_frameIndex >= m_loopEndFrame) { state->m_frameIndex = m_loopStartFrame; }
+		break;
+	case Loop::PingPong:
+		if (state->m_frameIndex < m_loopStartFrame && state->m_backwards)
+		{
+			state->m_frameIndex = m_loopStartFrame;
+			state->m_backwards = false;
+		}
+		else if (state->m_frameIndex >= m_loopEndFrame)
+		{
+			state->m_frameIndex = m_loopEndFrame - 1;
+			state->m_backwards = true;
+		}
+		break;
+	default:
+		break;
+	}
+
+	const int current = state->m_frameIndex;
+	state->m_backwards ? --state->m_frameIndex : ++state->m_frameIndex;
+	return m_reversed ? static_cast<int>(m_buffer->size()) - current - 1 : current;
+}
+
+auto Sample::renderInterleaved(float* dst, f_cnt_t size, bool downmixToStereo,
+	PlaybackState* state, Loop loop) const -> f_cnt_t
 {
 	const auto nativeChannels = m_buffer->channels();
 	const auto amp = m_amplification.load(std::memory_order_relaxed);
+	const auto outChannels = downmixToStereo ? static_cast<ch_cnt_t>(DEFAULT_CHANNELS) : nativeChannels;
 
 	for (f_cnt_t frame = 0; frame < size; ++frame)
 	{
-		switch (loop)
-		{
-		case Loop::Off:
-			if (state->m_frameIndex < 0 || state->m_frameIndex >= m_endFrame) { return frame; }
-			break;
-		case Loop::On:
-			if (state->m_frameIndex < m_loopStartFrame && state->m_backwards)
-			{
-				state->m_frameIndex = m_loopEndFrame - 1;
-			}
-			else if (state->m_frameIndex >= m_loopEndFrame) { state->m_frameIndex = m_loopStartFrame; }
-			break;
-		case Loop::PingPong:
-			if (state->m_frameIndex < m_loopStartFrame && state->m_backwards)
-			{
-				state->m_frameIndex = m_loopStartFrame;
-				state->m_backwards = false;
-			}
-			else if (state->m_frameIndex >= m_loopEndFrame)
-			{
-				state->m_frameIndex = m_loopEndFrame - 1;
-				state->m_backwards = true;
-			}
-			break;
-		default:
-			break;
-		}
+		const int sourceFrame = advancePlaybackFrame(state, loop);
+		if (sourceFrame < 0) { return frame; }
 
-		const auto sourceFrame
-			= m_reversed ? m_buffer->size() - state->m_frameIndex - 1 : static_cast<size_t>(state->m_frameIndex);
-		const auto* samples = m_buffer->interleavedData() + sourceFrame * nativeChannels;
-		float* out = dst + frame * nativeChannels;
-		for (ch_cnt_t ch = 0; ch < nativeChannels; ++ch)
-		{
-			out[ch] = samples[ch] * amp;
-		}
-
-		state->m_backwards ? --state->m_frameIndex : ++state->m_frameIndex;
-	}
-
-	return size;
-}
-
-f_cnt_t Sample::render(SampleFrame* dst, f_cnt_t size, PlaybackState* state, Loop loop) const
-{
-	for (f_cnt_t frame = 0; frame < size; ++frame)
-	{
-		switch (loop)
-		{
-		case Loop::Off:
-			if (state->m_frameIndex < 0 || state->m_frameIndex >= m_endFrame) { return frame; }
-			break;
-		case Loop::On:
-			if (state->m_frameIndex < m_loopStartFrame && state->m_backwards)
-			{
-				state->m_frameIndex = m_loopEndFrame - 1;
-			}
-			else if (state->m_frameIndex >= m_loopEndFrame) { state->m_frameIndex = m_loopStartFrame; }
-			break;
-		case Loop::PingPong:
-			if (state->m_frameIndex < m_loopStartFrame && state->m_backwards)
-			{
-				state->m_frameIndex = m_loopStartFrame;
-				state->m_backwards = false;
-			}
-			else if (state->m_frameIndex >= m_loopEndFrame)
-			{
-				state->m_frameIndex = m_loopEndFrame - 1;
-				state->m_backwards = true;
-			}
-			break;
-		default:
-			break;
-		}
-
-		const auto sourceFrame
-			= m_reversed ? m_buffer->size() - state->m_frameIndex - 1 : static_cast<size_t>(state->m_frameIndex);
-		const auto* samples = m_buffer->interleavedData() + sourceFrame * m_buffer->channels();
-		if (m_buffer->channels() == DEFAULT_CHANNELS)
-		{
-			dst[frame] = *reinterpret_cast<const SampleFrame*>(samples) * m_amplification;
-		}
-		else
+		const auto* samples = m_buffer->interleavedData() + static_cast<size_t>(sourceFrame) * nativeChannels;
+		float* out = dst + static_cast<size_t>(frame) * outChannels;
+		if (downmixToStereo && nativeChannels != DEFAULT_CHANNELS)
 		{
 			float left = 0.f;
 			float right = 0.f;
 			downmixFrameToStereo(samples, m_buffer->layout(), left, right);
-			dst[frame] = SampleFrame{left * m_amplification, right * m_amplification};
+			out[0] = left * amp;
+			out[1] = right * amp;
 		}
-		state->m_backwards ? --state->m_frameIndex : ++state->m_frameIndex;
+		else
+		{
+			for (ch_cnt_t ch = 0; ch < outChannels; ++ch)
+			{
+				out[ch] = samples[ch] * amp;
+			}
+		}
 	}
 
 	return size;

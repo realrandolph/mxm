@@ -78,6 +78,7 @@ public:
 
 	auto multichannelBuffer() -> AudioBuffer* override;
 	auto multichannelLayout() const -> AudioChannelLayout override;
+	void prepareForBusLayout(const AudioChannelLayout& layout, f_cnt_t frames) override;
 
 private:
 	Sample::PlaybackState m_state;

@@ -57,9 +57,33 @@ SampleRecordHandle::SampleRecordHandle(SampleClip* clip, std::shared_ptr<SampleR
 	{
 		m_recordChannel = m_track->recordChannel();
 		m_inputMonitoring = m_track->isInputMonitoring();
-		if (m_inputMonitoring) { setAudioBusHandle(m_track->audioBusHandle()); }
+		if (m_inputMonitoring)
+		{
+			auto* bus = m_track->audioBusHandle();
+			setAudioBusHandle(bus);
+			if (bus)
+			{
+				prepareForBusLayout(bus->channelLayout(), Engine::audioEngine()->framesPerPeriod());
+			}
+		}
 	}
 	setUsesBuffer(m_inputMonitoring);
+}
+
+
+
+
+void SampleRecordHandle::prepareForBusLayout(const AudioChannelLayout& layout, f_cnt_t frames)
+{
+	if (!m_inputMonitoring || m_recordChannel != 0 || layout.channels() <= DEFAULT_CHANNELS)
+	{
+		return;
+	}
+	if (!m_multichannelBuffer || m_multichannelLayout != layout || m_multichannelBuffer->frames() != frames)
+	{
+		m_multichannelLayout = layout;
+		m_multichannelBuffer = createChannelBuffer(frames, m_multichannelLayout);
+	}
 }
 
 
@@ -107,18 +131,15 @@ void SampleRecordHandle::play(SampleFrame* workingBuffer)
 	if (m_inputMonitoring && workingBuffer)
 	{
 		auto* bus = audioBusHandle();
-		if (bus && bus->channels() > DEFAULT_CHANNELS && m_recordChannel == 0)
+		const auto fpp = Engine::audioEngine()->framesPerPeriod();
+		if (bus && bus->channels() > DEFAULT_CHANNELS && m_recordChannel == 0
+			&& m_multichannelBuffer && m_multichannelLayout == bus->channelLayout()
+			&& m_multichannelBuffer->frames() >= fpp)
 		{
 			// Monitoring follows the track output layout. The capture itself
 			// keeps its original channel layout and is written unchanged below.
-			if (!m_multichannelBuffer || m_multichannelLayout != bus->channelLayout())
-			{
-				m_multichannelLayout = bus->channelLayout();
-				m_multichannelBuffer = createChannelBuffer(
-					Engine::audioEngine()->framesPerPeriod(), m_multichannelLayout);
-			}
 			m_multichannelBuffer->silenceAllChannels();
-			const auto frames = std::min(source.frames(), Engine::audioEngine()->framesPerPeriod());
+			const auto frames = std::min(source.frames(), fpp);
 			const auto start = source.frames() - frames;
 			std::array<const float*, MaxChannelsPerAudioBuffer> channelPointers{};
 			for (ch_cnt_t channel = 0; channel < source.channels(); ++channel)
@@ -133,7 +154,7 @@ void SampleRecordHandle::play(SampleFrame* workingBuffer)
 		}
 		else
 		{
-			monitor(source, workingBuffer, std::min(source.frames(), Engine::audioEngine()->framesPerPeriod()));
+			monitor(source, workingBuffer, std::min(source.frames(), fpp));
 		}
 	}
 	writeBuffer(source, blockStart);

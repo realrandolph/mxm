@@ -163,8 +163,8 @@ public:
 	void setReversed(bool reversed) { m_reversed.store(reversed, std::memory_order_relaxed); }
 
 private:
-	f_cnt_t render(SampleFrame* dst, f_cnt_t size, PlaybackState* state, Loop loop) const;
-	f_cnt_t renderNative(float* dst, f_cnt_t size, PlaybackState* state, Loop loop) const;
+	auto advancePlaybackFrame(PlaybackState* state, Loop loop) const -> int;
+	auto renderInterleaved(float* dst, f_cnt_t size, bool downmixToStereo, PlaybackState* state, Loop loop) const -> f_cnt_t;
 	std::shared_ptr<const SampleBuffer> m_buffer = SampleBuffer::emptyBuffer();
 	std::atomic<int> m_startFrame = 0;
 	std::atomic<int> m_endFrame = 0;

@@ -162,6 +162,14 @@ public:
 		return AudioChannelLayout::stereo();
 	}
 
+	/**
+	 * @brief Prepares any per-layout multichannel buffers off the audio thread.
+	 *
+	 * Called by @ref AudioBusHandle::setChannelLayout() while the audio engine
+	 * is paused, and by handle constructors when attaching to a surround bus.
+	 */
+	virtual void prepareForBusLayout(const AudioChannelLayout& /*layout*/, f_cnt_t /*frames*/) {}
+
 	void releaseBuffer();
 	
 	SampleFrame* buffer();

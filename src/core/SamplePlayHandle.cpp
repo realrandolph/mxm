@@ -60,7 +60,12 @@ SamplePlayHandle::SamplePlayHandle( SampleClip* clip ) :
 	SamplePlayHandle(&clip->sample(), false)
 {
 	m_track = clip->getTrack();
-	setAudioBusHandle(((SampleTrack *)clip->getTrack())->audioBusHandle());
+	auto* bus = static_cast<SampleTrack*>(clip->getTrack())->audioBusHandle();
+	setAudioBusHandle(bus);
+	if (bus)
+	{
+		prepareForBusLayout(bus->channelLayout(), Engine::audioEngine()->framesPerPeriod());
+	}
 }
 
 
@@ -94,92 +99,72 @@ auto SamplePlayHandle::multichannelLayout() const -> AudioChannelLayout
 
 
 
-void SamplePlayHandle::play( SampleFrame* buffer )
+void SamplePlayHandle::prepareForBusLayout(const AudioChannelLayout& layout, f_cnt_t frames)
 {
-	const f_cnt_t fpp = Engine::audioEngine()->framesPerPeriod();
-
-	AudioBusHandle* bus = audioBusHandle();
-	const bool multichannelEligible = bus != nullptr
-		&& bus->channels() > DEFAULT_CHANNELS
-		&& m_sample != nullptr
-		&& m_sample->buffer() != nullptr
-		&& m_sample->buffer()->channels() > DEFAULT_CHANNELS;
-
-	if (!multichannelEligible)
+	if (layout.channels() <= DEFAULT_CHANNELS || !m_sample || !m_sample->buffer()
+		|| m_sample->buffer()->channels() <= DEFAULT_CHANNELS)
 	{
-		if (m_useMultichannel && m_multichannelState)
-		{
-			// Preserve the playback position if the destination layout changes
-			// from surround back to stereo mid-clip.
-			m_state.setFrameIndex(m_multichannelState->frameIndex());
-		}
-		m_useMultichannel = false;
-
-		if( framesDone() >= totalFrames() )
-		{
-			zeroSampleFrames(buffer, fpp);
-			return;
-		}
-
-		SampleFrame* workingBuffer = buffer;
-		f_cnt_t frames = fpp;
-
-		// apply offset for the first period
-		if( framesDone() == 0 )
-		{
-			zeroSampleFrames(buffer, offset());
-			workingBuffer += offset();
-			frames -= offset();
-		}
-
-		if( !( m_track && m_track->isMuted() )
-					&& !(m_patternTrack && m_patternTrack->isMuted()))
-		{
-			// SamplePlayHandle always plays the sample at its original pitch;
-			// it is used only for previews, SampleTracks and the metronome.
-			if (!m_sample->play(workingBuffer, &m_state, frames))
-			{
-				zeroSampleFrames(workingBuffer, frames);
-			}
-		}
-
-		m_frame += frames;
 		return;
 	}
 
-	m_useMultichannel = true;
+	const auto nativeChannels = m_sample->buffer()->channels();
+	if (!m_multichannelBuffer || m_multichannelLayout != layout || m_multichannelBuffer->frames() != frames)
+	{
+		m_multichannelLayout = layout;
+		m_multichannelBuffer = createChannelBuffer(frames, m_multichannelLayout);
+	}
+	if (!m_multichannelState || m_multichannelState->channels() != nativeChannels)
+	{
+		const int currentIndex = m_multichannelState
+			? m_multichannelState->frameIndex() : m_state.frameIndex();
+		m_multichannelState = std::make_unique<Sample::PlaybackState>(
+			AudioResampler::Mode::Linear, nativeChannels, currentIndex);
+	}
+}
 
-	if( framesDone() >= totalFrames() )
+
+
+
+void SamplePlayHandle::play( SampleFrame* buffer )
+{
+	const f_cnt_t fpp = Engine::audioEngine()->framesPerPeriod();
+	AudioBusHandle* bus = audioBusHandle();
+
+	const bool multichannelReady = bus != nullptr
+		&& bus->channels() > DEFAULT_CHANNELS
+		&& m_sample != nullptr
+		&& m_sample->buffer() != nullptr
+		&& m_sample->buffer()->channels() > DEFAULT_CHANNELS
+		&& m_multichannelBuffer != nullptr
+		&& m_multichannelState != nullptr
+		&& m_multichannelLayout == bus->channelLayout()
+		&& m_multichannelBuffer->frames() == fpp
+		&& m_multichannelState->channels() == m_sample->buffer()->channels();
+
+	if (!multichannelReady && m_useMultichannel && m_multichannelState)
+	{
+		// Preserve the playback position if the destination layout changes
+		// from surround back to stereo mid-clip.
+		m_state.setFrameIndex(m_multichannelState->frameIndex());
+	}
+	else if (multichannelReady && !m_useMultichannel && m_multichannelState)
+	{
+		m_multichannelState->setFrameIndex(m_state.frameIndex());
+	}
+	m_useMultichannel = multichannelReady;
+
+	if (framesDone() >= totalFrames())
 	{
 		zeroSampleFrames(buffer, fpp);
-		if (m_multichannelBuffer)
+		if (m_useMultichannel && m_multichannelBuffer)
 		{
 			m_multichannelBuffer->silenceAllChannels();
 		}
 		return;
 	}
 
-	const auto& busLayout = bus->channelLayout();
-	const auto nativeChannels = m_sample->buffer()->channels();
-
-	if (!m_multichannelBuffer || m_multichannelLayout != busLayout
-		|| m_multichannelBuffer->frames() != fpp
-		|| !m_multichannelState || m_multichannelState->channels() != nativeChannels)
-	{
-		const int currentIndex = m_multichannelState
-			? m_multichannelState->frameIndex() : m_state.frameIndex();
-		m_multichannelLayout = busLayout;
-		m_multichannelBuffer = createChannelBuffer(fpp, m_multichannelLayout);
-		m_multichannelState = std::make_unique<Sample::PlaybackState>(
-			AudioResampler::Mode::Linear, nativeChannels, currentIndex);
-	}
-
-	m_multichannelBuffer->silenceAllChannels();
-	zeroSampleFrames(buffer, fpp);
-
 	f_cnt_t frames = fpp;
 	f_cnt_t frameOffset = 0;
-
 	if (framesDone() == 0)
 	{
 		frameOffset = offset();
@@ -189,25 +174,42 @@ void SamplePlayHandle::play( SampleFrame* buffer )
 	const bool isMuted = (m_track && m_track->isMuted())
 		|| (m_patternTrack && m_patternTrack->isMuted());
 
-	if (!isMuted)
+	if (m_useMultichannel)
 	{
-		auto logical = logicalBuffers(*m_multichannelBuffer, m_multichannelLayout);
+		m_multichannelBuffer->silenceAllChannels();
+		zeroSampleFrames(buffer, fpp);
+		if (!isMuted)
+		{
+			auto logical = logicalBuffers(*m_multichannelBuffer, m_multichannelLayout);
+			if (frameOffset > 0)
+			{
+				std::array<float*, MaxChannelsPerAudioBuffer> offsetPointers{};
+				for (ch_cnt_t ch = 0; ch < logical.channels(); ++ch)
+				{
+					offsetPointers[ch] = logical.bufferPtr(ch) + frameOffset;
+				}
+				PlanarBufferView<float> workingLogical{offsetPointers.data(), logical.channels(), frames};
+				m_sample->play(workingLogical, m_multichannelLayout, m_multichannelState.get(), frames);
+			}
+			else
+			{
+				m_sample->play(logical, m_multichannelLayout, m_multichannelState.get(), frames);
+			}
+			m_multichannelBuffer->updateAllSilenceFlags();
+		}
+	}
+	else
+	{
+		SampleFrame* workingBuffer = buffer;
 		if (frameOffset > 0)
 		{
-			std::array<float*, MaxChannelsPerAudioBuffer> offsetPointers;
-			for (ch_cnt_t ch = 0; ch < logical.channels(); ++ch)
-			{
-				offsetPointers[ch] = logical.bufferPtr(ch) + frameOffset;
-			}
-			PlanarBufferView<float> workingLogical{offsetPointers.data(), logical.channels(), frames};
-			m_sample->play(workingLogical, m_multichannelLayout, m_multichannelState.get(), frames);
+			zeroSampleFrames(buffer, frameOffset);
+			workingBuffer += frameOffset;
 		}
-		else
+		if (!isMuted && !m_sample->play(workingBuffer, &m_state, frames))
 		{
-			m_sample->play(logical, m_multichannelLayout, m_multichannelState.get(), frames);
+			zeroSampleFrames(workingBuffer, frames);
 		}
-
-		m_multichannelBuffer->updateAllSilenceFlags();
 	}
 
 	m_frame += frames;
