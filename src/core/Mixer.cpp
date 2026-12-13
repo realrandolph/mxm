@@ -54,18 +54,9 @@ namespace mxm
 namespace
 {
 
-auto findRoute(MixerChannel* from, MixerChannel* to) -> MixerRoute*
+auto findRoute(const MixerChannel* from, const MixerChannel* to) -> MixerRoute*
 {
 	for (MixerRoute* route : from->m_sends)
-	{
-		if (route->receiver() == to) { return route; }
-	}
-	return nullptr;
-}
-
-auto findRoute(const MixerChannel* from, const MixerChannel* to) -> const MixerRoute*
-{
-	for (const MixerRoute* route : from->m_sends)
 	{
 		if (route->receiver() == to) { return route; }
 	}
@@ -992,6 +983,77 @@ auto Mixer::pluginBusRouteError(const Instrument* owner, const PluginBusRoute& r
 }
 
 
+auto Mixer::validatePluginBusRoute(const PluginHostRef& host, const PluginBusRoute& route,
+	const std::unordered_map<const void*, std::vector<const void*>>& graph,
+	bridge::AudioBusInfo& info) const -> QString
+{
+	if (!route.loadError.isEmpty()) { return route.loadError; }
+	if (route.busId.isEmpty()) { return tr("No plugin bus is selected."); }
+	if (!std::isfinite(route.amount)) { return tr("The route amount is not finite."); }
+	if (!host.bridge) { return tr("The plugin audio buses are not available."); }
+	if (!host.bridge->audioBusInfoById(route.direction, route.busId, info)
+		|| info.channels <= 0)
+	{
+		return tr("The saved plugin bus is not available in this plugin instance.");
+	}
+	if (info.isMain)
+	{
+		// Effects receive their hosting signal on the main input automatically.
+		// Instruments have no hosting audio signal, so their main input bus is
+		// an ordinary assignable route. Main outputs are always implicit.
+		const bool assignableMainInput = route.direction == bridge::BusDirection::Input
+			&& dynamic_cast<const Instrument*>(host.owner) != nullptr;
+		if (!assignableMainInput)
+		{
+			return route.direction == bridge::BusDirection::Input
+				? tr("The main input is already fed by the hosting signal; choose an auxiliary input bus.")
+				: tr("The main output is already routed to the hosting channel; choose an auxiliary output bus.");
+		}
+	}
+	if (route.channel >= numChannels()) { return tr("The mixer channel does not exist."); }
+	if (route.direction == bridge::BusDirection::Input && route.channel == 0)
+	{
+		return tr("The master channel is rendered after every plugin and cannot feed a plugin input.");
+	}
+
+	auto* channel = m_mixerChannels[route.channel];
+	const auto mappingError = route.direction == bridge::BusDirection::Input
+		? route.mapping.validationError(channel->channelLayout().channels(), info.layout.channels())
+		: route.mapping.validationError(info.layout.channels(), channel->channelLayout().channels());
+	if (!mappingError.isEmpty())
+	{
+		return tr("Channel mapping is invalid: %1").arg(mappingError);
+	}
+	if (route.direction == bridge::BusDirection::Output)
+	{
+		if (host.hostChannel >= numChannels())
+		{
+			return tr("The hosting mixer channel is not available.");
+		}
+		if (host.hostNode == m_mixerChannels[host.hostChannel]
+			&& route.channel == host.hostChannel)
+		{
+			return tr("An auxiliary output cannot be routed back to its hosting channel.");
+		}
+		if (hasPath(graph, channel, host.hostNode))
+		{
+			return tr("This auxiliary output route would create a scheduling loop.");
+		}
+		if (hasPath(graph, channel, host.owner))
+		{
+			return tr("This auxiliary output route would create a feedback loop.");
+		}
+		return {};
+	}
+
+	if (hasPath(graph, host.hostNode, channel))
+	{
+		return tr("This sidechain route would create a feedback loop.");
+	}
+	return {};
+}
+
+
 auto Mixer::pluginBusRouteErrorImpl(const void* owner, const PluginBusRoute& route) const -> QString
 {
 	if (!owner) { return tr("The plugin host is not available."); }
@@ -1008,72 +1070,8 @@ auto Mixer::pluginBusRouteErrorImpl(const void* owner, const PluginBusRoute& rou
 	if (!host || !host->bridge) { return tr("The plugin audio buses are not available."); }
 
 	bridge::AudioBusInfo info;
-	if (!host->bridge->audioBusInfoById(route.direction, route.busId, info)
-		|| info.channels <= 0)
-	{
-		return tr("The saved plugin bus is not available in this plugin instance.");
-	}
-	if (info.isMain)
-	{
-		// Effects receive their hosting signal on the main input automatically.
-		// Instruments have no hosting audio signal, so their main input bus is
-		// an ordinary assignable route. Main outputs are always implicit.
-		const bool assignableMainInput = route.direction == bridge::BusDirection::Input
-			&& dynamic_cast<const Instrument*>(host->owner) != nullptr;
-		if (!assignableMainInput)
-		{
-			return route.direction == bridge::BusDirection::Input
-				? tr("The main input is already fed by the hosting signal; choose an auxiliary input bus.")
-				: tr("The main output is already routed to the hosting channel; choose an auxiliary output bus.");
-		}
-	}
-
-	if (route.direction == bridge::BusDirection::Input && route.channel == 0)
-	{
-		return tr("The master channel is rendered after every plugin and cannot feed a plugin input.");
-	}
-
-	auto* channel = m_mixerChannels[route.channel];
-	const auto mappingError = route.direction == bridge::BusDirection::Input
-		? route.mapping.validationError(channel->channelLayout().channels(), info.layout.channels())
-		: route.mapping.validationError(info.layout.channels(), channel->channelLayout().channels());
-	if (!mappingError.isEmpty())
-	{
-		return tr("Channel mapping is invalid: %1").arg(mappingError);
-	}
-
-	else if (route.direction == bridge::BusDirection::Output
-		&& host->hostChannel >= numChannels())
-	{
-		return tr("The hosting mixer channel is not available.");
-	}
-	else if (route.direction == bridge::BusDirection::Output
-		&& host->hostNode == m_mixerChannels[host->hostChannel]
-		&& route.channel == host->hostChannel)
-	{
-		return tr("An auxiliary output cannot be routed back to its hosting channel.");
-	}
-
 	const auto graph = buildRoutingGraph(owner, route.direction, route.busId);
-	if (route.direction == bridge::BusDirection::Input)
-	{
-		if (hasPath(graph, host->hostNode, channel))
-		{
-			return tr("This sidechain route would create a feedback loop.");
-		}
-	}
-	else
-	{
-		if (hasPath(graph, channel, host->hostNode))
-		{
-			return tr("This auxiliary output route would create a scheduling loop.");
-		}
-		if (hasPath(graph, channel, owner))
-		{
-			return tr("This auxiliary output route would create a feedback loop.");
-		}
-	}
-	return {};
+	return validatePluginBusRoute(*host, route, graph, info);
 }
 
 
@@ -1130,77 +1128,7 @@ void Mixer::refreshPluginBusRoutes()
 			prepared.assignment = assignment;
 
 			bridge::AudioBusInfo info;
-			QString error;
-			if (!assignment.loadError.isEmpty())
-			{
-				error = assignment.loadError;
-			}
-			else if (!std::isfinite(assignment.amount))
-			{
-				error = tr("The route amount is not finite.");
-			}
-			else if (!host.bridge)
-			{
-				error = tr("The plugin audio buses are not available.");
-			}
-			else if (!host.bridge->audioBusInfoById(assignment.direction, assignment.busId, info)
-				|| info.channels <= 0)
-			{
-				error = tr("The saved plugin bus is not available in this plugin instance.");
-			}
-			else if (info.isMain && !(prepared.instrument != nullptr
-				&& assignment.direction == bridge::BusDirection::Input))
-			{
-				error = tr("Only auxiliary plugin buses can be assigned.");
-			}
-			else if (assignment.channel >= numChannels())
-			{
-				error = tr("The mixer channel does not exist.");
-			}
-			else if (assignment.direction == bridge::BusDirection::Input
-				&& assignment.channel == 0)
-			{
-				error = tr("The master channel is rendered after every plugin and cannot feed a plugin input.");
-			}
-			else
-			{
-				auto* channel = m_mixerChannels[assignment.channel];
-				const auto mappingError = assignment.direction == bridge::BusDirection::Input
-					? assignment.mapping.validationError(
-						channel->channelLayout().channels(), info.layout.channels())
-					: assignment.mapping.validationError(
-						info.layout.channels(), channel->channelLayout().channels());
-				if (!mappingError.isEmpty())
-				{
-					error = tr("Channel mapping is invalid: %1").arg(mappingError);
-				}
-				else if (assignment.direction == bridge::BusDirection::Output
-					&& host.hostChannel >= numChannels())
-				{
-					error = tr("The hosting mixer channel is not available.");
-				}
-				else if (assignment.direction == bridge::BusDirection::Output
-					&& host.hostNode == m_mixerChannels[host.hostChannel]
-					&& assignment.channel == host.hostChannel)
-				{
-					error = tr("An auxiliary output cannot be routed back to its hosting channel.");
-				}
-				else if (assignment.direction == bridge::BusDirection::Input
-					&& hasPath(graph, host.hostNode, channel))
-				{
-					error = tr("This sidechain route would create a feedback loop.");
-				}
-				else if (assignment.direction == bridge::BusDirection::Output
-					&& hasPath(graph, channel, host.hostNode))
-				{
-					error = tr("This auxiliary output route would create a scheduling loop.");
-				}
-				else if (assignment.direction == bridge::BusDirection::Output
-					&& hasPath(graph, channel, host.owner))
-				{
-					error = tr("This auxiliary output route would create a feedback loop.");
-				}
-			}
+			const QString error = validatePluginBusRoute(host, assignment, graph, info);
 
 			if (error.isEmpty())
 			{
@@ -1330,11 +1258,11 @@ void Mixer::incrementGraphNode(void* node)
 }
 
 
-void Mixer::processPluginBusOutputs(AudioBusHandle& bus)
+void Mixer::processPluginBusOutputsForNode(const void* hostNode)
 {
 	for (MixerPluginRoute& route : m_pluginRoutes)
 	{
-		if (route.hostNode != &bus) { continue; }
+		if (route.hostNode != hostNode) { continue; }
 		if (!route.valid || !route.owner || !route.bridge
 			|| route.assignment.direction != bridge::BusDirection::Output)
 		{
@@ -1355,28 +1283,15 @@ void Mixer::processPluginBusOutputs(AudioBusHandle& bus)
 }
 
 
+void Mixer::processPluginBusOutputs(AudioBusHandle& bus)
+{
+	processPluginBusOutputsForNode(&bus);
+}
+
+
 void Mixer::processPluginBusOutputs(MixerChannel& channel)
 {
-	for (MixerPluginRoute& route : m_pluginRoutes)
-	{
-		if (route.hostNode != &channel) { continue; }
-		if (!route.valid || !route.owner || !route.bridge
-			|| route.assignment.direction != bridge::BusDirection::Output)
-		{
-			continue;
-		}
-		if (route.chain && !route.chain->isEnabled()) { continue; }
-		if (route.effect && !route.effect->isProcessingAudio()) { continue; }
-
-		const auto generation = route.bridge->processGeneration();
-		if (generation <= route.lastMixedGeneration) { continue; }
-		route.lastMixedGeneration = generation;
-
-		const auto output = route.bridge->audioOutputBus(route.assignment.busIndex);
-		if (output.empty()) { continue; }
-		mixToChannel(output, route.busLayout, route.assignment.channel,
-			route.assignment.mapping, route.assignment.amount);
-	}
+	processPluginBusOutputsForNode(&channel);
 }
 
 

@@ -32,6 +32,7 @@
 #include <QDomElement>
 
 #include "AudioBuffer.h"
+#include "AudioChannelBuffer.h"
 #include "ConfigManager.h"
 #include "EffectChain.h"
 #include "EffectControls.h"
@@ -152,7 +153,102 @@ void Effect::loadSettings( const QDomElement & _this )
 
 bool Effect::processAudioBuffer(AudioBuffer& inOut, const AudioChannelLayout& layout)
 {
-	return processAudioBufferCommon(inOut, layout);
+	// Mono track and mixer buses keep a duplicated stereo pair for effects.
+	// Process that pair so channel-aware effects, like stereo-only effects,
+	// leave a correct result when the host folds it back to mono.
+	const AudioChannelLayout effectLayout = layout.channels() == 1
+		? AudioChannelLayout::stereo() : layout;
+
+	if (!isAwake())
+	{
+		const auto channels = processedChannels(effectLayout);
+		if (!inOut.hasSignal(channels))
+		{
+			// Sleeping plugins zero the channels they write to, preventing a
+			// sudden passthrough when auto-quit sleeps them. Channels the
+			// effect does not write stay untouched.
+
+			inOut.silenceChannels(channels);
+
+			return false;
+		}
+
+		wakeUp();
+	}
+
+	if (!isProcessingAudio())
+	{
+		// Plugin is awake but not processing audio
+		processBypassedImpl();
+		return false;
+	}
+
+	ProcessStatus status = ProcessStatus::ContinueIfNotQuiet;
+	if (!processAudioBufferImpl(inOut, effectLayout, status))
+	{
+		return false;
+	}
+
+	const auto channels = processedChannels(effectLayout);
+	const auto sanitized = Engine::audioEngine()->sanitizationEnabled()
+		? inOut.sanitize(channels) : false;
+	m_corrupted.store(sanitized, std::memory_order_relaxed);
+	const bool silentOutput = inOut.updateSilenceFlags(channels);
+
+	switch (status)
+	{
+		case ProcessStatus::Continue:
+			break;
+		case ProcessStatus::ContinueIfNotQuiet:
+			handleAutoQuit(silentOutput);
+			break;
+		case ProcessStatus::Sleep:
+			goToSleep();
+			return false;
+		default:
+			break;
+	}
+
+	return isAwake();
+}
+
+bool Effect::processPluginBridge(AudioBuffer& inOut, const AudioChannelLayout& layout,
+	ProcessStatus& status, float wet, float dry)
+{
+	auto* bridge = pluginBridge();
+	if (!bridge || !bridge->isValid() || bridge->audioOutputBus().empty())
+	{
+		return false;
+	}
+
+	const auto buffers = logicalBuffers(inOut, layout);
+	if (buffers.empty()) { return false; }
+
+	const f_cnt_t frames = inOut.frames();
+	bridge->copyBuffersFromLmms(buffers, layout, frames);
+
+	if (auto* mixer = Engine::mixer())
+	{
+		for (const PluginBusRoute& route : m_pluginBusRoutes.routes())
+		{
+			if (route.direction != bridge::BusDirection::Input
+				|| !route.active || route.busIndex < 0)
+			{
+				continue;
+			}
+			AudioChannelLayout sourceLayout;
+			const auto source = mixer->channelBuffer(route.channel, sourceLayout);
+			if (source.empty()) { continue; }
+			bridge->copyBuffersFromLmms(source, sourceLayout, frames,
+				route.busIndex, route.mapping, route.amount);
+		}
+	}
+
+	bridge->run(frames);
+	bridge->mixBuffersToLmms(buffers, layout, frames, wet, dry);
+
+	status = ProcessStatus::ContinueIfNotQuiet;
+	return true;
 }
 
 auto Effect::processedChannels(const AudioChannelLayout& layout) const -> AudioBuffer::ChannelFlags
@@ -267,67 +363,6 @@ auto Effect::pluginBusRouteError(const PluginBusRoute& route) const -> QString
 {
 	auto* mixer = Engine::mixer();
 	return mixer ? mixer->pluginBusRouteError(this, route) : QString{};
-}
-
-bool Effect::processAudioBufferCommon(AudioBuffer& inOut, const AudioChannelLayout& layout)
-{
-	// Mono track and mixer buses keep a duplicated stereo pair for effects.
-	// Process that pair so channel-aware effects, like stereo-only effects,
-	// leave a correct result when the host folds it back to mono.
-	const AudioChannelLayout effectLayout = layout.channels() == 1
-		? AudioChannelLayout::stereo() : layout;
-
-	if (!isAwake())
-	{
-		const auto channels = processedChannels(effectLayout);
-		if (!inOut.hasSignal(channels))
-		{
-			// Sleeping plugins zero the channels they write to, preventing a
-			// sudden passthrough when auto-quit sleeps them. Channels the
-			// effect does not write stay untouched.
-
-			inOut.silenceChannels(channels);
-
-			return false;
-		}
-
-		wakeUp();
-	}
-
-	if (!isProcessingAudio())
-	{
-		// Plugin is awake but not processing audio
-		processBypassedImpl();
-		return false;
-	}
-
-	ProcessStatus status = ProcessStatus::ContinueIfNotQuiet;
-	if (!processAudioBufferImpl(inOut, effectLayout, status))
-	{
-		return false;
-	}
-
-	const auto channels = processedChannels(effectLayout);
-	const auto sanitized = Engine::audioEngine()->sanitizationEnabled()
-		? inOut.sanitize(channels) : false;
-	m_corrupted.store(sanitized, std::memory_order_relaxed);
-	const bool silentOutput = inOut.updateSilenceFlags(channels);
-
-	switch (status)
-	{
-		case ProcessStatus::Continue:
-			break;
-		case ProcessStatus::ContinueIfNotQuiet:
-			handleAutoQuit(silentOutput);
-			break;
-		case ProcessStatus::Sleep:
-			goToSleep();
-			return false;
-		default:
-			break;
-	}
-
-	return isAwake();
 }
 
 

@@ -25,7 +25,9 @@
 #define MXM_GUI_PLUGIN_BUS_ROUTING_VIEW_H
 
 #include <functional>
+#include <optional>
 
+#include "AudioChannelMapping.h"
 #include "MxmBridge.h"
 #include "mxm_export.h"
 
@@ -35,11 +37,20 @@ namespace mxm
 {
 
 class MxmPluginBridge;
-class PluginBusRoute;
+struct PluginBusRoute;
 class PluginBusRouteList;
 
 namespace gui
 {
+
+/**
+ * @brief Shows the shared explicit channel-mapping editor dialog.
+ *
+ * Returns the edited explicit mapping on accept, or std::nullopt on cancel.
+ */
+MXM_EXPORT auto editAudioChannelMapping(QWidget* parent, const QString& title,
+	const QString& description, int sourceChannels, int destinationChannels,
+	const AudioChannelMapping& current) -> std::optional<AudioChannelMapping>;
 
 /**
  * @brief Shows the bus input/output routing editor for one native plugin.

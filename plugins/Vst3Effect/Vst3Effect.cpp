@@ -98,39 +98,7 @@ EffectControls* Vst3Effect::controls()
 bool Vst3Effect::processAudioBufferImpl(AudioBuffer& inOut,
 	const AudioChannelLayout& layout, ProcessStatus& status)
 {
-	if (!m_bridge || !m_bridge->isValid() || m_bridge->audioOutputBus().empty())
-	{
-		return false;
-	}
-
-	const auto buffers = logicalBuffers(inOut, layout);
-	if (buffers.empty()) { return false; }
-
-	const f_cnt_t frames = inOut.frames();
-	m_bridge->copyBuffersFromLmms(buffers, layout, frames);
-
-	auto* mixer = Engine::mixer();
-	if (mixer)
-	{
-		for (const PluginBusRoute& route : pluginBusRoutes().routes())
-		{
-			if (route.direction != bridge::BusDirection::Input
-				|| !route.active || route.busIndex < 0)
-			{
-				continue;
-			}
-			AudioChannelLayout sourceLayout;
-			const auto source = mixer->channelBuffer(route.channel, sourceLayout);
-			m_bridge->copyBuffersFromLmms(source, sourceLayout, frames,
-				route.busIndex, route.mapping, route.amount);
-		}
-	}
-
-	m_bridge->run(frames);
-	m_bridge->mixBuffersToLmms(buffers, layout, frames, wetLevel(), dryLevel());
-
-	status = ProcessStatus::ContinueIfNotQuiet;
-	return true;
+	return processPluginBridge(inOut, layout, status);
 }
 
 extern "C"

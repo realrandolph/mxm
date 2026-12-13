@@ -344,25 +344,7 @@ void VestigeInstrument::play( SampleFrame* )
 		return;
 	}
 
-	if( m_bridge == nullptr || !m_bridge->isValid() )
-	{
-		m_pluginMutex.unlock();
-		return;
-	}
-
-	const f_cnt_t frames = Engine::audioEngine()->framesPerPeriod();
-	if( !m_outputBuffer || m_outputBuffer->frames() != frames )
-	{
-		updateOutputBus();
-	}
-
-	m_bridge->run( frames );
-	if( m_outputBuffer )
-	{
-		m_bridge->copyBuffersToLmms(
-			logicalBuffers( *m_outputBuffer, m_outputLayout ), m_outputLayout, frames );
-		m_outputBuffer->updateAllSilenceFlags();
-	}
+	playPluginBridge( m_outputBuffer, m_outputLayout );
 
 	m_pluginMutex.unlock();
 }
@@ -400,20 +382,7 @@ bool VestigeInstrument::handleMidiEvent( const MidiEvent& event, const TimePos& 
 
 void VestigeInstrument::updateOutputBus()
 {
-	m_outputBuffer.reset();
-	m_outputLayout = AudioChannelLayout::stereo();
-	if( m_bridge == nullptr || !m_bridge->isValid() ) { return; }
-
-	bridge::AudioBusInfo info;
-	if( !m_bridge->audioMainBusInfo( bridge::BusDirection::Output, info )
-		|| info.channels <= 0 )
-	{
-		return;
-	}
-
-	m_outputLayout = info.layout;
-	const auto frames = Engine::audioEngine() ? Engine::audioEngine()->framesPerPeriod() : 256;
-	m_outputBuffer = createChannelBuffer( frames, m_outputLayout );
+	updateBridgeOutputBus( m_outputBuffer, m_outputLayout );
 }
 
 

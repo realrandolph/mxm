@@ -98,23 +98,7 @@ Vst3Instrument::~Vst3Instrument()
 
 void Vst3Instrument::play(SampleFrame*)
 {
-	if (!m_bridge || !m_bridge->isValid())
-	{
-		return;
-	}
-
-	const f_cnt_t frames = Engine::audioEngine()->framesPerPeriod();
-	if (!m_outputBuffer || m_outputBuffer->frames() != frames)
-	{
-		updateOutputBus();
-	}
-
-	m_bridge->run(frames);
-	if (!m_outputBuffer) { return; }
-
-	m_bridge->copyBuffersToLmms(logicalBuffers(*m_outputBuffer, m_outputLayout),
-		m_outputLayout, frames);
-	m_outputBuffer->updateAllSilenceFlags();
+	playPluginBridge(m_outputBuffer, m_outputLayout);
 }
 
 auto Vst3Instrument::multichannelBuffer() -> AudioBuffer*
@@ -129,20 +113,7 @@ auto Vst3Instrument::multichannelLayout() const -> AudioChannelLayout
 
 void Vst3Instrument::updateOutputBus()
 {
-	m_outputBuffer.reset();
-	m_outputLayout = AudioChannelLayout::stereo();
-	if (!m_bridge || !m_bridge->isValid()) { return; }
-
-	bridge::AudioBusInfo info;
-	if (!m_bridge->audioMainBusInfo(bridge::BusDirection::Output, info)
-		|| info.channels <= 0)
-	{
-		return;
-	}
-
-	m_outputLayout = info.layout;
-	const auto frames = Engine::audioEngine() ? Engine::audioEngine()->framesPerPeriod() : 256;
-	m_outputBuffer = createChannelBuffer(frames, m_outputLayout);
+	updateBridgeOutputBus(m_outputBuffer, m_outputLayout);
 }
 
 bool Vst3Instrument::handleMidiEvent(const MidiEvent& event, const TimePos& time, f_cnt_t offset)

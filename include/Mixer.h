@@ -398,7 +398,11 @@ private:
 	auto collectPluginHosts() const -> std::vector<PluginHostRef>;
 
 	void remapPluginBusChannels(const std::function<mix_ch_t(mix_ch_t)>& remap);
+	void processPluginBusOutputsForNode(const void* hostNode);
 	void incrementGraphNode(void* node);
+	auto validatePluginBusRoute(const PluginHostRef& host, const PluginBusRoute& route,
+		const std::unordered_map<const void*, std::vector<const void*>>& graph,
+		bridge::AudioBusInfo& info) const -> QString;
 	auto buildRoutingGraph(const void* excludedOwner = nullptr,
 		bridge::BusDirection excludedDirection = bridge::BusDirection::Input,
 		const QString& excludedBus = {}) const

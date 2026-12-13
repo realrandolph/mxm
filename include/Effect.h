@@ -197,6 +197,19 @@ protected:
 		-> AudioBuffer::ChannelFlags;
 
 	/**
+	 * Shared processing helper for bridge-backed effects: copies the host's main
+	 * channels and active auxiliary input routes into @ref pluginBridge, runs
+	 * the plugin, and mixes its main output back with @p wet / @p dry levels.
+	 */
+	bool processPluginBridge(AudioBuffer& inOut, const AudioChannelLayout& layout,
+		ProcessStatus& status, float wet, float dry);
+	bool processPluginBridge(AudioBuffer& inOut, const AudioChannelLayout& layout,
+		ProcessStatus& status)
+	{
+		return processPluginBridge(inOut, layout, status, wetLevel(), dryLevel());
+	}
+
+	/**
 	 * Optional method that runs instead of processing when an effect is
 	 * awake but not running.
 	 */
@@ -226,7 +239,6 @@ private:
 	 * turned off and won't be processed again until it receives new audio input.
 	 */
 	void handleAutoQuit(bool silentOutput);
-	bool processAudioBufferCommon(AudioBuffer& inOut, const AudioChannelLayout& layout);
 
 	PluginBusRouteList m_pluginBusRoutes;
 

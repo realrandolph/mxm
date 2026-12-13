@@ -26,27 +26,16 @@
 
 #include <QActionGroup>
 #include <QCheckBox>
-#include <QDialog>
-#include <QDialogButtonBox>
-#include <QDoubleSpinBox>
 #include <QFont>
 #include <QGraphicsProxyWidget>
 #include <QGraphicsScene>
 #include <QGraphicsView>
-#include <QHBoxLayout>
-#include <QHeaderView>
-#include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
 #include <QPainter>
-#include <QPushButton>
-#include <QSpinBox>
 #include <QStackedWidget>
-#include <QTableWidget>
 #include <QVBoxLayout>
-
-#include <algorithm>
 
 #include "AutomatableButton.h"
 #include "CaptionMenu.h"
@@ -62,139 +51,11 @@
 #include "Mixer.h"
 #include "MixerView.h"
 #include "PeakIndicator.h"
+#include "PluginBusRoutingView.h"
 #include "SendButtonIndicator.h"
 #include "Song.h"
 
 namespace mxm::gui {
-
-namespace
-{
-
-/**
- * Edits one send's explicit channel mapping. The table is the mapping: an
- * empty table intentionally silences the send. Validation against the final
- * endpoint layouts happens when the caller applies the returned mapping.
- */
-class ChannelMappingDialog : public QDialog
-{
-public:
-	ChannelMappingDialog(const MixerRoute& route, QWidget* parent) :
-		QDialog(parent),
-		m_route(route)
-	{
-		setWindowTitle(tr("Send channel mapping"));
-		auto* layout = new QVBoxLayout(this);
-
-		auto* description = new QLabel(tr("Map %1 (%2 channels) to %3 (%4 channels). "
-			"Leave the table empty to silence this send.")
-			.arg(route.sender()->m_name)
-			.arg(route.sender()->channelLayout().displayName())
-			.arg(route.receiver()->m_name)
-			.arg(route.receiver()->channelLayout().displayName()), this);
-		description->setWordWrap(true);
-		layout->addWidget(description);
-
-		m_table = new QTableWidget(0, 3, this);
-		m_table->setHorizontalHeaderLabels({tr("Source"), tr("Destination"), tr("Gain")});
-		m_table->horizontalHeader()->setStretchLastSection(true);
-		m_table->verticalHeader()->setVisible(false);
-		m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
-		layout->addWidget(m_table);
-
-		auto* rowButtons = new QHBoxLayout;
-		auto* addButton = new QPushButton(tr("Add connection"), this);
-		auto* removeButton = new QPushButton(tr("Remove selected"), this);
-		rowButtons->addWidget(addButton);
-		rowButtons->addWidget(removeButton);
-		rowButtons->addStretch();
-		layout->addLayout(rowButtons);
-		connect(addButton, &QPushButton::clicked, this, [this] { addRow(0, 0, 1.f); });
-		connect(removeButton, &QPushButton::clicked, this, [this] {
-			const auto row = m_table->currentRow();
-			if (row >= 0) { m_table->removeRow(row); }
-		});
-
-		auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
-		connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
-		connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
-		layout->addWidget(buttons);
-
-		if (route.channelMapping().isExplicit())
-		{
-			for (const auto& connection : route.channelMapping().connections())
-			{
-				addRow(connection.source, connection.destination, connection.gain);
-			}
-		}
-		else
-		{
-			// Seed automatic sends with the identity mapping as an editable start.
-			const auto channels = std::min(route.sender()->channelLayout().channels(),
-				route.receiver()->channelLayout().channels());
-			for (ch_cnt_t channel = 0; channel < channels; ++channel)
-			{
-				addRow(channel, channel, 1.f);
-			}
-		}
-	}
-
-	auto mapping() const -> AudioChannelMapping
-	{
-		std::vector<AudioChannelMapping::Connection> connections;
-		for (int row = 0; row < m_table->rowCount(); ++row)
-		{
-			connections.push_back({
-				static_cast<ch_cnt_t>(sourceBox(row)->value()),
-				static_cast<ch_cnt_t>(destinationBox(row)->value()),
-				static_cast<float>(gainBox(row)->value())});
-		}
-		AudioChannelMapping mapping;
-		mapping.setConnections(std::move(connections));
-		return mapping;
-	}
-
-private:
-	void addRow(ch_cnt_t source, ch_cnt_t destination, float gain)
-	{
-		const auto row = m_table->rowCount();
-		m_table->insertRow(row);
-
-		auto* sourceBox = new QSpinBox(m_table);
-		sourceBox->setRange(0, m_route.sender()->channelLayout().channels() - 1);
-		sourceBox->setValue(source);
-		m_table->setCellWidget(row, 0, sourceBox);
-
-		auto* destinationBox = new QSpinBox(m_table);
-		destinationBox->setRange(0, m_route.receiver()->channelLayout().channels() - 1);
-		destinationBox->setValue(destination);
-		m_table->setCellWidget(row, 1, destinationBox);
-
-		auto* gainBox = new QDoubleSpinBox(m_table);
-		gainBox->setRange(-4.0, 4.0);
-		gainBox->setDecimals(3);
-		gainBox->setSingleStep(0.1);
-		gainBox->setValue(gain);
-		m_table->setCellWidget(row, 2, gainBox);
-	}
-
-	auto sourceBox(int row) const -> QSpinBox*
-	{
-		return qobject_cast<QSpinBox*>(m_table->cellWidget(row, 0));
-	}
-	auto destinationBox(int row) const -> QSpinBox*
-	{
-		return qobject_cast<QSpinBox*>(m_table->cellWidget(row, 1));
-	}
-	auto gainBox(int row) const -> QDoubleSpinBox*
-	{
-		return qobject_cast<QDoubleSpinBox*>(m_table->cellWidget(row, 2));
-	}
-
-	const MixerRoute& m_route;
-	QTableWidget* m_table;
-};
-
-} // namespace
 
 MixerChannelView::MixerChannelView(QWidget* parent, MixerView* mixerView, int channelIndex)
 	: QWidget(parent)
@@ -397,9 +258,19 @@ void MixerChannelView::contextMenuEvent(QContextMenuEvent*)
 				auto* currentMixer = Engine::mixer();
 				auto* currentRoute = currentMixer->channelSendRoute(m_channelIndex, i);
 				if (!currentRoute) { return; }
-				auto dialog = ChannelMappingDialog{*currentRoute, this};
-				if (dialog.exec() != QDialog::Accepted) { return; }
-				const auto mapping = dialog.mapping();
+				const auto description = tr("Map %1 (%2 channels) to %3 (%4 channels). "
+					"Leave the table empty to silence this send.")
+					.arg(currentRoute->sender()->m_name)
+					.arg(currentRoute->sender()->channelLayout().displayName())
+					.arg(currentRoute->receiver()->m_name)
+					.arg(currentRoute->receiver()->channelLayout().displayName());
+				const auto edited = editAudioChannelMapping(this, tr("Send channel mapping"),
+					description,
+					currentRoute->sender()->channelLayout().channels(),
+					currentRoute->receiver()->channelLayout().channels(),
+					currentRoute->channelMapping());
+				if (!edited) { return; }
+				const auto& mapping = *edited;
 				const auto error = currentRoute->setChannelMapping(mapping)
 					? QString{} : mapping.validationError(
 						currentRoute->sender()->channelLayout().channels(),

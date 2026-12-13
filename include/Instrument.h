@@ -36,6 +36,7 @@
 #include "TimePos.h"
 
 #include <cmath>
+#include <memory>
 #include <optional>
 #include <string_view>
 
@@ -123,6 +124,12 @@ protected:
 	//! Helpers for native plugin instruments that persist their bus routing.
 	void savePluginBusRoutes(QDomDocument& doc, QDomElement& element) const;
 	void loadPluginBusRoutes(const QDomElement& element);
+
+	//! Shared main-bus buffer allocation and render helpers for bridge-backed instruments.
+	void updateBridgeOutputBus(std::unique_ptr<AudioBuffer>& outputBuffer,
+		AudioChannelLayout& outputLayout);
+	void playPluginBridge(std::unique_ptr<AudioBuffer>& outputBuffer,
+		AudioChannelLayout& outputLayout);
 
 public:
 

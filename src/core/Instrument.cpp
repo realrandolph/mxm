@@ -27,8 +27,9 @@
 #include <cmath>
 #include <numbers>
 
-#include "DummyInstrument.h"
+#include "AudioChannelBuffer.h"
 #include "AudioEngine.h"
+#include "DummyInstrument.h"
 #include "Engine.h"
 #include "InstrumentTrack.h"
 #include "Mixer.h"
@@ -299,6 +300,48 @@ void Instrument::loadPluginBusRoutes(const QDomElement& element)
 	{
 		if (auto* mixer = Engine::mixer()) { mixer->refreshPluginBusRoutes(); }
 	}
+}
+
+
+void Instrument::updateBridgeOutputBus(std::unique_ptr<AudioBuffer>& outputBuffer,
+	AudioChannelLayout& outputLayout)
+{
+	outputBuffer.reset();
+	outputLayout = AudioChannelLayout::stereo();
+	auto* bridge = pluginBridge();
+	if (!bridge || !bridge->isValid()) { return; }
+
+	bridge::AudioBusInfo info;
+	if (!bridge->audioMainBusInfo(bridge::BusDirection::Output, info)
+		|| info.channels <= 0)
+	{
+		return;
+	}
+
+	outputLayout = info.layout;
+	const auto frames = Engine::audioEngine() ? Engine::audioEngine()->framesPerPeriod() : 256;
+	outputBuffer = createChannelBuffer(frames, outputLayout);
+}
+
+
+void Instrument::playPluginBridge(std::unique_ptr<AudioBuffer>& outputBuffer,
+	AudioChannelLayout& outputLayout)
+{
+	auto* bridge = pluginBridge();
+	if (!bridge || !bridge->isValid()) { return; }
+
+	const f_cnt_t frames = Engine::audioEngine()->framesPerPeriod();
+	if (!outputBuffer || outputBuffer->frames() != frames)
+	{
+		updateBridgeOutputBus(outputBuffer, outputLayout);
+	}
+
+	bridge->run(frames);
+	if (!outputBuffer) { return; }
+
+	bridge->copyBuffersToLmms(
+		logicalBuffers(*outputBuffer, outputLayout), outputLayout, frames);
+	outputBuffer->updateAllSilenceFlags();
 }
 
 

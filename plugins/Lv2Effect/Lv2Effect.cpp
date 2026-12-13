@@ -95,44 +95,10 @@ Lv2Effect::~Lv2Effect() = default;
 bool Lv2Effect::processAudioBufferImpl(AudioBuffer& inOut,
 	const AudioChannelLayout& layout, ProcessStatus& status)
 {
-	if (!m_bridge || !m_bridge->isValid() || m_bridge->audioOutputBus().empty())
-	{
-		return false;
-	}
-
-	const auto buffers = logicalBuffers(inOut, layout);
-	if (buffers.empty()) { return false; }
-
-	const f_cnt_t frames = inOut.frames();
-	m_bridge->copyBuffersFromLmms(buffers, layout, frames);
-
-	if (auto* mixer = Engine::mixer())
-	{
-		for (const PluginBusRoute& route : pluginBusRoutes().routes())
-		{
-			if (route.direction != bridge::BusDirection::Input
-				|| !route.active || route.busIndex < 0)
-			{
-				continue;
-			}
-			AudioChannelLayout sourceLayout;
-			const auto source = mixer->channelBuffer(route.channel, sourceLayout);
-			if (source.empty()) { continue; }
-			m_bridge->copyBuffersFromLmms(source, sourceLayout, frames,
-				route.busIndex, route.mapping, route.amount);
-		}
-	}
-
-	m_bridge->run(frames);
-
 	// #3261 - if w < 0, bash w := 0, d := 1
 	const bool corrupt = wetLevel() < 0;
-	const float wet = corrupt ? 0.0f : wetLevel();
-	const float dry = corrupt ? 1.0f : dryLevel();
-	m_bridge->mixBuffersToLmms(buffers, layout, frames, wet, dry);
-
-	status = ProcessStatus::ContinueIfNotQuiet;
-	return true;
+	return processPluginBridge(inOut, layout, status,
+		corrupt ? 0.0f : wetLevel(), corrupt ? 1.0f : dryLevel());
 }
 
 

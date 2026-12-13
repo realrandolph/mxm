@@ -54,15 +54,13 @@ namespace
 class MappingDialog : public QDialog
 {
 public:
-	MappingDialog(QWidget* parent, int sourceChannels, int destinationChannels,
-		const AudioChannelMapping& current)
+	MappingDialog(QWidget* parent, const QString& title, const QString& descriptionText,
+		int sourceChannels, int destinationChannels, const AudioChannelMapping& current)
 		: QDialog(parent)
 	{
-		setWindowTitle(QObject::tr("Plugin bus channel mapping"));
+		setWindowTitle(title);
 		auto* layout = new QVBoxLayout(this);
-		auto* description = new QLabel(QObject::tr(
-			"Map source channels to destination channels. Leave the table empty "
-			"to silence this route; cancel to keep the automatic layout conversion."), this);
+		auto* description = new QLabel(descriptionText, this);
 		description->setWordWrap(true);
 		layout->addWidget(description);
 
@@ -71,6 +69,7 @@ public:
 			{QObject::tr("Source"), QObject::tr("Destination"), QObject::tr("Gain")});
 		m_table->horizontalHeader()->setStretchLastSection(true);
 		m_table->verticalHeader()->setVisible(false);
+		m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
 		layout->addWidget(m_table);
 
 		auto* rowButtons = new QHBoxLayout;
@@ -178,6 +177,16 @@ struct RouteRow
 };
 
 } // namespace
+
+
+auto editAudioChannelMapping(QWidget* parent, const QString& title,
+	const QString& description, int sourceChannels, int destinationChannels,
+	const AudioChannelMapping& current) -> std::optional<AudioChannelMapping>
+{
+	MappingDialog editor(parent, title, description, sourceChannels, destinationChannels, current);
+	if (editor.exec() != QDialog::Accepted) { return std::nullopt; }
+	return editor.mapping();
+}
 
 
 void showPluginBusRoutingDialog(QWidget* parent, MxmPluginBridge* bridge,
@@ -291,10 +300,15 @@ void showPluginBusRoutingDialog(QWidget* parent, MxmPluginBridge* bridge,
 						? channelObject->channelLayout() : info.layout;
 					const auto destinationLayout = direction == bridge::BusDirection::Input
 						? info.layout : channelObject->channelLayout();
-					MappingDialog editor(&dialog, sourceLayout.channels(),
-						destinationLayout.channels(), rows[static_cast<std::size_t>(row)].channelMapping);
-					if (editor.exec() != QDialog::Accepted) { return; }
-					rows[static_cast<std::size_t>(row)].channelMapping = editor.mapping();
+					const auto edited = editAudioChannelMapping(&dialog,
+						QObject::tr("Plugin bus channel mapping"),
+						QObject::tr(
+							"Map source channels to destination channels. Leave the table empty "
+							"to silence this route; cancel to keep the automatic layout conversion."),
+						sourceLayout.channels(), destinationLayout.channels(),
+						rows[static_cast<std::size_t>(row)].channelMapping);
+					if (!edited) { return; }
+					rows[static_cast<std::size_t>(row)].channelMapping = *edited;
 					mapping->setText(QObject::tr("Explicit (%1)")
 						.arg(rows[static_cast<std::size_t>(row)].channelMapping.connections().size()));
 				});
