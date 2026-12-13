@@ -64,10 +64,10 @@ auto frontChannel(const AudioChannelLayout& layout, int fallback) -> int
 }
 
 //! Maps a host layout into a plugin input bus by speaker role.
-template<class SampleAt>
 void copyInputToPlugin(float* dst, int32_t stride,
 	const AudioChannelLayout& pluginLayout, f_cnt_t frames,
-	const AudioChannelLayout& hostLayout, float amount, SampleAt sampleAt)
+	const AudioChannelLayout& hostLayout, float amount,
+	PlanarBufferView<const float> src)
 {
 	const auto pluginChannels = static_cast<int>(pluginLayout.channels());
 	for (int pluginChannel = 0; pluginChannel < pluginChannels; ++pluginChannel)
@@ -84,10 +84,11 @@ void copyInputToPlugin(float* dst, int32_t stride,
 			const int right = findRoleChannel(hostLayout, SpeakerRole::FrontRight);
 			if (left >= 0 && right >= 0)
 			{
+				const auto* leftBuf = src.bufferPtr(static_cast<ch_cnt_t>(left));
+				const auto* rightBuf = src.bufferPtr(static_cast<ch_cnt_t>(right));
 				for (f_cnt_t frame = 0; frame < frames; ++frame)
 				{
-					out[frame] = (sampleAt(static_cast<ch_cnt_t>(left), frame)
-						+ sampleAt(static_cast<ch_cnt_t>(right), frame)) * 0.5f * amount;
+					out[frame] = (leftBuf[frame] + rightBuf[frame]) * 0.5f * amount;
 				}
 				continue;
 			}
@@ -113,9 +114,10 @@ void copyInputToPlugin(float* dst, int32_t stride,
 			std::fill_n(out, frames, 0.0f);
 			continue;
 		}
+		const auto* in = src.bufferPtr(static_cast<ch_cnt_t>(hostChannel));
 		for (f_cnt_t frame = 0; frame < frames; ++frame)
 		{
-			out[frame] = sampleAt(static_cast<ch_cnt_t>(hostChannel), frame) * amount;
+			out[frame] = in[frame] * amount;
 		}
 	}
 }
@@ -482,20 +484,14 @@ void MxmPluginBridge::copyInputBus(const Bus& bus, PlanarBufferView<const float>
 	if (mapping.isExplicit())
 	{
 		if (!mapping.isValid(layout.channels(), bus.info.layout.channels())) { return; }
-		for (const auto& connection : mapping.connections())
-		{
-			const auto* in = src.bufferPtr(connection.source);
-			float* out = busStart + static_cast<std::size_t>(connection.destination) * block;
-			const float gain = connection.gain * amount;
-			for (f_cnt_t frame = 0; frame < count; ++frame)
-			{
-				out[frame] += in[frame] * gain;
-			}
-		}
+		auto dst = PlanarBufferView<float>{m_inputPtrs.data() + bus.offset,
+			static_cast<ch_cnt_t>(bus.info.channels),
+			static_cast<f_cnt_t>(m_initializedBlockSize)};
+		addPlanarMapped(mapping, src, dst, amount, count);
 		return;
 	}
 	copyInputToPlugin(busStart, m_initializedBlockSize, bus.info.layout, count, layout,
-		amount, [src](ch_cnt_t channel, f_cnt_t frame) { return src.sample(channel, frame); });
+		amount, src);
 }
 
 void MxmPluginBridge::copyOutputBus(const Bus& bus, PlanarBufferView<float> dst,

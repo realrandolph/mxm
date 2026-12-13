@@ -49,9 +49,9 @@ namespace mxm
 {
 
 class Effect;
-class Instrument;
 class Plugin;
 class AudioBusHandle;
+class MixerChannel;
 class MxmPluginBridge;
 class MixerRoute;
 using MixerRouteVector = std::vector<MixerRoute*>;
@@ -59,25 +59,29 @@ using MixerRouteVector = std::vector<MixerRoute*>;
 /**
  * @brief One prepared plugin bus routing edge owned by the mixer graph.
  *
- * The persistent user assignment lives on the plugin host (Effect/Instrument).
- * This runtime copy is the single execution snapshot consumed by scheduling and
- * audio processing. It is rebuilt on the model thread whenever topology
- * changes, so audio code never resolves bus ids or validates mappings.
+ * The persistent user assignment lives on the plugin host. This runtime copy
+ * is the single execution snapshot consumed by scheduling and audio processing.
+ * It is rebuilt on the model thread whenever topology changes, so audio code
+ * never resolves bus ids or validates mappings.
  */
 struct MixerPluginRoute
 {
-	QPointer<QObject> owner;
+	QPointer<Plugin> owner;
 	QPointer<EffectChain> chain;
 	Effect* effect = nullptr;
-	Instrument* instrument = nullptr;
 	MxmPluginBridge* bridge = nullptr;
-	//! AudioBusHandle* for track/instrument effects, MixerChannel* for mixer effects.
-	void* hostNode = nullptr;
+	//! Hosting node: either a mixer channel (mixer effects) or a track audio bus.
+	MixerChannel* hostChannel = nullptr;
+	AudioBusHandle* hostBus = nullptr;
 	PluginBusRoute assignment;
-	AudioChannelLayout busLayout;
-	bool valid = false;
-	QString error;
 	quint64 lastMixedGeneration = 0;
+
+	const void* hostNode() const
+	{
+		return hostChannel ? static_cast<const void*>(hostChannel)
+		                   : static_cast<const void*>(hostBus);
+	}
+	bool valid() const { return assignment.active; }
 };
 
 class MixerChannel : public ThreadableJob
@@ -384,30 +388,38 @@ private:
 	//! Prepared plugin-bus routing edges. Persistent assignments live on hosts.
 	std::vector<MixerPluginRoute> m_pluginRoutes;
 
+	using RoutingGraph = std::unordered_map<const void*, std::vector<const void*>>;
+
 	struct PluginHostRef
 	{
-		QObject* owner = nullptr;
+		Plugin* owner = nullptr;
 		QString name;
-		void* hostNode = nullptr;
+		MixerChannel* hostChannelNode = nullptr;
+		AudioBusHandle* hostBusNode = nullptr;
 		mix_ch_t hostChannel = 0;
 		EffectChain* chain = nullptr;
 		MxmPluginBridge* bridge = nullptr;
 		const PluginBusRouteList* routes = nullptr;
+
+		const void* hostNode() const
+		{
+			return hostChannelNode ? static_cast<const void*>(hostChannelNode)
+			                       : static_cast<const void*>(hostBusNode);
+		}
 	};
 	auto collectPluginHosts() const -> std::vector<PluginHostRef>;
 
 	void remapPluginBusChannels(const std::function<mix_ch_t(mix_ch_t)>& remap);
 	void processPluginBusOutputsForNode(const void* hostNode);
-	void incrementGraphNode(void* node);
 	auto validatePluginBusRoute(const PluginHostRef& host, const PluginBusRoute& route,
-		const std::unordered_map<const void*, std::vector<const void*>>& graph,
-		bridge::AudioBusInfo& info) const -> QString;
+		const RoutingGraph& graph, bridge::AudioBusInfo& info) const -> QString;
+	auto buildBaseRoutingGraph(const std::vector<PluginHostRef>& hosts) const -> RoutingGraph;
+	void addPluginRouteEdges(RoutingGraph& graph, const void* owner, const void* hostNode,
+		const PluginBusRoute& route) const;
 	auto buildRoutingGraph(const void* excludedOwner = nullptr,
 		bridge::BusDirection excludedDirection = bridge::BusDirection::Input,
-		const QString& excludedBus = {}) const
-		-> std::unordered_map<const void*, std::vector<const void*>>;
-	static auto hasPath(const std::unordered_map<const void*, std::vector<const void*>>& graph,
-		const void* from, const void* to) -> bool;
+		const QString& excludedBus = {}) const -> RoutingGraph;
+	static auto hasPath(const RoutingGraph& graph, const void* from, const void* to) -> bool;
 
 	// make sure we have at least num channels
 	void allocateChannelsTo(int num);

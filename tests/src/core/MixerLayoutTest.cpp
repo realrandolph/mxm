@@ -218,6 +218,44 @@ private:
 	std::unique_ptr<MxmPluginBridge> m_bridge;
 };
 
+//! Bridged effect whose auxiliary output mirrors its main stereo input (at 0.5x on right).
+class AuxOutputTestPlugin : public RoutingTestPlugin
+{
+public:
+	void process(float* const* inputs, float* const* outputs,
+		int32_t frames, const bridge::ProcessContext&) override
+	{
+		for (int32_t f = 0; f < frames; ++f)
+		{
+			outputs[0][f] = inputs[0][f];
+			outputs[1][f] = inputs[1][f];
+			outputs[2][f] = inputs[0][f];
+			outputs[3][f] = inputs[1][f] * 0.5f;
+		}
+	}
+};
+
+class AuxOutputTestEffect : public Effect
+{
+public:
+	AuxOutputTestEffect()
+		: Effect(&routingTestDescriptor, nullptr, nullptr)
+		, m_controls(this)
+		, m_bridge(std::make_unique<MxmPluginBridge>(
+			this, std::make_unique<AuxOutputTestPlugin>()))
+	{
+		m_bridge->init();
+	}
+
+	EffectControls* controls() override { return &m_controls; }
+	auto pluginBridge() -> MxmPluginBridge* override { return m_bridge.get(); }
+	auto pluginBridge() const -> const MxmPluginBridge* override { return m_bridge.get(); }
+
+private:
+	RoutingTestControls m_controls;
+	std::unique_ptr<MxmPluginBridge> m_bridge;
+};
+
 } // namespace
 
 class MixerLayoutTest : public QObject
@@ -378,7 +416,7 @@ private slots:
 		route.channel = b;
 		QVERIFY(effect->setPluginBusRoute(route).isEmpty());
 		QCOMPARE(mixer->pluginBusRoutes().size(), size_t{1});
-		QVERIFY(mixer->pluginBusRoutes().front().valid);
+		QVERIFY(mixer->pluginBusRoutes().front().valid());
 
 		// b -> a would now wait on a's auxiliary output while a waits on b.
 		QVERIFY(!mixer->channelSendError(b, a).isEmpty());
@@ -423,6 +461,97 @@ private slots:
 		QCOMPARE(host->m_buffer->buffer(0)[0], 0.0f);
 
 		host->m_fxChain.removeEffect(effect);
+		delete effect;
+	}
+
+	//! Auxiliary plugin outputs mix into their destination channel under both
+	//! automatic layout conversion and explicit channel mappings.
+	void PluginBusAuxOutput_MixesAutomaticAndExplicitLayouts()
+	{
+		const auto guard = Engine::audioEngine()->requestChangesGuard();
+		auto* mixer = Engine::mixer();
+		const auto sourceIndex = mixer->createChannel();
+		const auto destIndex = mixer->createChannel();
+		auto* source = mixer->mixerChannel(sourceIndex);
+		auto* dest = mixer->mixerChannel(destIndex);
+		dest->setChannelLayout(AudioChannelLayout::surround51());
+		mixer->deleteChannelSend(sourceIndex, 0);
+		mixer->deleteChannelSend(destIndex, 0);
+
+		auto* effect = new AuxOutputTestEffect();
+		source->m_fxChain.appendEffect(effect);
+
+		PluginBusRoute route;
+		route.direction = bridge::BusDirection::Output;
+		route.busId = QStringLiteral("output:1");
+		route.channel = destIndex;
+		route.amount = 0.5f;
+		QVERIFY(effect->setPluginBusRoute(route).isEmpty());
+
+		source->m_buffer->silenceAllChannels();
+		dest->m_buffer->silenceAllChannels();
+		source->m_buffer->buffer(0)[0] = 0.8f;
+		source->m_buffer->buffer(1)[0] = 0.4f;
+		source->m_buffer->updateAllSilenceFlags();
+
+		mixer->processGraph(std::vector<AudioBusHandle*>{});
+		QVERIFY(isClose(dest->m_buffer->buffer(0)[0], 0.4f));  // 0.8 * 0.5
+		QVERIFY(isClose(dest->m_buffer->buffer(1)[0], 0.1f));  // (0.4 * 0.5) * 0.5
+		QVERIFY(isClose(dest->m_buffer->buffer(2)[0], 0.0f));
+
+		// Explicit mapping: route aux ch 0 into surround channel 4 (BL) at 0.25x.
+		AudioChannelMapping mapping;
+		QVERIFY(mapping.addConnection(0, 4, 0.25f));
+		route.mapping = mapping;
+		route.amount = 1.0f;
+		QVERIFY(effect->setPluginBusRoute(route).isEmpty());
+
+		source->m_buffer->silenceAllChannels();
+		dest->m_buffer->silenceAllChannels();
+		source->m_buffer->buffer(0)[0] = 0.8f;
+		source->m_buffer->buffer(1)[0] = 0.4f;
+		source->m_buffer->updateAllSilenceFlags();
+
+		mixer->processGraph(std::vector<AudioBusHandle*>{});
+		QVERIFY(isClose(dest->m_buffer->buffer(0)[0], 0.0f));
+		QVERIFY(isClose(dest->m_buffer->buffer(4)[0], 0.2f));
+
+		source->m_fxChain.removeEffect(effect);
+		delete effect;
+	}
+
+	//! Direct Effect::loadSettings refreshes prepared plugin bus routes.
+	void EffectLoadSettings_RefreshesPluginBusRoutes()
+	{
+		const auto guard = Engine::audioEngine()->requestChangesGuard();
+		auto* mixer = Engine::mixer();
+		const auto sourceIndex = mixer->createChannel();
+		const auto destIndex = mixer->createChannel();
+		auto* source = mixer->mixerChannel(sourceIndex);
+
+		auto* effect = new AuxOutputTestEffect();
+		source->m_fxChain.appendEffect(effect);
+
+		PluginBusRoute route;
+		route.direction = bridge::BusDirection::Output;
+		route.busId = QStringLiteral("output:1");
+		route.channel = destIndex;
+		QVERIFY(effect->setPluginBusRoute(route).isEmpty());
+
+		QDomDocument doc;
+		auto saved = doc.createElement(QStringLiteral("effect"));
+		doc.appendChild(saved);
+		effect->saveSettings(doc, saved);
+
+		effect->clearPluginBusRoutes();
+		QVERIFY(mixer->pluginBusRoutes().empty());
+
+		effect->loadSettings(saved);
+		QCOMPARE(mixer->pluginBusRoutes().size(), size_t{1});
+		QVERIFY(mixer->pluginBusRoutes().front().valid());
+		QCOMPARE(mixer->pluginBusRoutes().front().assignment.channel, destIndex);
+
+		source->m_fxChain.removeEffect(effect);
 		delete effect;
 	}
 

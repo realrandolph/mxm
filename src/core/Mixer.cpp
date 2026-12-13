@@ -63,23 +63,6 @@ auto findRoute(const MixerChannel* from, const MixerChannel* to) -> MixerRoute*
 	return nullptr;
 }
 
-void addExplicitMapping(const AudioChannelMapping& mapping,
-	PlanarBufferView<const float> source, PlanarBufferView<float> destination,
-	float gain)
-{
-	const auto frames = std::min(source.frames(), destination.frames());
-	for (const auto& connection : mapping.connections())
-	{
-		const auto* in = source.bufferPtr(connection.source);
-		auto* out = destination.bufferPtr(connection.destination);
-		const auto connectionGain = connection.gain * gain;
-		for (f_cnt_t frame = 0; frame < frames; ++frame)
-		{
-			out[frame] += in[frame] * connectionGain;
-		}
-	}
-}
-
 } // namespace
 
 
@@ -314,7 +297,7 @@ void MixerChannel::doProcessing()
 					const float v = sender->m_volumeModel.value() * sendModel->value();
 					if (explicitMapping)
 					{
-						addExplicitMapping(mapping, source, destination, v);
+						addPlanarMapped(mapping, source, destination, v);
 					}
 					else
 					{
@@ -826,14 +809,15 @@ auto Mixer::collectPluginHosts() const -> std::vector<PluginHostRef>
 {
 	std::vector<PluginHostRef> hosts;
 
-	const auto addChain = [&hosts](EffectChain* chain, mix_ch_t hostChannel, void* hostNode)
+	const auto addChain = [&hosts](EffectChain* chain, mix_ch_t hostChannel,
+		MixerChannel* hostChannelNode, AudioBusHandle* hostBusNode)
 	{
 		if (!chain) { return; }
 		for (Effect* effect : chain->effects())
 		{
 			if (!effect || !effect->pluginBridge()) { continue; }
-			hosts.push_back({effect, effect->displayName(), hostNode, hostChannel, chain,
-				effect->pluginBridge(), &effect->pluginBusRoutes()});
+			hosts.push_back({effect, effect->displayName(), hostChannelNode, hostBusNode,
+				hostChannel, chain, effect->pluginBridge(), &effect->pluginBusRoutes()});
 		}
 	};
 
@@ -841,7 +825,7 @@ auto Mixer::collectPluginHosts() const -> std::vector<PluginHostRef>
 	{
 		auto* mixerChannel = m_mixerChannels[channel];
 		addChain(&mixerChannel->m_fxChain,
-			static_cast<mix_ch_t>(channel), mixerChannel);
+			static_cast<mix_ch_t>(channel), mixerChannel, nullptr);
 	}
 
 	const auto addTrack = [&addChain, &hosts](Track* track)
@@ -850,13 +834,13 @@ auto Mixer::collectPluginHosts() const -> std::vector<PluginHostRef>
 		if (auto* instrumentTrack = dynamic_cast<InstrumentTrack*>(track))
 		{
 			auto* bus = instrumentTrack->audioBusHandle();
-			addChain(bus->effects(), bus->nextMixerChannel(), bus);
+			addChain(bus->effects(), bus->nextMixerChannel(), nullptr, bus);
 			if (auto* instrument = instrumentTrack->instrument())
 			{
 				if (auto* bridge = instrument->pluginBridge())
 				{
 					hosts.push_back({instrument, instrument->displayName(),
-						bus, bus->nextMixerChannel(), nullptr, bridge,
+						nullptr, bus, bus->nextMixerChannel(), nullptr, bridge,
 						&instrument->pluginBusRoutes()});
 				}
 			}
@@ -864,7 +848,7 @@ auto Mixer::collectPluginHosts() const -> std::vector<PluginHostRef>
 		else if (auto* sampleTrack = dynamic_cast<SampleTrack*>(track))
 		{
 			auto* bus = sampleTrack->audioBusHandle();
-			addChain(bus->effects(), bus->nextMixerChannel(), bus);
+			addChain(bus->effects(), bus->nextMixerChannel(), nullptr, bus);
 		}
 	};
 
@@ -904,55 +888,67 @@ void Mixer::remapPluginBusChannels(const std::function<mix_ch_t(mix_ch_t)>& rema
 }
 
 
-auto Mixer::buildRoutingGraph(const void* excludedOwner,
-	bridge::BusDirection excludedDirection, const QString& excludedBus) const
-	-> std::unordered_map<const void*, std::vector<const void*>>
+auto Mixer::buildBaseRoutingGraph(const std::vector<PluginHostRef>& hosts) const -> RoutingGraph
 {
-	std::unordered_map<const void*, std::vector<const void*>> graph;
+	RoutingGraph graph;
 	for (const MixerRoute* route : m_mixerRoutes)
 	{
 		graph[route->sender()].push_back(route->receiver());
 	}
-	for (const auto& host : collectPluginHosts())
+	for (const auto& host : hosts)
 	{
 		if (host.hostChannel < numChannels())
 		{
-			graph[host.owner].push_back(host.hostNode);
-			if (host.hostNode != m_mixerChannels[host.hostChannel])
+			const void* hostNode = host.hostNode();
+			graph[host.owner].push_back(hostNode);
+			if (hostNode != m_mixerChannels[host.hostChannel])
 			{
-				graph[host.hostNode].push_back(m_mixerChannels[host.hostChannel]);
+				graph[hostNode].push_back(m_mixerChannels[host.hostChannel]);
 			}
-		}
-	}
-	for (const MixerPluginRoute& route : m_pluginRoutes)
-	{
-		if (!route.valid) { continue; }
-		if (route.owner.data() == excludedOwner
-			&& route.assignment.direction == excludedDirection
-			&& route.assignment.busId == excludedBus)
-		{
-			continue;
-		}
-		if (route.assignment.channel >= numChannels()) { continue; }
-		auto* channel = m_mixerChannels[route.assignment.channel];
-		if (route.assignment.direction == bridge::BusDirection::Input)
-		{
-			graph[channel].push_back(route.owner.data());
-			graph[channel].push_back(route.hostNode);
-		}
-		else
-		{
-			graph[route.owner.data()].push_back(channel);
-			graph[route.hostNode].push_back(channel);
 		}
 	}
 	return graph;
 }
 
 
-auto Mixer::hasPath(
-	const std::unordered_map<const void*, std::vector<const void*>>& graph,
-	const void* from, const void* to) -> bool
+void Mixer::addPluginRouteEdges(RoutingGraph& graph, const void* owner, const void* hostNode,
+	const PluginBusRoute& route) const
+{
+	if (route.channel >= numChannels()) { return; }
+	auto* channel = m_mixerChannels[route.channel];
+	if (route.direction == bridge::BusDirection::Input)
+	{
+		graph[channel].push_back(owner);
+		graph[channel].push_back(hostNode);
+	}
+	else
+	{
+		graph[owner].push_back(channel);
+		graph[hostNode].push_back(channel);
+	}
+}
+
+
+auto Mixer::buildRoutingGraph(const void* excludedOwner,
+	bridge::BusDirection excludedDirection, const QString& excludedBus) const -> RoutingGraph
+{
+	auto graph = buildBaseRoutingGraph(collectPluginHosts());
+	for (const MixerPluginRoute& route : m_pluginRoutes)
+	{
+		if (!route.valid()) { continue; }
+		if (route.owner.data() == excludedOwner
+			&& route.assignment.direction == excludedDirection
+			&& route.assignment.busId == excludedBus)
+		{
+			continue;
+		}
+		addPluginRouteEdges(graph, route.owner.data(), route.hostNode(), route.assignment);
+	}
+	return graph;
+}
+
+
+auto Mixer::hasPath(const RoutingGraph& graph, const void* from, const void* to) -> bool
 {
 	if (!from || !to) { return false; }
 	std::vector<const void*> pending{from};
@@ -972,8 +968,7 @@ auto Mixer::hasPath(
 
 
 auto Mixer::validatePluginBusRoute(const PluginHostRef& host, const PluginBusRoute& route,
-	const std::unordered_map<const void*, std::vector<const void*>>& graph,
-	bridge::AudioBusInfo& info) const -> QString
+	const RoutingGraph& graph, bridge::AudioBusInfo& info) const -> QString
 {
 	if (!route.loadError.isEmpty()) { return route.loadError; }
 	if (route.busId.isEmpty()) { return tr("No plugin bus is selected."); }
@@ -990,7 +985,7 @@ auto Mixer::validatePluginBusRoute(const PluginHostRef& host, const PluginBusRou
 		// Instruments have no hosting audio signal, so their main input bus is
 		// an ordinary assignable route. Main outputs are always implicit.
 		const bool assignableMainInput = route.direction == bridge::BusDirection::Input
-			&& dynamic_cast<const Instrument*>(host.owner) != nullptr;
+			&& host.owner && host.owner->allowsMainInputRoute();
 		if (!assignableMainInput)
 		{
 			return route.direction == bridge::BusDirection::Input
@@ -1018,12 +1013,11 @@ auto Mixer::validatePluginBusRoute(const PluginHostRef& host, const PluginBusRou
 		{
 			return tr("The hosting mixer channel is not available.");
 		}
-		if (host.hostNode == m_mixerChannels[host.hostChannel]
-			&& route.channel == host.hostChannel)
+		if (host.hostChannelNode != nullptr && route.channel == host.hostChannel)
 		{
 			return tr("An auxiliary output cannot be routed back to its hosting channel.");
 		}
-		if (hasPath(graph, channel, host.hostNode))
+		if (hasPath(graph, channel, host.hostNode()))
 		{
 			return tr("This auxiliary output route would create a scheduling loop.");
 		}
@@ -1034,7 +1028,7 @@ auto Mixer::validatePluginBusRoute(const PluginHostRef& host, const PluginBusRou
 		return {};
 	}
 
-	if (hasPath(graph, host.hostNode, channel))
+	if (hasPath(graph, host.hostNode(), channel))
 	{
 		return tr("This sidechain route would create a feedback loop.");
 	}
@@ -1070,28 +1064,12 @@ void Mixer::refreshPluginBusRoutes()
 	{
 		guard.emplace(audioEngine->requestChangesGuard());
 	}
-	std::vector<PluginHostRef> hosts = collectPluginHosts();
-
+	const auto hosts = collectPluginHosts();
 
 	// Base topology: mixer sends plus each plugin host's main output path.
 	// Plugin bus edges are added incrementally so invalid/cyclic saved
 	// assignments never enter the execution graph.
-	std::unordered_map<const void*, std::vector<const void*>> graph;
-	for (const MixerRoute* route : m_mixerRoutes)
-	{
-		graph[route->sender()].push_back(route->receiver());
-	}
-	for (const auto& host : hosts)
-	{
-		if (host.hostChannel < numChannels())
-		{
-			graph[host.owner].push_back(host.hostNode);
-			if (host.hostNode != m_mixerChannels[host.hostChannel])
-			{
-				graph[host.hostNode].push_back(m_mixerChannels[host.hostChannel]);
-			}
-		}
-	}
+	auto graph = buildBaseRoutingGraph(hosts);
 
 	m_pluginRoutes.clear();
 	m_pluginRoutes.reserve(hosts.size() * 2);
@@ -1109,11 +1087,10 @@ void Mixer::refreshPluginBusRoutes()
 			MixerPluginRoute prepared;
 			prepared.owner = host.owner;
 			prepared.chain = host.chain;
-			prepared.effect = dynamic_cast<Effect*>(prepared.owner.data());
-			prepared.instrument = dynamic_cast<Instrument*>(prepared.owner.data());
+			prepared.effect = dynamic_cast<Effect*>(host.owner);
 			prepared.bridge = host.bridge;
-			prepared.hostNode = host.hostNode;
-			prepared.assignment = assignment;
+			prepared.hostChannel = host.hostChannelNode;
+			prepared.hostBus = host.hostBusNode;
 
 			bridge::AudioBusInfo info;
 			const QString error = validatePluginBusRoute(host, assignment, graph, info);
@@ -1123,23 +1100,12 @@ void Mixer::refreshPluginBusRoutes()
 				assignment.active = true;
 				assignment.busIndex = info.index;
 				assignment.busLayout = info.layout;
-				prepared.valid = true;
 				prepared.lastMixedGeneration = host.bridge->processGeneration();
-				if (assignment.direction == bridge::BusDirection::Input)
-				{
-					graph[m_mixerChannels[assignment.channel]].push_back(host.owner);
-					graph[m_mixerChannels[assignment.channel]].push_back(host.hostNode);
-				}
-				else
-				{
-					graph[host.owner].push_back(m_mixerChannels[assignment.channel]);
-					graph[host.hostNode].push_back(m_mixerChannels[assignment.channel]);
-				}
+				addPluginRouteEdges(graph, host.owner, host.hostNode(), assignment);
 			}
 			else
 			{
 				assignment.error = error;
-				prepared.error = error;
 			}
 			prepared.assignment = assignment;
 			m_pluginRoutes.push_back(std::move(prepared));
@@ -1174,44 +1140,27 @@ void Mixer::processGraph(const std::vector<AudioBusHandle*>& buses)
 
 	// Plugin bus routes contribute scheduling edges. Instrument inputs delay
 	// the hosting bus, which runs the instrument only after this point.
+	const auto hasBus = [&buses](const AudioBusHandle* bus)
+	{
+		return bus != nullptr && std::find(buses.begin(), buses.end(), bus) != buses.end();
+	};
 	for (const MixerPluginRoute& route : m_pluginRoutes)
 	{
-		if (!route.valid) { continue; }
+		if (!route.valid()) { continue; }
 		if (route.assignment.direction == bridge::BusDirection::Input)
 		{
-			bool channelNode = false;
-			for (auto* channel : m_mixerChannels)
+			if (route.hostChannel)
 			{
-				if (route.hostNode == channel)
-				{
-					++channel->m_graphDependencyCount;
-					channelNode = true;
-					break;
-				}
+				++route.hostChannel->m_graphDependencyCount;
 			}
-			if (!channelNode)
+			else if (hasBus(route.hostBus))
 			{
-				auto bus = std::find_if(buses.begin(), buses.end(), [&route](AudioBusHandle* candidate)
-				{
-					return static_cast<const void*>(candidate) == route.hostNode;
-				});
-				if (bus != buses.end()) { (*bus)->addGraphDependency(); }
+				route.hostBus->addGraphDependency();
 			}
 		}
-		else
+		else if (route.hostChannel || hasBus(route.hostBus))
 		{
-			bool channelNode = false;
-			for (auto* channel : m_mixerChannels)
-			{
-				if (route.hostNode == channel) { channelNode = true; break; }
-			}
-			if (channelNode || std::find_if(buses.begin(), buses.end(), [&route](AudioBusHandle* candidate)
-				{
-					return static_cast<const void*>(candidate) == route.hostNode;
-				}) != buses.end())
-			{
-				++m_mixerChannels[route.assignment.channel]->m_graphDependencyCount;
-			}
+			++m_mixerChannels[route.assignment.channel]->m_graphDependencyCount;
 		}
 	}
 
@@ -1232,26 +1181,12 @@ void Mixer::processGraph(const std::vector<AudioBusHandle*>& buses)
 }
 
 
-void Mixer::incrementGraphNode(void* node)
-{
-	for (auto* channel : m_mixerChannels)
-	{
-		if (node == channel)
-		{
-			channel->incrementDeps();
-			return;
-		}
-	}
-	static_cast<AudioBusHandle*>(node)->incrementGraphDependencies();
-}
-
-
 void Mixer::processPluginBusOutputsForNode(const void* hostNode)
 {
 	for (MixerPluginRoute& route : m_pluginRoutes)
 	{
-		if (route.hostNode != hostNode) { continue; }
-		if (!route.valid || !route.owner || !route.bridge
+		if (route.hostNode() != hostNode) { continue; }
+		if (!route.valid() || !route.owner || !route.bridge
 			|| route.assignment.direction != bridge::BusDirection::Output)
 		{
 			continue;
@@ -1265,7 +1200,7 @@ void Mixer::processPluginBusOutputsForNode(const void* hostNode)
 
 		const auto output = route.bridge->audioOutputBus(route.assignment.busIndex);
 		if (output.empty()) { continue; }
-		mixToChannel(output, route.busLayout, route.assignment.channel,
+		mixToChannel(output, route.assignment.busLayout, route.assignment.channel,
 			route.assignment.mapping, route.assignment.amount);
 	}
 }
@@ -1291,7 +1226,7 @@ void Mixer::processedBus(AudioBusHandle& bus)
 	}
 	for (const MixerPluginRoute& route : m_pluginRoutes)
 	{
-		if (route.valid && route.hostNode == &bus
+		if (route.valid() && route.hostBus == &bus
 			&& route.assignment.direction == bridge::BusDirection::Output
 			&& route.assignment.channel < numChannels())
 		{
@@ -1309,9 +1244,9 @@ void Mixer::processedChannel(MixerChannel& channel)
 	}
 	for (const MixerPluginRoute& route : m_pluginRoutes)
 	{
-		if (!route.valid || !route.hostNode) { continue; }
+		if (!route.valid()) { continue; }
 		if (route.assignment.direction == bridge::BusDirection::Output
-			&& route.hostNode == &channel
+			&& route.hostChannel == &channel
 			&& route.assignment.channel < numChannels())
 		{
 			m_mixerChannels[route.assignment.channel]->incrementDeps();
@@ -1319,7 +1254,8 @@ void Mixer::processedChannel(MixerChannel& channel)
 		else if (route.assignment.direction == bridge::BusDirection::Input
 			&& route.assignment.channel == static_cast<mix_ch_t>(channel.index()))
 		{
-			incrementGraphNode(route.hostNode);
+			if (route.hostChannel) { route.hostChannel->incrementDeps(); }
+			else if (route.hostBus) { route.hostBus->incrementGraphDependencies(); }
 		}
 	}
 }
@@ -1409,7 +1345,7 @@ void Mixer::mixToChannel(PlanarBufferView<const float> source,
 	if (mapping.isExplicit())
 	{
 		if (!mapping.isValid(source.channels(), destination.channels())) { return; }
-		addExplicitMapping(mapping, source, destination, amount);
+		addPlanarMapped(mapping, source, destination, amount);
 	}
 	else
 	{
@@ -1671,7 +1607,7 @@ bool Mixer::isChannelInUse(int index)
 	if (!m_mixerChannels[index]->m_receives.empty()) { return true; }
 	for (const MixerPluginRoute& route : m_pluginRoutes)
 	{
-		if (!route.valid) { continue; }
+		if (!route.valid()) { continue; }
 		if (route.assignment.channel == index) { return true; }
 	}
 

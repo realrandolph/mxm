@@ -24,12 +24,15 @@
 #ifndef MXM_AUDIO_CHANNEL_MAPPING_H
 #define MXM_AUDIO_CHANNEL_MAPPING_H
 
+#include <algorithm>
 #include <cmath>
+#include <limits>
 #include <utility>
 #include <vector>
 
 #include <QString>
 
+#include "AudioBufferView.h"
 #include "MxmTypes.h"
 
 namespace mxm
@@ -127,6 +130,25 @@ private:
 	bool m_explicit = false;
 	std::vector<Connection> m_connections;
 };
+
+//! Adds an explicit channel mapping from @a source into @a destination.
+inline void addPlanarMapped(const AudioChannelMapping& mapping,
+	PlanarBufferView<const float> source, PlanarBufferView<float> destination,
+	float gain = 1.0f, f_cnt_t maxFrames = std::numeric_limits<f_cnt_t>::max())
+{
+	const auto frames = std::min({source.frames(), destination.frames(), maxFrames});
+	if (frames == 0 || gain == 0.0f) { return; }
+	for (const auto& connection : mapping.connections())
+	{
+		const auto* in = source.bufferPtr(connection.source);
+		auto* out = destination.bufferPtr(connection.destination);
+		const auto connectionGain = connection.gain * gain;
+		for (f_cnt_t frame = 0; frame < frames; ++frame)
+		{
+			out[frame] += in[frame] * connectionGain;
+		}
+	}
+}
 
 } // namespace mxm
 

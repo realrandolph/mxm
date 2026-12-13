@@ -40,15 +40,7 @@ namespace
 {
 void refreshPluginBusRoutes()
 {
-	if (auto* mixer = Engine::mixer())
-	{
-		if (auto* audioEngine = Engine::audioEngine())
-		{
-			const auto guard = audioEngine->requestChangesGuard();
-			mixer->refreshPluginBusRoutes();
-		}
-		else { mixer->refreshPluginBusRoutes(); }
-	}
+	if (auto* mixer = Engine::mixer()) { mixer->refreshPluginBusRoutes(); }
 }
 } // namespace
 
