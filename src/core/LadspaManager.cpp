@@ -186,21 +186,31 @@ void LadspaManager::addPlugins(
 
 
 
-uint16_t LadspaManager::getPluginInputs(
-		const LADSPA_Descriptor * _descriptor )
+int LadspaManager::audioPortCount(
+		const LADSPA_Descriptor * _descriptor, bool _input )
 {
 	if( !_descriptor || !_descriptor->PortDescriptors ) { return 0; }
 
-	uint16_t inputs = 0;
+	int count = 0;
 	for( unsigned long port = 0; port < _descriptor->PortCount; ++port )
 	{
-		if( LADSPA_IS_PORT_INPUT( _descriptor->PortDescriptors[port] ) &&
-			LADSPA_IS_PORT_AUDIO( _descriptor->PortDescriptors[port] ) )
+		const auto pd = _descriptor->PortDescriptors[port];
+		if( LADSPA_IS_PORT_AUDIO( pd )
+			&& ( _input ? LADSPA_IS_PORT_INPUT( pd ) : LADSPA_IS_PORT_OUTPUT( pd ) ) )
 		{
-			++inputs;
+			++count;
 		}
 	}
-	return inputs;
+	return count;
+}
+
+
+
+
+uint16_t LadspaManager::getPluginInputs(
+		const LADSPA_Descriptor * _descriptor )
+{
+	return static_cast<uint16_t>( audioPortCount( _descriptor, true ) );
 }
 
 
@@ -209,18 +219,7 @@ uint16_t LadspaManager::getPluginInputs(
 uint16_t LadspaManager::getPluginOutputs(
 		const LADSPA_Descriptor * _descriptor )
 {
-	if( !_descriptor || !_descriptor->PortDescriptors ) { return 0; }
-
-	uint16_t outputs = 0;
-	for( unsigned long port = 0; port < _descriptor->PortCount; ++port )
-	{
-		if( LADSPA_IS_PORT_OUTPUT( _descriptor->PortDescriptors[port] ) &&
-			LADSPA_IS_PORT_AUDIO( _descriptor->PortDescriptors[port] ) )
-		{
-			++outputs;
-		}
-	}
-	return outputs;
+	return static_cast<uint16_t>( audioPortCount( _descriptor, false ) );
 }
 
 const LADSPA_PortDescriptor* LadspaManager::getPortDescriptor(const ladspa_key_t &_plugin, uint32_t _port)

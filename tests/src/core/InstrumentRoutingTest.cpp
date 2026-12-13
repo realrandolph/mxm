@@ -55,16 +55,9 @@ namespace
 class RoutingInstrumentPlugin : public bridge::IPlugin
 {
 public:
-	void setHost(bridge::IHost*) override {}
 	bool isValid() const override { return true; }
 	QString name() const override { return QStringLiteral("RoutingInstrument"); }
-	QString vendor() const override { return {}; }
-	QString version() const override { return {}; }
-	QString subCategories() const override { return {}; }
-	bool hasEditor() const override { return false; }
 	bool initialize(double, int32_t) override { return true; }
-	void setActive(bool) override {}
-	void terminate() override {}
 	int audioInputCount() const override { return 3; }
 	int audioOutputCount() const override { return 4; }
 	bool hasEventInput() const override { return true; }
@@ -85,22 +78,6 @@ public:
 			}
 		}
 	}
-
-	void noteOn(int32_t, int16_t, int16_t, float) override {}
-	void noteOff(int32_t, int16_t, int16_t, float) override {}
-	void queueParameterChange(uint32_t, float, int32_t) override {}
-	int32_t parameterCount() const override { return 0; }
-	bool parameterInfo(int32_t, bridge::ParameterInfo&) const override { return false; }
-	float parameterValue(uint32_t) const override { return 0.0f; }
-	void setParameterValue(uint32_t, float) override {}
-	bool saveState(QByteArray&) override { return false; }
-	bool loadState(const QByteArray&) override { return false; }
-	bool openEditor(void*) override { return false; }
-	void closeEditor() override {}
-	QSize editorSize() const override { return {}; }
-	bool editorIsResizable() const override { return false; }
-	QSize resizeEditor(const QSize&) override { return {}; }
-	void setEditorResizeCallback(std::function<void(int32_t, int32_t)>) override {}
 
 	int32_t audioBusCount(bridge::BusDirection direction) const override
 	{

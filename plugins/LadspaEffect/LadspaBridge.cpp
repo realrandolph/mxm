@@ -48,49 +48,6 @@ constexpr quint32 StateMagic = 0x4d584c44; // "MXLD"
 constexpr quint16 StateVersion = 1;
 constexpr int MaxStateControls = 1 << 16;
 
-auto busLayoutForChannels(int channels) -> AudioChannelLayout
-{
-	return channels == 1 ? AudioChannelLayout::mono() : AudioChannelLayout::stereo();
-}
-
-auto buildBuses(int channels, bridge::BusDirection direction)
-	-> std::vector<bridge::AudioBusInfo>
-{
-	std::vector<bridge::AudioBusInfo> buses;
-	if (channels <= 0) { return buses; }
-
-	const bool input = direction == bridge::BusDirection::Input;
-	const QString prefix = input ? QStringLiteral("input") : QStringLiteral("output");
-	const QString auxLabel = input ? QStringLiteral("Input") : QStringLiteral("Output");
-
-	const int mainChannels = std::min(channels, 2);
-	bridge::AudioBusInfo main;
-	main.index = 0;
-	main.id = prefix + QStringLiteral(":0");
-	main.name = input ? QStringLiteral("Audio In") : QStringLiteral("Audio Out");
-	main.channels = mainChannels;
-	main.isMain = true;
-	main.layout = busLayoutForChannels(mainChannels);
-	buses.push_back(main);
-
-	int offset = mainChannels;
-	int aux = 0;
-	while (offset < channels)
-	{
-		const int auxChannels = std::min(channels - offset, 2);
-		bridge::AudioBusInfo bus;
-		bus.index = static_cast<int32_t>(buses.size());
-		bus.id = prefix + QStringLiteral(":aux:") + QString::number(aux);
-		bus.name = QStringLiteral("Aux %1 %2").arg(auxLabel).arg(++aux);
-		bus.channels = auxChannels;
-		bus.isMain = false;
-		bus.layout = busLayoutForChannels(auxChannels);
-		buses.push_back(bus);
-		offset += auxChannels;
-	}
-	return buses;
-}
-
 auto descriptorError(const LADSPA_Descriptor* descriptor) -> QString
 {
 	if (!descriptor) { return QStringLiteral("No LADSPA descriptor."); }
@@ -174,30 +131,6 @@ LadspaBridge::~LadspaBridge()
 	m_portControls.clear();
 }
 
-int LadspaBridge::audioPortCount(const LADSPA_Descriptor* descriptor, bool input)
-{
-	if (!descriptor || !descriptor->PortDescriptors) { return 0; }
-
-	int count = 0;
-	for (unsigned long port = 0; port < descriptor->PortCount; ++port)
-	{
-		const auto portDescriptor = descriptor->PortDescriptors[port];
-		if (LADSPA_IS_PORT_AUDIO(portDescriptor)
-			&& (input ? LADSPA_IS_PORT_INPUT(portDescriptor)
-				: LADSPA_IS_PORT_OUTPUT(portDescriptor)))
-		{
-			++count;
-		}
-	}
-	return count;
-}
-
-bool LadspaBridge::isEffect(const LADSPA_Descriptor* descriptor)
-{
-	return audioPortCount(descriptor, true) > 0
-		&& audioPortCount(descriptor, false) > 0;
-}
-
 QString LadspaBridge::name() const
 {
 	return m_descriptor && m_descriptor->Name
@@ -220,8 +153,8 @@ void LadspaBridge::buildPorts()
 {
 	m_limitations.clear();
 	m_portControls.clear();
-	m_audioInputs = audioPortCount(m_descriptor, true);
-	m_audioOutputs = audioPortCount(m_descriptor, false);
+	m_audioInputs = LadspaManager::audioPortCount(m_descriptor, true);
+	m_audioOutputs = LadspaManager::audioPortCount(m_descriptor, false);
 
 	// A mono effect keeps the historical MXM behaviour of processing the left
 	// and right sides independently instead of collapsing the stereo track to
@@ -246,23 +179,13 @@ void LadspaBridge::buildPorts()
 			"LADSPA has %1 audio outputs; only the first %2 are connected.")
 			.arg(m_audioOutputs).arg(maxChannels);
 	}
-	if (m_busInputChannels > 2 || m_busOutputChannels > 2)
-	{
-		m_limitations << QStringLiteral(
-			"LADSPA reports a flat audio port list. Channels after the main "
-			"stereo pair are exposed as stereo auxiliary buses.");
-	}
-	if (m_busInputChannels % 2 != 0 && m_busInputChannels > 1)
-	{
-		m_limitations << QStringLiteral("The last LADSPA input auxiliary bus is mono.");
-	}
-	if (m_busOutputChannels % 2 != 0 && m_busOutputChannels > 1)
-	{
-		m_limitations << QStringLiteral("The last LADSPA output auxiliary bus is mono.");
-	}
+	m_limitations += bridge::flatAudioBusLimitations(
+		QStringLiteral("LADSPA"), m_busInputChannels, m_busOutputChannels);
 
-	m_inputBuses = buildBuses(m_busInputChannels, bridge::BusDirection::Input);
-	m_outputBuses = buildBuses(m_busOutputChannels, bridge::BusDirection::Output);
+	m_inputBuses = bridge::buildFlatAudioBuses(m_busInputChannels,
+		bridge::BusDirection::Input, QStringLiteral("0"), QStringLiteral("Audio In"));
+	m_outputBuses = bridge::buildFlatAudioBuses(m_busOutputChannels,
+		bridge::BusDirection::Output, QStringLiteral("0"), QStringLiteral("Audio Out"));
 
 	if (m_audioOutputs == 0)
 	{

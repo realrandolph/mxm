@@ -66,13 +66,9 @@ public:
 	LadspaBridge& operator=(const LadspaBridge&) = delete;
 
 	// --- bridge::IPlugin ---
-	void setHost(bridge::IHost*) override {}
 	bool isValid() const override { return m_valid; }
 	QString name() const override;
 	QString vendor() const override;
-	QString version() const override { return {}; }
-	QString subCategories() const override { return {}; }
-	bool hasEditor() const override { return false; }
 
 	bool initialize(double sampleRate, int32_t blockSize) override;
 	void setActive(bool active) override;
@@ -84,28 +80,12 @@ public:
 	int audioInputCount() const override { return m_busInputChannels; }
 	int audioOutputCount() const override { return m_busOutputChannels; }
 	QStringList audioBusLimitations() const override { return m_limitations; }
-	bool hasEventInput() const override { return false; }
 
 	void process(float* const* inputs, float* const* outputs,
 		int32_t numSamples, const bridge::ProcessContext& ctx) override;
 
-	void noteOn(int32_t, int16_t, int16_t, float) override {}
-	void noteOff(int32_t, int16_t, int16_t, float) override {}
-	void queueParameterChange(uint32_t, float, int32_t) override {}
-	int32_t parameterCount() const override { return 0; }
-	bool parameterInfo(int32_t, bridge::ParameterInfo&) const override { return false; }
-	float parameterValue(uint32_t) const override { return 0.0f; }
-	void setParameterValue(uint32_t, float) override {}
-
 	bool saveState(QByteArray& out) override;
 	bool loadState(const QByteArray& in) override;
-
-	bool openEditor(void*) override { return false; }
-	void closeEditor() override {}
-	QSize editorSize() const override { return {}; }
-	bool editorIsResizable() const override { return false; }
-	QSize resizeEditor(const QSize&) override { return {}; }
-	void setEditorResizeCallback(std::function<void(int32_t, int32_t)>) override {}
 
 	// --- LADSPA host helpers ---
 	ch_cnt_t processorCount() const { return m_processors; }
@@ -114,11 +94,6 @@ public:
 	void setControl(int control, LADSPA_Data value);
 	LADSPA_Data controlValue(int control) const;
 	QString errorString() const { return m_error; }
-
-	//! Number of audio ports in @a direction, independent of port names.
-	static int audioPortCount(const LADSPA_Descriptor* descriptor, bool input);
-	//! True for a plugin that consumes and produces audio.
-	static bool isEffect(const LADSPA_Descriptor* descriptor);
 
 private:
 	void buildPorts();

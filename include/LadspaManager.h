@@ -146,7 +146,8 @@ public:
 	const LADSPA_Descriptor *  getDescriptor(
 						const ladspa_key_t & _plugin );
 
-	// Descriptor-level port hint helpers shared by the manager and bridge adapter.
+	// Descriptor-level port helpers shared by the manager and bridge adapter.
+	static int  audioPortCount( const LADSPA_Descriptor * descriptor, bool input );
 	static bool  isPortSampleRateDependent( const LADSPA_Descriptor * descriptor, uint32_t port );
 	static float  lowerBound( const LADSPA_Descriptor * descriptor, uint32_t port );
 	static float  upperBound( const LADSPA_Descriptor * descriptor, uint32_t port );

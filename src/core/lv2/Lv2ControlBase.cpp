@@ -105,16 +105,8 @@ struct GroupCandidate
 	std::vector<PortCandidate> ports;
 };
 
-struct BusCandidate
+struct BusCandidate : GroupCandidate
 {
-	QString uri;
-	QString symbol;
-	QString label;
-	bool sidechain = false;
-	bool forceDiscrete = false;
-	bool elementsValid = false;
-	std::map<QString, int> elementByDesignation;
-	std::vector<PortCandidate> ports;
 	bridge::BusDirection direction = bridge::BusDirection::Input;
 	bool directionSplit = false;
 	bool sidechainSplit = false;
@@ -250,32 +242,25 @@ auto collectGroupElements(Lv2Manager* manager, const BusUris& uris,
 	return {elements, valid};
 }
 
+auto isDiscreteGroupUri(const LilvNode* node) -> bool
+{
+	if (!node || !lilv_node_is_uri(node)) { return false; }
+	const auto uri = QString::fromUtf8(lilv_node_as_uri(node));
+	return uri == QStringLiteral(LV2_PORT_GROUPS_PREFIX "AmbisonicGroup")
+		|| uri == QStringLiteral(LV2_PORT_GROUPS_PREFIX "MidSideGroup");
+}
+
 auto groupNeedsDiscreteLayout(Lv2Manager* manager, const BusUris& uris,
 	const LilvNode* group) -> bool
 {
-	if (group && lilv_node_is_uri(group))
-	{
-		const auto uri = QString::fromUtf8(lilv_node_as_uri(group));
-		if (uri == QStringLiteral(LV2_PORT_GROUPS_PREFIX "AmbisonicGroup")
-			|| uri == QStringLiteral(LV2_PORT_GROUPS_PREFIX "MidSideGroup"))
-		{
-			return true;
-		}
-	}
+	if (isDiscreteGroupUri(group)) { return true; }
 
 	AutoLilvNodes types(manager->findNodes(group, uris.rdfType.get(), nullptr));
 	if (!types) { return false; }
 
 	LILV_FOREACH(nodes, it, types.get())
 	{
-		const auto* type = lilv_nodes_get(types.get(), it);
-		if (!type || !lilv_node_is_uri(type)) { continue; }
-		const auto uri = QString::fromUtf8(lilv_node_as_uri(type));
-		if (uri == QStringLiteral(LV2_PORT_GROUPS_PREFIX "AmbisonicGroup")
-			|| uri == QStringLiteral(LV2_PORT_GROUPS_PREFIX "MidSideGroup"))
-		{
-			return true;
-		}
+		if (isDiscreteGroupUri(lilv_nodes_get(types.get(), it))) { return true; }
 	}
 	return false;
 }
@@ -293,17 +278,10 @@ class Lv2BridgePlugin final : public bridge::IPlugin
 public:
 	explicit Lv2BridgePlugin(Lv2ControlBase& host) : m_host(host) {}
 
-	void setHost(bridge::IHost*) override {}
 	bool isValid() const override { return m_host.isValid(); }
 	QString name() const override { return m_host.pluginName(); }
-	QString vendor() const override { return {}; }
-	QString version() const override { return {}; }
-	QString subCategories() const override { return {}; }
-	bool hasEditor() const override { return false; }
 
 	bool initialize(double, int32_t) override { return m_host.isValid(); }
-	void setActive(bool) override {}
-	void terminate() override {}
 
 	int32_t audioBusCount(bridge::BusDirection direction) const override
 	{
@@ -342,22 +320,6 @@ public:
 			static_cast<int16_t>(velocity * 127.0f));
 		m_host.handleMidiInputEvent(event, TimePos(), sampleOffset);
 	}
-	void queueParameterChange(uint32_t, float, int32_t) override {}
-
-	int32_t parameterCount() const override { return 0; }
-	bool parameterInfo(int32_t, bridge::ParameterInfo&) const override { return false; }
-	float parameterValue(uint32_t) const override { return 0.0f; }
-	void setParameterValue(uint32_t, float) override {}
-
-	bool saveState(QByteArray&) override { return false; }
-	bool loadState(const QByteArray&) override { return false; }
-
-	bool openEditor(void*) override { return false; }
-	void closeEditor() override {}
-	QSize editorSize() const override { return {}; }
-	bool editorIsResizable() const override { return false; }
-	QSize resizeEditor(const QSize&) override { return {}; }
-	void setEditorResizeCallback(std::function<void(int32_t, int32_t)>) override {}
 
 private:
 	Lv2ControlBase& m_host;
@@ -810,14 +772,9 @@ void Lv2ControlBase::buildAudioBusesForProc(Lv2Proc& proc,
 			{
 				if (groupSidechain && !sidechainPart) { continue; }
 
-				BusCandidate candidate;
-				candidate.uri = group.uri;
-				candidate.symbol = group.symbol;
-				candidate.label = group.label;
+				BusCandidate candidate{group};
+				candidate.ports.clear();
 				candidate.sidechain = groupSidechain || sidechainPart;
-				candidate.forceDiscrete = group.forceDiscrete;
-				candidate.elementsValid = group.elementsValid;
-				candidate.elementByDesignation = group.elementByDesignation;
 				candidate.direction = direction;
 				candidate.directionSplit = directionSplit;
 				candidate.sidechainSplit = !groupSidechain
