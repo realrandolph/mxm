@@ -791,12 +791,15 @@ private slots:
 		QCOMPARE(mixer->totalLatencySamples(), f_cnt_t{88});
 		QVERIFY(!mixer->hasPendingLatencyChange());
 
-		// 2. Bridge reset while the owning Model/Effect remains alive (e.g. VeSTige reload):
-		//    pending latency notifications must never dereference the destroyed bridge.
-		effect->rawPlugin()->setLatency(120, false);
-		mixer->requestLatencyRecalculation();
+		// 2. Bridge reset while a deferred latency notification is pending and the
+		//    owning Model/Effect remains alive (e.g. VeSTige reload): servicing the
+		//    pending change must never dereference the destroyed bridge.
+		mixer->mixToChannel(*impulse, layout, ch);
+		effect->rawPlugin()->scheduleProcessLatencyChange(0, 120);
+		Engine::audioEngine()->renderNextPeriod();
+		QVERIFY(mixer->hasPendingLatencyChange());
 		effect->resetBridgeForTest();
-		mixer->serviceLatencyChanges();
+		QVERIFY(mixer->serviceLatencyChanges());
 		QCoreApplication::processEvents();
 		QCOMPARE(mixer->totalLatencySamples(), f_cnt_t{0});
 	}
