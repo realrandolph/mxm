@@ -72,10 +72,11 @@ public:
 	void process()
 	{
 		auto expected = ProcessingState::Queued;
-		if (m_state.compare_exchange_strong(expected, ProcessingState::InProgress))
+		if (m_state.compare_exchange_strong(expected, ProcessingState::InProgress, std::memory_order_acq_rel))
 		{
 			doProcessing();
-			m_state = ProcessingState::Done;
+			m_state.store(ProcessingState::Done, std::memory_order_release);
+			onProcessingFinished();
 		}
 	}
 
@@ -87,6 +88,9 @@ public:
 
 protected:
 	virtual void doProcessing() = 0;
+	//! Invoked immediately after @ref ProcessingState::Done is published.
+	//! Downstream DAG notifications belong here so consumers never observe InProgress.
+	virtual void onProcessingFinished() {}
 
 	std::atomic<ProcessingState> m_state;
 } ;

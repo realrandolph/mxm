@@ -148,8 +148,9 @@ bool AudioBusHandle::isMuted() const
 void AudioBusHandle::prepareGraph()
 {
 	m_graphDependencyCount = 0;
-	m_graphDependenciesMet.store(0);
-	m_graphQueued.store(false);
+	m_activeInGraph = true;
+	m_graphDependenciesMet.store(0, std::memory_order_relaxed);
+	m_graphQueued.store(false, std::memory_order_relaxed);
 	reset();
 }
 
@@ -357,7 +358,6 @@ void AudioBusHandle::doProcessing()
 		{
 			resetLatencyCompensation();
 		}
-		if (auto* mixer = Engine::mixer()) { mixer->processedBus(*this); }
 		return;
 	}
 
@@ -480,6 +480,14 @@ void AudioBusHandle::doProcessing()
 	if (auto* mixer = Engine::mixer())
 	{
 		mixer->processPluginBusOutputs(*this);
+	}
+}
+
+
+void AudioBusHandle::onProcessingFinished()
+{
+	if (auto* mixer = Engine::mixer())
+	{
 		mixer->processedBus(*this);
 	}
 }

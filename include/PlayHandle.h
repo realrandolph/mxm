@@ -91,6 +91,9 @@ public:
 
 	// required for ThreadableJob
 	void doProcessing() override;
+	void onProcessingFinished() override;
+
+	void setGraphNotifyBus(bool notify) { m_notifyBusOnComplete = notify; }
 
 	bool requiresProcessing() const override
 	{
@@ -182,6 +185,7 @@ private:
 	SampleFrame* m_playHandleBuffer;
 	bool m_bufferReleased;
 	bool m_usesBuffer;
+	bool m_notifyBusOnComplete = false;
 	AudioBusHandle* m_audioBusHandle;
 } ;
 

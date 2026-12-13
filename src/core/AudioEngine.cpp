@@ -736,41 +736,30 @@ void AudioEngine::renderStageNoteSetup(InputClockTime blockStartTime)
 
 
 
-void AudioEngine::renderStageInstruments()
-{
-	AudioEngineProfiler::Probe profilerProbe(m_profiler, AudioEngineProfiler::DetailType::Instruments);
-
-	AudioEngineWorkerThread::fillJobQueue(m_playHandles);
-	AudioEngineWorkerThread::startAndWaitForJobs();
-}
-
-
-
-void AudioEngine::renderStageEffects()
+void AudioEngine::renderStageGraph()
 {
 	AudioEngineProfiler::Probe profilerProbe(m_profiler, AudioEngineProfiler::DetailType::Effects);
 
-	// STAGE 2: process track buses and mixer channels as one dependency graph.
-	Engine::mixer()->processGraph(m_audioBusHandles);
+	// Execute PlayHandles -> AudioBusHandles (instruments & track FX) -> MixerChannels -> Master
+	// in a single dependency-aware DAG without a global instrument-to-effect barrier.
+	Engine::mixer()->processGraph(m_audioBusHandles, &m_playHandles);
 
-	// removed all play handles which are done
-	for( PlayHandleList::Iterator it = m_playHandles.begin();
-						it != m_playHandles.end(); )
+	// Remove finished play handles, honoring thread-affinity deletion constraints.
+	for (PlayHandleList::Iterator it = m_playHandles.begin(); it != m_playHandles.end(); )
 	{
-		if( ( *it )->affinityMatters() &&
-			( *it )->affinity() != QThread::currentThread() )
+		if ((*it)->affinityMatters() && (*it)->affinity() != QThread::currentThread())
 		{
 			++it;
 			continue;
 		}
-		if( ( *it )->isFinished() )
+		if ((*it)->isFinished())
 		{
 			if (auto bus = (*it)->audioBusHandle()) { bus->removePlayHandle(*it); }
-			if((*it)->type() == PlayHandle::Type::NotePlayHandle)
+			if ((*it)->type() == PlayHandle::Type::NotePlayHandle)
 			{
-				NotePlayHandleManager::release((NotePlayHandle*)*it);
+				NotePlayHandleManager::release(static_cast<NotePlayHandle*>(*it));
 			}
-			else delete *it;
+			else { delete *it; }
 			it = m_playHandles.erase(it);
 		}
 		else
@@ -847,10 +836,9 @@ void AudioEngine::renderNextPeriod()
 	m_profiler.startPeriod();
 	s_renderingThread = true;
 
-	renderStageNoteSetup(blockStartTime);     // STAGE 0: clear old play handles and buffers, setup new play handles
-	renderStageInstruments();   // STAGE 1: run and render all play handles
-	renderStageEffects();       // STAGE 2: process effects of all instrument- and sampletracks
-	renderStageMix();           // STAGE 3: do master mix in mixer
+	renderStageNoteSetup(blockStartTime); // STAGE 0: setup play handles and swap buffers
+	renderStageGraph();                   // STAGE 1: unified dependency-aware DAG (play handles -> buses -> mixer)
+	renderStageMix();                     // STAGE 2: master mix and modulation tick
 
 	s_renderingThread = false;
 	m_profiler.finishPeriod(outputSampleRate(), m_framesPerPeriod);

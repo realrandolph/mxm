@@ -264,11 +264,11 @@ inline void MixerChannel::processed()
 
 void MixerChannel::incrementDeps()
 {
-	const auto i = m_dependenciesMet++ + 1;
-	if( i >= m_receives.size() + m_graphDependencyCount && ! m_queued )
+	const auto i = m_dependenciesMet.fetch_add(1, std::memory_order_acq_rel) + 1;
+	if (i >= m_receives.size() + m_graphDependencyCount
+		&& !m_queued.exchange(true, std::memory_order_acq_rel))
 	{
-		m_queued = true;
-		AudioEngineWorkerThread::addJob( this );
+		AudioEngineWorkerThread::addJob(this);
 	}
 }
 
@@ -454,7 +454,12 @@ void MixerChannel::doProcessing()
 		m_peaksUpdated.store(true, std::memory_order_release);
 	}
 
-	// increment dependency counter of all receivers
+	// Note: downstream dependency notification runs in onProcessingFinished()
+	// after ThreadableJob::ProcessingState::Done is published.
+}
+
+void MixerChannel::onProcessingFinished()
+{
 	processed();
 }
 
@@ -1615,7 +1620,8 @@ auto Mixer::compiledBus(const AudioBusHandle* bus) const -> const CompiledTopolo
 }
 
 
-void Mixer::processGraph(const std::vector<AudioBusHandle*>& buses)
+void Mixer::processGraph(const std::vector<AudioBusHandle*>& buses,
+	const PlayHandleList* playHandles)
 {
 	AudioEngineWorkerThread::resetJobQueue(
 		AudioEngineWorkerThread::JobQueue::OperationMode::Dynamic);
@@ -1647,6 +1653,39 @@ void Mixer::processGraph(const std::vector<AudioBusHandle*>& buses)
 		}
 	}
 
+	// Phase 1: register play-handle -> owning-bus dependencies before queuing
+	// any job so every graphDependencyCount is finalized prior to worker wakeup.
+	if (playHandles)
+	{
+		for (PlayHandle* ph : *playHandles)
+		{
+			if (!ph || !ph->requiresProcessing()) { continue; }
+			ph->reset();
+			AudioBusHandle* bus = ph->audioBusHandle();
+			if (bus && bus->isActiveInGraph())
+			{
+				bus->addGraphDependency();
+				ph->setGraphNotifyBus(true);
+			}
+			else
+			{
+				ph->setGraphNotifyBus(false);
+			}
+		}
+	}
+
+	// Phase 2: enqueue all immediately runnable DAG roots (play handles,
+	// dependency-free buses, and dependency-free mixer channels).
+	if (playHandles)
+	{
+		for (PlayHandle* ph : *playHandles)
+		{
+			if (ph && ph->requiresProcessing())
+			{
+				AudioEngineWorkerThread::addJob(ph);
+			}
+		}
+	}
 	for (auto* bus : buses)
 	{
 		if (bus->graphDependencyCount() == 0) { bus->queueGraphJob(); }
@@ -1661,6 +1700,11 @@ void Mixer::processGraph(const std::vector<AudioBusHandle*>& buses)
 	}
 
 	AudioEngineWorkerThread::startAndWaitForJobs();
+
+	for (auto* bus : buses)
+	{
+		bus->setActiveInGraph(false);
+	}
 }
 
 

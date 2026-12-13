@@ -100,11 +100,14 @@ public:
 
 	// ThreadableJob stuff
 	void doProcessing() override;
+	void onProcessingFinished() override;
 	bool requiresProcessing() const override { return true; }
 	bool isMuted() const;
 
 	//! Graph scheduling used by Mixer::processGraph().
 	void prepareGraph();
+	void setActiveInGraph(bool active) { m_activeInGraph = active; }
+	auto isActiveInGraph() const -> bool { return m_activeInGraph; }
 	void setGraphDependencyCount(std::size_t count) { m_graphDependencyCount = count; }
 	void addGraphDependency() { ++m_graphDependencyCount; }
 	auto graphDependencyCount() const -> std::size_t { return m_graphDependencyCount; }
@@ -154,6 +157,7 @@ private:
 
 	std::size_t m_graphDependencyCount = 0;
 	std::size_t m_topologyIndex = static_cast<std::size_t>(-1);
+	bool m_activeInGraph = false;
 	std::atomic<std::size_t> m_graphDependenciesMet{0};
 	std::atomic<bool> m_graphQueued{false};
 

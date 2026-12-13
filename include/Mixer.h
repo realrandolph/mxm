@@ -33,6 +33,7 @@
 #include "EffectChain.h"
 #include "JournallingObject.h"
 #include "Model.h"
+#include "PlayHandle.h"
 #include "PluginBusRouting.h"
 #include "ThreadableJob.h"
 
@@ -111,7 +112,7 @@ public:
 	FloatModel m_volumeModel;
 	QString m_name;
 	QMutex m_lock;
-	bool m_queued; // are we queued up for rendering yet?
+	std::atomic<bool> m_queued{false}; // are we queued up for rendering yet?
 	bool m_muted; // are we muted? updated per period so we don't have to call m_muteModel.value() twice
 
 	// pointers to other channels that this one sends to
@@ -164,6 +165,7 @@ public:
 
 private:
 	void doProcessing() override;
+	void onProcessingFinished() override;
 	int m_channelIndex;
 	std::optional<QColor> m_color;
 };
@@ -365,8 +367,9 @@ signals:
 	void latencyChanged(mxm::f_cnt_t totalLatencySamples);
 
 public:
-	//! Renders all track buses and mixer channels as one dependency graph.
-	void processGraph(const std::vector<AudioBusHandle*>& buses);
+	//! Renders play handles, track buses, and mixer channels as one unified dependency DAG.
+	void processGraph(const std::vector<AudioBusHandle*>& buses,
+		const PlayHandleList* playHandles = nullptr);
 	//! Explains why a plugin-bus assignment cannot be used right now.
 	auto pluginBusRouteError(const Plugin* owner, const PluginBusRoute& route) const -> QString;
 	//! Mixes prepared auxiliary outputs hosted by a bus or mixer channel.

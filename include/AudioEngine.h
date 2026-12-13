@@ -505,8 +505,7 @@ private:
 	auto audioBlockStartTime() const -> InputClockTime;
 
 	void renderStageNoteSetup(InputClockTime blockStartTime);
-	void renderStageInstruments();
-	void renderStageEffects();
+	void renderStageGraph();
 	void renderStageMix();
 
 
