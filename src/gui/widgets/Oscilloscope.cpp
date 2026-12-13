@@ -73,13 +73,14 @@ Oscilloscope::~Oscilloscope()
 
 
 
-void Oscilloscope::updateAudioBuffer(const SampleFrame* buffer)
+void Oscilloscope::updateFromEngine()
 {
-	if( !Engine::getSong()->isExporting() )
+	if (!Engine::getSong()->isExporting())
 	{
-		const f_cnt_t frames = Engine::audioEngine()->framesPerPeriod();
-		memcpy(m_buffer, buffer, sizeof(SampleFrame) * frames);
+		Engine::audioEngine()->copyRenderedMasterStereo(
+			m_buffer, Engine::audioEngine()->framesPerPeriod());
 	}
+	update();
 }
 
 
@@ -92,19 +93,13 @@ void Oscilloscope::setActive( bool _active )
 	{
 		connect( getGUI()->mainWindow(),
 					SIGNAL(periodicUpdate()),
-					this, SLOT(update()));
-		connect( Engine::audioEngine(),
-			SIGNAL(nextAudioBuffer(const mxm::SampleFrame*)),
-			this, SLOT(updateAudioBuffer(const mxm::SampleFrame*)));
+					this, SLOT(updateFromEngine()));
 	}
 	else
 	{
 		disconnect( getGUI()->mainWindow(),
 					SIGNAL(periodicUpdate()),
-					this, SLOT(update()));
-		disconnect( Engine::audioEngine(),
-			SIGNAL(nextAudioBuffer(const mxm::SampleFrame*)),
-			this, SLOT(updateAudioBuffer(const mxm::SampleFrame*)));
+					this, SLOT(updateFromEngine()));
 		// we have to update (remove last waves),
 		// because timer doesn't do that anymore
 		update();

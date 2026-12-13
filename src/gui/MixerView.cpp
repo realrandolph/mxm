@@ -608,30 +608,15 @@ void MixerView::updateFaders()
 
 	for (int i = 0; i < m_mixerChannelViews.size(); ++i)
 	{
+		MixerChannel* ch = m->mixerChannel(i);
+		if (!ch->takePeaksUpdated()) { continue; }
+		const float peakL = ch->peak(0);
+		const float peakR = ch->channelLayout().channels() > 1 ? ch->peak(1) : peakL;
 		const float opl = m_mixerChannelViews[i]->m_fader->getPeak_L();
 		const float opr = m_mixerChannelViews[i]->m_fader->getPeak_R();
-		const float fallOff = 1.25;
-		if (m->mixerChannel(i)->m_peakLeft >= opl/fallOff)
-		{
-			m_mixerChannelViews[i]->m_fader->setPeak_L(m->mixerChannel(i)->m_peakLeft);
-			// Set to -1 so later we'll know if this value has been refreshed yet.
-			m->mixerChannel(i)->m_peakLeft = -1;
-		}
-		else if (m->mixerChannel(i)->m_peakLeft != -1)
-		{
-			m_mixerChannelViews[i]->m_fader->setPeak_L(opl/fallOff);
-		}
-
-		if (m->mixerChannel(i)->m_peakRight >= opr/fallOff)
-		{
-			m_mixerChannelViews[i]->m_fader->setPeak_R(m->mixerChannel(i)->m_peakRight);
-			// Set to -1 so later we'll know if this value has been refreshed yet.
-			m->mixerChannel(i)->m_peakRight = -1;
-		}
-		else if (m->mixerChannel(i)->m_peakRight != -1)
-		{
-			m_mixerChannelViews[i]->m_fader->setPeak_R(opr/fallOff);
-		}
+		constexpr float fallOff = 1.25f;
+		m_mixerChannelViews[i]->m_fader->setPeak_L(peakL >= opl / fallOff ? peakL : opl / fallOff);
+		m_mixerChannelViews[i]->m_fader->setPeak_R(peakR >= opr / fallOff ? peakR : opr / fallOff);
 	}
 }
 

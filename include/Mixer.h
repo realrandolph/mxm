@@ -97,8 +97,6 @@ public:
 	// set to true if any effect in the channel is enabled and running
 	bool m_stillRunning;
 
-	float m_peakLeft;
-	float m_peakRight;
 	std::unique_ptr<AudioBuffer> m_buffer;
 	AudioChannelLayout m_channelLayout;
 	ComboBoxModel m_channelLayoutModel;
@@ -106,6 +104,7 @@ public:
 	std::vector<AudioChannelLayout> m_layoutChoices;
 	//! Peak level for every logical channel, indexed by speaker channel.
 	std::vector<float> m_peaks;
+	std::atomic<bool> m_peaksUpdated{false};
 	bool m_muteBeforeSolo;
 	BoolModel m_muteModel;
 	BoolModel m_soloModel;
@@ -144,6 +143,11 @@ public:
 	auto peak(ch_cnt_t channel) const -> float
 	{
 		return channel < m_peaks.size() ? m_peaks[channel] : 0.f;
+	}
+	//! @returns true once per rendered period when fresh peaks are available.
+	auto takePeaksUpdated() -> bool
+	{
+		return m_peaksUpdated.exchange(false, std::memory_order_acq_rel);
 	}
 
 	bool requiresProcessing() const override { return true; }

@@ -326,20 +326,13 @@ public:
 	f_cnt_t framesPerAudioBuffer() const { return m_framesPerAudioBuffer; }
 
 	/**
-	 * @brief Renders the next audio period.
+	 * @brief Renders the next audio period into the master layout buffer.
 	 *
 	 * An audio period is a fixed-size chunk of audio the engine generates, and represents a single cycle of the
 	 * engine's output. The rendering is chunked into smaller periods to timely handle per-buffer updates like
 	 * non-sample-accurate automation, as well as to improve memory cache performance.
-	 *
-	 * The audio period generated is interleaved and stereo.
-	 *
-	 * @note The audio period returned is non-owning and will be changed on subsequent calls to @ref renderNextPeriod()
-	 * and @ref renderNextBuffer(). Callers must copy the data into their own local buffers if they need it to persist.
-	 *
-	 * @returns A non-owning buffer to the next audio period.
 	 */
-	std::span<const SampleFrame> renderNextPeriod();
+	void renderNextPeriod();
 
 	/**
 	 * @brief Renders an audio buffer into @a dst.
@@ -375,6 +368,10 @@ public:
 		return logicalBuffers(*m_masterBufferRead, m_masterLayout);
 	}
 
+	//! Copies a stereo downmix of the last rendered master period into @a dst
+	//! for UI visualization without blocking the audio callback.
+	auto copyRenderedMasterStereo(SampleFrame* dst, f_cnt_t maxFrames) const -> bool;
+
 	//! Block until a change in model can be done (i.e. wait for audio thread)
 	void requestChangeInModel();
 	void doneChangeInModel();
@@ -403,7 +400,6 @@ signals:
 	void inputSourcesChanged();
 	void audioDeviceChanged(
 		bool input, const QString& previousDevice, const QString& currentDevice, bool available);
-	void nextAudioBuffer(const mxm::SampleFrame* buffer);
 
 
 private:
@@ -544,12 +540,10 @@ private:
 	f_cnt_t m_renderCallbackFrame = 0;
 	mutable std::mutex m_trackInputMutex;
 
-	std::unique_ptr<SampleFrame[]> m_outputBufferRead;
-	std::unique_ptr<SampleFrame[]> m_outputBufferWrite;
 	f_cnt_t m_outputBufferReadIndex;
 
-	//! Master-layout render buffers. The stereo arrays above are the legacy
-	//! hardware/UI view and are downmixed from these.
+	//! Master-layout render buffers. Hardware devices and UI visualization
+	//! read/downmix from these directly.
 	AudioChannelLayout m_masterLayout;
 	std::unique_ptr<AudioBuffer> m_masterBufferRead;
 	std::unique_ptr<AudioBuffer> m_masterBufferWrite;
@@ -582,7 +576,7 @@ private:
 	bool m_clearSignal;
 	std::atomic<bool> m_sanitizationEnabled = false;
 
-	std::recursive_mutex m_changeMutex;
+	mutable std::recursive_mutex m_changeMutex;
 
 	friend class Engine;
 	friend class AudioEngineWorkerThread;

@@ -81,8 +81,6 @@ AudioEngine::AudioEngine(bool renderOnly)
 	, m_framesPerPeriod(std::min(m_framesPerAudioBuffer, DEFAULT_BUFFER_SIZE))
 	, m_baseSampleRate(
 		std::max(ConfigManager::inst()->value("audioengine", "samplerate").toInt(), SUPPORTED_SAMPLERATES.front()))
-	, m_outputBufferRead(nullptr)
-	, m_outputBufferWrite(nullptr)
 	, m_outputBufferReadIndex(0)
 	, m_workers()
 	, m_numWorkers(QThread::idealThreadCount() - 1)
@@ -96,8 +94,6 @@ AudioEngine::AudioEngine(bool renderOnly)
 	, m_sanitizationEnabled(ConfigManager::inst()->value("audioengine", "sanitizemix", "1").toInt())
 {
 	BufferManager::init( m_framesPerPeriod );
-	m_outputBufferRead = std::make_unique<SampleFrame[]>(m_framesPerPeriod);
-	m_outputBufferWrite = std::make_unique<SampleFrame[]>(m_framesPerPeriod);
 	m_masterLayout = AudioChannelLayout::stereo();
 	m_masterBufferRead = createChannelBuffer(m_framesPerPeriod, m_masterLayout);
 	m_masterBufferWrite = createChannelBuffer(m_framesPerPeriod, m_masterLayout);
@@ -789,8 +785,7 @@ void AudioEngine::renderStageMix()
 	Mixer *mixer = Engine::mixer();
 	mixer->masterMix(*m_masterBufferWrite);
 
-	// Apply master gain to every logical channel before producing the legacy
-	// stereo view used by hardware devices and the UI.
+	// Apply master gain to every logical channel.
 	auto master = logicalBuffers(*m_masterBufferWrite, m_masterLayout);
 	for (ch_cnt_t channel = 0; channel < master.channels(); ++channel)
 	{
@@ -800,10 +795,6 @@ void AudioEngine::renderStageMix()
 			samples[frame] *= m_masterGain;
 		}
 	}
-	downmixToStereo(master, m_masterLayout,
-		InterleavedBufferView<float, 2>{m_outputBufferWrite.get(), m_framesPerPeriod});
-
-	emit nextAudioBuffer(m_outputBufferRead.get());
 
 	// and trigger LFOs
 	EnvelopeAndLfoParameters::instances()->trigger();
@@ -844,7 +835,7 @@ auto AudioEngine::audioBlockStartTime() const -> InputClockTime
 		+ std::chrono::duration_cast<InputClockTime::duration>(offset);
 }
 
-std::span<const SampleFrame> AudioEngine::renderNextPeriod()
+void AudioEngine::renderNextPeriod()
 {
 	const auto lock = std::lock_guard{m_changeMutex};
 	const auto blockStartTime = audioBlockStartTime();
@@ -860,15 +851,21 @@ std::span<const SampleFrame> AudioEngine::renderNextPeriod()
 	s_renderingThread = false;
 	m_profiler.finishPeriod(outputSampleRate(), m_framesPerPeriod);
 	m_outputBufferReadIndex = 0;
+}
 
-	return {m_outputBufferRead.get(), m_framesPerPeriod};
+auto AudioEngine::copyRenderedMasterStereo(SampleFrame* dst, f_cnt_t maxFrames) const -> bool
+{
+	if (!dst || maxFrames == 0) { return false; }
+	std::unique_lock<std::recursive_mutex> lock(m_changeMutex, std::try_to_lock);
+	if (!lock.owns_lock() || !m_masterBufferRead) { return false; }
+	const f_cnt_t frames = std::min(maxFrames, m_framesPerPeriod);
+	const auto source = logicalBuffers(*m_masterBufferRead, m_masterLayout);
+	downmixToStereo(source, m_masterLayout, InterleavedBufferView<float, 2>{dst, frames});
+	return true;
 }
 
 void AudioEngine::swapBuffers()
 {
-	std::swap(m_outputBufferRead, m_outputBufferWrite);
-	zeroSampleFrames(m_outputBufferWrite.get(), m_framesPerPeriod);
-
 	std::swap(m_masterBufferRead, m_masterBufferWrite);
 	if (m_masterBufferWrite) { m_masterBufferWrite->silenceAllChannels(); }
 }

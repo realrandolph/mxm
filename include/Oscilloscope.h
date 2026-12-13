@@ -74,7 +74,7 @@ protected:
 
 
 protected slots:
-	void updateAudioBuffer(const mxm::SampleFrame* buffer);
+	void updateFromEngine();
 
 private:
 	bool clips(float level) const;
