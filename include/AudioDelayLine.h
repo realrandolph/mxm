@@ -102,27 +102,7 @@ public:
 			return;
 		}
 
-		const auto activeChannels = std::min(count, m_channels);
-		const f_cnt_t delay = m_delaySamples;
-		f_cnt_t nextWrite = m_writePos;
-
-		for (ch_cnt_t c = 0; c < activeChannels; ++c)
-		{
-			float* ring = m_storage.data() + static_cast<std::size_t>(c) * delay;
-			const float* in = src.bufferPtr(c);
-			float* out = dst.bufferPtr(c);
-			f_cnt_t w = m_writePos;
-			for (f_cnt_t f = 0; f < frames; ++f)
-			{
-				const float delayed = ring[w];
-				ring[w] = in[f];
-				out[f] = delayed;
-				if (++w == delay) { w = 0; }
-			}
-			nextWrite = w;
-		}
-		m_writePos = nextWrite;
-		updatePending(frames, inputHasSignal);
+		stepRing(src.data(), count, dst, frames, inputHasSignal);
 	}
 
 	//! In-place convenience overload.
@@ -149,32 +129,42 @@ public:
 			return;
 		}
 
-		const auto activeChannels = std::min(dst.channels(), m_channels);
+		stepRing(nullptr, dst.channels(), dst, frames, false);
+	}
+
+private:
+	void stepRing(const float* const* srcPtrs, ch_cnt_t count,
+		PlanarBufferView<float> dst, f_cnt_t frames, bool inputHasSignal)
+	{
+		const auto activeChannels = std::min(count, m_channels);
 		const f_cnt_t delay = m_delaySamples;
 		f_cnt_t nextWrite = m_writePos;
 
 		for (ch_cnt_t c = 0; c < activeChannels; ++c)
 		{
 			float* ring = m_storage.data() + static_cast<std::size_t>(c) * delay;
+			const float* in = srcPtrs ? srcPtrs[c] : nullptr;
 			float* out = dst.bufferPtr(c);
 			f_cnt_t w = m_writePos;
 			for (f_cnt_t f = 0; f < frames; ++f)
 			{
-				out[f] = ring[w];
-				ring[w] = 0.0f;
+				const float delayed = ring[w];
+				ring[w] = in ? in[f] : 0.0f;
+				out[f] = delayed;
 				if (++w == delay) { w = 0; }
 			}
 			nextWrite = w;
 		}
-		for (ch_cnt_t c = activeChannels; c < dst.channels(); ++c)
+		if (!srcPtrs)
 		{
-			std::fill_n(dst.bufferPtr(c), frames, 0.0f);
+			for (ch_cnt_t c = activeChannels; c < dst.channels(); ++c)
+			{
+				std::fill_n(dst.bufferPtr(c), frames, 0.0f);
+			}
 		}
 		m_writePos = nextWrite;
-		updatePending(frames, false);
+		updatePending(frames, inputHasSignal);
 	}
-
-private:
 	void updatePending(f_cnt_t frames, bool inputHasSignal)
 	{
 		if (inputHasSignal)

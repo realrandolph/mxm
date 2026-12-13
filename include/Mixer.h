@@ -479,7 +479,6 @@ private:
 	std::atomic<f_cnt_t> m_totalLatencySamples{0};
 	std::vector<f_cnt_t> m_channelArrivalLatency;
 	std::vector<f_cnt_t> m_channelOutputLatency;
-	std::unordered_map<const AudioBusHandle*, f_cnt_t> m_busArrivalLatency;
 	std::unordered_map<const AudioBusHandle*, f_cnt_t> m_busOutputLatency;
 	std::unordered_map<const AudioBusHandle*, f_cnt_t> m_busPathLatency;
 } ;
