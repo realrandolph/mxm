@@ -199,6 +199,8 @@ public:
 	virtual void parameterEdited(uint32_t id, float valueNormalized) = 0;
 	//! Called when the plugin requests a component restart.
 	virtual void restartRequested(int32_t flags) = 0;
+	//! Called when the plugin's reported processing latency changes.
+	virtual void latencyChanged() {}
 };
 
 //! The format-neutral plugin interface, implemented by format adapters.
@@ -239,6 +241,10 @@ public:
 	//! Adapter-specific bus limitations that the host must surface.
 	virtual QStringList audioBusLimitations() const { return {}; }
 	virtual bool hasEventInput() const { return false; }
+	//! Current processing latency reported by the plugin, in samples.
+	virtual uint32_t latencySamples() const { return 0; }
+	//! Re-queries latency on the model thread (e.g. deactivate/reactivate for VST3).
+	virtual void refreshLatency() {}
 
 	// --- audio processing (audio thread) ---
 	virtual void process(float* const* inputs, float* const* outputs,

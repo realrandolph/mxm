@@ -103,8 +103,15 @@ Effect::Effect( const Plugin::Descriptor * _desc,
 	m_wetDryModel.setCenterValue(0);
 
 	// Call the virtual method onEnabledChanged so that effects can react to changes,
-	// e.g. by resetting state.
-	connect(&m_enabledModel, &BoolModel::dataChanged, [this] { onEnabledChanged(); });
+	// e.g. by resetting state, and update graph delay compensation if latent.
+	connect(&m_enabledModel, &BoolModel::dataChanged, [this]
+	{
+		onEnabledChanged();
+		if (latencySamples() > 0 || m_dryDelay.delaySamples() > 0)
+		{
+			notifyLatencyChanged();
+		}
+	});
 }
 
 void Effect::saveSettings( QDomDocument & _doc, QDomElement & _this )
@@ -154,7 +161,9 @@ bool Effect::processAudioBuffer(AudioBuffer& inOut, const AudioChannelLayout& la
 	if (!isAwake())
 	{
 		const auto channels = processedChannels(effectLayout);
-		if (!inOut.hasSignal(channels))
+		const bool hasDryActivity = m_dryDelay.delaySamples() > 0
+			&& (inOut.hasAnySignal() || m_dryDelay.hasPendingAudio());
+		if (!inOut.hasSignal(channels) && !hasDryActivity)
 		{
 			// Sleeping plugins zero the channels they write to, preventing a
 			// sudden passthrough when auto-quit sleeps them. Channels the
@@ -185,7 +194,9 @@ bool Effect::processAudioBuffer(AudioBuffer& inOut, const AudioChannelLayout& la
 	const auto sanitized = Engine::audioEngine()->sanitizationEnabled()
 		? inOut.sanitize(channels) : false;
 	m_corrupted.store(sanitized, std::memory_order_relaxed);
-	const bool silentOutput = inOut.updateSilenceFlags(channels);
+	const bool silentOutput = (m_dryDelay.delaySamples() > 0
+		? inOut.updateAllSilenceFlags()
+		: inOut.updateSilenceFlags(channels)) && !m_dryDelay.hasPendingAudio();
 
 	switch (status)
 	{
@@ -210,6 +221,13 @@ bool Effect::processAudioBufferImpl(AudioBuffer& inOut,
 	return processPluginBridge(inOut, layout, status);
 }
 
+void Effect::prepareLatencyCompensation(const AudioChannelLayout& layout)
+{
+	const auto latency = effectiveLatencySamples();
+	const auto channels = std::max<ch_cnt_t>(layout.channels(), DEFAULT_CHANNELS);
+	m_dryDelay.prepare(channels, latency);
+}
+
 bool Effect::processPluginBridge(AudioBuffer& inOut, const AudioChannelLayout& layout,
 	ProcessStatus& status, float wet, float dry)
 {
@@ -225,6 +243,12 @@ bool Effect::processPluginBridge(AudioBuffer& inOut, const AudioChannelLayout& l
 	const f_cnt_t frames = inOut.frames();
 	bridge->copyBuffersFromLmms(buffers, layout, frames);
 	copyPluginBusInputs(frames);
+
+	if (m_dryDelay.delaySamples() > 0)
+	{
+		// Keep dry mix and unprocessed surround channels aligned with plugin latency.
+		m_dryDelay.processInPlace(buffers, inOut.hasAnySignal());
+	}
 
 	bridge->run(frames);
 	bridge->mixBuffersToLmms(buffers, layout, frames, wet, dry);
@@ -270,6 +294,12 @@ bool StereoEffectAdapter::processAudioBufferImpl(AudioBuffer& inOut,
 	for (f_cnt_t frame = 0; frame < frames; ++frame)
 	{
 		stereoScratch[frame] = SampleFrame(left[frame], right[frame]);
+	}
+
+	if (m_dryDelay.delaySamples() > 0 && layout.channels() > DEFAULT_CHANNELS)
+	{
+		// Align pass-through surround channels with a latent stereo effect.
+		m_dryDelay.processInPlace(logicalBuffers(inOut, layout), inOut.hasAnySignal());
 	}
 
 	status = processStereo(stereoScratch.data(), frames);

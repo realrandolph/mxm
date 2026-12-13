@@ -124,9 +124,25 @@ Vst2Plugin::Vst2Plugin(QSharedPointer<VstPlugin> plugin)
 {
 	rebuildBuses();
 	refreshParameters(false);
+	if (m_vst)
+	{
+		m_latencyConnection = QObject::connect(m_vst.data(), &VstPlugin::latencyChanged,
+			[this](int)
+			{
+				if (m_host) { m_host->latencyChanged(); }
+			});
+	}
 }
 
-Vst2Plugin::~Vst2Plugin() = default;
+Vst2Plugin::~Vst2Plugin()
+{
+	QObject::disconnect(m_latencyConnection);
+}
+
+uint32_t Vst2Plugin::latencySamples() const
+{
+	return m_vst ? static_cast<uint32_t>(std::max(0, m_vst->latencySamples())) : 0;
+}
 
 bool Vst2Plugin::isValid() const
 {

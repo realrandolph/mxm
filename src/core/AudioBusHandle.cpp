@@ -86,6 +86,7 @@ void AudioBusHandle::setChannelLayout(const AudioChannelLayout& layout)
 	{
 		Engine::audioEngine()->audioDev()->registerPort(this);
 	}
+	if (auto* mixer = Engine::mixer()) { mixer->recalculateLatency(); }
 }
 
 
@@ -152,6 +153,18 @@ void AudioBusHandle::queueGraphJob()
 {
 	if (m_graphQueued.exchange(true)) { return; }
 	AudioEngineWorkerThread::addJob(this);
+}
+
+void AudioBusHandle::prepareLatencyCompensation(f_cnt_t inputDelaySamples, f_cnt_t outputDelaySamples)
+{
+	m_inputDelay.prepare(m_channelLayout.channels(), inputDelaySamples);
+	m_outputDelay.prepare(m_channelLayout.channels(), outputDelaySamples);
+}
+
+void AudioBusHandle::resetLatencyCompensation()
+{
+	m_inputDelay.reset();
+	m_outputDelay.reset();
 }
 
 
@@ -261,6 +274,10 @@ void AudioBusHandle::doProcessing()
 
 	if (m_mutedModel && m_mutedModel->value())
 	{
+		if (m_inputDelay.hasPendingAudio() || m_outputDelay.hasPendingAudio())
+		{
+			resetLatencyCompensation();
+		}
 		if (auto* mixer = Engine::mixer()) { mixer->processedBus(*this); }
 		return;
 	}
@@ -347,6 +364,18 @@ void AudioBusHandle::doProcessing()
 		m_buffer->updateAllSilenceFlags();
 	}
 
+	if (m_inputDelay.delaySamples() > 0 && (m_bufferUsage || m_inputDelay.hasPendingAudio()))
+	{
+		if (!m_bufferUsage) { m_buffer->silenceAllChannels(); }
+		m_inputDelay.processInPlace(logical, m_bufferUsage);
+		if (m_channelLayout.channels() == 1)
+		{
+			std::copy_n(logical.bufferPtr(0), fpp, m_buffer->buffer(1).data());
+		}
+		m_buffer->updateAllSilenceFlags();
+		m_bufferUsage = m_buffer->hasAnySignal();
+	}
+
 	// Effects process the host's planar channels directly; channels they do
 	// not write stay untouched. Processing runs even for an all-silent period
 	// so effect tails can finish correctly.
@@ -369,8 +398,15 @@ void AudioBusHandle::doProcessing()
 		m_buffer->updateAllSilenceFlags();
 	}
 
-	if (anyOutputAfterEffects || m_bufferUsage)
+	const bool hasOutputSignal = anyOutputAfterEffects || m_bufferUsage;
+	if (hasOutputSignal || m_outputDelay.hasPendingAudio())
 	{
+		if (m_outputDelay.delaySamples() > 0)
+		{
+			if (!hasOutputSignal) { m_buffer->silenceAllChannels(); }
+			m_outputDelay.processInPlace(logical, hasOutputSignal);
+			m_buffer->updateAllSilenceFlags();
+		}
 		// TODO: improve the flow here - convert to pull model
 		Engine::mixer()->mixToChannel(*m_buffer, m_channelLayout, m_nextMixerChannel);
 		m_bufferUsage = false;

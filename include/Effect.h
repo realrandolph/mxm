@@ -30,6 +30,7 @@
 #include <vector>
 
 #include "AudioChannelLayout.h"
+#include "AudioDelayLine.h"
 #include "AudioEngine.h"
 #include "AutomatableModel.h"
 #include "Engine.h"
@@ -98,6 +99,11 @@ public:
 		return m_enabledModel.value();
 	}
 
+	inline void setEnabled(bool enabled)
+	{
+		m_enabledModel.setValue(enabled);
+	}
+
 	inline f_cnt_t timeout() const
 	{
 		const float samples = Engine::audioEngine()->outputSampleRate() * m_autoQuitModel.value() / 1000.0f;
@@ -107,6 +113,11 @@ public:
 	inline float wetLevel() const
 	{
 		return m_wetDryModel.value();
+	}
+
+	inline void setWetLevel(float wet)
+	{
+		m_wetDryModel.setValue(wet);
 	}
 
 	inline float dryLevel() const
@@ -128,6 +139,17 @@ public:
 	{
 		return isEnabled() && isAwake() && isOkay() && !dontRun();
 	}
+
+	//! Latency contributed to the host graph when enabled/usable.
+	//! Preserves latency across auto-quit sleep so waking up never glitches PDC.
+	auto effectiveLatencySamples() const -> f_cnt_t
+	{
+		return (isEnabled() && isOkay() && !dontRun()) ? latencySamples() : 0;
+	}
+
+	//! Prepares/clears internal dry & pass-through delay alignment (model thread).
+	void prepareLatencyCompensation(const AudioChannelLayout& layout);
+	void resetLatencyCompensation() { m_dryDelay.reset(); }
 
 	inline TempoSyncKnobModel* autoQuitModel()
 	{
@@ -239,9 +261,11 @@ private:
 	TempoSyncKnobModel m_autoQuitModel;
 
 	bool m_autoQuitEnabled = false;
+	AudioDelayLine m_dryDelay;
 
 	friend class gui::EffectView;
 	friend class EffectChain;
+	friend class StereoEffectAdapter;
 
 } ;
 

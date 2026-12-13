@@ -98,15 +98,17 @@ void AudioFileDevice::writeBuffer(PlanarBufferView<const float> buffer,
 		return;
 	}
 
-	if (!m_conversionBuffer)
+	if (!m_conversionBuffer || m_conversionBuffer->frames() < buffer.frames())
 	{
 		m_conversionBuffer = createChannelBuffer(buffer.frames(), m_channelLayout);
 	}
 
-	auto converted = logicalBuffers(*m_conversionBuffer, m_channelLayout);
+	auto fullConverted = logicalBuffers(*m_conversionBuffer, m_channelLayout);
+	auto converted = PlanarBufferView<float>{fullConverted.data(), fullConverted.channels(), buffer.frames()};
 	m_conversionBuffer->silenceAllChannels();
 	addPlanarConverted(buffer, sourceLayout, converted, m_channelLayout);
-	writeBufferImpl(converted);
+	writeBufferImpl(PlanarBufferView<const float>{
+		const_cast<const float* const*>(converted.data()), converted.channels(), buffer.frames()});
 }
 
 

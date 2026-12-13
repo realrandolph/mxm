@@ -28,6 +28,7 @@
 #include "AudioBuffer.h"
 #include "AudioChannelLayout.h"
 #include "AudioChannelMapping.h"
+#include "AudioDelayLine.h"
 #include "ComboBoxModel.h"
 #include "EffectChain.h"
 #include "JournallingObject.h"
@@ -74,6 +75,7 @@ struct MixerPluginRoute
 	MixerChannel* hostChannel = nullptr;
 	AudioBusHandle* hostBus = nullptr;
 	PluginBusRoute assignment;
+	AudioDelayCompensator compensation;
 	quint64 lastMixedGeneration = 0;
 
 	const void* hostNode() const
@@ -214,6 +216,10 @@ public:
 	 */
 	auto setChannelMapping(const AudioChannelMapping& mapping) -> bool;
 
+	//! Compensation delay in samples applied to this send by PDC.
+	auto compensationSamples() const -> f_cnt_t { return m_compensation.delaySamples(); }
+	auto hasPendingDelay() const -> bool { return m_compensation.hasPendingAudio(); }
+
 	void updateName();
 
 signals:
@@ -222,6 +228,10 @@ signals:
 
 private:
 	friend class Mixer;
+	friend class MixerChannel;
+
+	void prepareCompensation(f_cnt_t delaySamples, f_cnt_t frames);
+	void resetCompensation() { m_compensation.reset(); }
 
 	//! Revalidates the stored mapping after an endpoint layout change.
 	void prepareChannelMapping();
@@ -236,6 +246,7 @@ private:
 	FloatModel m_amount;
 	AudioChannelMapping m_channelMapping;
 	QString m_channelMappingError;
+	AudioDelayCompensator m_compensation;
 };
 
 
@@ -254,6 +265,9 @@ public:
 	//! @returns the current processed block of a channel.
 	auto channelBuffer(mix_ch_t channel,
 		AudioChannelLayout& layout) const -> PlanarBufferView<const float>;
+	//! @returns the compensated buffer for a plugin input route (audio thread).
+	auto channelBufferForPluginInput(const Plugin* owner, const PluginBusRoute& route,
+		AudioChannelLayout& layout) -> PlanarBufferView<const float>;
 
 	void prepareMasterMix();
 
@@ -317,6 +331,36 @@ public:
 	}
 	//! Rebuilds prepared plugin-bus routes from all plugin hosts. Model thread.
 	void refreshPluginBusRoutes();
+	//! Recomputes graph delay compensation from the authoritative topology. Model thread.
+	void recalculateLatency();
+	//! Marks latency dirty from any thread (lock-free & allocation-free on the RT thread).
+	void requestLatencyRecalculation();
+	//! Drains pending latency recalculations off the audio callback. Returns true if updated.
+	bool serviceLatencyChanges();
+	//! True when an audio/worker thread has requested a deferred latency recalculation.
+	auto hasPendingLatencyChange() const -> bool
+	{
+		return m_latencyDirty.load(std::memory_order_acquire);
+	}
+	//! Zeroes all compensation delay lines without reallocating (RT-safe).
+	void resetDelayLines();
+
+	// --- Single sample-based latency view (for recording, monitoring, export, #9) ---
+	auto totalLatencySamples() const -> f_cnt_t
+	{
+		return m_totalLatencySamples.load(std::memory_order_acquire);
+	}
+	auto channelLatencySamples(mix_ch_t channel) const -> f_cnt_t;
+	auto channelCompensationSamples(mix_ch_t channel) const -> f_cnt_t;
+	auto busLatencySamples(const AudioBusHandle* bus) const -> f_cnt_t;
+	auto busCompensationSamples(const AudioBusHandle* bus) const -> f_cnt_t;
+	auto pathLatencyToMaster(const AudioBusHandle* bus) const -> f_cnt_t;
+	auto sendCompensationSamples(mix_ch_t fromChannel, mix_ch_t toChannel) const -> f_cnt_t;
+
+signals:
+	void latencyChanged(mxm::f_cnt_t totalLatencySamples);
+
+public:
 	//! Renders all track buses and mixer channels as one dependency graph.
 	void processGraph(const std::vector<AudioBusHandle*>& buses);
 	//! Explains why a plugin-bus assignment cannot be used right now.
@@ -410,6 +454,7 @@ private:
 	auto collectPluginHosts() const -> std::vector<PluginHostRef>;
 
 	void remapPluginBusChannels(const std::function<mix_ch_t(mix_ch_t)>& remap);
+	void recalculateLatencyLocked();
 	void processPluginBusOutputsForNode(const void* hostNode);
 	auto validatePluginBusRoute(const PluginHostRef& host, const PluginBusRoute& route,
 		const RoutingGraph& graph, bridge::AudioBusInfo& info) const -> QString;
@@ -427,6 +472,15 @@ private:
 	void updateRouteNames();
 
 	int m_lastSoloed;
+
+	// Published latency snapshot (updated under AudioEngine::requestChangesGuard).
+	std::atomic<bool> m_latencyDirty{false};
+	std::atomic<bool> m_latencyServiceQueued{false};
+	std::atomic<f_cnt_t> m_totalLatencySamples{0};
+	std::vector<f_cnt_t> m_channelArrivalLatency;
+	std::vector<f_cnt_t> m_channelOutputLatency;
+	std::unordered_map<const AudioBusHandle*, f_cnt_t> m_busOutputLatency;
+	std::unordered_map<const AudioBusHandle*, f_cnt_t> m_busPathLatency;
 } ;
 
 

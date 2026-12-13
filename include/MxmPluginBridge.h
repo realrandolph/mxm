@@ -150,6 +150,11 @@ public:
 	PlanarBufferView<const float> audioOutputBus(int busIndex = -1) const;
 	//! Describes bus layouts or channel counts this bridge cannot represent.
 	QStringList audioBusLimitations() const;
+	//! Current processing latency reported by the underlying adapter, in samples.
+	f_cnt_t latencySamples() const
+	{
+		return static_cast<f_cnt_t>(m_latencySamples.load(std::memory_order_relaxed));
+	}
 
 	// --- state ---
 	void saveSettings(QDomDocument& doc, QDomElement& that);
@@ -162,9 +167,13 @@ public:
 	bool editorIsResizable() const;
 	void setEditorResizeCallback(std::function<void(int32_t, int32_t)> cb);
 
-	// --- bridge::IHost (called from the plugin's own editor / UI thread) ---
+	// --- bridge::IHost (called from plugin UI, audio, or IPC thread) ---
 	void parameterEdited(uint32_t id, float valueNormalized) override;
 	void restartRequested(int32_t flags) override;
+	void latencyChanged() override;
+
+	//! Refreshes pending plugin latency on the model thread under requestChangesGuard().
+	void syncLatencyOnModelThread();
 
 private:
 	void ensureInitialized();
@@ -229,6 +238,8 @@ private:
 	bool m_loading = false;
 	std::atomic<bool> m_syncingFromPlugin{false};
 	std::atomic<quint64> m_processGeneration{0};
+	std::atomic<uint32_t> m_latencySamples{0};
+	std::atomic<bool> m_latencyRefreshNeeded{false};
 };
 
 } // namespace mxm

@@ -50,6 +50,10 @@ EffectChain::EffectChain( Model * _parent ) :
 	SerializingObject(),
 	m_enabledModel( false, nullptr, tr( "Effects enabled" ) )
 {
+	connect(&m_enabledModel, &BoolModel::dataChanged, this, []
+	{
+		if (auto* mixer = Engine::mixer()) { mixer->requestLatencyRecalculation(); }
+	});
 }
 
 
@@ -197,6 +201,47 @@ void EffectChain::moveUp( Effect * _effect )
 
 
 
+
+auto EffectChain::latencySamples() const -> f_cnt_t
+{
+	if (!isEnabled()) { return 0; }
+	f_cnt_t total = 0;
+	for (const Effect* effect : m_effects)
+	{
+		if (effect) { total += effect->effectiveLatencySamples(); }
+	}
+	return total;
+}
+
+auto EffectChain::effectLatencyPrefix(const Effect* target) const -> f_cnt_t
+{
+	if (!isEnabled() || !target) { return 0; }
+	f_cnt_t total = 0;
+	for (const Effect* effect : m_effects)
+	{
+		if (effect == target) { break; }
+		if (effect) { total += effect->effectiveLatencySamples(); }
+	}
+	return total;
+}
+
+void EffectChain::prepareLatencyCompensation(const AudioChannelLayout& layout)
+{
+	const auto zeroLayout = AudioChannelLayout{};
+	for (Effect* effect : m_effects)
+	{
+		if (!effect) { continue; }
+		effect->prepareLatencyCompensation(isEnabled() ? layout : zeroLayout);
+	}
+}
+
+void EffectChain::resetLatencyCompensation()
+{
+	for (Effect* effect : m_effects)
+	{
+		if (effect) { effect->resetLatencyCompensation(); }
+	}
+}
 
 bool EffectChain::processAudioBuffer(AudioBuffer& buffer, const AudioChannelLayout& layout)
 {

@@ -35,6 +35,8 @@
 #include "Engine.h"
 #include "Midi.h"
 #include "MidiEvent.h"
+#include "Mixer.h"
+#include "Plugin.h"
 #include "Song.h"
 #include "ValueBuffer.h"
 
@@ -298,6 +300,23 @@ void MxmPluginBridge::restartRequested(int32_t /*flags*/)
 {
 }
 
+void MxmPluginBridge::latencyChanged()
+{
+	if (!m_plugin || !m_plugin->isValid()) { return; }
+	m_latencyRefreshNeeded.store(true, std::memory_order_release);
+	if (auto* mixer = Engine::mixer()) { mixer->requestLatencyRecalculation(); }
+}
+
+void MxmPluginBridge::syncLatencyOnModelThread()
+{
+	if (!m_plugin || !m_plugin->isValid()) { return; }
+	if (m_latencyRefreshNeeded.exchange(false, std::memory_order_acq_rel))
+	{
+		m_plugin->refreshLatency();
+	}
+	m_latencySamples.store(m_plugin->latencySamples(), std::memory_order_release);
+}
+
 void MxmPluginBridge::queueAllPendingParameters()
 {
 	const int frames = Engine::audioEngine()->framesPerPeriod();
@@ -446,6 +465,7 @@ void MxmPluginBridge::ensureInitialized()
 	}
 
 	m_plugin->setActive(true);
+	m_latencySamples.store(m_plugin->latencySamples(), std::memory_order_relaxed);
 }
 
 const MxmPluginBridge::Bus* MxmPluginBridge::findBus(
@@ -709,6 +729,15 @@ void MxmPluginBridge::run(f_cnt_t frames)
 		m_outputPtrs.empty() ? nullptr : m_outputPtrs.data(), static_cast<int32_t>(count), ctx);
 	std::fill(m_inputBuffers.begin(), m_inputBuffers.end(), 0.0f);
 	m_processGeneration.fetch_add(1, std::memory_order_relaxed);
+
+	// Detect audio-thread latency updates (e.g. LV2/LADSPA control-output ports)
+	// with a lock-free atomic flag; never allocate or post Qt events here.
+	const auto reportedLatency = m_plugin->latencySamples();
+	if (reportedLatency != m_latencySamples.load(std::memory_order_relaxed))
+	{
+		m_latencySamples.store(reportedLatency, std::memory_order_release);
+		if (auto* mixer = Engine::mixer()) { mixer->requestLatencyRecalculation(); }
+	}
 }
 
 void MxmPluginBridge::handleMidiEvent(const MidiEvent& event, f_cnt_t offset)

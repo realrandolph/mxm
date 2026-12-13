@@ -77,6 +77,17 @@ Plugin::~Plugin()
 	clearPluginBusRoutes();
 }
 
+auto Plugin::latencySamples() const -> f_cnt_t
+{
+	const auto* bridge = pluginBridge();
+	return bridge ? bridge->latencySamples() : 0;
+}
+
+void Plugin::notifyLatencyChanged()
+{
+	if (auto* mixer = Engine::mixer()) { mixer->requestLatencyRecalculation(); }
+}
+
 void Plugin::copyPluginBusInputs(f_cnt_t frames)
 {
 	auto* bridge = pluginBridge();
@@ -92,7 +103,7 @@ void Plugin::copyPluginBusInputs(f_cnt_t frames)
 		}
 
 		AudioChannelLayout sourceLayout;
-		const auto source = mixer->channelBuffer(route.channel, sourceLayout);
+		const auto source = mixer->channelBufferForPluginInput(this, route, sourceLayout);
 		if (source.empty()) { continue; }
 		bridge->copyBuffersFromLmms(source, sourceLayout, frames,
 			route.busIndex, route.mapping, route.amount);

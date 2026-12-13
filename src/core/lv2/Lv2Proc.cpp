@@ -548,6 +548,7 @@ void Lv2Proc::run(f_cnt_t frames)
 	}
 
 	lilv_instance_run(m_instance, static_cast<uint32_t>(frames));
+	updateReportedLatency();
 
 	if (m_worker)
 	{
@@ -769,6 +770,12 @@ void Lv2Proc::initPlugin()
 			connectPort(portNum);
 		}
 		lilv_instance_activate(m_instance);
+		if (m_latencyPort)
+		{
+			// Probe initial latency with a zero-frame run before period 0.
+			lilv_instance_run(m_instance, 0);
+			updateReportedLatency();
+		}
 	}
 	else
 	{
@@ -784,6 +791,15 @@ void Lv2Proc::initPlugin()
 
 
 
+void Lv2Proc::updateReportedLatency()
+{
+	if (!m_latencyPort) { return; }
+	const auto value = std::isfinite(m_latencyPort->m_val) && m_latencyPort->m_val > 0.0f
+		? static_cast<uint32_t>(std::lround(m_latencyPort->m_val)) : 0u;
+	m_latencySamples.store(value, std::memory_order_relaxed);
+}
+
+
 void Lv2Proc::shutdownPlugin()
 {
 	m_worker.reset();
@@ -793,6 +809,7 @@ void Lv2Proc::shutdownPlugin()
 
 	m_features.clear();
 	m_options.clear();
+	m_latencySamples.store(0, std::memory_order_relaxed);
 }
 
 
@@ -964,6 +981,12 @@ void Lv2Proc::createPort(std::size_t portNum)
 				}
 
 			} // if m_flow == Input
+			else if (meta.m_flow == Lv2Ports::Flow::Output
+				&& lilv_port_has_property(m_plugin, lilvPort, uri(LV2_CORE__reportsLatency).get()))
+			{
+				ctrl->m_val = 0.0f;
+				m_latencyPort = ctrl;
+			}
 			port = ctrl;
 			break;
 		}
@@ -1081,6 +1104,8 @@ void Lv2Proc::createPorts()
 		}
 	};
 
+	m_latencyPort = nullptr;
+	m_latencySamples.store(0, std::memory_order_relaxed);
 	std::size_t maxPorts = lilv_plugin_get_num_ports(m_plugin);
 	m_ports.resize(maxPorts);
 

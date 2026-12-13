@@ -72,6 +72,7 @@ CompressorEffect::CompressorEffect(Model* parent, const Descriptor::SubPluginFea
 	connect(&m_compressorControls.m_rangeModel, SIGNAL(dataChanged()), this, SLOT(calcRange()), Qt::DirectConnection);
 	connect(&m_compressorControls.m_rmsModel, SIGNAL(dataChanged()), this, SLOT(resizeRMS()), Qt::DirectConnection);
 	connect(&m_compressorControls.m_lookaheadLengthModel, SIGNAL(dataChanged()), this, SLOT(calcLookaheadLength()), Qt::DirectConnection);
+	connect(&m_compressorControls.m_lookaheadModel, &BoolModel::dataChanged, this, [this] { notifyLatencyChanged(); });
 	connect(&m_compressorControls.m_thresholdModel, SIGNAL(dataChanged()), this, SLOT(calcThreshold()), Qt::DirectConnection);
 	connect(&m_compressorControls.m_kneeModel, SIGNAL(dataChanged()), this, SLOT(calcKnee()), Qt::DirectConnection);
 	connect(&m_compressorControls.m_outGainModel, SIGNAL(dataChanged()), this, SLOT(calcOutGain()), Qt::DirectConnection);
@@ -574,6 +575,13 @@ void CompressorEffect::changeSampleRate()
 
 	calcAutoAttack();
 	calcAutoRelease();
+	notifyLatencyChanged();
+}
+
+auto CompressorEffect::latencySamples() const -> f_cnt_t
+{
+	return m_compressorControls.m_lookaheadModel.value()
+		? static_cast<f_cnt_t>(std::max(0, m_lookBufLength)) : 0;
 }
 
 

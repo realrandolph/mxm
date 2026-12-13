@@ -62,6 +62,7 @@ InstrumentTrack::InstrumentTrack(TrackContainer* tc) :
 	m_hasAutoMidiDev(false),
 	m_volumeModel(DefaultVolume, MinVolume, MaxVolume, 0.1f, this, tr("Volume")),
 	m_panningModel(DefaultPanning, PanningLeft, PanningRight, 0.1f, this, tr("Panning")),
+	m_instrument(nullptr),
 	m_audioBusHandle(tr("unnamed_track"), true, &m_volumeModel, &m_panningModel, &m_mutedModel),
 	m_pitchModel(0, MinPitchDefault, MaxPitchDefault, 1, this, tr("Pitch")),
 	m_pitchRangeModel(1, 1, 60, this, tr("Pitch range")),
@@ -69,7 +70,6 @@ InstrumentTrack::InstrumentTrack(TrackContainer* tc) :
 	m_channelLayoutModel(this),
 	m_layoutChoices(),
 	m_useMasterPitchModel(true, this, tr("Master pitch")),
-	m_instrument(nullptr),
 	m_soundShaping(this),
 	m_arpeggio(this),
 	m_noteStacking(this),
@@ -116,6 +116,10 @@ InstrumentTrack::InstrumentTrack(TrackContainer* tc) :
 	connect(&m_pitchRangeModel, SIGNAL(dataChanged()), this, SLOT(updatePitchRange()), Qt::DirectConnection);
 	connect(&m_mixerChannelModel, SIGNAL(dataChanged()), this, SLOT(updateMixerChannel()), Qt::DirectConnection);
 	connect(&m_channelLayoutModel, SIGNAL(dataChanged()), this, SLOT(updateChannelLayout()), Qt::DirectConnection);
+	connect(this, &InstrumentTrack::instrumentChanged, this, []
+	{
+		if (auto* mixer = Engine::mixer()) { mixer->refreshPluginBusRoutes(); }
+	});
 
 	autoAssignMidiDevice(true);
 }

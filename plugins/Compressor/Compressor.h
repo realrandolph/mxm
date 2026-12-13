@@ -52,6 +52,8 @@ public:
 		return &m_compressorControls;
 	}
 
+	auto latencySamples() const -> f_cnt_t override;
+
 private slots:
 	void calcAutoMakeup();
 	void calcAttack();

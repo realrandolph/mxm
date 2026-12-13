@@ -113,6 +113,7 @@ public:
 	int audioInputCount() const { return m_inputChannels; }
 	int audioOutputCount() const { return m_outputChannels; }
 	QStringList audioBusLimitations() const { return m_busLimitations; }
+	uint32_t latencySamples() const;
 	bool isValid() const;
 	QString pluginName() const;
 	bool hasNoteInput() const;

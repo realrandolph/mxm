@@ -75,6 +75,11 @@ public:
 	{
 		return m_version;
 	}
+
+	inline int latencySamples() const
+	{
+		return m_latencySamples;
+	}
 	
 	inline const QString & vendorString() const
 	{
@@ -123,6 +128,9 @@ public:
 
 	QString embedMethod() const;
 
+signals:
+	void latencyChanged( int samples );
+
 public slots:
 	void setTempo( mxm::bpm_t _bpm );
 	void updateSampleRate();
@@ -166,6 +174,7 @@ private:
 	QMap<QString, QString> m_parameterDump;
 
 	int m_currentProgram;
+	int m_latencySamples = 0;
 
 	QTimer m_idleTimer;
 

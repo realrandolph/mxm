@@ -114,8 +114,16 @@ public:
 
 	auto hardwareLatencyFrames() const -> int { return m_latencyFrames.load(std::memory_order_relaxed); }
 	void setHardwareLatencyFrames(int frames);
-	//! Playback frame where takes are placed. Latency is applied once, here.
-	auto clipStartFrame() const -> f_cnt_t;
+	//! Net playback-graph PDC offset for capturing onto @a track (in samples):
+	//! - Unmonitored audio capture uses Master playback latency (totalLatencySamples).
+	//! - Monitored audio and live MIDI instruments hear their own pathLatencyToMaster(),
+	//!   so only max(0, masterLatency - pathLatencyToMaster) applies (0 when reaching Master).
+	//! - Automation and null track use 0 graph PDC offset.
+	auto graphLatencyFrames(const Track* track = nullptr) const -> f_cnt_t;
+	//! Combined hardware + per-track graph latency applied once for overdub alignment.
+	auto totalLatencyFrames(const Track* track = nullptr) const -> f_cnt_t;
+	//! Playback frame where a take for @a track is placed. Latency is applied once, here.
+	auto clipStartFrame(const Track* track = nullptr) const -> f_cnt_t;
 
 	//! Closes the capture window without finalizing, so a straddling block can be trimmed.
 	void closeAt(std::uint64_t sample);

@@ -37,6 +37,7 @@
 #include "InstrumentTrack.h"
 #include "Metronome.h"
 #include "MidiClip.h"
+#include "Mixer.h"
 #include "Note.h"
 #include "PatternStore.h"
 #include "SampleTrack.h"
@@ -154,9 +155,38 @@ void RecordingSession::setHardwareLatencyFrames(int frames)
 }
 
 
-auto RecordingSession::clipStartFrame() const -> f_cnt_t
+auto RecordingSession::graphLatencyFrames(const Track* track) const -> f_cnt_t
 {
-	const auto latency = static_cast<f_cnt_t>(std::max(0, hardwareLatencyFrames()));
+	auto* mixer = Engine::mixer();
+	if (!mixer || !track) { return 0; }
+	const f_cnt_t masterLatency = mixer->totalLatencySamples();
+	if (masterLatency == 0) { return 0; }
+
+	if (const auto* sampleTrack = dynamic_cast<const SampleTrack*>(track))
+	{
+		if (!sampleTrack->isInputMonitoring()) { return masterLatency; }
+		const f_cnt_t monitorLatency = mixer->pathLatencyToMaster(sampleTrack->audioBusHandle());
+		return masterLatency > monitorLatency ? masterLatency - monitorLatency : 0;
+	}
+	if (const auto* instTrack = dynamic_cast<const InstrumentTrack*>(track))
+	{
+		const f_cnt_t monitorLatency = mixer->pathLatencyToMaster(instTrack->audioBusHandle());
+		return masterLatency > monitorLatency ? masterLatency - monitorLatency : 0;
+	}
+	return 0;
+}
+
+
+auto RecordingSession::totalLatencyFrames(const Track* track) const -> f_cnt_t
+{
+	return static_cast<f_cnt_t>(std::max(0, hardwareLatencyFrames()))
+		+ graphLatencyFrames(track);
+}
+
+
+auto RecordingSession::clipStartFrame(const Track* track) const -> f_cnt_t
+{
+	const auto latency = totalLatencyFrames(track);
 	return m_playbackFrame > latency ? m_playbackFrame - latency : 0;
 }
 
@@ -366,17 +396,18 @@ auto RecordingSession::startTargets(ArmMode mode, MidiClip* clip, Transport tran
 
 	if (selected) { selected->captureBaseTicks = captureBaseTicks; }
 
-	const auto position = TimePos::fromFrames(clipStartFrame(), framesPerTick);
 	// Automation clips are sampled on the audio thread by Song::processAutomations,
 	// which clips recording to the clip's current length. Start with a lookahead so
 	// the take stays eligible until the main thread extends the clip in service().
 	const auto periodFrames = engine ? engine->framesPerPeriod() : f_cnt_t{0};
 	const auto automationLength = TimePos(TimePos::ticksPerBar()
-		+ TimePos::fromFrames(static_cast<f_cnt_t>(hardwareLatencyFrames()) + periodFrames,
+		+ TimePos::fromFrames(totalLatencyFrames() + periodFrames,
 			framesPerTick).getTicks() + 1);
 
 	for (auto& target : m_targets)
 	{
+		const auto position = TimePos::fromFrames(
+			clipStartFrame(target.track.data()), framesPerTick);
 		if (auto* sampleTrack = dynamic_cast<SampleTrack*>(target.track.data()))
 		{
 			sampleTrack->openSessionCapture(position);

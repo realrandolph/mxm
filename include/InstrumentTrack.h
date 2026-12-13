@@ -148,6 +148,10 @@ public:
 	{
 		return &m_audioBusHandle;
 	}
+	const AudioBusHandle* audioBusHandle() const
+	{
+		return &m_audioBusHandle;
+	}
 
 	MidiPort * midiPort()
 	{
@@ -321,6 +325,7 @@ private:
 	FloatModel m_volumeModel;
 	FloatModel m_panningModel;
 
+	Instrument * m_instrument = nullptr;
 	AudioBusHandle m_audioBusHandle;
 
 	FloatModel m_pitchModel;
@@ -330,7 +335,6 @@ private:
 	std::vector<AudioChannelLayout> m_layoutChoices;
 	BoolModel m_useMasterPitchModel;
 
-	Instrument * m_instrument;
 	InstrumentSoundShaping m_soundShaping;
 	InstrumentFunctionArpeggio m_arpeggio;
 	InstrumentFunctionNoteStacking m_noteStacking;

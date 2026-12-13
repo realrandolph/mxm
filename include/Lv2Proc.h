@@ -58,6 +58,7 @@ class Lv2UiMessageQueue;
 namespace Lv2Ports
 {
 	struct Audio;
+	struct Control;
 	struct PortBase;
 	struct AtomSeq;
 }
@@ -119,6 +120,12 @@ public:
 	//! @param frames The number of frames to run
 	void run(f_cnt_t frames);
 
+	//! Current processing latency reported via lv2:reportsLatency, in samples.
+	uint32_t latencySamples() const
+	{
+		return m_latencySamples.load(std::memory_order_relaxed);
+	}
+
 	void handleMidiInputEvent(const class MidiEvent &event,
 		const TimePos &time, f_cnt_t offset);
 
@@ -166,6 +173,9 @@ private:
 	// full list of ports
 	std::vector<std::unique_ptr<Lv2Ports::PortBase>> m_ports;
 	Lv2Ports::AtomSeq *m_midiIn = nullptr, *m_midiOut = nullptr;
+	Lv2Ports::Control* m_latencyPort = nullptr;
+	std::atomic<uint32_t> m_latencySamples{0};
+	void updateReportedLatency();
 
 	// MIDI
 	// many things here may be moved into the `Instrument` class

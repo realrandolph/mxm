@@ -80,7 +80,8 @@ enum VstRemoteMessageIDs
 	IdVstPluginProductString,
 	IdVstPluginUniqueID,
 	IdVstSetParameter,
-	IdVstParameterDump
+	IdVstParameterDump,
+	IdVstPluginLatency
 
 } ;
 

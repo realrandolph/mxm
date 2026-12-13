@@ -61,6 +61,7 @@
 #include "InstrumentTrackView.h"
 #include "InstrumentTrackWindow.h"
 #include "MicrotunerConfig.h"
+#include "Mixer.h"
 #include "PathUtil.h"
 #include "PatternEditor.h"
 #include "PianoRoll.h"
@@ -1486,6 +1487,7 @@ QString MainWindow::recordingStatusText() const
 
 void MainWindow::updateRecordingStatus()
 {
+	if (auto* mixer = Engine::mixer()) { mixer->serviceLatencyChanges(); }
 	auto* song = Engine::getSong();
 	if (!song || !m_stopRecordingAction) { return; }
 	song->recording().service();

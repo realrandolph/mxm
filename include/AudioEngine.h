@@ -158,14 +158,13 @@ public:
 
 
 	// audio-bus-handle-stuff
-	inline void addAudioBusHandle(AudioBusHandle* busHandle)
-	{
-		requestChangeInModel();
-		m_audioBusHandles.push_back(busHandle);
-		doneChangeInModel();
-	}
+	void addAudioBusHandle(AudioBusHandle* busHandle);
 
 	void removeAudioBusHandle(AudioBusHandle* busHandle);
+	auto audioBusHandles() const -> const std::vector<AudioBusHandle*>&
+	{
+		return m_audioBusHandles;
+	}
 
 
 	// MIDI-client-stuff
@@ -380,6 +379,8 @@ public:
 	void requestChangeInModel();
 	void doneChangeInModel();
 	auto tryRequestChangeInModel() -> bool;
+	static auto isRenderingThread() -> bool;
+	static void setRenderingThread(bool rendering);
 
 	RequestChangesGuard requestChangesGuard()
 	{

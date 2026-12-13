@@ -34,6 +34,7 @@
 
 #include "AudioBuffer.h"
 #include "AudioChannelLayout.h"
+#include "AudioDelayLine.h"
 #include "PlayHandle.h"
 
 namespace mxm
@@ -92,6 +93,7 @@ public:
 	void setName(const QString& newName);
 
 	EffectChain* effects() { return m_effects.get(); }
+	const EffectChain* effects() const { return m_effects.get(); }
 	bool processEffects();
 
 	// ThreadableJob stuff
@@ -105,6 +107,12 @@ public:
 	auto graphDependencyCount() const -> std::size_t { return m_graphDependencyCount; }
 	void incrementGraphDependencies();
 	void queueGraphJob();
+
+	//! Delay compensation prepared on the model thread by Mixer::recalculateLatency().
+	void prepareLatencyCompensation(f_cnt_t inputDelaySamples, f_cnt_t outputDelaySamples);
+	void resetLatencyCompensation();
+	auto inputCompensationSamples() const -> f_cnt_t { return m_inputDelay.delaySamples(); }
+	auto outputCompensationSamples() const -> f_cnt_t { return m_outputDelay.delaySamples(); }
 
 	void addPlayHandle(PlayHandle* handle);
 	void removePlayHandle(PlayHandle* handle);
@@ -140,6 +148,9 @@ private:
 	std::size_t m_graphDependencyCount = 0;
 	std::atomic<std::size_t> m_graphDependenciesMet{0};
 	std::atomic<bool> m_graphQueued{false};
+
+	AudioDelayLine m_inputDelay;
+	AudioDelayLine m_outputDelay;
 
 	friend class AudioEngine;
 	friend class AudioEngineWorkerThread;

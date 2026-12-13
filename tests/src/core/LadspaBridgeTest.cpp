@@ -48,9 +48,10 @@ struct FakeInstance
 struct FakeDefinition
 {
 	FakeDefinition(int audioInputs, int audioOutputs, int controls,
-		const std::string& controlName = "Gain")
+		const std::string& controlName = "Gain", float latencySamples = -1.0f)
+		: reportLatency(latencySamples)
 	{
-		names.reserve(static_cast<size_t>(audioInputs + audioOutputs + controls));
+		names.reserve(static_cast<size_t>(audioInputs + audioOutputs + controls + 1));
 
 		for (int i = 0; i < audioInputs; ++i)
 		{
@@ -83,6 +84,13 @@ struct FakeDefinition
 				| LADSPA_HINT_SAMPLE_RATE
 				| LADSPA_HINT_DEFAULT_MIDDLE, 0.0f, 0.5f});
 			this->controlInputs.push_back(port);
+		}
+		if (reportLatency >= 0.0f)
+		{
+			latencyOutputPort = static_cast<unsigned long>(portDescriptors.size());
+			portDescriptors.push_back(LADSPA_PORT_OUTPUT | LADSPA_PORT_CONTROL);
+			names.emplace_back("latency");
+			portHints.push_back({0, 0.0f, 0.0f});
 		}
 
 		for (const auto& name : names) { portNames.push_back(name.c_str()); }
@@ -132,6 +140,12 @@ struct FakeDefinition
 		auto* instance = static_cast<FakeInstance*>(handle);
 		if (!instance || !instance->definition) { return; }
 		const auto* definition = instance->definition;
+		if (definition->reportLatency >= 0.0f
+			&& definition->latencyOutputPort < instance->ports.size()
+			&& instance->ports[definition->latencyOutputPort])
+		{
+			*instance->ports[definition->latencyOutputPort] = definition->reportLatency;
+		}
 
 		if (definition->audioInputs.size() == 1
 			&& definition->audioOutputs.size() == 1)
@@ -173,6 +187,8 @@ struct FakeDefinition
 	std::vector<unsigned long> audioInputs;
 	std::vector<unsigned long> audioOutputs;
 	std::vector<unsigned long> controlInputs;
+	unsigned long latencyOutputPort = 0;
+	float reportLatency = -1.0f;
 	std::vector<float> gains;
 	std::size_t nextGain = 0;
 	LADSPA_Descriptor descriptor{};
@@ -366,6 +382,20 @@ private slots:
 		QVERIFY(!adapter.initialize(44100.0, 8));
 		QVERIFY(!adapter.errorString().isEmpty());
 		QCOMPARE(adapter.audioOutputCount(), 0);
+	}
+
+	void ReportsLatencyFromControlOutputPort()
+	{
+		FakeDefinition definition(2, 2, 0, "Gain", 128.0f);
+		LadspaBridge adapter(&definition.descriptor);
+		QVERIFY(adapter.initialize(44100.0, 16));
+		// Zero-frame probe in initialize() reports initial latency before period 0.
+		QCOMPARE(adapter.latencySamples(), 128);
+
+		std::vector<std::vector<float>> inputs(2, std::vector<float>(16, 0.0f));
+		definition.reportLatency = 48.0f;
+		process(adapter, 16, inputs);
+		QCOMPARE(adapter.latencySamples(), 48);
 	}
 };
 

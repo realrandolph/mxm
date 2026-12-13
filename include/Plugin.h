@@ -255,6 +255,12 @@ public:
 	//! True when the plugin's main input bus is an assignable route (instruments).
 	virtual bool allowsMainInputRoute() const { return false; }
 
+	//! Processing latency introduced by this plugin, in samples.
+	//! Bridge-backed plugins forward the adapter's reported latency by default.
+	virtual auto latencySamples() const -> f_cnt_t;
+	//! Notifies the mixer to rebuild delay compensation when latency changes.
+	void notifyLatencyChanged();
+
 	//! Persistent assignments between mixer channels and this plugin's buses.
 	auto pluginBusRoutes() const -> const PluginBusRouteList& { return m_pluginBusRoutes; }
 	auto setPluginBusRoute(const PluginBusRoute& route) -> QString;
