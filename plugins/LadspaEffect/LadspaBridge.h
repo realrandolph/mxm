@@ -106,6 +106,7 @@ private:
 	bool createInstances();
 	void destroyInstances();
 	void releaseBuffers();
+	void updateReportedLatency();
 	void fail(const QString& error);
 	BufferDataType dataType(uint32_t port, float& scale, QString& name) const;
 	LADSPA_Data uiControlValue(const port_desc_t& port) const;

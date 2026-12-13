@@ -443,7 +443,32 @@ bool LadspaBridge::initialize(double sampleRate, int32_t blockSize)
 		fail(QStringLiteral("LADSPA plugin has no audio outputs."));
 		return false;
 	}
-	return createInstances();
+	if (!createInstances()) { return false; }
+
+	// Probe initial latency with a zero-frame run so control-output latency
+	// ports report before the first live/offline audio period.
+	if (!m_latencyPorts.empty())
+	{
+		for (ch_cnt_t proc = 0; proc < m_processors; ++proc)
+		{
+			for (auto* info : m_ports[proc])
+			{
+				if (info->rate == BufferRate::ControlRateInput && info->buffer)
+				{
+					info->buffer[0] = static_cast<LADSPA_Data>(
+						uiControlValue(*info) / (info->scale != 0.0f ? info->scale : 1.0f));
+				}
+			}
+			if (m_handles[proc])
+			{
+				if (m_descriptor->activate) { m_descriptor->activate(m_handles[proc]); }
+				m_descriptor->run(m_handles[proc], 0);
+				if (m_descriptor->deactivate) { m_descriptor->deactivate(m_handles[proc]); }
+			}
+		}
+		updateReportedLatency();
+	}
+	return true;
 }
 
 void LadspaBridge::setActive(bool active)
@@ -543,19 +568,7 @@ void LadspaBridge::process(float* const* inputs, float* const* outputs,
 		if (m_handles[proc]) { m_descriptor->run(m_handles[proc], frames); }
 	}
 
-	if (!m_latencyPorts.empty())
-	{
-		uint32_t reported = 0;
-		for (const auto* port : m_latencyPorts)
-		{
-			if (port && port->buffer && std::isfinite(port->buffer[0]) && port->buffer[0] > 0.0f)
-			{
-				reported = std::max(reported,
-					static_cast<uint32_t>(std::lround(port->buffer[0])));
-			}
-		}
-		m_latencySamples.store(reported, std::memory_order_relaxed);
-	}
+	updateReportedLatency();
 
 	for (ch_cnt_t proc = 0; proc < m_processors; ++proc)
 	{
@@ -570,6 +583,21 @@ void LadspaBridge::process(float* const* inputs, float* const* outputs,
 			++outputChannel;
 		}
 	}
+}
+
+void LadspaBridge::updateReportedLatency()
+{
+	if (m_latencyPorts.empty()) { return; }
+	uint32_t reported = 0;
+	for (const auto* port : m_latencyPorts)
+	{
+		if (port && port->buffer && std::isfinite(port->buffer[0]) && port->buffer[0] > 0.0f)
+		{
+			reported = std::max(reported,
+				static_cast<uint32_t>(std::lround(port->buffer[0])));
+		}
+	}
+	m_latencySamples.store(reported, std::memory_order_relaxed);
 }
 
 LADSPA_Data LadspaBridge::uiControlValue(const port_desc_t& port) const

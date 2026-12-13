@@ -548,13 +548,7 @@ void Lv2Proc::run(f_cnt_t frames)
 	}
 
 	lilv_instance_run(m_instance, static_cast<uint32_t>(frames));
-
-	if (m_latencyPort)
-	{
-		const auto value = std::isfinite(m_latencyPort->m_val) && m_latencyPort->m_val > 0.0f
-			? static_cast<uint32_t>(std::lround(m_latencyPort->m_val)) : 0u;
-		m_latencySamples.store(value, std::memory_order_relaxed);
-	}
+	updateReportedLatency();
 
 	if (m_worker)
 	{
@@ -776,6 +770,12 @@ void Lv2Proc::initPlugin()
 			connectPort(portNum);
 		}
 		lilv_instance_activate(m_instance);
+		if (m_latencyPort)
+		{
+			// Probe initial latency with a zero-frame run before period 0.
+			lilv_instance_run(m_instance, 0);
+			updateReportedLatency();
+		}
 	}
 	else
 	{
@@ -789,6 +789,15 @@ void Lv2Proc::initPlugin()
 }
 
 
+
+
+void Lv2Proc::updateReportedLatency()
+{
+	if (!m_latencyPort) { return; }
+	const auto value = std::isfinite(m_latencyPort->m_val) && m_latencyPort->m_val > 0.0f
+		? static_cast<uint32_t>(std::lround(m_latencyPort->m_val)) : 0u;
+	m_latencySamples.store(value, std::memory_order_relaxed);
+}
 
 
 void Lv2Proc::shutdownPlugin()

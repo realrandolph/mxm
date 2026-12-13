@@ -175,6 +175,7 @@ private:
 	Lv2Ports::AtomSeq *m_midiIn = nullptr, *m_midiOut = nullptr;
 	Lv2Ports::Control* m_latencyPort = nullptr;
 	std::atomic<uint32_t> m_latencySamples{0};
+	void updateReportedLatency();
 
 	// MIDI
 	// many things here may be moved into the `Instrument` class

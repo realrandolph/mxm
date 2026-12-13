@@ -177,19 +177,45 @@ void ProjectRenderer::run()
 		mixer->recalculateLatency();
 		mixer->resetDelayLines();
 	}
-	const f_cnt_t latencyFrames = Engine::mixer() ? Engine::mixer()->totalLatencySamples() : 0;
+	f_cnt_t currentLatency = Engine::mixer() ? Engine::mixer()->totalLatencySamples() : 0;
 
-	// Skip first empty buffer.
+	// Skip first empty buffer (renders period 0 into m_masterBufferWrite).
 	Engine::audioEngine()->renderNextPeriod();
+
+	// If a plugin only reported its initial latency on its first real process()
+	// call (e.g. adapters that ignore 0-frame runs), restart cleanly from frame 0
+	// with the discovered PDC plan so period 0 is never written uncompensated.
+	if (auto* mixer = Engine::mixer(); mixer && mixer->serviceLatencyChanges())
+	{
+		currentLatency = mixer->totalLatencySamples();
+		Engine::getSong()->stopExport();
+		Engine::getSong()->startExport();
+		mixer->recalculateLatency();
+		mixer->resetDelayLines();
+		Engine::audioEngine()->renderNextPeriod();
+	}
 
 	m_progress = 0;
 
 	// Now start processing
 	Engine::audioEngine()->startProcessing();
 
-	f_cnt_t skipRemaining = latencyFrames;
+	f_cnt_t skipRemaining = currentLatency;
 	f_cnt_t renderedFrames = 0;
 	f_cnt_t writtenFrames = 0;
+
+	const auto syncDynamicLatency = [&]()
+	{
+		if (auto* mixer = Engine::mixer(); mixer && mixer->serviceLatencyChanges())
+		{
+			const f_cnt_t updatedLatency = mixer->totalLatencySamples();
+			if (updatedLatency > currentLatency)
+			{
+				skipRemaining += (updatedLatency - currentLatency);
+			}
+			currentLatency = updatedLatency;
+		}
+	};
 
 	const auto writeAligned = [&](PlanarBufferView<const float> buffer,
 		const AudioChannelLayout& layout, f_cnt_t maxFramesToWrite)
@@ -231,6 +257,7 @@ void ProjectRenderer::run()
 		const auto masterBuffer = Engine::audioEngine()->renderedMasterBuffer();
 		renderedFrames += masterBuffer.frames();
 		writeAligned(masterBuffer, Engine::audioEngine()->masterLayout(), masterBuffer.frames());
+		syncDynamicLatency();
 
 		const int nprog = Engine::getSong()->getExportProgress();
 		if (m_progress != nprog)
@@ -248,6 +275,7 @@ void ProjectRenderer::run()
 		const auto masterBuffer = Engine::audioEngine()->renderedMasterBuffer();
 		writeAligned(masterBuffer, Engine::audioEngine()->masterLayout(),
 			renderedFrames - writtenFrames);
+		syncDynamicLatency();
 	}
 
 	// Notify the audio engine of the end of processing.
