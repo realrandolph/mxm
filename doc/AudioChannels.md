@@ -203,7 +203,10 @@ plugin bus routes) without maintaining a second mutable graph:
   and flushes the matching tail so offline exports align with timeline frame 0;
 * `Mixer` exposes a single sample-based latency view (`totalLatencySamples()`,
   `channelLatencySamples()`, `busLatencySamples()`, `pathLatencyToMaster()`)
-  consumed by `RecordingSession` alongside hardware latency without double-counting.
+  consumed by `RecordingSession` per track: unmonitored audio takes align
+  against master playback latency, while monitored audio and live MIDI tracks
+  subtract `pathLatencyToMaster()` so monitored paths and hardware latency are
+  never double-counted.
 
 ## Playback and monitoring
 
