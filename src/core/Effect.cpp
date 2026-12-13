@@ -161,7 +161,9 @@ bool Effect::processAudioBuffer(AudioBuffer& inOut, const AudioChannelLayout& la
 	if (!isAwake())
 	{
 		const auto channels = processedChannels(effectLayout);
-		if (!inOut.hasSignal(channels) && !m_dryDelay.hasPendingAudio())
+		const bool hasDryActivity = m_dryDelay.delaySamples() > 0
+			&& (inOut.hasAnySignal() || m_dryDelay.hasPendingAudio());
+		if (!inOut.hasSignal(channels) && !hasDryActivity)
 		{
 			// Sleeping plugins zero the channels they write to, preventing a
 			// sudden passthrough when auto-quit sleeps them. Channels the
@@ -192,7 +194,9 @@ bool Effect::processAudioBuffer(AudioBuffer& inOut, const AudioChannelLayout& la
 	const auto sanitized = Engine::audioEngine()->sanitizationEnabled()
 		? inOut.sanitize(channels) : false;
 	m_corrupted.store(sanitized, std::memory_order_relaxed);
-	const bool silentOutput = inOut.updateSilenceFlags(channels) && !m_dryDelay.hasPendingAudio();
+	const bool silentOutput = (m_dryDelay.delaySamples() > 0
+		? inOut.updateAllSilenceFlags()
+		: inOut.updateSilenceFlags(channels)) && !m_dryDelay.hasPendingAudio();
 
 	switch (status)
 	{

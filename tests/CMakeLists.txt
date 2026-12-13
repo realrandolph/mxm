@@ -13,6 +13,7 @@ set(MXM_TESTS
 	src/core/AutomatableModelTest.cpp
 	src/core/MathTest.cpp
 	src/core/InstrumentRoutingTest.cpp
+	src/core/LatencyCompensationTest.cpp
 	src/core/MixerLayoutTest.cpp
 	src/core/MxmPluginBridgeTest.cpp
 	src/core/NoteTest.cpp
