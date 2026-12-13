@@ -72,71 +72,14 @@ void wakeWorkers()
 AudioEngineWorkerThread::JobQueue AudioEngineWorkerThread::globalJobQueue;
 QList<AudioEngineWorkerThread*> AudioEngineWorkerThread::workerThreads;
 
-template<std::size_t Capacity>
-bool AudioEngineWorkerThread::JobQueue::BoundedRing<Capacity>::enqueue(ThreadableJob* job)
-{
-	std::size_t pos = enqueuePos.load(std::memory_order_relaxed);
-	for (;;)
-	{
-		Slot& slot = slots[pos & Mask];
-		const std::size_t seq = slot.sequence.load(std::memory_order_acquire);
-		const auto diff = static_cast<std::ptrdiff_t>(seq) - static_cast<std::ptrdiff_t>(pos);
-		if (diff == 0)
-		{
-			if (enqueuePos.compare_exchange_weak(pos, pos + 1, std::memory_order_relaxed))
-			{
-				slot.job = job;
-				slot.sequence.store(pos + 1, std::memory_order_release);
-				return true;
-			}
-		}
-		else if (diff < 0)
-		{
-			return false;
-		}
-		else
-		{
-			pos = enqueuePos.load(std::memory_order_relaxed);
-		}
-	}
-}
-
-template<std::size_t Capacity>
-auto AudioEngineWorkerThread::JobQueue::BoundedRing<Capacity>::tryDequeue() -> ThreadableJob*
-{
-	std::size_t pos = dequeuePos.load(std::memory_order_relaxed);
-	for (;;)
-	{
-		Slot& slot = slots[pos & Mask];
-		const std::size_t seq = slot.sequence.load(std::memory_order_acquire);
-		const auto diff = static_cast<std::ptrdiff_t>(seq) - static_cast<std::ptrdiff_t>(pos + 1);
-		if (diff == 0)
-		{
-			if (dequeuePos.compare_exchange_weak(pos, pos + 1, std::memory_order_relaxed))
-			{
-				ThreadableJob* job = slot.job;
-				slot.sequence.store(pos + Capacity, std::memory_order_release);
-				return job;
-			}
-		}
-		else if (diff < 0)
-		{
-			return nullptr;
-		}
-		else
-		{
-			pos = dequeuePos.load(std::memory_order_relaxed);
-		}
-	}
-}
-
 AudioEngineWorkerThread::JobQueue::JobQueue() = default;
 
 void AudioEngineWorkerThread::JobQueue::reset(OperationMode /*opMode*/)
 {
 	// Drain any leftover entries defensively (normally already empty).
-	while (m_readyRing.tryDequeue() != nullptr) {}
-	while (m_renderThreadRing.tryDequeue() != nullptr) {}
+	ThreadableJob* discarded = nullptr;
+	while (m_readyRing.tryPop(discarded)) {}
+	while (m_renderThreadRing.tryPop(discarded)) {}
 	m_pendingJobs.store(0, std::memory_order_release);
 }
 
@@ -148,8 +91,8 @@ void AudioEngineWorkerThread::JobQueue::addJob(ThreadableJob* job)
 	m_pendingJobs.fetch_add(1, std::memory_order_acq_rel);
 
 	const bool queued = job->requiresRenderThread()
-		? m_renderThreadRing.enqueue(job)
-		: m_readyRing.enqueue(job);
+		? m_renderThreadRing.tryPush(job)
+		: m_readyRing.tryPush(job);
 	if (!queued)
 	{
 		qWarning() << "Job queue is full!";
@@ -169,13 +112,11 @@ void AudioEngineWorkerThread::JobQueue::run(bool isWorker)
 
 	while (m_pendingJobs.load(std::memory_order_acquire) > 0)
 	{
-		ThreadableJob* job = !isWorker ? m_renderThreadRing.tryDequeue() : nullptr;
-		if (!job)
-		{
-			job = m_readyRing.tryDequeue();
-		}
+		ThreadableJob* job = nullptr;
+		const bool popped = (!isWorker && m_renderThreadRing.tryPop(job))
+			|| m_readyRing.tryPop(job);
 
-		if (job)
+		if (popped && job)
 		{
 			if (waiting && !isWorker)
 			{

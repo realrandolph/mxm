@@ -28,11 +28,11 @@
 
 #include <QThread>
 
-#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
 
+#include "LockFreeRing.h"
 #include "mxm_export.h"
 
 namespace mxm
@@ -84,36 +84,8 @@ public:
 		void recordPeriod();
 
 	private:
-		template<std::size_t Capacity>
-		struct BoundedRing
-		{
-			static_assert((Capacity & (Capacity - 1)) == 0, "Capacity must be a power of two");
-			static constexpr std::size_t Mask = Capacity - 1;
-
-			struct Slot
-			{
-				std::atomic<std::size_t> sequence{0};
-				ThreadableJob* job = nullptr;
-			};
-
-			BoundedRing()
-			{
-				for (std::size_t i = 0; i < Capacity; ++i)
-				{
-					slots[i].sequence.store(i, std::memory_order_relaxed);
-				}
-			}
-
-			bool enqueue(ThreadableJob* job);
-			auto tryDequeue() -> ThreadableJob*;
-
-			alignas(64) std::atomic<std::size_t> enqueuePos{0};
-			alignas(64) std::atomic<std::size_t> dequeuePos{0};
-			std::array<Slot, Capacity> slots;
-		};
-
-		BoundedRing<JOB_QUEUE_SIZE> m_readyRing;
-		BoundedRing<RENDER_THREAD_QUEUE_SIZE> m_renderThreadRing;
+		LockFreeRing<ThreadableJob*, JOB_QUEUE_SIZE> m_readyRing;
+		LockFreeRing<ThreadableJob*, RENDER_THREAD_QUEUE_SIZE> m_renderThreadRing;
 		alignas(64) std::atomic<std::size_t> m_pendingJobs{0};
 
 		std::atomic<std::uint64_t> m_periods{0};

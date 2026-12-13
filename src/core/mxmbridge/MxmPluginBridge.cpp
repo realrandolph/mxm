@@ -680,15 +680,27 @@ void MxmPluginBridge::run(f_cnt_t frames)
 		return;
 	}
 
-	// Drain pending note events into the plugin. The audio-thread scratch
-	// vector swaps storage instead of freeing the producer's buffer here.
-	m_eventScratch.clear();
+	// Drain pending note events lock-free and stably sort by sampleOffset so
+	// concurrent multicore producers always deliver deterministic in-block order.
+	std::size_t eventCount = 0;
+	while (eventCount < EventQueueCapacity && m_pendingEvents.tryPop(m_eventScratch[eventCount]))
 	{
-		std::lock_guard<std::mutex> lock(m_eventMutex);
-		m_eventScratch.swap(m_pendingEvents);
+		++eventCount;
 	}
-	for (const bridge::NoteEvent& e : m_eventScratch)
+	for (std::size_t i = 1; i < eventCount; ++i)
 	{
+		const bridge::NoteEvent key = m_eventScratch[i];
+		std::size_t j = i;
+		while (j > 0 && m_eventScratch[j - 1].sampleOffset > key.sampleOffset)
+		{
+			m_eventScratch[j] = m_eventScratch[j - 1];
+			--j;
+		}
+		m_eventScratch[j] = key;
+	}
+	for (std::size_t i = 0; i < eventCount; ++i)
+	{
+		const bridge::NoteEvent& e = m_eventScratch[i];
 		if (e.type == bridge::NoteEvent::Type::NoteOn)
 		{
 			m_plugin->noteOn(e.sampleOffset, e.channel, e.pitch, e.velocity);
@@ -776,8 +788,10 @@ void MxmPluginBridge::handleMidiEvent(const MidiEvent& event, f_cnt_t offset)
 		return;
 	}
 
-	std::lock_guard<std::mutex> lock(m_eventMutex);
-	m_pendingEvents.push_back(ne);
+	if (!m_pendingEvents.tryPush(ne))
+	{
+		m_droppedMidiEvents.fetch_add(1, std::memory_order_relaxed);
+	}
 }
 
 //------------------------------------------------------------------------

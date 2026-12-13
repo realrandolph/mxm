@@ -27,11 +27,11 @@
 
 #include "MxmBridge.h"
 
+#include <array>
 #include <atomic>
 #include <deque>
 #include <functional>
 #include <memory>
-#include <mutex>
 #include <vector>
 
 #include <QSize>
@@ -42,6 +42,7 @@
 #include "AudioChannelLayout.h"
 #include "AudioChannelMapping.h"
 #include "AutomatableModel.h"
+#include "LockFreeRing.h"
 #include "MxmTypes.h"
 #include "mxm_export.h"
 
@@ -121,8 +122,13 @@ public:
 		float wet, float dry, int busIndex = -1) const;
 	//! Queue pending parameter changes and run the plugin for @p frames frames.
 	void run(f_cnt_t frames);
-	//! Note/event input (may be called from any thread).
+	//! Note/event input (lock-free, allocation-free, safe from any thread).
 	void handleMidiEvent(const MidiEvent& event, f_cnt_t offset);
+	//! Number of MIDI events dropped due to bounded ring overflow since construction.
+	auto droppedMidiEvents() const -> std::uint64_t
+	{
+		return m_droppedMidiEvents.load(std::memory_order_relaxed);
+	}
 
 	// --- audio buses ---
 	//! Number of audio buses reported by the adapter.
@@ -226,11 +232,12 @@ private:
 	int32_t m_outputBufferChannels = 0;
 	QStringList m_busLimitations;
 
-	// Note/event queue (thread-safe: written from any thread, drained by the
-	// audio thread inside run()).
-	std::mutex m_eventMutex;
-	std::vector<bridge::NoteEvent> m_pendingEvents;
-	std::vector<bridge::NoteEvent> m_eventScratch; //!< audio-thread storage, never freed there
+	// Lock-free bounded note/event handoff (multi-producer safe from GUI/MIDI/worker
+	// threads, drained and stably sample-offset ordered on the audio thread in run()).
+	static constexpr std::size_t EventQueueCapacity = 1024;
+	LockFreeRing<bridge::NoteEvent, EventQueueCapacity> m_pendingEvents;
+	std::array<bridge::NoteEvent, EventQueueCapacity> m_eventScratch{};
+	std::atomic<std::uint64_t> m_droppedMidiEvents{0};
 
 	bool m_initialized = false;
 	double m_initializedSampleRate = 0.0;
