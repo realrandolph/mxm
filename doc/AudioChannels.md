@@ -112,9 +112,15 @@ the send contributes no audio, and the mixer reports the validation error in
 the send tooltip and mapping menu. Resetting the send returns it to automatic
 speaker-aware conversion. Mappings are never silently replaced or truncated.
 
-The track pan control acts as a left/right balance over the speaker field:
-left-side speaker roles follow the left gain, right-side roles follow the right
-gain, and centre/LFE roles are left at track volume.
+The track pan controls support both stereo left/right balance (`pan`) and 2D
+surround positioning (`pan_y` front/back depth and `lfe` subwoofer send) on
+instrument and sample tracks. At default neutral settings (`pan_y = 0`,
+`lfe = 0`), stereo tracks and native multichannel clips pass through untouched.
+When a track uses a surround layout (`> 2` channels), the track window reveals
+an interactive 2D surround panner and vertical LFE send slider backed by
+`computeSurroundPanGains()`. Mixer strips display a clickable channel-layout
+badge and expand to per-channel peak meters (with an amber-tinted LFE column)
+for surround and discrete layouts.
 
 Stereo-only effects and plugins still receive the front stereo pair. Remaining
 surround channels pass through the effect chain untouched, so a stereo plugin
@@ -244,3 +250,21 @@ WAV and FLAC export use the master layout channel count and write the speaker
 mask for multichannel WAV through libsndfile. Encoders that only support stereo
 (MP3, and OGG in this version) receive an explicit surround-to-stereo downmix
 rather than truncated or zero-filled channels.
+
+## HRTF binaural monitoring and export
+
+`mxm::HrtfBinauralRenderer` provides real-time-safe spherical-head binaural
+spatialization (Woodworth-Schlosberg fractional ITD, Brown-Duda head-shadow ILD,
+pinna front/rear/height spectral cues, and symmetric low-passed LFE) for stereo
+headphone users working on surround-native projects:
+
+* **Live headphone playback:** The Master mixer strip exposes an **HRTF** toggle
+  (also available from the Master context menu) wired to
+  `AudioEngine::setHrtfEnabled()`. When enabled on a surround master layout,
+  stereo device callbacks receive live binaural audio while the native surround
+  master mix and offline surround exports remain unaltered.
+* **Mastered stereo binaural export:** `ExportProjectDialog` offers **Mastered
+  stereo (HRTF binaural)** (and the CLI `render` / `rendertracks` subcommands
+  accept `--hrtf`), setting `OutputSettings::setHrtfBinaural(true)` so surround
+  projects export as phase-continuous 2-channel stereo binaural masters in WAV,
+  FLAC, OGG, or MP3.

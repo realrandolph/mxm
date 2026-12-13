@@ -27,6 +27,7 @@ set(MXM_TESTS
 	src/core/SampleClipChannelTest.cpp
 	src/core/SampleTrackAssignmentTest.cpp
 	src/core/StereoEffectAdapterTest.cpp
+	src/core/SurroundHrtfTest.cpp
 	src/core/TimelineTest.cpp
 	src/tracks/AutomationTrackTest.cpp
 )
