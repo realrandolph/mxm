@@ -81,6 +81,9 @@ public:
 
 	virtual bool requiresProcessing() const = 0;
 
+	//! True when this job must execute on the main audio render thread rather than a worker.
+	virtual bool requiresRenderThread() const { return false; }
+
 
 protected:
 	virtual void doProcessing() = 0;
