@@ -426,19 +426,21 @@ bool RemotePlugin::process( const SampleFrame* _in_buf, SampleFrame* _out_buf )
 bool RemotePlugin::process( const float* const* _in_buf, float* const* _out_buf )
 {
 	const f_cnt_t frames = Engine::audioEngine()->framesPerPeriod();
+	const auto clearOutputs = [_out_buf, frames, count = m_outputCount]
+	{
+		if( _out_buf == nullptr ) { return; }
+		for( int ch = 0; ch < count; ++ch )
+		{
+			if( _out_buf[ch] != nullptr )
+			{
+				memset( _out_buf[ch], 0, frames * sizeof( float ) );
+			}
+		}
+	};
 
 	if( m_failed || !isRunning() )
 	{
-		if( _out_buf != nullptr )
-		{
-			for( int ch = 0; ch < m_outputCount; ++ch )
-			{
-				if( _out_buf[ch] != nullptr )
-				{
-					memset( _out_buf[ch], 0, frames * sizeof( float ) );
-				}
-			}
-		}
+		clearOutputs();
 		return false;
 	}
 
@@ -450,16 +452,7 @@ bool RemotePlugin::process( const float* const* _in_buf, float* const* _out_buf 
 			fetchAndProcessAllMessages();
 			unlock();
 		}
-		if( _out_buf != nullptr )
-		{
-			for( int ch = 0; ch < m_outputCount; ++ch )
-			{
-				if( _out_buf[ch] != nullptr )
-				{
-					memset( _out_buf[ch], 0, frames * sizeof( float ) );
-				}
-			}
-		}
+		clearOutputs();
 		return false;
 	}
 

@@ -30,7 +30,9 @@
 #include <QString>
 #include <QStringList>
 
+#include <algorithm>
 #include <functional>
+#include <vector>
 
 #include "AudioChannelLayout.h"
 
@@ -99,6 +101,76 @@ struct AudioBusInfo
 	AudioChannelLayout layout;          //!< empty layout = infer from channels
 };
 
+//! Groups a flat channel list (used by formats without native bus metadata such
+//! as VST2 and LADSPA) into a mono/stereo main bus plus stereo/mono aux buses.
+inline auto buildFlatAudioBuses(int channels, BusDirection direction,
+	const QString& mainSuffix = QStringLiteral("main"),
+	const QString& mainName = {}) -> std::vector<AudioBusInfo>
+{
+	std::vector<AudioBusInfo> buses;
+	if (channels <= 0) { return buses; }
+
+	const bool input = direction == BusDirection::Input;
+	const QString prefix = input ? QStringLiteral("input") : QStringLiteral("output");
+	const QString label = input ? QStringLiteral("Input") : QStringLiteral("Output");
+	const auto makeLayout = [](int count)
+	{
+		return count == 1 ? AudioChannelLayout::mono() : AudioChannelLayout::stereo();
+	};
+
+	const int mainChannels = std::min(channels, 2);
+	AudioBusInfo main;
+	main.index = 0;
+	main.id = prefix + QLatin1Char(':') + mainSuffix;
+	main.name = mainName.isEmpty() ? QStringLiteral("Main %1").arg(label) : mainName;
+	main.channels = mainChannels;
+	main.isMain = true;
+	main.layout = makeLayout(mainChannels);
+	buses.push_back(main);
+
+	int offset = mainChannels;
+	int aux = 0;
+	while (offset < channels)
+	{
+		const int auxChannels = std::min(channels - offset, 2);
+		AudioBusInfo bus;
+		bus.index = static_cast<int32_t>(buses.size());
+		bus.id = prefix + QStringLiteral(":aux:") + QString::number(aux);
+		bus.name = QStringLiteral("Aux %1 %2").arg(label).arg(++aux);
+		bus.channels = auxChannels;
+		bus.isMain = false;
+		bus.layout = makeLayout(auxChannels);
+		buses.push_back(bus);
+		offset += auxChannels;
+	}
+	return buses;
+}
+
+//! Explains the bus grouping forced on flat-channel formats (e.g. VST2, LADSPA).
+inline auto flatAudioBusLimitations(const QString& formatName,
+	int inputChannels, int outputChannels) -> QStringList
+{
+	QStringList limitations;
+	if (inputChannels > 2 || outputChannels > 2)
+	{
+		limitations << QStringLiteral(
+			"%1 reports a flat audio channel list. Channels after the main "
+			"stereo pair are exposed as stereo auxiliary buses.")
+			.arg(formatName);
+	}
+	if (inputChannels % 2 != 0 && inputChannels > 1)
+	{
+		limitations << QStringLiteral("The last %1 input auxiliary bus is mono.")
+			.arg(formatName);
+	}
+	if (outputChannels % 2 != 0 && outputChannels > 1)
+	{
+		limitations << QStringLiteral("The last %1 output auxiliary bus is mono.")
+			.arg(formatName);
+	}
+	return limitations;
+}
+
 //! Transport/process information supplied with each processing call.
 struct ProcessContext
 {
@@ -135,22 +207,22 @@ class IPlugin
 public:
 	virtual ~IPlugin() = default;
 
-	virtual void setHost(IHost* host) = 0;
+	virtual void setHost(IHost*) {}
 
 	virtual bool isValid() const = 0;
 	virtual QString name() const = 0;
-	virtual QString vendor() const = 0;
-	virtual QString version() const = 0;
-	virtual QString subCategories() const = 0;
-	virtual bool hasEditor() const = 0;
+	virtual QString vendor() const { return {}; }
+	virtual QString version() const { return {}; }
+	virtual QString subCategories() const { return {}; }
+	virtual bool hasEditor() const { return false; }
 
 	// --- lifecycle (UI thread) ---
 	//! Setup processing for the given sample rate and block size and activate.
 	virtual bool initialize(double sampleRate, int32_t blockSize) = 0;
 	//! Suspend/resume processing.
-	virtual void setActive(bool active) = 0;
+	virtual void setActive(bool) {}
 	//! Tear down the plugin and release all resources.
-	virtual void terminate() = 0;
+	virtual void terminate() {}
 
 	// --- audio ports (valid after initialize()) ---
 	//! Number of physical audio buses in @a direction.
@@ -166,37 +238,37 @@ public:
 	virtual int audioOutputCount() const = 0;
 	//! Adapter-specific bus limitations that the host must surface.
 	virtual QStringList audioBusLimitations() const { return {}; }
-	virtual bool hasEventInput() const = 0;
+	virtual bool hasEventInput() const { return false; }
 
 	// --- audio processing (audio thread) ---
 	virtual void process(float* const* inputs, float* const* outputs,
 		int32_t numSamples, const ProcessContext& ctx) = 0;
 
 	// --- events / parameter queues (audio thread) ---
-	virtual void noteOn(int32_t sampleOffset, int16_t channel, int16_t pitch, float velocity) = 0;
-	virtual void noteOff(int32_t sampleOffset, int16_t channel, int16_t pitch, float velocity) = 0;
-	virtual void queueParameterChange(uint32_t id, float valueNormalized, int32_t sampleOffset) = 0;
+	virtual void noteOn(int32_t, int16_t, int16_t, float) {}
+	virtual void noteOff(int32_t, int16_t, int16_t, float) {}
+	virtual void queueParameterChange(uint32_t, float, int32_t) {}
 
 	// --- parameters (UI thread) ---
-	virtual int32_t parameterCount() const = 0;
-	virtual bool parameterInfo(int32_t index, ParameterInfo& out) const = 0;
-	virtual float parameterValue(uint32_t id) const = 0;
+	virtual int32_t parameterCount() const { return 0; }
+	virtual bool parameterInfo(int32_t, ParameterInfo&) const { return false; }
+	virtual float parameterValue(uint32_t) const { return 0.0f; }
 	//! Deliver a parameter change immediately (used while transport is stopped).
-	virtual void setParameterValue(uint32_t id, float valueNormalized) = 0;
+	virtual void setParameterValue(uint32_t, float) {}
 
 	// --- state (UI thread) ---
-	virtual bool saveState(QByteArray& out) = 0;
-	virtual bool loadState(const QByteArray& in) = 0;
+	virtual bool saveState(QByteArray&) { return false; }
+	virtual bool loadState(const QByteArray&) { return false; }
 
 	// --- editor (UI thread) ---
 	//! @param parentWindowHandle native window handle (HWND / X11 Window id).
-	virtual bool openEditor(void* parentWindowHandle) = 0;
-	virtual void closeEditor() = 0;
-	virtual QSize editorSize() const = 0;
-	virtual bool editorIsResizable() const = 0;
-	virtual QSize resizeEditor(const QSize& size) = 0;
+	virtual bool openEditor(void*) { return false; }
+	virtual void closeEditor() {}
+	virtual QSize editorSize() const { return {}; }
+	virtual bool editorIsResizable() const { return false; }
+	virtual QSize resizeEditor(const QSize&) { return editorSize(); }
 	//! Install a callback invoked when the plugin editor requests a resize.
-	virtual void setEditorResizeCallback(std::function<void(int32_t, int32_t)> cb) = 0;
+	virtual void setEditorResizeCallback(std::function<void(int32_t, int32_t)>) {}
 };
 
 } // namespace bridge

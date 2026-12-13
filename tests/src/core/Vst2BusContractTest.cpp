@@ -26,7 +26,7 @@
 
 #include <QtTest>
 
-#include "../../../plugins/VstBase/Vst2BusLayout.h"
+#include "MxmBridge.h"
 
 using namespace mxm;
 
@@ -37,12 +37,12 @@ class Vst2BusContractTest : public QObject
 private slots:
 	void monoPluginHasOneMonoMainBus()
 	{
-		const auto buses = vst2::buildBuses(1, bridge::BusDirection::Input);
+		const auto buses = bridge::buildFlatAudioBuses(1, bridge::BusDirection::Input);
 		QCOMPARE(buses.size(), std::size_t{1});
-		QCOMPARE(buses[0].info.id, QStringLiteral("input:main"));
-		QCOMPARE(buses[0].info.channels, 1);
-		QVERIFY(buses[0].info.isMain);
-		QVERIFY(buses[0].info.layout == AudioChannelLayout::mono());
+		QCOMPARE(buses[0].id, QStringLiteral("input:main"));
+		QCOMPARE(buses[0].channels, 1);
+		QVERIFY(buses[0].isMain);
+		QVERIFY(buses[0].layout == AudioChannelLayout::mono());
 	}
 
 	void stereoPluginHasOnlyMainBus()
@@ -50,43 +50,42 @@ private slots:
 		for (const auto direction : {bridge::BusDirection::Input,
 			bridge::BusDirection::Output})
 		{
-			const auto buses = vst2::buildBuses(2, direction);
+			const auto buses = bridge::buildFlatAudioBuses(2, direction);
 			QCOMPARE(buses.size(), std::size_t{1});
-			QVERIFY(buses[0].info.isMain);
-			QCOMPARE(buses[0].info.channels, 2);
-			QVERIFY(buses[0].info.layout == AudioChannelLayout::stereo());
-			QCOMPARE(buses[0].offset, 0);
-			QVERIFY(vst2::busLimitations(2, 2).isEmpty());
+			QVERIFY(buses[0].isMain);
+			QCOMPARE(buses[0].channels, 2);
+			QVERIFY(buses[0].layout == AudioChannelLayout::stereo());
+			QVERIFY(bridge::flatAudioBusLimitations(QStringLiteral("VST2"), 2, 2).isEmpty());
 		}
 	}
 
 	void extraChannelsBecomeStableAuxBuses()
 	{
-		const auto buses = vst2::buildBuses(6, bridge::BusDirection::Output);
+		const auto buses = bridge::buildFlatAudioBuses(6, bridge::BusDirection::Output);
 		QCOMPARE(buses.size(), std::size_t{3});
-		QCOMPARE(buses[0].info.id, QStringLiteral("output:main"));
-		QCOMPARE(buses[1].info.id, QStringLiteral("output:aux:0"));
-		QCOMPARE(buses[2].info.id, QStringLiteral("output:aux:1"));
-		QCOMPARE(buses[0].info.channels, 2);
-		QCOMPARE(buses[1].offset, 2);
-		QCOMPARE(buses[2].offset, 4);
-		QVERIFY(!buses[1].info.isMain);
-		QVERIFY(!vst2::busLimitations(2, 6).isEmpty());
+		QCOMPARE(buses[0].id, QStringLiteral("output:main"));
+		QCOMPARE(buses[1].id, QStringLiteral("output:aux:0"));
+		QCOMPARE(buses[2].id, QStringLiteral("output:aux:1"));
+		QCOMPARE(buses[0].channels, 2);
+		QCOMPARE(buses[1].channels, 2);
+		QCOMPARE(buses[2].channels, 2);
+		QVERIFY(!buses[1].isMain);
+		QVERIFY(!bridge::flatAudioBusLimitations(QStringLiteral("VST2"), 2, 6).isEmpty());
 	}
 
 	void oddChannelRemainderIsMonoAndReported()
 	{
-		const auto buses = vst2::buildBuses(5, bridge::BusDirection::Input);
+		const auto buses = bridge::buildFlatAudioBuses(5, bridge::BusDirection::Input);
 		QCOMPARE(buses.size(), std::size_t{3});
-		QCOMPARE(buses.back().info.channels, 1);
-		QVERIFY(buses.back().info.layout == AudioChannelLayout::mono());
-		QVERIFY(vst2::busLimitations(5, 2).size() >= 2);
+		QCOMPARE(buses.back().channels, 1);
+		QVERIFY(buses.back().layout == AudioChannelLayout::mono());
+		QVERIFY(bridge::flatAudioBusLimitations(QStringLiteral("VST2"), 5, 2).size() >= 2);
 	}
 
 	void noChannelsProducesNoBus()
 	{
-		QVERIFY(vst2::buildBuses(0, bridge::BusDirection::Input).empty());
-		QVERIFY(vst2::buildBuses(-1, bridge::BusDirection::Output).empty());
+		QVERIFY(bridge::buildFlatAudioBuses(0, bridge::BusDirection::Input).empty());
+		QVERIFY(bridge::buildFlatAudioBuses(-1, bridge::BusDirection::Output).empty());
 	}
 };
 

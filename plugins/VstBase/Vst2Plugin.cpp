@@ -172,11 +172,6 @@ bool Vst2Plugin::initialize(double sampleRate, int32_t /*blockSize*/)
 	return true;
 }
 
-void Vst2Plugin::setActive(bool /*active*/)
-{
-	// The remote host is resumed for its entire lifetime, as in legacy VeSTige.
-}
-
 void Vst2Plugin::terminate()
 {
 	closeEditor();
@@ -186,9 +181,10 @@ void Vst2Plugin::rebuildBuses()
 {
 	m_inputChannels = m_vst ? std::max(0, m_vst->inputCount()) : 0;
 	m_outputChannels = m_vst ? std::max(0, m_vst->outputCount()) : 0;
-	m_inputBuses = vst2::buildBuses(m_inputChannels, bridge::BusDirection::Input);
-	m_outputBuses = vst2::buildBuses(m_outputChannels, bridge::BusDirection::Output);
-	m_busLimitations = vst2::busLimitations(m_inputChannels, m_outputChannels);
+	m_inputBuses = bridge::buildFlatAudioBuses(m_inputChannels, bridge::BusDirection::Input);
+	m_outputBuses = bridge::buildFlatAudioBuses(m_outputChannels, bridge::BusDirection::Output);
+	m_busLimitations = bridge::flatAudioBusLimitations(
+		QStringLiteral("VST2"), m_inputChannels, m_outputChannels);
 }
 
 int32_t Vst2Plugin::audioBusCount(bridge::BusDirection direction) const
@@ -204,7 +200,7 @@ bool Vst2Plugin::audioBusInfo(bridge::BusDirection direction, int32_t index,
 	const auto& buses = direction == bridge::BusDirection::Input
 		? m_inputBuses : m_outputBuses;
 	if (index < 0 || index >= static_cast<int32_t>(buses.size())) { return false; }
-	out = buses[static_cast<std::size_t>(index)].info;
+	out = buses[static_cast<std::size_t>(index)];
 	return true;
 }
 
@@ -246,22 +242,25 @@ void Vst2Plugin::queueMidiEvent(const MidiEvent& event, f_cnt_t offset)
 	m_events.push_back({event, offset});
 }
 
-void Vst2Plugin::noteOn(int32_t sampleOffset, int16_t channel, int16_t pitch,
-	float velocity)
+void Vst2Plugin::queueNoteEvent(MidiEventTypes type, int32_t sampleOffset,
+	int16_t channel, int16_t pitch, float velocity)
 {
 	const auto midiVelocity = static_cast<int16_t>(
 		std::lround(std::clamp(velocity, 0.0f, 1.0f) * 127.0f));
-	queueMidiEvent(MidiEvent(MidiNoteOn, static_cast<int8_t>(channel), pitch,
+	queueMidiEvent(MidiEvent(type, static_cast<int8_t>(channel), pitch,
 		midiVelocity), static_cast<f_cnt_t>(std::max(0, sampleOffset)));
+}
+
+void Vst2Plugin::noteOn(int32_t sampleOffset, int16_t channel, int16_t pitch,
+	float velocity)
+{
+	queueNoteEvent(MidiNoteOn, sampleOffset, channel, pitch, velocity);
 }
 
 void Vst2Plugin::noteOff(int32_t sampleOffset, int16_t channel, int16_t pitch,
 	float velocity)
 {
-	const auto midiVelocity = static_cast<int16_t>(
-		std::lround(std::clamp(velocity, 0.0f, 1.0f) * 127.0f));
-	queueMidiEvent(MidiEvent(MidiNoteOff, static_cast<int8_t>(channel), pitch,
-		midiVelocity), static_cast<f_cnt_t>(std::max(0, sampleOffset)));
+	queueNoteEvent(MidiNoteOff, sampleOffset, channel, pitch, velocity);
 }
 
 void Vst2Plugin::queueParameterChange(uint32_t id, float valueNormalized,
@@ -408,15 +407,7 @@ bool Vst2Plugin::loadState(const QByteArray& in)
 	if (!isValid()) { return false; }
 	QDomDocument doc;
 	if (!doc.setContent(in)) { return false; }
-	const auto root = doc.documentElement();
-	m_savedEditorVisible.reset();
-	if (root.hasAttribute(QStringLiteral("guivisible")))
-	{
-		m_savedEditorVisible = root.attribute(QStringLiteral("guivisible")).toInt() != 0;
-	}
-	RemoteLock lock(m_vst.data());
-	m_vst->loadSettings(root);
-	refreshParameters(false);
+	loadLegacySettings(doc.documentElement());
 	return true;
 }
 

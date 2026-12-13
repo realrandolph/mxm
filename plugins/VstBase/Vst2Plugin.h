@@ -36,7 +36,6 @@
 
 #include "MidiEvent.h"
 #include "MxmBridge.h"
-#include "Vst2BusLayout.h"
 #include "vstbase_export.h"
 
 class QDomDocument;
@@ -97,7 +96,6 @@ public:
 	bool hasEditor() const override;
 
 	bool initialize(double sampleRate, int32_t blockSize) override;
-	void setActive(bool active) override;
 	void terminate() override;
 
 	int audioInputCount() const override { return m_inputChannels; }
@@ -129,12 +127,6 @@ public:
 	bool openEditor(void* parentWindowHandle) override;
 	void closeEditor() override;
 	QSize editorSize() const override;
-	bool editorIsResizable() const override { return false; }
-	QSize resizeEditor(const QSize& /*size*/) override { return editorSize(); }
-	void setEditorResizeCallback(std::function<void(int32_t, int32_t)> /*cb*/) override
-	{
-		// VST2 editors are fixed-size native windows.
-	}
 
 private:
 	struct Parameter
@@ -152,13 +144,15 @@ private:
 
 	void rebuildBuses();
 	void refreshParameters(bool notifyHost);
+	void queueNoteEvent(MidiEventTypes type, int32_t sampleOffset,
+		int16_t channel, int16_t pitch, float velocity);
 	void flushEvents();
 	void flushParameterChanges();
 
 	QSharedPointer<VstPlugin> m_vst;
 
-	std::vector<vst2::BusLayout> m_inputBuses;
-	std::vector<vst2::BusLayout> m_outputBuses;
+	std::vector<bridge::AudioBusInfo> m_inputBuses;
+	std::vector<bridge::AudioBusInfo> m_outputBuses;
 	QStringList m_busLimitations;
 	int m_inputChannels = 0;
 	int m_outputChannels = 0;

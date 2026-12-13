@@ -6,7 +6,7 @@ ENDIF()
 
 BUILD_PLUGIN(vstbase
 	../vst_base.cpp ../VstPlugin.cpp ../VstPlugin.h ../Vst2Plugin.cpp
-	../Vst2Plugin.h ../Vst2BusLayout.h ../Vst2ParameterView.cpp
+	../Vst2Plugin.h ../Vst2ParameterView.cpp
 	../Vst2ParameterView.h ../communication.h
 	MOCFILES ../VstPlugin.h
 	EXPORT_BASE_NAME vstbase
