@@ -42,6 +42,7 @@
 #include "EffectChain.h"
 #include "EffectControls.h"
 #include "Engine.h"
+#include "InstrumentTrack.h"
 #include "Mixer.h"
 #include "MxmBridge.h"
 #include "MxmPluginBridge.h"
@@ -102,6 +103,15 @@ public:
 		if (notifyHost && m_host) { m_host->latencyChanged(); }
 	}
 
+	//! Changes reported latency inside process() on the given block index (0-based),
+	//! simulating plugins that only report/change latency during audio processing.
+	void scheduleProcessLatencyChange(int blockIndex, uint32_t newLatency)
+	{
+		m_scheduledBlock = blockIndex;
+		m_scheduledLatency = newLatency;
+		m_processCalls = 0;
+	}
+
 	void resetArrivalStats()
 	{
 		m_processedFrames = 0;
@@ -116,6 +126,15 @@ public:
 		int32_t frames, const bridge::ProcessContext&) override
 	{
 		if (frames <= 0) { return; }
+
+		if (m_scheduledBlock >= 0 && m_processCalls == m_scheduledBlock)
+		{
+			m_scheduledBlock = -1;
+			m_latency.store(m_scheduledLatency, std::memory_order_release);
+			m_delay.prepare(static_cast<ch_cnt_t>(m_mainChannels),
+				static_cast<f_cnt_t>(m_scheduledLatency));
+		}
+		++m_processCalls;
 
 		for (int32_t f = 0; f < frames; ++f)
 		{
@@ -207,6 +226,9 @@ private:
 	int m_processedFrames = 0;
 	int m_firstMainImpulse = -1;
 	int m_firstSidechainImpulse = -1;
+	int m_processCalls = 0;
+	int m_scheduledBlock = -1;
+	uint32_t m_scheduledLatency = 0;
 };
 
 class DummyEffectControls : public EffectControls
@@ -245,6 +267,7 @@ public:
 	auto rawPlugin() -> LatentBridgePlugin* { return m_rawPlugin; }
 
 	void triggerSleepForTest() { goToSleep(); }
+	void resetBridgeForTest() { m_rawPlugin = nullptr; m_bridge.reset(); }
 
 private:
 	DummyEffectControls m_controls;
@@ -705,7 +728,7 @@ private slots:
 
 		// Push notification via bridge::IHost::latencyChanged() (VST3/VST2 path).
 		effect->rawPlugin()->setLatency(96, true);
-		QCoreApplication::processEvents();
+		mixer->serviceLatencyChanges();
 		QCOMPARE(mixer->totalLatencySamples(), f_cnt_t{96});
 		QCOMPARE(mixer->sendCompensationSamples(chDry, 0), f_cnt_t{96});
 		QVERIFY(spy.count() >= 1);
@@ -715,7 +738,7 @@ private slots:
 		auto impulse = makeImpulseBuffer(layout, fpp, 0.5f);
 		mixer->mixToChannel(*impulse, layout, chLatent);
 		renderGraphPeriod(layout);
-		QCoreApplication::processEvents();
+		mixer->serviceLatencyChanges();
 		QCOMPARE(mixer->totalLatencySamples(), f_cnt_t{16});
 		QCOMPARE(mixer->sendCompensationSamples(chDry, 0), f_cnt_t{16});
 
@@ -733,6 +756,36 @@ private slots:
 		QCOMPARE(hits.size(), std::size_t{1});
 		QCOMPARE(hits[0], 16);
 		QVERIFY(isClose(left[16], 1.0f));
+	}
+
+	void BridgeResetAndRenderThreadDeferredLifecycle()
+	{
+		auto* mixer = Engine::mixer();
+		const int ch = mixer->createChannel();
+		auto* effect = new LatentBridgeEffect(24, 2);
+		mixer->mixerChannel(ch)->m_fxChain.appendEffect(effect);
+		mixer->recalculateLatency();
+		QCOMPARE(mixer->totalLatencySamples(), f_cnt_t{24});
+
+		// 1. Trigger a latency change inside the actual render callback (renderNextPeriod)
+		//    where AudioEngine::isRenderingThread() is true: recalculation must be
+		//    deferred (no RT allocation/recalc), then applied by serviceLatencyChanges().
+		effect->rawPlugin()->scheduleProcessLatencyChange(0, 88);
+		Engine::audioEngine()->renderNextPeriod();
+		QVERIFY(mixer->hasPendingLatencyChange());
+		QCOMPARE(mixer->totalLatencySamples(), f_cnt_t{24});
+		QVERIFY(mixer->serviceLatencyChanges());
+		QCOMPARE(mixer->totalLatencySamples(), f_cnt_t{88});
+		QVERIFY(!mixer->hasPendingLatencyChange());
+
+		// 2. Bridge reset while the owning Model/Effect remains alive (e.g. VeSTige reload):
+		//    pending latency notifications must never dereference the destroyed bridge.
+		effect->rawPlugin()->setLatency(120, false);
+		mixer->requestLatencyRecalculation();
+		effect->resetBridgeForTest();
+		mixer->serviceLatencyChanges();
+		QCoreApplication::processEvents();
+		QCOMPARE(mixer->totalLatencySamples(), f_cnt_t{0});
 	}
 
 	void OfflineExportAlignsWithTimelineFrameZero()
@@ -780,26 +833,48 @@ private slots:
 			return readWav(path);
 		};
 
-		// Baseline 0-latency export.
+		// 1. Baseline 0-latency export.
 		const auto baseline = exportToWav(tempDir.filePath(QStringLiteral("baseline.wav")));
 		QVERIFY(baseline.frames > 0);
 		QCOMPARE(baseline.channels, ch_cnt_t{2});
 		QVERIFY(isClose(baseline.interleaved[0], 0.8f, 1e-3f));
 
-		// Add a 100-sample latent effect to chLatent and export again.
-		mixer->mixerChannel(chLatent)->m_fxChain.appendEffect(new LatentBridgeEffect(100, 2));
+		// 2. Static 100-sample latent effect.
+		auto* effect = new LatentBridgeEffect(100, 2);
+		mixer->mixerChannel(chLatent)->m_fxChain.appendEffect(effect);
 		mixer->recalculateLatency();
 		QCOMPARE(mixer->totalLatencySamples(), f_cnt_t{100});
 
 		const auto compensated = exportToWav(tempDir.filePath(QStringLiteral("compensated.wav")));
 		QCOMPARE(compensated.frames, baseline.frames);
 		QCOMPARE(compensated.channels, baseline.channels);
-
-		// Frame 0 must contain the aligned summed impulse (0.8), not shifted by 100 samples!
 		QVERIFY(isClose(compensated.interleaved[0], 0.8f, 1e-3f));
 		QVERIFY(isClose(compensated.interleaved[1], 0.8f, 1e-3f));
-		// No stray second impulse at sample 100.
 		QVERIFY(std::abs(compensated.interleaved[100 * 2]) < 1e-3f);
+
+		// 3. First-block latency discovery (reports 0 before first process(), then 80
+		//    inside period 0, simulating LV2/LADSPA plugins that ignore 0-frame runs)
+		//    running headless with no main-thread event pump.
+		effect->rawPlugin()->setLatency(0, false);
+		mixer->recalculateLatency();
+		QCOMPARE(mixer->totalLatencySamples(), f_cnt_t{0});
+		effect->rawPlugin()->scheduleProcessLatencyChange(0, 80);
+
+		const auto firstBlockExport = exportToWav(tempDir.filePath(QStringLiteral("first_block.wav")));
+		QCOMPARE(mixer->totalLatencySamples(), f_cnt_t{80});
+		QCOMPARE(firstBlockExport.frames, baseline.frames);
+		QVERIFY(isClose(firstBlockExport.interleaved[0], 0.8f, 1e-3f));
+		QVERIFY(std::abs(firstBlockExport.interleaved[80 * 2]) < 1e-3f);
+
+		// 4. Dynamic mid-export latency increase (40 -> 110 after 3 blocks).
+		effect->rawPlugin()->setLatency(40, false);
+		mixer->recalculateLatency();
+		effect->rawPlugin()->scheduleProcessLatencyChange(3, 110);
+
+		const auto dynamicExport = exportToWav(tempDir.filePath(QStringLiteral("dynamic.wav")));
+		QCOMPARE(mixer->totalLatencySamples(), f_cnt_t{110});
+		QCOMPARE(dynamicExport.frames, baseline.frames);
+		QVERIFY(isClose(dynamicExport.interleaved[0], 0.8f, 1e-3f));
 	}
 
 	void RecordingSessionGraphLatencyNoDoubleCount()
@@ -811,24 +886,54 @@ private slots:
 		const int chIsolated = mixer->createChannel();
 		mixer->deleteChannelSend(chIsolated, 0);
 
-		auto* trackToMaster = new SampleTrack(song);
-		trackToMaster->mixerChannelModel()->setValue(chActive);
-		auto* trackIsolated = new SampleTrack(song);
-		trackIsolated->mixerChannelModel()->setValue(chIsolated);
+		auto* unmonitoredTrack = new SampleTrack(song);
+		unmonitoredTrack->mixerChannelModel()->setValue(chActive);
+		unmonitoredTrack->setInputMonitoring(false);
+
+		auto* monitoredMasterTrack = new SampleTrack(song);
+		monitoredMasterTrack->mixerChannelModel()->setValue(chActive);
+		monitoredMasterTrack->setInputMonitoring(true);
+
+		auto* monitoredIsolatedTrack = new SampleTrack(song);
+		monitoredIsolatedTrack->mixerChannelModel()->setValue(chIsolated);
+		monitoredIsolatedTrack->setInputMonitoring(true);
+
+		auto* instTrack = new InstrumentTrack(song);
+		instTrack->mixerChannelModel()->setValue(chActive);
 
 		mixer->mixerChannel(chActive)->m_fxChain.appendEffect(new LatentBridgeEffect(60, 2));
 		mixer->recalculateLatency();
 
 		QCOMPARE(mixer->totalLatencySamples(), f_cnt_t{60});
-		QCOMPARE(mixer->pathLatencyToMaster(trackToMaster->audioBusHandle()), f_cnt_t{60});
-		QCOMPARE(mixer->pathLatencyToMaster(trackIsolated->audioBusHandle()), f_cnt_t{0});
+		QCOMPARE(mixer->pathLatencyToMaster(unmonitoredTrack->audioBusHandle()), f_cnt_t{60});
+		QCOMPARE(mixer->pathLatencyToMaster(monitoredMasterTrack->audioBusHandle()), f_cnt_t{60});
+		QCOMPARE(mixer->pathLatencyToMaster(monitoredIsolatedTrack->audioBusHandle()), f_cnt_t{0});
 
 		auto& session = song->recording();
 		session.setHardwareLatencyFrames(25);
 		QCOMPARE(session.hardwareLatencyFrames(), 25);
-		QCOMPARE(session.graphLatencyFrames(), f_cnt_t{60});
-		// Summed once (hardware + graph), never double-counted.
-		QCOMPARE(session.totalLatencyFrames(), f_cnt_t{85});
+
+		// Unmonitored audio capture: hears Master (60) + hardware (25) = 85.
+		QCOMPARE(session.graphLatencyFrames(unmonitoredTrack), f_cnt_t{60});
+		QCOMPARE(session.totalLatencyFrames(unmonitoredTrack), f_cnt_t{85});
+
+		// Monitored audio on a path reaching Master: pathLatencyToMaster == masterLatency (60),
+		// so net graph offset is 0 and only hardware (25) applies (zero double-counting).
+		QCOMPARE(session.graphLatencyFrames(monitoredMasterTrack), f_cnt_t{0});
+		QCOMPARE(session.totalLatencyFrames(monitoredMasterTrack), f_cnt_t{25});
+
+		// Monitored audio on an isolated path (0 latency vs Master 60): net graph offset is 60.
+		QCOMPARE(session.graphLatencyFrames(monitoredIsolatedTrack), f_cnt_t{60});
+		QCOMPARE(session.totalLatencyFrames(monitoredIsolatedTrack), f_cnt_t{85});
+
+		// Live MIDI instrument routed to Master: hears itself via Master -> 0 audio PDC offset.
+		QCOMPARE(session.graphLatencyFrames(instTrack), f_cnt_t{0});
+		QCOMPARE(session.totalLatencyFrames(instTrack), f_cnt_t{25});
+
+		// Null/automation tracks: hardware latency only.
+		QCOMPARE(session.graphLatencyFrames(nullptr), f_cnt_t{0});
+		QCOMPARE(session.totalLatencyFrames(nullptr), f_cnt_t{25});
+
 		session.setHardwareLatencyFrames(0);
 	}
 };

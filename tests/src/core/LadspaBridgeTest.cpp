@@ -389,12 +389,10 @@ private slots:
 		FakeDefinition definition(2, 2, 0, "Gain", 128.0f);
 		LadspaBridge adapter(&definition.descriptor);
 		QVERIFY(adapter.initialize(44100.0, 16));
-		QCOMPARE(adapter.latencySamples(), 0);
-
-		std::vector<std::vector<float>> inputs(2, std::vector<float>(16, 0.0f));
-		process(adapter, 16, inputs);
+		// Zero-frame probe in initialize() reports initial latency before period 0.
 		QCOMPARE(adapter.latencySamples(), 128);
 
+		std::vector<std::vector<float>> inputs(2, std::vector<float>(16, 0.0f));
 		definition.reportLatency = 48.0f;
 		process(adapter, 16, inputs);
 		QCOMPARE(adapter.latencySamples(), 48);
