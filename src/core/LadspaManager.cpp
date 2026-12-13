@@ -186,27 +186,31 @@ void LadspaManager::addPlugins(
 
 
 
+int LadspaManager::audioPortCount(
+		const LADSPA_Descriptor * _descriptor, bool _input )
+{
+	if( !_descriptor || !_descriptor->PortDescriptors ) { return 0; }
+
+	int count = 0;
+	for( unsigned long port = 0; port < _descriptor->PortCount; ++port )
+	{
+		const auto pd = _descriptor->PortDescriptors[port];
+		if( LADSPA_IS_PORT_AUDIO( pd )
+			&& ( _input ? LADSPA_IS_PORT_INPUT( pd ) : LADSPA_IS_PORT_OUTPUT( pd ) ) )
+		{
+			++count;
+		}
+	}
+	return count;
+}
+
+
+
+
 uint16_t LadspaManager::getPluginInputs(
 		const LADSPA_Descriptor * _descriptor )
 {
-	uint16_t inputs = 0;
-	
-	for( uint16_t port = 0; port < _descriptor->PortCount; port++ )
-	{
-		if( LADSPA_IS_PORT_INPUT( 
-				_descriptor->PortDescriptors[port] ) &&
-			LADSPA_IS_PORT_AUDIO( 
-				_descriptor->PortDescriptors[port] ) )
-		{
-			QString name = QString( 
-					_descriptor->PortNames[port] );
-			if( name.toUpper().contains( "IN" ) )
-			{
-				inputs++;
-			}
-		}
-	}
-	return inputs;
+	return static_cast<uint16_t>( audioPortCount( _descriptor, true ) );
 }
 
 
@@ -215,42 +219,15 @@ uint16_t LadspaManager::getPluginInputs(
 uint16_t LadspaManager::getPluginOutputs(
 		const LADSPA_Descriptor * _descriptor )
 {
-	uint16_t outputs = 0;
-	
-	for( uint16_t port = 0; port < _descriptor->PortCount; port++ )
-	{
-		if( LADSPA_IS_PORT_OUTPUT( 
-				_descriptor->PortDescriptors[port] ) &&
-			LADSPA_IS_PORT_AUDIO( 
-				_descriptor->PortDescriptors[port] ) )
-		{
-			QString name = QString( 
-					_descriptor->PortNames[port] );
-			if( name.toUpper().contains( "OUT" ) )
-			{
-				outputs++;
-			}
-		}
-	}
-	return outputs;
+	return static_cast<uint16_t>( audioPortCount( _descriptor, false ) );
 }
 
 const LADSPA_PortDescriptor* LadspaManager::getPortDescriptor(const ladspa_key_t &_plugin, uint32_t _port)
 {
 	const LADSPA_Descriptor * descriptor = getDescriptor( _plugin );
-	if( descriptor && _port < getPortCount( _plugin ) )
+	if( descriptor && _port < descriptor->PortCount && descriptor->PortDescriptors )
 	{
 		return( & descriptor->PortDescriptors[_port] );
-	}
-	return( nullptr );
-}
-
-const LADSPA_PortRangeHint *LadspaManager::getPortRangeHint(const ladspa_key_t &_plugin, uint32_t _port)
-{
-	const LADSPA_Descriptor * descriptor = getDescriptor( _plugin );
-	if( descriptor && _port < getPortCount( _plugin ) )
-	{
-		return( & descriptor->PortRangeHints[_port] );
 	}
 	return( nullptr );
 }
@@ -261,15 +238,6 @@ const LADSPA_PortRangeHint *LadspaManager::getPortRangeHint(const ladspa_key_t &
 l_sortable_plugin_t LadspaManager::getSortedPlugins()
 {
 	return( m_sortedPlugins );
-}
-
-
-
-
-QString LadspaManager::getLabel( const ladspa_key_t & _plugin )
-{
-	const LADSPA_Descriptor * descriptor = getDescriptor( _plugin );
-	return( descriptor ? descriptor->Label : "" );
 }
 
 
@@ -373,11 +341,130 @@ bool LadspaManager::isPortAudio( const ladspa_key_t & _plugin,
 
 
 
-bool LadspaManager::isPortControl( const ladspa_key_t & _plugin,
-								uint32_t _port )
+bool LadspaManager::isPortSampleRateDependent(
+	const LADSPA_Descriptor * descriptor, uint32_t port )
 {
-	const auto * descriptor = getPortDescriptor( _plugin, _port );
-	return( descriptor && LADSPA_IS_PORT_CONTROL( * descriptor ) );
+	if( !descriptor || !descriptor->PortRangeHints || port >= descriptor->PortCount )
+	{
+		return false;
+	}
+	return LADSPA_IS_HINT_SAMPLE_RATE( descriptor->PortRangeHints[port].HintDescriptor );
+}
+
+
+
+
+float LadspaManager::lowerBound( const LADSPA_Descriptor * descriptor, uint32_t port )
+{
+	if( !descriptor || !descriptor->PortRangeHints || port >= descriptor->PortCount )
+	{
+		return NOHINT;
+	}
+	const auto& hint = descriptor->PortRangeHints[port];
+	return LADSPA_IS_HINT_BOUNDED_BELOW( hint.HintDescriptor ) ? hint.LowerBound : NOHINT;
+}
+
+
+
+
+float LadspaManager::upperBound( const LADSPA_Descriptor * descriptor, uint32_t port )
+{
+	if( !descriptor || !descriptor->PortRangeHints || port >= descriptor->PortCount )
+	{
+		return NOHINT;
+	}
+	const auto& hint = descriptor->PortRangeHints[port];
+	return LADSPA_IS_HINT_BOUNDED_ABOVE( hint.HintDescriptor ) ? hint.UpperBound : NOHINT;
+}
+
+
+
+
+bool LadspaManager::isPortToggled( const LADSPA_Descriptor * descriptor, uint32_t port )
+{
+	if( !descriptor || !descriptor->PortRangeHints || port >= descriptor->PortCount )
+	{
+		return false;
+	}
+	return LADSPA_IS_HINT_TOGGLED( descriptor->PortRangeHints[port].HintDescriptor );
+}
+
+
+
+
+float LadspaManager::defaultSetting( const LADSPA_Descriptor * descriptor, uint32_t port )
+{
+	if( !descriptor || !descriptor->PortRangeHints || port >= descriptor->PortCount )
+	{
+		return NOHINT;
+	}
+	const auto& hint = descriptor->PortRangeHints[port];
+	const auto descriptorBits = hint.HintDescriptor;
+	switch( descriptorBits & LADSPA_HINT_DEFAULT_MASK )
+	{
+	case LADSPA_HINT_DEFAULT_NONE:
+		return NOHINT;
+	case LADSPA_HINT_DEFAULT_MINIMUM:
+		return hint.LowerBound;
+	case LADSPA_HINT_DEFAULT_LOW:
+		return LADSPA_IS_HINT_LOGARITHMIC( descriptorBits )
+			? std::exp( std::log( hint.LowerBound ) * 0.75f
+				+ std::log( hint.UpperBound ) * 0.25f )
+			: hint.LowerBound * 0.75f + hint.UpperBound * 0.25f;
+	case LADSPA_HINT_DEFAULT_MIDDLE:
+		return LADSPA_IS_HINT_LOGARITHMIC( descriptorBits )
+			? std::sqrt( hint.LowerBound * hint.UpperBound )
+			: 0.5f * ( hint.LowerBound + hint.UpperBound );
+	case LADSPA_HINT_DEFAULT_HIGH:
+		return LADSPA_IS_HINT_LOGARITHMIC( descriptorBits )
+			? std::exp( std::log( hint.LowerBound ) * 0.25f
+				+ std::log( hint.UpperBound ) * 0.75f )
+			: hint.LowerBound * 0.25f + hint.UpperBound * 0.75f;
+	case LADSPA_HINT_DEFAULT_MAXIMUM:
+		return hint.UpperBound;
+	case LADSPA_HINT_DEFAULT_0:
+		return 0.0f;
+	case LADSPA_HINT_DEFAULT_1:
+		return 1.0f;
+	case LADSPA_HINT_DEFAULT_100:
+		return 100.0f;
+	case LADSPA_HINT_DEFAULT_440:
+		return 440.0f;
+	default:
+		return NOHINT;
+	}
+}
+
+
+
+
+bool LadspaManager::isPortLogarithmic( const LADSPA_Descriptor * descriptor, uint32_t port )
+{
+	if( !descriptor || !descriptor->PortRangeHints || port >= descriptor->PortCount )
+	{
+		return false;
+	}
+	return LADSPA_IS_HINT_LOGARITHMIC( descriptor->PortRangeHints[port].HintDescriptor );
+}
+
+
+
+
+bool LadspaManager::isPortInteger( const LADSPA_Descriptor * descriptor, uint32_t port )
+{
+	if( !descriptor || !descriptor->PortRangeHints || port >= descriptor->PortCount )
+	{
+		return false;
+	}
+	return LADSPA_IS_HINT_INTEGER( descriptor->PortRangeHints[port].HintDescriptor );
+}
+
+
+
+
+bool LadspaManager::isPortEnum( const LADSPA_Descriptor * descriptor, uint32_t port )
+{
+	return isPortInteger( descriptor, port ) && isPortToggled( descriptor, port );
 }
 
 
@@ -387,8 +474,7 @@ bool LadspaManager::areHintsSampleRateDependent(
 						const ladspa_key_t & _plugin, 
 								uint32_t _port )
 {
-	const auto* portRangeHint = getPortRangeHint( _plugin, _port );
-	return portRangeHint && LADSPA_IS_HINT_SAMPLE_RATE( portRangeHint->HintDescriptor );
+	return isPortSampleRateDependent( getDescriptor( _plugin ), _port );
 }
 
 
@@ -397,12 +483,7 @@ bool LadspaManager::areHintsSampleRateDependent(
 float LadspaManager::getLowerBound( const ladspa_key_t & _plugin,
 								uint32_t _port )
 {
-	const auto* portRangeHint = getPortRangeHint( _plugin, _port );
-	if( portRangeHint && LADSPA_IS_HINT_BOUNDED_BELOW( portRangeHint->HintDescriptor ) )
-	{
-		return( portRangeHint->LowerBound );
-	}
-	return( NOHINT );
+	return lowerBound( getDescriptor( _plugin ), _port );
 }
 
 
@@ -411,12 +492,7 @@ float LadspaManager::getLowerBound( const ladspa_key_t & _plugin,
 float LadspaManager::getUpperBound( const ladspa_key_t & _plugin,
 									uint32_t _port )
 {
-	const auto* portRangeHint = getPortRangeHint( _plugin, _port );
-	if( portRangeHint && LADSPA_IS_HINT_BOUNDED_ABOVE( portRangeHint->HintDescriptor ) )
-	{
-		return( portRangeHint->UpperBound );
-	}
-	return( NOHINT );
+	return upperBound( getDescriptor( _plugin ), _port );
 }
 
 
@@ -425,8 +501,7 @@ float LadspaManager::getUpperBound( const ladspa_key_t & _plugin,
 bool LadspaManager::isPortToggled( const ladspa_key_t & _plugin,
 								uint32_t _port )
 {
-	const auto* portRangeHint = getPortRangeHint( _plugin, _port );
-	return( portRangeHint && LADSPA_IS_HINT_TOGGLED( portRangeHint->HintDescriptor ) );
+	return isPortToggled( getDescriptor( _plugin ), _port );
 }
 
 
@@ -435,69 +510,7 @@ bool LadspaManager::isPortToggled( const ladspa_key_t & _plugin,
 float LadspaManager::getDefaultSetting( const ladspa_key_t & _plugin,
 							uint32_t _port )
 {
-	const auto* portRangeHint = getPortRangeHint( _plugin, _port );
-	if( portRangeHint )
-	{
-		LADSPA_PortRangeHintDescriptor hintDescriptor = portRangeHint->HintDescriptor;
-		switch( hintDescriptor & LADSPA_HINT_DEFAULT_MASK ) 
-		{
-			case LADSPA_HINT_DEFAULT_NONE:
-				return( NOHINT );
-			case LADSPA_HINT_DEFAULT_MINIMUM:
-				return( portRangeHint->LowerBound );
-			case LADSPA_HINT_DEFAULT_LOW:
-				if( LADSPA_IS_HINT_LOGARITHMIC
-							( hintDescriptor ) )
-				{
-					return std::exp(std::log(portRangeHint->LowerBound)
-						* 0.75 + std::log(portRangeHint->UpperBound) * 0.25);
-				}
-				else 
-				{
-					return( portRangeHint->LowerBound * 0.75 +
-							portRangeHint->UpperBound * 0.25 );
-				}
-			case LADSPA_HINT_DEFAULT_MIDDLE:
-				if( LADSPA_IS_HINT_LOGARITHMIC
-						( hintDescriptor ) ) 
-				{
-					return std::sqrt(portRangeHint->LowerBound * portRangeHint->UpperBound);
-				}
-				else 
-				{
-					return( 0.5 * ( portRangeHint->LowerBound
-							+ portRangeHint->UpperBound ) );
-				}
-			case LADSPA_HINT_DEFAULT_HIGH:
-				if( LADSPA_IS_HINT_LOGARITHMIC
-						( hintDescriptor ) ) 
-				{
-					return std::exp(std::log(portRangeHint->LowerBound)
-						* 0.25 + std::log(portRangeHint->UpperBound) * 0.75);
-				}
-				else 
-				{
-					return( portRangeHint->LowerBound * 0.25 +
-							portRangeHint->UpperBound * 0.75 );
-				}
-			case LADSPA_HINT_DEFAULT_MAXIMUM:
-				return( portRangeHint->UpperBound );
-			case LADSPA_HINT_DEFAULT_0:
-				return( 0.0 );
-			case LADSPA_HINT_DEFAULT_1:
-				return( 1.0 );
-			case LADSPA_HINT_DEFAULT_100:
-				return( 100.0 );
-			case LADSPA_HINT_DEFAULT_440:
-				return( 440.0 );
-			default:
-				return( NOHINT );
-		}
-	}
-	else
-	{
-		return( NOHINT );
-	}
+	return defaultSetting( getDescriptor( _plugin ), _port );
 }
 
 
@@ -506,8 +519,7 @@ float LadspaManager::getDefaultSetting( const ladspa_key_t & _plugin,
 bool LadspaManager::isLogarithmic( const ladspa_key_t & _plugin,
 								uint32_t _port )
 {
-	const auto* portRangeHint = getPortRangeHint( _plugin, _port );
-	return( portRangeHint && LADSPA_IS_HINT_LOGARITHMIC( portRangeHint->HintDescriptor ) );
+	return isPortLogarithmic( getDescriptor( _plugin ), _port );
 }
 
 
@@ -516,25 +528,7 @@ bool LadspaManager::isLogarithmic( const ladspa_key_t & _plugin,
 bool LadspaManager::isInteger( const ladspa_key_t & _plugin,
 								uint32_t _port )
 {
-	const auto* portRangeHint = getPortRangeHint( _plugin, _port );
-	return( portRangeHint && LADSPA_IS_HINT_INTEGER( portRangeHint->HintDescriptor ) );
-}
-
-
-
-
-bool LadspaManager::isEnum( const ladspa_key_t & _plugin, uint32_t _port )
-{
-	auto const * desc = getDescriptor(_plugin);
-	if (desc && _port < desc->PortCount)
-	{
-		LADSPA_PortRangeHintDescriptor hintDescriptor =
-			desc->PortRangeHints[_port].HintDescriptor;
-		// This is an MXM extension to ladspa
-		return LADSPA_IS_HINT_INTEGER(hintDescriptor) && LADSPA_IS_HINT_TOGGLED(hintDescriptor);
-	}
-
-	return false;
+	return isPortInteger( getDescriptor( _plugin ), _port );
 }
 
 
@@ -545,16 +539,6 @@ QString LadspaManager::getPortName( const ladspa_key_t & _plugin,
 {
 	const LADSPA_Descriptor * descriptor = getDescriptor( _plugin );
 	return( descriptor ? descriptor->PortNames[_port] : QString( "" ) );
-}
-
-
-
-
-const void * LadspaManager::getImplementationData(
-						const ladspa_key_t & _plugin )
-{
-	const LADSPA_Descriptor * descriptor = getDescriptor( _plugin );
-	return( descriptor ? descriptor->ImplementationData : nullptr );
 }
 
 
@@ -574,133 +558,6 @@ const LADSPA_Descriptor * LadspaManager::getDescriptor(const ladspa_key_t & _plu
 	}
 
 	return nullptr;
-}
-
-
-
-
-LADSPA_Handle LadspaManager::instantiate(
-					const ladspa_key_t & _plugin, 
-							uint32_t _sample_rate )
-{
-	const LADSPA_Descriptor * descriptor = getDescriptor( _plugin );
-	return( descriptor ?
-				( descriptor->instantiate )( descriptor, _sample_rate ) :
-				nullptr );
-}
-
-
-
-
-bool LadspaManager::connectPort( const ladspa_key_t & _plugin,
-						LADSPA_Handle _instance, 
-						uint32_t _port,
-						LADSPA_Data * _data_location )
-{
-	const LADSPA_Descriptor * descriptor = getDescriptor( _plugin );
-	if( descriptor && descriptor->connect_port != nullptr &&
-			_port < getPortCount( _plugin ) )
-	{
-		( descriptor->connect_port )
-				( _instance, _port, _data_location );
-		return( true );
-	}
-	return( false );
-}
-
-
-
-
-bool LadspaManager::activate( const ladspa_key_t & _plugin,
-					LADSPA_Handle _instance )
-{
-	const LADSPA_Descriptor * descriptor = getDescriptor( _plugin );
-	if( descriptor && descriptor->activate != nullptr )
-	{
-		( descriptor->activate ) ( _instance );
-		return( true );
-	}
-	return( false );
-}
-
-
-
-
-bool LadspaManager::run( const ladspa_key_t & _plugin,
-							LADSPA_Handle _instance,
-							uint32_t _sample_count )
-{
-	const LADSPA_Descriptor * descriptor = getDescriptor( _plugin );
-	if( descriptor && descriptor->run!= nullptr )
-	{
-		( descriptor->run ) ( _instance, _sample_count );
-		return( true );
-	}
-	return( false );
-}
-
-
-
-
-bool LadspaManager::runAdding( const ladspa_key_t & _plugin,
-						LADSPA_Handle _instance,
-						uint32_t _sample_count )
-{
-	const LADSPA_Descriptor * descriptor = getDescriptor( _plugin );
-	if( descriptor && descriptor->run_adding!= nullptr
-			&& descriptor->set_run_adding_gain != nullptr )
-	{
-		( descriptor->run_adding ) ( _instance, _sample_count );
-		return( true );
-	}
-	return( false );
-}
-
-
-
-
-bool LadspaManager::setRunAddingGain( const ladspa_key_t & _plugin,
-						LADSPA_Handle _instance,
-						LADSPA_Data _gain )
-{
-	const LADSPA_Descriptor * descriptor = getDescriptor( _plugin );
-	if( descriptor && descriptor->run_adding!= nullptr
-			&& descriptor->set_run_adding_gain != nullptr )
-	{
-		( descriptor->set_run_adding_gain ) ( _instance, _gain );
-		return( true );
-	}
-	return( false );
-}
-
-
-
-
-bool LadspaManager::deactivate( const ladspa_key_t & _plugin,
-						LADSPA_Handle _instance )
-{
-	const LADSPA_Descriptor * descriptor = getDescriptor( _plugin );
-	if( descriptor && descriptor->deactivate!= nullptr )
-	{
-		( descriptor->deactivate ) ( _instance );
-		return( true );
-	}
-	return( false );
-}
-
-
-
-
-bool LadspaManager::cleanup( const ladspa_key_t & _plugin,
-						LADSPA_Handle _instance )
-{
-	const LADSPA_Descriptor * descriptor = getDescriptor( _plugin );
-	if( descriptor && descriptor->cleanup!= nullptr )
-	{
-		( descriptor->cleanup ) ( _instance );
-		return( true );
-	}
-	return( false );
 }
 
 

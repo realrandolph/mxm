@@ -33,14 +33,14 @@ namespace mxm
 {
 
 
-class StereoMatrixEffect : public Effect
+class StereoMatrixEffect : public StereoEffectAdapter
 {
 public:
 	StereoMatrixEffect( Model * parent, 
 	                      const Descriptor::SubPluginFeatures::Key * _key );
 	~StereoMatrixEffect() override = default;
 
-	ProcessStatus processImpl(SampleFrame* buf, const f_cnt_t frames) override;
+	ProcessStatus processStereo(SampleFrame* buf, const f_cnt_t frames) override;
 
 	EffectControls* controls() override
 	{

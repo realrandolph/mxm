@@ -49,7 +49,7 @@ extern "C"
 
 
 LOMMEffect::LOMMEffect(Model* parent, const Descriptor::SubPluginFeatures::Key* key) :
-	Effect(&lomm_plugin_descriptor, parent, key),
+	StereoEffectAdapter(&lomm_plugin_descriptor, parent, key),
 	m_lommControls(this),
 	m_sampleRate(Engine::audioEngine()->outputSampleRate()),
 	m_lp1(m_sampleRate),
@@ -102,7 +102,7 @@ void LOMMEffect::changeSampleRate()
 }
 
 
-Effect::ProcessStatus LOMMEffect::processImpl(SampleFrame* buf, const f_cnt_t frames)
+Effect::ProcessStatus LOMMEffect::processStereo(SampleFrame* buf, const f_cnt_t frames)
 {
 	if (m_needsUpdate || m_lommControls.m_split1Model.isValueChanged())
 	{

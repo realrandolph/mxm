@@ -52,7 +52,6 @@ namespace mxm
 {
 
 class PluginIssue;
-class SampleFrame;
 class Lv2UiMessageQueue;
 
 // forward declare port structs/enums
@@ -65,7 +64,6 @@ namespace Lv2Ports
 
 
 //! Class representing one Lv2 processor, i.e. one Lv2 handle.
-//! For Mono effects, 1 Lv2ControlBase references 2 Lv2Proc.
 class Lv2Proc : public LinkedModelGroup
 {
 	friend class Lv2ProcSuspender;
@@ -86,18 +84,6 @@ public:
 	/*
 		port access
 	 */
-	struct StereoPortRef
-	{
-		//! mono port or left port in case of stereo
-		Lv2Ports::Audio* m_left = nullptr;
-		//! unused, or right port in case of stereo
-		Lv2Ports::Audio* m_right = nullptr;
-	};
-
-	StereoPortRef& inPorts() { return m_inPorts; }
-	const StereoPortRef& inPorts() const { return m_inPorts; }
-	StereoPortRef& outPorts() { return m_outPorts; }
-	const StereoPortRef& outPorts() const { return m_outPorts; }
 	template<class Functor>
 	void foreach_port(const Functor& ftor)
 	{
@@ -128,25 +114,6 @@ public:
 
 	//! @brief Bring values from all ports to the MXM core
 	void copyModelsToCore();
-
-	//! @brief Copy buffer passed by the core into our ports
-	//! @param buf buffer of sample frames, each sample frame is something like a
-	//! `float[<number-of-procs> * <channels per proc>]` array.
-	//! @param firstChan The offset for @p buf where we have to read our first channel.
-	//! This marks the first sample in each sample frame where we read from.
-	//! If we are the 2nd of 2 mono procs, this can be greater than 0.
-	//! @param num Number of channels we must read from @p buf (starting at @p offset)
-	//! @param frames The length of @p buf
-	void copyBuffersFromCore(const SampleFrame* buf, unsigned firstChan, unsigned num, f_cnt_t frames);
-
-	//! @brief Copy our ports into buffers passed by the core
-	//! @param buf buffer of sample frames, each sample frame is something like a
-	//! `float[<number-of-procs> * <channels per proc>]` array.
-	//! @param firstChan The offset for @p buf where we have to write our first channel.
-	//! This marks the first sample in each sample frame where we write to.
-	//! If we are the 2nd of 2 mono procs, this can be greater than 0.
-	//! @param num Number of channels we must write to @p buf (starting at @p offset)
-	void copyBuffersToCore(SampleFrame* buf, unsigned firstChan, unsigned num, f_cnt_t frames) const;
 
 	//! @brief Run the Lv2 plugin instance for @p frames frames
 	//! @param frames The number of frames to run
@@ -198,8 +165,6 @@ private:
 
 	// full list of ports
 	std::vector<std::unique_ptr<Lv2Ports::PortBase>> m_ports;
-	// quick reference to specific, unique ports
-	StereoPortRef m_inPorts, m_outPorts;
 	Lv2Ports::AtomSeq *m_midiIn = nullptr, *m_midiOut = nullptr;
 
 	// MIDI
@@ -241,7 +206,6 @@ private:
 	void dumpPort(std::size_t num);
 
 	static bool portIsSideChain(const LilvPlugin* plugin, const LilvPort *port);
-	static bool portIsOptional(const LilvPlugin* plugin, const LilvPort *port);
 	static AutoLilvNode uri(const char* uriStr);
 };
 

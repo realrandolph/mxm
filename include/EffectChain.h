@@ -29,12 +29,12 @@
 #include "Model.h"
 #include "SerializingObject.h"
 #include "AutomatableModel.h"
+#include "Effect.h"
 
 namespace mxm
 {
 
 class AudioBuffer;
-class Effect;
 
 namespace gui
 {
@@ -63,7 +63,11 @@ public:
 	void removeEffect( Effect * _effect );
 	void moveDown( Effect * _effect );
 	void moveUp( Effect * _effect );
-	bool processAudioBuffer(AudioBuffer& buffer);
+	bool processAudioBuffer(AudioBuffer& buffer, const AudioChannelLayout& layout);
+
+	//! All effects in processing order.
+	auto effects() const -> const std::vector<Effect*>& { return m_effects; }
+	auto isEnabled() const -> bool { return m_enabledModel.value(); }
 
 	void clear();
 

@@ -27,7 +27,9 @@
 #define MXM_EFFECT_H
 
 #include <span>
+#include <vector>
 
+#include "AudioChannelLayout.h"
 #include "AudioEngine.h"
 #include "AutomatableModel.h"
 #include "Engine.h"
@@ -56,6 +58,7 @@ public:
 	Effect( const Plugin::Descriptor * _desc,
 			Model * _parent,
 			const Descriptor::SubPluginFeatures::Key * _key );
+	~Effect() override = default;
 
 	void saveSettings( QDomDocument & _doc, QDomElement & _parent ) override;
 	void loadSettings( const QDomElement & _this ) override;
@@ -65,8 +68,11 @@ public:
 		return "effect";
 	}
 
-	//! Returns true if audio was processed and should continue being processed
-	bool processAudioBuffer(AudioBuffer& inOut);
+	//! Channel-aware processing. Effects that only process stereo keep using the
+	//! front pair; channel-aware implementations override processAudioBufferImpl.
+	//! Mono layouts are presented as the host's duplicated stereo pair and are
+	//! folded back to mono after the effect chain.
+	bool processAudioBuffer(AudioBuffer& inOut, const AudioChannelLayout& layout);
 
 	inline bool isOkay() const
 	{
@@ -159,13 +165,37 @@ protected:
 	};
 
 	/**
-	 * The main audio processing method that runs when plugin is awake and running
+	 * Channel-aware processing. Runs for the host's full channel layout and
+	 * applies the effect's wet/dry mix. Defaults to @ref processPluginBridge
+	 * for bridge-backed effects; returns false when no bridge is attached.
 	 */
-	virtual ProcessStatus processImpl(SampleFrame* buf, const f_cnt_t frames) = 0;
+	virtual bool processAudioBufferImpl(AudioBuffer& inOut, const AudioChannelLayout& layout,
+		ProcessStatus& status);
 
 	/**
-	 * Optional method that runs instead of `processImpl` when an effect
-	 * is awake but not running.
+	 * Channels this effect writes for @a layout. The host limits sanitization
+	 * and silence tracking to these channels, so any other channel passes
+	 * through untouched.
+	 */
+	virtual auto processedChannels(const AudioChannelLayout& layout) const
+		-> AudioBuffer::ChannelFlags;
+
+	/**
+	 * Shared processing helper for bridge-backed effects: copies the host's main
+	 * channels and active auxiliary input routes into @ref pluginBridge, runs
+	 * the plugin, and mixes its main output back with @p wet / @p dry levels.
+	 */
+	bool processPluginBridge(AudioBuffer& inOut, const AudioChannelLayout& layout,
+		ProcessStatus& status, float wet, float dry);
+	bool processPluginBridge(AudioBuffer& inOut, const AudioChannelLayout& layout,
+		ProcessStatus& status)
+	{
+		return processPluginBridge(inOut, layout, status, wetLevel(), dryLevel());
+	}
+
+	/**
+	 * Optional method that runs instead of processing when an effect is
+	 * awake but not running.
 	 */
 	virtual void processBypassedImpl() {}
 
@@ -194,7 +224,6 @@ private:
 	 */
 	void handleAutoQuit(bool silentOutput);
 
-
 	EffectChain * m_parent;
 
 	bool m_okay;
@@ -215,6 +244,29 @@ private:
 	friend class EffectChain;
 
 } ;
+
+/**
+ * Shared adapter for effects that process a single stereo stream.
+ *
+ * The host places @ref processStereo on the front left/right pair of any
+ * channel layout. Every other channel passes through untouched.
+ */
+class MXM_EXPORT StereoEffectAdapter : public Effect
+{
+	Q_OBJECT
+public:
+	using Effect::Effect;
+
+protected:
+	//! Processes one stereo block in place. Implementations apply their own
+	//! wet/dry mix and return the processing status.
+	virtual ProcessStatus processStereo(SampleFrame* buf, f_cnt_t frames) = 0;
+
+	bool processAudioBufferImpl(AudioBuffer& inOut, const AudioChannelLayout& layout,
+		ProcessStatus& status) final;
+	auto processedChannels(const AudioChannelLayout& layout) const
+		-> AudioBuffer::ChannelFlags final;
+};
 
 using EffectKey = Effect::Descriptor::SubPluginFeatures::Key;
 using EffectKeyList = Effect::Descriptor::SubPluginFeatures::KeyList;

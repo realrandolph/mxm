@@ -25,6 +25,7 @@
 #include "MixerView.h"
 
 #include <QHBoxLayout>
+#include <QLabel>
 #include <QLayout>
 #include <QLineEdit>
 #include <QPushButton>
@@ -340,39 +341,85 @@ void MixerView::setCurrentMixerChannel(MixerChannelView* channel)
 void MixerView::updateMixerChannel(int index)
 {
 	const auto mixer = getMixer();
-
 	const auto currentIndex = m_currentMixerChannel->channelIndex();
 	const auto thisLine = m_mixerChannelViews[index];
-	thisLine->setToolTip(getMixer()->mixerChannel(index)->m_name);
+	const auto currentName = mixer->mixerChannel(currentIndex)->m_name;
+	const auto thisName = mixer->mixerChannel(index)->m_name;
 
-	const auto sendModelCurrentToThis = mixer->channelSendModel(currentIndex, index);
-	if (sendModelCurrentToThis == nullptr)
+	thisLine->updateToolTip();
+
+	auto* sendRoute = mixer->channelSendRoute(currentIndex, index);
+	const auto sendModelCurrentToThis = sendRoute ? sendRoute->amount() : nullptr;
+	const auto reason = sendModelCurrentToThis
+		? QString{} : mixer->channelSendError(currentIndex, index);
+	thisLine->m_sendKnob->setVisible(sendModelCurrentToThis != nullptr);
+	thisLine->m_sendArrow->setVisible(sendModelCurrentToThis != nullptr);
+	if (sendRoute)
 	{
-		thisLine->m_sendKnob->setVisible(false);
-		thisLine->m_sendArrow->setVisible(false);
-	}
-	else
-	{
-		thisLine->m_sendKnob->setVisible(true);
+		QString mappingHelp;
+		if (!sendRoute->channelMappingValid())
+		{
+			mappingHelp = tr("Channel mapping is invalid: %1")
+				.arg(sendRoute->channelMappingError());
+		}
+		else if (sendRoute->channelMapping().isExplicit())
+		{
+			mappingHelp = tr("Channel mapping: explicit (%1 connections).")
+				.arg(sendRoute->channelMapping().connections().size());
+		}
+		else { mappingHelp = tr("Channel mapping: automatic layout conversion."); }
+
 		thisLine->m_sendKnob->setModel(sendModelCurrentToThis);
-		thisLine->m_sendArrow->setVisible(true);
+		const auto sendHelp = tr("Send from %1 to %2").arg(currentName).arg(thisName)
+			+ QLatin1Char('\n') + mappingHelp;
+		thisLine->m_sendKnob->setToolTip(sendHelp);
+		thisLine->m_sendKnob->setAccessibleName(sendHelp);
+		thisLine->m_sendKnob->setAccessibleDescription(
+			tr("Adjusts how much of channel %1 is sent to channel %2. %3")
+				.arg(currentName).arg(thisName).arg(mappingHelp));
+		thisLine->m_sendArrow->setToolTip(sendHelp);
+		thisLine->m_sendArrow->setAccessibleName(sendHelp);
 	}
 
-	const auto sendModelThisToCurrent = mixer->channelSendModel(index, currentIndex);
-	if (sendModelThisToCurrent)
-	{
-		thisLine->m_receiveArrowOrSendButton->setVisible(true);
-		thisLine->m_receiveArrowOrSendButton->setCurrentIndex(thisLine->m_receiveArrowStackedIndex);
-	}
-	else
-	{
-		thisLine->m_receiveArrowOrSendButton->setVisible(!mixer->isInfiniteLoop(currentIndex, index));
-		thisLine->m_receiveArrowOrSendButton->setCurrentIndex(thisLine->m_sendButtonStackedIndex);
-	}
+	const auto receivesFromThis = mixer->channelSendRoute(index, currentIndex) != nullptr;
+	thisLine->m_receiveArrowOrSendButton->setCurrentIndex(receivesFromThis
+		? thisLine->m_receiveArrowStackedIndex : thisLine->m_sendButtonStackedIndex);
+	const auto receiveHelp = tr("Channel %1 sends to channel %2")
+		.arg(thisName).arg(currentName);
+	thisLine->m_receiveArrow->setToolTip(receivesFromThis ? receiveHelp : QString{});
+	thisLine->m_receiveArrow->setAccessibleName(receivesFromThis
+		? tr("Receiving from %1").arg(thisName) : QString{});
+	thisLine->m_receiveArrow->setAccessibleDescription(
+		receivesFromThis ? receiveHelp : QString{});
 
-	thisLine->m_sendButton->updateLightStatus();
+	QString sendButtonHelp;
+	if (sendRoute)
+	{
+		sendButtonHelp = tr("Remove send from %1 to %2").arg(currentName).arg(thisName);
+		if (!sendRoute->channelMappingValid())
+		{
+			sendButtonHelp += tr("\nChannel mapping is invalid: %1")
+				.arg(sendRoute->channelMappingError());
+		}
+	}
+	else if (!reason.isEmpty())
+	{
+		sendButtonHelp = tr("Cannot send from %1 to %2: %3")
+			.arg(currentName).arg(thisName).arg(reason);
+	}
+	else { sendButtonHelp = tr("Send from %1 to %2").arg(currentName).arg(thisName); }
+	thisLine->m_sendButton->setRouteState(
+		sendModelCurrentToThis != nullptr,
+		sendModelCurrentToThis != nullptr || reason.isEmpty(), sendButtonHelp);
+
 	thisLine->m_renameLineEdit->setText(thisLine->elideName(thisLine->mixerChannel()->m_name));
 	thisLine->update();
+}
+
+QString MixerView::routeBlockReason(int fromChannel, int toChannel) const
+{
+	return m_mixer->channelSendError(
+		static_cast<mix_ch_t>(fromChannel), static_cast<mix_ch_t>(toChannel));
 }
 
 

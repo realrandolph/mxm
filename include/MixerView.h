@@ -25,6 +25,7 @@
 #ifndef MXM_GUI_MIXER_VIEW_H
 #define MXM_GUI_MIXER_VIEW_H
 
+#include <QString>
 #include <QWidget>
 
 #include "MixerChannelView.h"
@@ -107,6 +108,10 @@ private slots:
 
 private:
 	Mixer* getMixer() const;
+
+	// empty when fromChannel can send to toChannel, otherwise the user-facing reason
+	QString routeBlockReason(int fromChannel, int toChannel) const;
+
 	void updateAllMixerChannels();
 	void connectToSoloAndMute(int channelIndex);
 	void disconnectFromSoloAndMute(int channelIndex);

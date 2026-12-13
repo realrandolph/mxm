@@ -26,7 +26,11 @@
 
 #include <QDebug>
 
+#include "AudioChannelBuffer.h"
+#include "Engine.h"
 #include "Lv2SubPluginFeatures.h"
+#include "Mixer.h"
+#include "MxmPluginBridge.h"
 
 #include "embed.h"
 #include "plugin_export.h"
@@ -60,38 +64,41 @@ Plugin::Descriptor PLUGIN_EXPORT lv2effect_plugin_descriptor =
 
 Lv2Effect::Lv2Effect(Model* parent, const Descriptor::SubPluginFeatures::Key *key) :
 	Effect(&lv2effect_plugin_descriptor, parent, key),
-	m_controls(this, key->attributes["uri"]),
-	m_tmpOutputSmps(Engine::audioEngine()->framesPerPeriod())
+	m_controls(this, key->attributes["uri"])
 {
-}
-
-
-
-
-Effect::ProcessStatus Lv2Effect::processImpl(SampleFrame* buf, const f_cnt_t frames)
-{
-	Q_ASSERT(frames <= static_cast<f_cnt_t>(m_tmpOutputSmps.size()));
-
-	m_controls.copyBuffersFromLmms(buf, frames);
-	m_controls.copyModelsFromLmms();
-
-//	m_pluginMutex.lock();
-	m_controls.run(frames);
-//	m_pluginMutex.unlock();
-
-	m_controls.copyModelsToLmms();
-	m_controls.copyBuffersToLmms(m_tmpOutputSmps.data(), frames);
-
-	bool corrupt = wetLevel() < 0; // #3261 - if w < 0, bash w := 0, d := 1
-	const float d = corrupt ? 1 : dryLevel();
-	const float w = corrupt ? 0 : wetLevel();
-	for(f_cnt_t f = 0; f < frames; ++f)
+	m_bridge = m_controls.createBridge(this);
+	if (m_bridge)
 	{
-		buf[f][0] = d * buf[f][0] + w * m_tmpOutputSmps[f][0];
-		buf[f][1] = d * buf[f][1] + w * m_tmpOutputSmps[f][1];
+		m_bridge->init();
+		setDontRun(!m_bridge->isValid());
+	}
+	else
+	{
+		setDontRun(true);
 	}
 
-	return ProcessStatus::ContinueIfNotQuiet;
+	m_controls.setReloadCallback([this]()
+	{
+		if (m_bridge) { m_bridge->refresh(); }
+	});
+	connect(&m_controls, &Lv2FxControls::modelChanged, this, [this]()
+	{
+		if (auto* mixer = Engine::mixer()) { mixer->refreshPluginBusRoutes(); }
+	});
+}
+
+Lv2Effect::~Lv2Effect() = default;
+
+
+
+
+bool Lv2Effect::processAudioBufferImpl(AudioBuffer& inOut,
+	const AudioChannelLayout& layout, ProcessStatus& status)
+{
+	// #3261 - if w < 0, bash w := 0, d := 1
+	const bool corrupt = wetLevel() < 0;
+	return processPluginBridge(inOut, layout, status,
+		corrupt ? 0.0f : wetLevel(), corrupt ? 1.0f : dryLevel());
 }
 
 

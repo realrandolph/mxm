@@ -49,7 +49,7 @@ Plugin::Descriptor PLUGIN_EXPORT reverbsc_plugin_descriptor =
 }
 
 ReverbSCEffect::ReverbSCEffect( Model* parent, const Descriptor::SubPluginFeatures::Key* key ) :
-	Effect( &reverbsc_plugin_descriptor, parent, key ),
+	StereoEffectAdapter( &reverbsc_plugin_descriptor, parent, key ),
 	m_reverbSCControls( this )
 {
 	sp_create(&sp);
@@ -73,7 +73,7 @@ ReverbSCEffect::~ReverbSCEffect()
 	sp_destroy(&sp);
 }
 
-Effect::ProcessStatus ReverbSCEffect::processImpl(SampleFrame* buf, const f_cnt_t frames)
+Effect::ProcessStatus ReverbSCEffect::processStereo(SampleFrame* buf, const f_cnt_t frames)
 {
 	const float d = dryLevel();
 	const float w = wetLevel();

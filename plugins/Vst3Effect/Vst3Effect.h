@@ -44,9 +44,8 @@ public:
 	EffectControls* controls() override;
 
 	std::unique_ptr<MxmPluginBridge>& bridge() { return m_bridge; }
-
-protected:
-	ProcessStatus processImpl(SampleFrame* buf, const f_cnt_t frames) override;
+	auto pluginBridge() -> MxmPluginBridge* override { return m_bridge.get(); }
+	auto pluginBridge() const -> const MxmPluginBridge* override { return m_bridge.get(); }
 
 private:
 	std::unique_ptr<MxmPluginBridge> m_bridge;

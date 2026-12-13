@@ -48,7 +48,7 @@ extern "C" {
 
 
 Vectorscope::Vectorscope(Model *parent, const Plugin::Descriptor::SubPluginFeatures::Key *key) :
-	Effect(&vectorscope_plugin_descriptor, parent, key),
+	StereoEffectAdapter(&vectorscope_plugin_descriptor, parent, key),
 	m_controls(this),
 	// Buffer is sized to cover 4* the current maximum MXM audio buffer size,
 	// so that it has some reserve space in case GUI thresd is busy.
@@ -58,7 +58,7 @@ Vectorscope::Vectorscope(Model *parent, const Plugin::Descriptor::SubPluginFeatu
 
 
 // Take audio data and store them for processing and display in the GUI thread.
-Effect::ProcessStatus Vectorscope::processImpl(SampleFrame* buf, const f_cnt_t frames)
+Effect::ProcessStatus Vectorscope::processStereo(SampleFrame* buf, const f_cnt_t frames)
 {
 	// Skip processing if the controls dialog isn't visible, it would only waste CPU cycles.
 	if (m_controls.isViewVisible())

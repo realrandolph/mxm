@@ -33,6 +33,7 @@ namespace mxm
 
 class Instrument;
 class InstrumentTrack;
+class AudioBuffer;
 
 class MXM_EXPORT InstrumentPlayHandle : public PlayHandle
 {
@@ -42,11 +43,17 @@ public:
 	~InstrumentPlayHandle() override = default;
 
 	void play(SampleFrame* working_buffer) override;
+	auto multichannelBuffer() -> AudioBuffer* override;
+	auto multichannelLayout() const -> AudioChannelLayout override;
 
 	bool isFinished() const override
 	{
 		return false;
 	}
+
+	//! The owning bus schedules instruments itself so routed sidechain input
+	//! from other mixer channels is available before the plugin runs.
+	bool requiresProcessing() const override { return false; }
 
 	bool isFromTrack(const Track* track) const override;
 

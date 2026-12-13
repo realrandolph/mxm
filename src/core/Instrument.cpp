@@ -27,8 +27,12 @@
 #include <cmath>
 #include <numbers>
 
+#include "AudioChannelBuffer.h"
+#include "AudioEngine.h"
 #include "DummyInstrument.h"
+#include "Engine.h"
 #include "InstrumentTrack.h"
+#include "MxmPluginBridge.h"
 #include "MxmTypes.h"
 
 namespace mxm
@@ -41,12 +45,16 @@ Instrument::Instrument(InstrumentTrack * _instrument_track,
 			Flags flags) :
 	Plugin(_descriptor, nullptr/* _instrument_track*/, key),
 	m_instrumentTrack( _instrument_track ),
-	m_flags(flags)
+	m_flags(flags),
+	m_bridgeOutputLayout(AudioChannelLayout::stereo())
 {
 }
 
+Instrument::~Instrument() = default;
+
 void Instrument::play( SampleFrame* )
 {
+	if (pluginBridge()) { playPluginBridge(); }
 }
 
 
@@ -200,6 +208,42 @@ void Instrument::applyRelease( SampleFrame* buf, const NotePlayHandle * _n )
 float Instrument::computeReleaseTimeMsByFrameCount(f_cnt_t frames) const
 {
 	return frames / getSampleRate() * 1000.;
+}
+
+
+void Instrument::updateBridgeOutputBus()
+{
+	m_bridgeOutputBuffer.reset();
+	m_bridgeOutputLayout = AudioChannelLayout::stereo();
+	auto* bridge = pluginBridge();
+	if (!bridge || !bridge->isValid()) { return; }
+
+	bridge::AudioBusInfo info;
+	if (!bridge->audioMainBusInfo(bridge::BusDirection::Output, info)
+		|| info.channels <= 0)
+	{
+		return;
+	}
+
+	m_bridgeOutputLayout = info.layout;
+	const auto frames = Engine::audioEngine() ? Engine::audioEngine()->framesPerPeriod() : 256;
+	m_bridgeOutputBuffer = createChannelBuffer(frames, m_bridgeOutputLayout);
+}
+
+
+void Instrument::playPluginBridge()
+{
+	auto* bridge = pluginBridge();
+	if (!bridge || !bridge->isValid()) { return; }
+
+	const f_cnt_t frames = Engine::audioEngine()->framesPerPeriod();
+	bridge->run(frames);
+	if (!m_bridgeOutputBuffer || m_bridgeOutputBuffer->frames() < frames) { return; }
+
+	bridge->copyBuffersToLmms(
+		logicalBuffers(*m_bridgeOutputBuffer, m_bridgeOutputLayout),
+		m_bridgeOutputLayout, frames);
+	m_bridgeOutputBuffer->updateAllSilenceFlags();
 }
 
 

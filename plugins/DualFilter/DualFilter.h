@@ -35,13 +35,13 @@ namespace mxm
 {
 
 
-class DualFilterEffect : public Effect
+class DualFilterEffect : public StereoEffectAdapter
 {
 public:
 	DualFilterEffect( Model* parent, const Descriptor::SubPluginFeatures::Key* key );
 	~DualFilterEffect() override;
 
-	ProcessStatus processImpl(SampleFrame* buf, const f_cnt_t frames) override;
+	ProcessStatus processStereo(SampleFrame* buf, const f_cnt_t frames) override;
 
 	EffectControls* controls() override
 	{

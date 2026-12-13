@@ -35,14 +35,14 @@ namespace mxm
 
 class PeakController;
 
-class PeakControllerEffect : public Effect
+class PeakControllerEffect : public StereoEffectAdapter
 {
 public:
 	PeakControllerEffect( Model * parent, 
 						const Descriptor::SubPluginFeatures::Key * _key );
 	~PeakControllerEffect() override;
 
-	ProcessStatus processImpl(SampleFrame* buf, const f_cnt_t frames) override;
+	ProcessStatus processStereo(SampleFrame* buf, const f_cnt_t frames) override;
 
 	EffectControls * controls() override
 	{

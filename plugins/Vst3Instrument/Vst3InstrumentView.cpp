@@ -29,6 +29,8 @@
 
 #include "MxmPluginBridge.h"
 #include "MxmPluginEditor.h"
+#include "PluginBusRouting.h"
+#include "PluginBusRoutingView.h"
 #include "Vst3Instrument.h"
 
 namespace mxm
@@ -58,6 +60,13 @@ Vst3InstrumentView::Vst3InstrumentView(Vst3Instrument* instrument, QWidget* pare
 		connect(m_toggleGuiButton, &QPushButton::clicked, this, &Vst3InstrumentView::togglePluginUI);
 		layout->addWidget(m_toggleGuiButton);
 	}
+
+	m_routingButton = new QPushButton(tr("Plugin bus routing..."), this);
+	connect(m_routingButton, &QPushButton::clicked, this, [this]
+	{
+		showPluginBusRoutingDialog(this, m_instrument);
+	});
+	layout->addWidget(m_routingButton);
 
 	layout->addStretch();
 }

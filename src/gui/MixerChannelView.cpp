@@ -51,10 +51,12 @@
 #include "Mixer.h"
 #include "MixerView.h"
 #include "PeakIndicator.h"
+#include "PluginBusRoutingView.h"
 #include "SendButtonIndicator.h"
 #include "Song.h"
 
 namespace mxm::gui {
+
 MixerChannelView::MixerChannelView(QWidget* parent, MixerView* mixerView, int channelIndex)
 	: QWidget(parent)
 	, m_mixerView(mixerView)
@@ -84,7 +86,6 @@ MixerChannelView::MixerChannelView(QWidget* parent, MixerView* mixerView, int ch
 	m_receiveArrowOrSendButton = new QStackedWidget{this};
 	m_receiveArrowStackedIndex = m_receiveArrowOrSendButton->addWidget(receiveArrowContainer);
 	m_sendButtonStackedIndex = m_receiveArrowOrSendButton->addWidget(sendButtonContainer);
-	retainSizeWhenHidden(m_receiveArrowOrSendButton);
 
 	m_sendKnob = new Knob{KnobType::Bright26, this, tr("Channel send amount")};
 	retainSizeWhenHidden(m_sendKnob);
@@ -99,14 +100,9 @@ MixerChannelView::MixerChannelView(QWidget* parent, MixerView* mixerView, int ch
 
 	const auto mixerChannel = Engine::mixer()->mixerChannel(channelIndex);
 	const auto mixerName = mixerChannel->m_name;
-	auto updateLayoutTooltip = [this] {
-		const auto channel = this->mixerChannel();
-		setToolTip(QStringLiteral("%1\n%2").arg(channel->m_name,
-			channel->channelLayout().displayName()));
-	};
-	updateLayoutTooltip();
+	updateToolTip();
 	connect(&mixerChannel->m_channelLayoutModel, &ComboBoxModel::dataChanged,
-		this, updateLayoutTooltip);
+		this, &MixerChannelView::updateToolTip);
 
 	m_renameLineEdit = new QLineEdit{mixerName, nullptr};
 	m_renameLineEdit->setFixedWidth(65);
@@ -196,9 +192,113 @@ void MixerChannelView::contextMenuEvent(QContextMenuEvent*)
 		connect(action, &QAction::triggered, this, [this, index] {
 			mixerChannel()->setChannelLayout(AudioChannelLayout::fromPresetIndex(index));
 			Engine::getSong()->setModified();
+			// A layout change can invalidate sends in either direction.
+			m_mixerView->setCurrentMixerChannel(m_channelIndex);
 		});
 	}
 	contextMenu->addMenu(&layoutMenu);
+
+	if (!isMasterChannel())
+	{
+		auto sendsMenu = QMenu{tr("Sends"), this};
+		sendsMenu.setToolTipsVisible(true);
+		for (int i = 0; i < static_cast<int>(Engine::mixer()->numChannels()); ++i)
+		{
+			if (i == m_channelIndex) { continue; }
+
+			auto* mixer = Engine::mixer();
+			auto* route = mixer->channelSendRoute(m_channelIndex, i);
+			const auto destinationName = mixer->mixerChannel(i)->m_name;
+			const auto reason = route ? QString{}
+				: m_mixerView->routeBlockReason(m_channelIndex, i);
+			auto* action = sendsMenu.addAction(
+				tr("Send to %1: %2").arg(i).arg(destinationName));
+			action->setCheckable(true);
+			action->setChecked(route != nullptr);
+			action->setEnabled(route != nullptr || reason.isEmpty());
+			if (route)
+			{
+				auto help = tr("Amount: %1%").arg(
+					route->amount()->value() * 100, 0, 'f', 0);
+				if (!route->channelMappingValid())
+				{
+					help += tr("\nInvalid mapping: %1").arg(route->channelMappingError());
+				}
+				else if (route->channelMapping().isExplicit())
+				{
+					help += tr("\nExplicit channel mapping");
+				}
+				else { help += tr("\nAutomatic layout conversion"); }
+				action->setToolTip(help);
+			}
+			else if (!reason.isEmpty()) { action->setToolTip(reason); }
+
+			connect(action, &QAction::triggered, this, [this, i] {
+				auto* currentMixer = Engine::mixer();
+				if (currentMixer->channelSendRoute(m_channelIndex, i))
+				{
+					currentMixer->deleteChannelSend(m_channelIndex, i);
+				}
+				else { currentMixer->createChannelSend(m_channelIndex, i); }
+				Engine::getSong()->setModified();
+				m_mixerView->setCurrentMixerChannel(m_channelIndex);
+			});
+
+			if (!route) { continue; }
+
+			auto* mappingMenu = sendsMenu.addMenu(
+				tr("Mapping to %1...").arg(destinationName));
+			if (!route->channelMappingValid())
+			{
+				auto* errorAction = mappingMenu->addAction(
+					tr("Invalid: %1").arg(route->channelMappingError()));
+				errorAction->setEnabled(false);
+			}
+			mappingMenu->addAction(tr("Edit explicit mapping..."), this, [this, i] {
+				auto* currentMixer = Engine::mixer();
+				auto* currentRoute = currentMixer->channelSendRoute(m_channelIndex, i);
+				if (!currentRoute) { return; }
+				const auto description = tr("Map %1 (%2 channels) to %3 (%4 channels). "
+					"Leave the table empty to silence this send.")
+					.arg(currentRoute->sender()->m_name)
+					.arg(currentRoute->sender()->channelLayout().displayName())
+					.arg(currentRoute->receiver()->m_name)
+					.arg(currentRoute->receiver()->channelLayout().displayName());
+				const auto edited = editAudioChannelMapping(this, tr("Send channel mapping"),
+					description,
+					currentRoute->sender()->channelLayout().channels(),
+					currentRoute->receiver()->channelLayout().channels(),
+					currentRoute->channelMapping());
+				if (!edited) { return; }
+				const auto& mapping = *edited;
+				const auto error = currentRoute->setChannelMapping(mapping)
+					? QString{} : mapping.validationError(
+						currentRoute->sender()->channelLayout().channels(),
+						currentRoute->receiver()->channelLayout().channels());
+				if (!error.isEmpty())
+				{
+					QMessageBox::warning(this, tr("Invalid channel mapping"), error);
+					return;
+				}
+				Engine::getSong()->setModified();
+				m_mixerView->setCurrentMixerChannel(m_channelIndex);
+			});
+			auto* resetAction = mappingMenu->addAction(
+				tr("Use automatic layout conversion"));
+			resetAction->setEnabled(route->channelMapping().isExplicit());
+			connect(resetAction, &QAction::triggered, this, [this, i] {
+				auto* currentMixer = Engine::mixer();
+				if (auto* currentRoute = currentMixer->channelSendRoute(m_channelIndex, i))
+				{
+					currentRoute->setChannelMapping(AudioChannelMapping{});
+					Engine::getSong()->setModified();
+					m_mixerView->setCurrentMixerChannel(m_channelIndex);
+				}
+			});
+		}
+		contextMenu->addMenu(&sendsMenu);
+	}
+
 	contextMenu->addSeparator();
 
 	if (!isMasterChannel()) // no remove-option in master
@@ -315,7 +415,7 @@ void MixerChannelView::renameFinished()
 		Engine::getSong()->setModified();
 	}
 
-	setToolTip(mc->m_name);
+	updateToolTip();
 }
 
 void MixerChannelView::resetColor()
@@ -421,6 +521,13 @@ QString MixerChannelView::elideName(const QString& name)
 	const auto metrics = QFontMetrics{m_renameLineEdit->font()};
 	const auto elidedName = metrics.elidedText(name, Qt::ElideRight, maxTextHeight);
 	return elidedName;
+}
+
+void MixerChannelView::updateToolTip()
+{
+	const auto channel = mixerChannel();
+	setToolTip(QStringLiteral("%1\n%2").arg(channel->m_name,
+		channel->channelLayout().displayName()));
 }
 
 MixerChannel* MixerChannelView::mixerChannel() const

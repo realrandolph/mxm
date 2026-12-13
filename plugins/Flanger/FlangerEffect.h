@@ -36,13 +36,13 @@ class MonoDelay;
 class QuadratureLfo;
 
 
-class FlangerEffect : public Effect
+class FlangerEffect : public StereoEffectAdapter
 {
 public:
 	FlangerEffect( Model* parent , const Descriptor::SubPluginFeatures::Key* key );
 	~FlangerEffect() override;
 
-	ProcessStatus processImpl(SampleFrame* buf, const f_cnt_t frames) override;
+	ProcessStatus processStereo(SampleFrame* buf, const f_cnt_t frames) override;
 
 	EffectControls* controls() override
 	{

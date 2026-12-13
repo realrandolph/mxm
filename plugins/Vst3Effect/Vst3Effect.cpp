@@ -24,14 +24,15 @@
 
 #include "Vst3Effect.h"
 
-#include <array>
 #include <cstring>
 
 #include "Vst3EffectControls.h"
 #include "Vst3Manager.h"
 #include "Vst3SubPluginFeatures.h"
 
-#include "SampleFrame.h"
+#include "AudioChannelBuffer.h"
+#include "Engine.h"
+#include "Mixer.h"
 
 #include "embed.h"
 #include "plugin_export.h"
@@ -92,30 +93,6 @@ EffectControls* Vst3Effect::controls()
 		m_controls = new Vst3EffectControls(this);
 	}
 	return m_controls;
-}
-
-Effect::ProcessStatus Vst3Effect::processImpl(SampleFrame* buf, const f_cnt_t frames)
-{
-	if (!m_bridge || !m_bridge->isValid())
-	{
-		return ProcessStatus::ContinueIfNotQuiet;
-	}
-
-	static thread_local std::array<SampleFrame, MAXIMUM_BUFFER_SIZE> tempBuf;
-
-	m_bridge->copyBuffersFromLmms(buf, frames);
-	m_bridge->run(frames);
-	m_bridge->copyBuffersToLmms(tempBuf.data(), frames);
-
-	const float w = wetLevel();
-	const float d = dryLevel();
-	for (f_cnt_t f = 0; f < frames; ++f)
-	{
-		buf[f][0] = w * tempBuf[f][0] + d * buf[f][0];
-		buf[f][1] = w * tempBuf[f][1] + d * buf[f][1];
-	}
-
-	return ProcessStatus::ContinueIfNotQuiet;
 }
 
 extern "C"

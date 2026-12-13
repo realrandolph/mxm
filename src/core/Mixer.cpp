@@ -24,17 +24,25 @@
 
 #include "Mixer.h"
 
+#include <QDebug>
 #include <QDomElement>
 #include <array>
+#include <algorithm>
+#include <optional>
+#include <functional>
+#include <unordered_set>
 
 #include "AudioChannelBuffer.h"
+#include "AudioBusHandle.h"
 #include "AudioEngine.h"
 #include "AudioEngineWorkerThread.h"
-#include "Mixer.h"
+#include "ChannelLayoutModel.h"
 #include "Song.h"
 
 #include "InstrumentTrack.h"
+#include "Instrument.h"
 #include "MixHelpers.h"
+#include "MxmPluginBridge.h"
 #include "PatternStore.h"
 #include "SampleTrack.h"
 #include "TrackContainer.h" // For TrackContainer::TrackList typedef
@@ -43,15 +51,61 @@
 namespace mxm
 {
 
+namespace
+{
 
-MixerRoute::MixerRoute( MixerChannel * from, MixerChannel * to, float amount ) :
+auto findRoute(const MixerChannel* from, const MixerChannel* to) -> MixerRoute*
+{
+	for (MixerRoute* route : from->m_sends)
+	{
+		if (route->receiver() == to) { return route; }
+	}
+	return nullptr;
+}
+
+} // namespace
+
+
+MixerRoute::MixerRoute( MixerChannel * from, MixerChannel * to, float amount,
+	AudioChannelMapping mapping ) :
 	m_from( from ),
 	m_to( to ),
 	m_amount(amount, 0, 1, 0.001f, nullptr,
-			tr("Amount to send from channel %1 to channel %2").arg(m_from->index()).arg(m_to->index()))
+			tr("Amount to send from channel %1 to channel %2").arg(m_from->index()).arg(m_to->index())),
+	m_channelMapping(std::move(mapping))
 {
-	//qDebug( "created: %d to %d", m_from->m_channelIndex, m_to->m_channelIndex );
-	// create send amount model
+	prepareChannelMapping();
+}
+
+
+auto MixerRoute::setChannelMapping(const AudioChannelMapping& mapping) -> bool
+{
+	const auto error = mapping.validationError(
+		m_from->channelLayout().channels(), m_to->channelLayout().channels());
+	if (!error.isEmpty()) { return false; }
+
+	const auto guard = Engine::audioEngine()->requestChangesGuard();
+	m_channelMapping = mapping;
+	prepareChannelMapping();
+	return true;
+}
+
+
+void MixerRoute::restoreChannelMapping(const AudioChannelMapping& mapping)
+{
+	const auto guard = Engine::audioEngine()->requestChangesGuard();
+	m_channelMapping = mapping;
+	prepareChannelMapping();
+}
+
+
+void MixerRoute::prepareChannelMapping()
+{
+	const auto error = m_channelMapping.validationError(
+		m_from->channelLayout().channels(), m_to->channelLayout().channels());
+	if (error == m_channelMappingError) { return; }
+	m_channelMappingError = error;
+	emit channelMappingChanged();
 }
 
 
@@ -81,12 +135,7 @@ MixerChannel::MixerChannel( int idx, Model * _parent ) :
 	m_dependenciesMet(0),
 	m_channelIndex(idx)
 {
-	for (const auto& preset : AudioChannelLayout::presets())
-	{
-		m_layoutChoices.push_back(preset.layout);
-		m_channelLayoutModel.addItem(preset.name);
-	}
-	m_channelLayoutModel.setValue(AudioChannelLayout::presetIndex(m_channelLayout));
+	populateChannelLayoutModel(m_channelLayoutModel, m_layoutChoices, m_channelLayout);
 
 	QObject::connect(&m_channelLayoutModel, &ComboBoxModel::dataChanged, &m_channelLayoutModel, [this] {
 		const auto index = m_channelLayoutModel.value();
@@ -127,6 +176,11 @@ void MixerChannel::setChannelLayout(const AudioChannelLayout& layout)
 	m_channelLayoutModel.setValue(choice);
 
 	if (isMaster()) { Engine::audioEngine()->setMasterLayout(layout); }
+	if (auto* mixer = Engine::mixer())
+	{
+		mixer->prepareRouteMappings();
+		mixer->refreshPluginBusRoutes();
+	}
 }
 
 
@@ -139,19 +193,13 @@ MixerChannel::~MixerChannel()
 
 inline void MixerChannel::processed()
 {
-	for( const MixerRoute * receiverRoute : m_sends )
-	{
-		if( receiverRoute->receiver()->m_muted == false )
-		{
-			receiverRoute->receiver()->incrementDeps();
-		}
-	}
+	if (auto* mixer = Engine::mixer()) { mixer->processedChannel(*this); }
 }
 
 void MixerChannel::incrementDeps()
 {
 	const auto i = m_dependenciesMet++ + 1;
-	if( i >= m_receives.size() && ! m_queued )
+	if( i >= m_receives.size() + m_graphDependencyCount && ! m_queued )
 	{
 		m_queued = true;
 		AudioEngineWorkerThread::addJob( this );
@@ -227,9 +275,17 @@ void MixerChannel::doProcessing()
 			FloatModel * sendModel = senderRoute->amount();
 			if( ! sendModel ) qFatal( "Error: no send model found from %d to %d", senderRoute->senderIndex(), m_channelIndex );
 
-			if (sender->m_buffer->hasAnySignal() || sender->m_stillRunning)
+			if ((sender->m_buffer->hasAnySignal() || sender->m_stillRunning)
+				&& (!senderRoute->channelMapping().isExplicit()
+					|| senderRoute->channelMappingValid()))
 			{
+				// An explicit mapping that no longer fits its endpoints is kept on
+				// the route and reported through channelMappingError(). It is not
+				// replaced by layout conversion here: silently changing what the
+				// user asked for would hide the problem.
 				auto source = logicalBuffers(*sender->m_buffer, sender->m_channelLayout);
+				const auto& mapping = senderRoute->channelMapping();
+				const bool explicitMapping = mapping.isExplicit();
 
 				// figure out if we're getting sample-exact input
 				ValueBuffer * sendBuf = sendModel->valueBuffer();
@@ -239,31 +295,53 @@ void MixerChannel::doProcessing()
 				if( ! volBuf && ! sendBuf ) // neither volume nor send has sample-exact data...
 				{
 					const float v = sender->m_volumeModel.value() * sendModel->value();
-					addPlanarConverted(
-						source, sender->m_channelLayout, destination, m_channelLayout, v);
+					if (explicitMapping)
+					{
+						addPlanarMapped(mapping, source, destination, v);
+					}
+					else
+					{
+						addPlanarConverted(
+							source, sender->m_channelLayout, destination, m_channelLayout, v);
+					}
 				}
 				else
 				{
 					// Per-frame automation does not need an allocation: gather one
 					// frame into fixed channel arrays and convert it by role.
+					// A model with a sample-exact buffer supplies that frame's value;
+					// multiplying by its static value as well would apply the gain
+					// twice and make ramps start from the wrong level.
 					std::array<float, MaxChannelsPerAudioBuffer> sourceFrame{};
 					std::array<float, MaxChannelsPerAudioBuffer> destinationFrame{};
-					const float staticGain = sender->m_volumeModel.value() * sendModel->value();
 
 					for( f_cnt_t frame = 0; frame < fpp; ++frame )
 					{
-						const auto volume = volBuf ? volBuf->values()[frame] : 1.0f;
-						const auto send = sendBuf ? sendBuf->values()[frame] : 1.0f;
-						const auto gain = staticGain * volume * send;
+						const auto volume = volBuf ? volBuf->values()[frame]
+							: sender->m_volumeModel.value();
+						const auto send = sendBuf ? sendBuf->values()[frame]
+							: sendModel->value();
+						const auto gain = volume * send;
 
 						for( ch_cnt_t ch = 0; ch < source.channels(); ++ch )
 						{
 							sourceFrame[ch] = source.bufferPtr(ch)[frame];
 						}
 						std::fill_n(destinationFrame.begin(), m_channelLayout.channels(), 0.f);
-						addFrameConverted(
-							sourceFrame.data(), sender->m_channelLayout,
-							destinationFrame.data(), m_channelLayout, gain);
+						if (explicitMapping)
+						{
+							for (const auto& connection : mapping.connections())
+							{
+								destinationFrame[connection.destination] += sourceFrame[connection.source]
+									* (connection.gain * gain);
+							}
+						}
+						else
+						{
+							addFrameConverted(
+								sourceFrame.data(), sender->m_channelLayout,
+								destinationFrame.data(), m_channelLayout, gain);
+						}
 
 						for( ch_cnt_t ch = 0; ch < m_channelLayout.channels(); ++ch )
 						{
@@ -276,15 +354,14 @@ void MixerChannel::doProcessing()
 			}
 		}
 
-		// Keep the interleaved scratch in sync with the stereo pair used by
-		// effects. Off-front channels pass through the chain untouched.
+		// Mono is processed as a duplicated stereo pair so stereo effects
+		// still receive both sides; off-front channels pass through untouched.
 		if (m_channelLayout.channels() == 1)
 		{
 			std::copy_n(destination.bufferPtr(0), fpp, m_buffer->buffer(1).data());
 		}
-		toInterleaved(m_buffer->groupBuffers(0), m_buffer->interleavedBuffer());
 
-		m_stillRunning = m_fxChain.processAudioBuffer(*m_buffer);
+		m_stillRunning = m_fxChain.processAudioBuffer(*m_buffer, m_channelLayout);
 
 		if (m_channelLayout.channels() == 1)
 		{
@@ -298,6 +375,8 @@ void MixerChannel::doProcessing()
 		}
 
 		m_buffer->updateAllSilenceFlags();
+
+		if (auto* mixer = Engine::mixer()) { mixer->processPluginBusOutputs(*this); }
 
 		const float v = m_volumeModel.value();
 		m_peaks.resize(m_channelLayout.channels());
@@ -313,6 +392,9 @@ void MixerChannel::doProcessing()
 	}
 	else
 	{
+		// Sidechains read this channel's processed buffer after it completes.
+		// A muted channel must not expose its unprocessed input to them.
+		m_buffer->silenceAllChannels();
 		m_peakLeft = m_peakRight = 0.0f;
 		std::fill(m_peaks.begin(), m_peaks.end(), 0.f);
 	}
@@ -367,6 +449,7 @@ int Mixer::createChannel()
 		m_mixerChannels[index]->m_muteModel.setValue(true);
 	}
 
+	refreshPluginBusRoutes();
 	return index;
 }
 
@@ -483,10 +566,20 @@ void Mixer::deleteChannel( int index )
 		deleteChannelSend(ch->m_receives.front());
 	}
 
+	// clear plugin routes hosted by this channel before its effects die
+	ch->m_fxChain.clear();
+
 	// if m_lastSoloed was our index, reset it
 	if (m_lastSoloed == index) { m_lastSoloed = -1; }
 	// if m_lastSoloed is > delete index, it will move left
 	else if (m_lastSoloed > index) { --m_lastSoloed; }
+
+	remapPluginBusChannels([index](mix_ch_t channel) -> mix_ch_t
+	{
+		if (channel == static_cast<mix_ch_t>(index)) { return static_cast<mix_ch_t>(-1); }
+		return channel > static_cast<mix_ch_t>(index)
+			? static_cast<mix_ch_t>(channel - 1) : channel;
+	});
 
 	// actually delete the channel
 	m_mixerChannels.erase(m_mixerChannels.begin() + index);
@@ -498,17 +591,9 @@ void Mixer::deleteChannel( int index )
 
 		// set correct channel index
 		m_mixerChannels[i]->setIndex(i);
-
-		// now check all routes and update names of the send models
-		for( MixerRoute * r : m_mixerChannels[i]->m_sends )
-		{
-			r->updateName();
-		}
-		for( MixerRoute * r : m_mixerChannels[i]->m_receives )
-		{
-			r->updateName();
-		}
 	}
+	refreshPluginBusRoutes();
+	updateRouteNames();
 
 	Engine::audioEngine()->doneChangeInModel();
 }
@@ -572,6 +657,23 @@ void Mixer::moveChannelLeft( int index )
 	// Update m_channelIndex of both channels
 	m_mixerChannels[index]->setIndex(index);
 	m_mixerChannels[index - 1]->setIndex(index - 1);
+	remapPluginBusChannels([a, b](mix_ch_t channel) -> mix_ch_t
+	{
+		if (channel == static_cast<mix_ch_t>(a)) { return static_cast<mix_ch_t>(b); }
+		if (channel == static_cast<mix_ch_t>(b)) { return static_cast<mix_ch_t>(a); }
+		return channel;
+	});
+	refreshPluginBusRoutes();
+	updateRouteNames();
+}
+
+
+void Mixer::updateRouteNames()
+{
+	for (MixerRoute* route : m_mixerRoutes)
+	{
+		route->updateName();
+	}
 }
 
 
@@ -586,64 +688,589 @@ void Mixer::moveChannelRight( int index )
 MixerRoute * Mixer::createChannelSend( mix_ch_t fromChannel, mix_ch_t toChannel,
 								float amount )
 {
-//	qDebug( "requested: %d to %d", fromChannel, toChannel );
-	// find the existing connection
-	MixerChannel * from = m_mixerChannels[fromChannel];
-	MixerChannel * to = m_mixerChannels[toChannel];
-
-	for (const auto& send : from->m_sends)
+	if (auto* route = channelSendRoute(fromChannel, toChannel))
 	{
-		if (send->receiver() == to)
-		{
-			// simply adjust the amount
-			send->amount()->setValue(amount);
-			return send;
-		}
+		route->amount()->setValue(amount);
+		return route;
 	}
-
-	// connection does not exist. create a new one
-	return createRoute( from, to, amount );
-}
-
-
-MixerRoute * Mixer::createRoute( MixerChannel * from, MixerChannel * to, float amount )
-{
-	if( from == to )
+	if (fromChannel >= m_mixerChannels.size() || toChannel >= m_mixerChannels.size())
 	{
 		return nullptr;
 	}
-	Engine::audioEngine()->requestChangeInModel();
-	auto route = new MixerRoute(from, to, amount);
+	return createRoute(m_mixerChannels[fromChannel], m_mixerChannels[toChannel], amount, {});
+}
 
-	// add us to from's sends
+
+MixerRoute * Mixer::createChannelSend( mix_ch_t fromChannel, mix_ch_t toChannel,
+	float amount, const AudioChannelMapping& mapping )
+{
+	if (auto* route = channelSendRoute(fromChannel, toChannel))
+	{
+		if (!route->setChannelMapping(mapping)) { return nullptr; }
+		route->amount()->setValue(amount);
+		return route;
+	}
+	if (fromChannel >= m_mixerChannels.size() || toChannel >= m_mixerChannels.size())
+	{
+		return nullptr;
+	}
+	return createRoute(m_mixerChannels[fromChannel], m_mixerChannels[toChannel], amount, mapping);
+}
+
+
+MixerRoute * Mixer::channelSendRoute(mix_ch_t fromChannel, mix_ch_t toChannel)
+{
+	if (fromChannel >= m_mixerChannels.size() || toChannel >= m_mixerChannels.size())
+	{
+		return nullptr;
+	}
+	return findRoute(m_mixerChannels[fromChannel], m_mixerChannels[toChannel]);
+}
+
+
+const MixerRoute * Mixer::channelSendRoute(mix_ch_t fromChannel, mix_ch_t toChannel) const
+{
+	if (fromChannel >= m_mixerChannels.size() || toChannel >= m_mixerChannels.size())
+	{
+		return nullptr;
+	}
+	return findRoute(m_mixerChannels[fromChannel], m_mixerChannels[toChannel]);
+}
+
+
+MixerRoute * Mixer::createRoute( MixerChannel * from, MixerChannel * to, float amount,
+	const AudioChannelMapping& mapping )
+{
+	const auto guard = Engine::audioEngine()->requestChangesGuard();
+	if (!from || !to)
+	{
+		return nullptr;
+	}
+	const auto fromIndex = static_cast<mix_ch_t>(from->index());
+	const auto toIndex = static_cast<mix_ch_t>(to->index());
+	if (!channelSendError(fromIndex, toIndex, mapping).isEmpty())
+	{
+		return nullptr;
+	}
+
+	auto route = new MixerRoute(from, to, amount, mapping);
 	from->m_sends.push_back(route);
-
-	// add us to to's receives
 	to->m_receives.push_back(route);
-
-	// add us to mixer's list
-	Engine::mixer()->m_mixerRoutes.push_back(route);
-	Engine::audioEngine()->doneChangeInModel();
-
+	m_mixerRoutes.push_back(route);
+	refreshPluginBusRoutes();
 	return route;
+}
+
+
+bool Mixer::setChannelSendMapping(mix_ch_t fromChannel, mix_ch_t toChannel,
+	const AudioChannelMapping& mapping)
+{
+	auto* route = channelSendRoute(fromChannel, toChannel);
+	return route && route->setChannelMapping(mapping);
+}
+
+
+void Mixer::prepareRouteMappings()
+{
+	for (MixerRoute* route : m_mixerRoutes)
+	{
+		route->prepareChannelMapping();
+	}
+}
+
+
+auto Mixer::channelSendError(mix_ch_t fromChannel, mix_ch_t toChannel,
+	const AudioChannelMapping& mapping) const -> QString
+{
+	if (fromChannel >= m_mixerChannels.size() || toChannel >= m_mixerChannels.size())
+	{
+		return tr("The mixer channel does not exist.");
+	}
+	auto* from = m_mixerChannels[fromChannel];
+	auto* to = m_mixerChannels[toChannel];
+	if (from == to) { return tr("A channel cannot send to itself."); }
+	if (from == m_mixerChannels[0])
+	{
+		return tr("The master channel cannot send to another channel.");
+	}
+	if (checkInfiniteLoop(from, to)) { return tr("This send would create a routing loop."); }
+
+	const auto mappingError = mapping.validationError(
+		from->channelLayout().channels(), to->channelLayout().channels());
+	if (!mappingError.isEmpty())
+	{
+		return tr("Channel mapping is invalid: %1").arg(mappingError);
+	}
+	return {};
+}
+
+
+auto Mixer::collectPluginHosts() const -> std::vector<PluginHostRef>
+{
+	std::vector<PluginHostRef> hosts;
+
+	const auto addChain = [&hosts](EffectChain* chain, mix_ch_t hostChannel,
+		MixerChannel* hostChannelNode, AudioBusHandle* hostBusNode)
+	{
+		if (!chain) { return; }
+		for (Effect* effect : chain->effects())
+		{
+			if (!effect || !effect->pluginBridge()) { continue; }
+			hosts.push_back({effect, effect->displayName(), hostChannelNode, hostBusNode,
+				hostChannel, chain, effect->pluginBridge(), &effect->pluginBusRoutes()});
+		}
+	};
+
+	for (int channel = 0; channel < numChannels(); ++channel)
+	{
+		auto* mixerChannel = m_mixerChannels[channel];
+		addChain(&mixerChannel->m_fxChain,
+			static_cast<mix_ch_t>(channel), mixerChannel, nullptr);
+	}
+
+	const auto addTrack = [&addChain, &hosts](Track* track)
+	{
+		if (!track || track->isBeingDestroyed()) { return; }
+		if (auto* instrumentTrack = dynamic_cast<InstrumentTrack*>(track))
+		{
+			auto* bus = instrumentTrack->audioBusHandle();
+			addChain(bus->effects(), bus->nextMixerChannel(), nullptr, bus);
+			if (auto* instrument = instrumentTrack->instrument())
+			{
+				if (auto* bridge = instrument->pluginBridge())
+				{
+					hosts.push_back({instrument, instrument->displayName(),
+						nullptr, bus, bus->nextMixerChannel(), nullptr, bridge,
+						&instrument->pluginBusRoutes()});
+				}
+			}
+		}
+		else if (auto* sampleTrack = dynamic_cast<SampleTrack*>(track))
+		{
+			auto* bus = sampleTrack->audioBusHandle();
+			addChain(bus->effects(), bus->nextMixerChannel(), nullptr, bus);
+		}
+	};
+
+	if (Engine::getSong())
+	{
+		for (Track* track : Engine::getSong()->tracks()) { addTrack(track); }
+	}
+	if (Engine::patternStore())
+	{
+		for (Track* track : Engine::patternStore()->tracks()) { addTrack(track); }
+	}
+	return hosts;
+}
+
+
+void Mixer::remapPluginBusChannels(const std::function<mix_ch_t(mix_ch_t)>& remap)
+{
+	for (const auto& host : collectPluginHosts())
+	{
+		auto* routes = const_cast<PluginBusRouteList*>(host.routes);
+		if (!routes) { continue; }
+		auto& list = routes->routes();
+		for (auto it = list.begin(); it != list.end(); )
+		{
+			const auto mapped = remap(it->channel);
+			if (mapped == static_cast<mix_ch_t>(-1))
+			{
+				it = list.erase(it);
+			}
+			else
+			{
+				it->channel = mapped;
+				++it;
+			}
+		}
+	}
+}
+
+
+auto Mixer::buildBaseRoutingGraph(const std::vector<PluginHostRef>& hosts) const -> RoutingGraph
+{
+	RoutingGraph graph;
+	for (const MixerRoute* route : m_mixerRoutes)
+	{
+		graph[route->sender()].push_back(route->receiver());
+	}
+	for (const auto& host : hosts)
+	{
+		if (host.hostChannel < numChannels())
+		{
+			const void* hostNode = host.hostNode();
+			graph[host.owner].push_back(hostNode);
+			if (hostNode != m_mixerChannels[host.hostChannel])
+			{
+				graph[hostNode].push_back(m_mixerChannels[host.hostChannel]);
+			}
+		}
+	}
+	return graph;
+}
+
+
+void Mixer::addPluginRouteEdges(RoutingGraph& graph, const void* owner, const void* hostNode,
+	const PluginBusRoute& route) const
+{
+	if (route.channel >= numChannels()) { return; }
+	auto* channel = m_mixerChannels[route.channel];
+	if (route.direction == bridge::BusDirection::Input)
+	{
+		graph[channel].push_back(owner);
+		graph[channel].push_back(hostNode);
+	}
+	else
+	{
+		graph[owner].push_back(channel);
+		graph[hostNode].push_back(channel);
+	}
+}
+
+
+auto Mixer::buildRoutingGraph(const void* excludedOwner,
+	bridge::BusDirection excludedDirection, const QString& excludedBus) const -> RoutingGraph
+{
+	auto graph = buildBaseRoutingGraph(collectPluginHosts());
+	for (const MixerPluginRoute& route : m_pluginRoutes)
+	{
+		if (!route.valid()) { continue; }
+		if (route.owner.data() == excludedOwner
+			&& route.assignment.direction == excludedDirection
+			&& route.assignment.busId == excludedBus)
+		{
+			continue;
+		}
+		addPluginRouteEdges(graph, route.owner.data(), route.hostNode(), route.assignment);
+	}
+	return graph;
+}
+
+
+auto Mixer::hasPath(const RoutingGraph& graph, const void* from, const void* to) -> bool
+{
+	if (!from || !to) { return false; }
+	std::vector<const void*> pending{from};
+	std::unordered_set<const void*> visited;
+	while (!pending.empty())
+	{
+		const void* current = pending.back();
+		pending.pop_back();
+		if (current == to) { return true; }
+		if (!visited.insert(current).second) { continue; }
+		const auto found = graph.find(current);
+		if (found == graph.end()) { continue; }
+		for (const void* next : found->second) { pending.push_back(next); }
+	}
+	return false;
+}
+
+
+auto Mixer::validatePluginBusRoute(const PluginHostRef& host, const PluginBusRoute& route,
+	const RoutingGraph& graph, bridge::AudioBusInfo& info) const -> QString
+{
+	if (!route.loadError.isEmpty()) { return route.loadError; }
+	if (route.busId.isEmpty()) { return tr("No plugin bus is selected."); }
+	if (!std::isfinite(route.amount)) { return tr("The route amount is not finite."); }
+	if (!host.bridge) { return tr("The plugin audio buses are not available."); }
+	if (!host.bridge->audioBusInfoById(route.direction, route.busId, info)
+		|| info.channels <= 0)
+	{
+		return tr("The saved plugin bus is not available in this plugin instance.");
+	}
+	if (info.isMain)
+	{
+		// Effects receive their hosting signal on the main input automatically.
+		// Instruments have no hosting audio signal, so their main input bus is
+		// an ordinary assignable route. Main outputs are always implicit.
+		const bool assignableMainInput = route.direction == bridge::BusDirection::Input
+			&& host.owner && host.owner->allowsMainInputRoute();
+		if (!assignableMainInput)
+		{
+			return route.direction == bridge::BusDirection::Input
+				? tr("The main input is already fed by the hosting signal; choose an auxiliary input bus.")
+				: tr("The main output is already routed to the hosting channel; choose an auxiliary output bus.");
+		}
+	}
+	if (route.channel >= numChannels()) { return tr("The mixer channel does not exist."); }
+	if (route.direction == bridge::BusDirection::Input && route.channel == 0)
+	{
+		return tr("The master channel is rendered after every plugin and cannot feed a plugin input.");
+	}
+
+	auto* channel = m_mixerChannels[route.channel];
+	const auto mappingError = route.direction == bridge::BusDirection::Input
+		? route.mapping.validationError(channel->channelLayout().channels(), info.layout.channels())
+		: route.mapping.validationError(info.layout.channels(), channel->channelLayout().channels());
+	if (!mappingError.isEmpty())
+	{
+		return tr("Channel mapping is invalid: %1").arg(mappingError);
+	}
+	if (route.direction == bridge::BusDirection::Output)
+	{
+		if (host.hostChannel >= numChannels())
+		{
+			return tr("The hosting mixer channel is not available.");
+		}
+		if (host.hostChannelNode != nullptr && route.channel == host.hostChannel)
+		{
+			return tr("An auxiliary output cannot be routed back to its hosting channel.");
+		}
+		if (hasPath(graph, channel, host.hostNode()))
+		{
+			return tr("This auxiliary output route would create a scheduling loop.");
+		}
+		if (hasPath(graph, channel, host.owner))
+		{
+			return tr("This auxiliary output route would create a feedback loop.");
+		}
+		return {};
+	}
+
+	if (hasPath(graph, host.hostNode(), channel))
+	{
+		return tr("This sidechain route would create a feedback loop.");
+	}
+	return {};
+}
+
+
+auto Mixer::pluginBusRouteError(const Plugin* owner, const PluginBusRoute& route) const -> QString
+{
+	if (!owner) { return tr("The plugin host is not available."); }
+	if (route.busId.isEmpty()) { return tr("No plugin bus is selected."); }
+	if (!std::isfinite(route.amount)) { return tr("The route amount is not finite."); }
+	if (route.channel >= numChannels()) { return tr("The mixer channel does not exist."); }
+
+	const auto hosts = collectPluginHosts();
+	const PluginHostRef* host = nullptr;
+	for (const auto& candidate : hosts)
+	{
+		if (candidate.owner == owner) { host = &candidate; break; }
+	}
+	if (!host || !host->bridge) { return tr("The plugin audio buses are not available."); }
+
+	bridge::AudioBusInfo info;
+	const auto graph = buildRoutingGraph(owner, route.direction, route.busId);
+	return validatePluginBusRoute(*host, route, graph, info);
+}
+
+
+void Mixer::refreshPluginBusRoutes()
+{
+	std::optional<AudioEngine::RequestChangesGuard> guard;
+	if (auto* audioEngine = Engine::audioEngine())
+	{
+		guard.emplace(audioEngine->requestChangesGuard());
+	}
+	const auto hosts = collectPluginHosts();
+
+	// Base topology: mixer sends plus each plugin host's main output path.
+	// Plugin bus edges are added incrementally so invalid/cyclic saved
+	// assignments never enter the execution graph.
+	auto graph = buildBaseRoutingGraph(hosts);
+
+	m_pluginRoutes.clear();
+	m_pluginRoutes.reserve(hosts.size() * 2);
+	for (const auto& host : hosts)
+	{
+		auto* routes = const_cast<PluginBusRouteList*>(host.routes);
+		if (!routes) { continue; }
+		for (PluginBusRoute& assignment : routes->routes())
+		{
+			assignment.busIndex = -1;
+			assignment.busLayout = {};
+			assignment.active = false;
+			assignment.error.clear();
+
+			MixerPluginRoute prepared;
+			prepared.owner = host.owner;
+			prepared.chain = host.chain;
+			prepared.effect = dynamic_cast<Effect*>(host.owner);
+			prepared.bridge = host.bridge;
+			prepared.hostChannel = host.hostChannelNode;
+			prepared.hostBus = host.hostBusNode;
+
+			bridge::AudioBusInfo info;
+			const QString error = validatePluginBusRoute(host, assignment, graph, info);
+
+			if (error.isEmpty())
+			{
+				assignment.active = true;
+				assignment.busIndex = info.index;
+				assignment.busLayout = info.layout;
+				prepared.lastMixedGeneration = host.bridge->processGeneration();
+				addPluginRouteEdges(graph, host.owner, host.hostNode(), assignment);
+			}
+			else
+			{
+				assignment.error = error;
+			}
+			prepared.assignment = assignment;
+			m_pluginRoutes.push_back(std::move(prepared));
+		}
+	}
+}
+
+
+void Mixer::processGraph(const std::vector<AudioBusHandle*>& buses)
+{
+	AudioEngineWorkerThread::resetJobQueue(
+		AudioEngineWorkerThread::JobQueue::OperationMode::Dynamic);
+
+	for (auto* channel : m_mixerChannels)
+	{
+		channel->m_dependenciesMet = 0;
+		channel->m_queued = false;
+		channel->reset();
+		channel->m_muted = channel->m_muteModel.value();
+		channel->m_graphDependencyCount = 0;
+	}
+
+	// Track bus main outputs and mixer sends are graph predecessors.
+	for (auto* bus : buses)
+	{
+		bus->prepareGraph();
+		if (bus->nextMixerChannel() < m_mixerChannels.size())
+		{
+			++m_mixerChannels[bus->nextMixerChannel()]->m_graphDependencyCount;
+		}
+	}
+
+	// Plugin bus routes contribute scheduling edges. Instrument inputs delay
+	// the hosting bus, which runs the instrument only after this point.
+	const auto hasBus = [&buses](const AudioBusHandle* bus)
+	{
+		return bus != nullptr && std::find(buses.begin(), buses.end(), bus) != buses.end();
+	};
+	for (const MixerPluginRoute& route : m_pluginRoutes)
+	{
+		if (!route.valid()) { continue; }
+		if (route.assignment.direction == bridge::BusDirection::Input)
+		{
+			if (route.hostChannel)
+			{
+				++route.hostChannel->m_graphDependencyCount;
+			}
+			else if (hasBus(route.hostBus))
+			{
+				route.hostBus->addGraphDependency();
+			}
+		}
+		else if (route.hostChannel || hasBus(route.hostBus))
+		{
+			++m_mixerChannels[route.assignment.channel]->m_graphDependencyCount;
+		}
+	}
+
+	for (auto* bus : buses)
+	{
+		if (bus->graphDependencyCount() == 0) { bus->queueGraphJob(); }
+	}
+	for (auto* channel : m_mixerChannels)
+	{
+		if (channel->m_receives.size() + channel->m_graphDependencyCount == 0)
+		{
+			channel->m_queued = true;
+			AudioEngineWorkerThread::addJob(channel);
+		}
+	}
+
+	AudioEngineWorkerThread::startAndWaitForJobs();
+}
+
+
+void Mixer::processPluginBusOutputsForNode(const void* hostNode)
+{
+	for (MixerPluginRoute& route : m_pluginRoutes)
+	{
+		if (route.hostNode() != hostNode) { continue; }
+		if (!route.valid() || !route.owner || !route.bridge
+			|| route.assignment.direction != bridge::BusDirection::Output)
+		{
+			continue;
+		}
+		if (route.chain && !route.chain->isEnabled()) { continue; }
+		if (route.effect && !route.effect->isProcessingAudio()) { continue; }
+
+		const auto generation = route.bridge->processGeneration();
+		if (generation <= route.lastMixedGeneration) { continue; }
+		route.lastMixedGeneration = generation;
+
+		const auto output = route.bridge->audioOutputBus(route.assignment.busIndex);
+		if (output.empty()) { continue; }
+		mixToChannel(output, route.assignment.busLayout, route.assignment.channel,
+			route.assignment.mapping, route.assignment.amount);
+	}
+}
+
+
+void Mixer::processPluginBusOutputs(AudioBusHandle& bus)
+{
+	processPluginBusOutputsForNode(&bus);
+}
+
+
+void Mixer::processPluginBusOutputs(MixerChannel& channel)
+{
+	processPluginBusOutputsForNode(&channel);
+}
+
+
+void Mixer::processedBus(AudioBusHandle& bus)
+{
+	if (bus.nextMixerChannel() < m_mixerChannels.size())
+	{
+		m_mixerChannels[bus.nextMixerChannel()]->incrementDeps();
+	}
+	for (const MixerPluginRoute& route : m_pluginRoutes)
+	{
+		if (route.valid() && route.hostBus == &bus
+			&& route.assignment.direction == bridge::BusDirection::Output
+			&& route.assignment.channel < numChannels())
+		{
+			m_mixerChannels[route.assignment.channel]->incrementDeps();
+		}
+	}
+}
+
+
+void Mixer::processedChannel(MixerChannel& channel)
+{
+	for (const MixerRoute* send : channel.m_sends)
+	{
+		send->receiver()->incrementDeps();
+	}
+	for (const MixerPluginRoute& route : m_pluginRoutes)
+	{
+		if (!route.valid()) { continue; }
+		if (route.assignment.direction == bridge::BusDirection::Output
+			&& route.hostChannel == &channel
+			&& route.assignment.channel < numChannels())
+		{
+			m_mixerChannels[route.assignment.channel]->incrementDeps();
+		}
+		else if (route.assignment.direction == bridge::BusDirection::Input
+			&& route.assignment.channel == static_cast<mix_ch_t>(channel.index()))
+		{
+			if (route.hostChannel) { route.hostChannel->incrementDeps(); }
+			else if (route.hostBus) { route.hostBus->incrementGraphDependencies(); }
+		}
+	}
 }
 
 
 // delete the connection made by createChannelSend
 void Mixer::deleteChannelSend( mix_ch_t fromChannel, mix_ch_t toChannel )
 {
-	// delete the send
-	MixerChannel * from = m_mixerChannels[fromChannel];
-	MixerChannel * to	 = m_mixerChannels[toChannel];
-
-	// find and delete the send entry
-	for (const auto& send : from->m_sends)
+	if (fromChannel >= m_mixerChannels.size() || toChannel >= m_mixerChannels.size())
 	{
-		if (send->receiver() == to)
-		{
-			deleteChannelSend(send);
-			break;
-		}
+		return;
+	}
+	if (auto* send = findRoute(m_mixerChannels[fromChannel], m_mixerChannels[toChannel]))
+	{
+		deleteChannelSend(send);
 	}
 }
 
@@ -658,95 +1285,83 @@ void Mixer::deleteChannelSend( MixerRoute * route )
 		if (it != routeVec.end()) { routeVec.erase(it); }
 	};
 
-	// remove us from from's sends
 	removeFromMixerRoute(route->sender()->m_sends);
-
-	// remove us from to's receives
 	removeFromMixerRoute(route->receiver()->m_receives);
-
-	// remove us from mixer's list
-	removeFromMixerRoute(Engine::mixer()->m_mixerRoutes);
+	removeFromMixerRoute(m_mixerRoutes);
 
 	delete route;
+	refreshPluginBusRoutes();
 	Engine::audioEngine()->doneChangeInModel();
 }
 
 
-bool Mixer::isInfiniteLoop( mix_ch_t sendFrom, mix_ch_t sendTo )
+bool Mixer::isInfiniteLoop( mix_ch_t sendFrom, mix_ch_t sendTo ) const
 {
-	if( sendFrom == sendTo ) return true;
-	MixerChannel * from = m_mixerChannels[sendFrom];
-	MixerChannel * to = m_mixerChannels[sendTo];
-	bool b = checkInfiniteLoop( from, to );
-	return b;
+	if (sendFrom >= m_mixerChannels.size() || sendTo >= m_mixerChannels.size())
+	{
+		return true;
+	}
+	return checkInfiniteLoop(m_mixerChannels[sendFrom], m_mixerChannels[sendTo]);
 }
 
 
-bool Mixer::checkInfiniteLoop( MixerChannel * from, MixerChannel * to )
+bool Mixer::checkInfiniteLoop( MixerChannel * from, MixerChannel * to ) const
 {
-	// can't send master to anything
-	if( from == m_mixerChannels[0] )
+	// Master has no output route, and a channel cannot send to itself.
+	if (!from || !to || from == m_mixerChannels[0] || from == to)
 	{
 		return true;
 	}
 
-	// can't send channel to itself
-	if( from == to )
-	{
-		return true;
-	}
-
-	// follow sendTo's outputs recursively looking for something that sends
-	// to sendFrom
-	for (const auto& send : to->m_sends)
-	{
-		if (checkInfiniteLoop(from, send->receiver()))
-		{
-			return true;
-		}
-	}
-
-	return false;
+	return hasPath(buildRoutingGraph(), to, from);
 }
 
 
 // how much does fromChannel send its output to the input of toChannel?
 FloatModel * Mixer::channelSendModel( mix_ch_t fromChannel, mix_ch_t toChannel )
 {
-	if( fromChannel == toChannel )
-	{
-		return nullptr;
-	}
-	const MixerChannel * from = m_mixerChannels[fromChannel];
-	const MixerChannel * to = m_mixerChannels[toChannel];
-
-	for( MixerRoute * route : from->m_sends )
-	{
-		if( route->receiver() == to )
-		{
-			return route->amount();
-		}
-	}
-
-	return nullptr;
+	auto* route = channelSendRoute(fromChannel, toChannel);
+	return route ? route->amount() : nullptr;
 }
 
 
 
 void Mixer::mixToChannel(const AudioBuffer& buffer, const AudioChannelLayout& layout, mix_ch_t dest)
 {
+	mixToChannel(logicalBuffers(buffer, layout), layout, dest);
+}
+
+
+void Mixer::mixToChannel(PlanarBufferView<const float> source,
+	const AudioChannelLayout& sourceLayout, mix_ch_t dest,
+	const AudioChannelMapping& mapping, float amount)
+{
+	if (dest >= m_mixerChannels.size() || source.empty()) { return; }
 	const auto channel = m_mixerChannels[dest];
-	if (!channel->m_muteModel.value())
+	if (channel->m_muteModel.value()) { return; }
+
+	QMutexLocker lock(&channel->m_lock);
+	auto destination = logicalBuffers(*channel->m_buffer, channel->m_channelLayout);
+	if (mapping.isExplicit())
 	{
-		channel->m_lock.lock();
-		addPlanarConverted(
-			logicalBuffers(buffer, layout), layout,
-			logicalBuffers(*channel->m_buffer, channel->m_channelLayout), channel->m_channelLayout);
-		// Conversion can move signal between channels (for example centre into
-		// the stereo front pair), so recompute the destination flags.
-		channel->m_buffer->updateAllSilenceFlags();
-		channel->m_lock.unlock();
+		if (!mapping.isValid(source.channels(), destination.channels())) { return; }
+		addPlanarMapped(mapping, source, destination, amount);
 	}
+	else
+	{
+		addPlanarConverted(
+			source, sourceLayout, destination, channel->m_channelLayout, amount);
+	}
+	channel->m_buffer->updateAllSilenceFlags();
+}
+
+
+auto Mixer::channelBuffer(mix_ch_t channel,
+	AudioChannelLayout& layout) const -> PlanarBufferView<const float>
+{
+	if (channel >= m_mixerChannels.size()) { return {}; }
+	layout = m_mixerChannels[channel]->channelLayout();
+	return logicalBuffers(*m_mixerChannels[channel]->m_buffer, layout);
 }
 
 
@@ -765,48 +1380,6 @@ void Mixer::masterMix(AudioBuffer& buffer)
 	const f_cnt_t fpp = Engine::audioEngine()->framesPerPeriod();
 	MixerChannel* master = m_mixerChannels[0];
 	const auto layout = master->m_channelLayout;
-
-	// add the channels that have no dependencies (no incoming senders, ie.
-	// no receives) to the jobqueue. The channels that have receives get
-	// added when their senders get processed, which is detected by
-	// dependency counting.
-	// also instantly add all muted channels as they don't need to care
-	// about their senders, and can just increment the deps of their
-	// recipients right away.
-	AudioEngineWorkerThread::resetJobQueue( AudioEngineWorkerThread::JobQueue::OperationMode::Dynamic );
-	for( MixerChannel * ch : m_mixerChannels )
-	{
-		ch->m_muted = ch->m_muteModel.value();
-		if( ch->m_muted ) // instantly "process" muted channels
-		{
-			ch->processed();
-			ch->done();
-		}
-		else if( ch->m_receives.size() == 0 )
-		{
-			ch->m_queued = true;
-			AudioEngineWorkerThread::addJob( ch );
-		}
-	}
-	while (m_mixerChannels[0]->state() != ThreadableJob::ProcessingState::Done)
-	{
-		bool found = false;
-		for( MixerChannel * ch : m_mixerChannels )
-		{
-			const auto s = ch->state();
-			if (s == ThreadableJob::ProcessingState::Queued
-				|| s == ThreadableJob::ProcessingState::InProgress)
-			{
-				found = true;
-				break;
-			}
-		}
-		if( !found )
-		{
-			break;
-		}
-		AudioEngineWorkerThread::startAndWaitForJobs();
-	}
 
 	// Master volume is applied while copying the channel buffer into the
 	// engine-owned output buffer. The engine reallocates that buffer when the
@@ -922,6 +1495,7 @@ void Mixer::saveSettings( QDomDocument & _doc, QDomElement & _this )
 
 			sendsDom.setAttribute("channel", send->receiverIndex());
 			send->amount()->saveSettings(_doc, sendsDom, "amount");
+			saveChannelMapping(_doc, sendsDom, send->channelMapping());
 		}
 	}
 }
@@ -943,51 +1517,78 @@ void Mixer::allocateChannelsTo(int num)
 void Mixer::loadSettings( const QDomElement & _this )
 {
 	clear();
-	QDomNode node = _this.firstChild();
 
-	while( ! node.isNull() )
+	// Load every channel layout before creating any send so that saved channel
+	// mappings are validated against their final endpoints regardless of the
+	// order channels appear in the project file.
+	for (auto mixch = _this.firstChildElement("mixerchannel"); !mixch.isNull();
+		mixch = mixch.nextSiblingElement("mixerchannel"))
 	{
-		QDomElement mixch = node.toElement();
+		const int num = mixch.attribute("num").toInt();
+		if (num < 0) { continue; }
+		allocateChannelsTo(num);
 
-		// index of the channel we are about to load
-		int num = mixch.attribute( "num" ).toInt();
-
-		// allocate enough channels
-		allocateChannelsTo( num );
-
-		m_mixerChannels[num]->m_volumeModel.loadSettings( mixch, "volume" );
-		m_mixerChannels[num]->m_muteModel.loadSettings( mixch, "muted" );
-		m_mixerChannels[num]->m_soloModel.loadSettings( mixch, "soloed" );
-		m_mixerChannels[num]->m_name = mixch.attribute( "name" );
+		m_mixerChannels[num]->m_volumeModel.loadSettings(mixch, "volume");
+		m_mixerChannels[num]->m_muteModel.loadSettings(mixch, "muted");
+		m_mixerChannels[num]->m_soloModel.loadSettings(mixch, "soloed");
+		m_mixerChannels[num]->m_name = mixch.attribute("name");
 		m_mixerChannels[num]->setChannelLayout(AudioChannelLayout::fromString(
 			mixch.attribute("channel_layout"), DEFAULT_CHANNELS));
 		if (mixch.hasAttribute("color"))
 		{
 			m_mixerChannels[num]->setColor(QColor{mixch.attribute("color")});
 		}
-
-		m_mixerChannels[num]->m_fxChain.restoreState( mixch.firstChildElement(
-			m_mixerChannels[num]->m_fxChain.nodeName() ) );
-
-		// mixer sends
-		QDomNodeList chData = mixch.childNodes();
-		for (auto i = 0; i < chData.length(); ++i)
-		{
-			QDomElement chDataItem = chData.at(i).toElement();
-			if( chDataItem.nodeName() == QString( "send" ) )
-			{
-				int sendTo = chDataItem.attribute( "channel" ).toInt();
-				allocateChannelsTo( sendTo ) ;
-				MixerRoute * mxr = createChannelSend( num, sendTo, 1.0f );
-				if( mxr ) mxr->amount()->loadSettings( chDataItem, "amount" );
-			}
-		}
-
-
-
-		node = node.nextSibling();
+		m_mixerChannels[num]->m_fxChain.restoreState(mixch.firstChildElement(
+			m_mixerChannels[num]->m_fxChain.nodeName()));
 	}
 
+	for (auto mixch = _this.firstChildElement("mixerchannel"); !mixch.isNull();
+		mixch = mixch.nextSiblingElement("mixerchannel"))
+	{
+		const int num = mixch.attribute("num").toInt();
+		if (num < 0 || static_cast<std::size_t>(num) >= m_mixerChannels.size()) { continue; }
+
+		for (auto send = mixch.firstChildElement("send"); !send.isNull();
+			send = send.nextSiblingElement("send"))
+		{
+			const int sendTo = send.attribute("channel").toInt();
+			if (sendTo < 0) { continue; }
+			allocateChannelsTo(sendTo);
+			if (static_cast<std::size_t>(sendTo) >= m_mixerChannels.size()) { continue; }
+
+			auto mapping = loadChannelMapping(send);
+			if (!mapping)
+			{
+				// The mapping could not be parsed at all. Keep the route itself
+				// and report the loss instead of dropping the send.
+				qWarning("Mixer send %d -> %d has a malformed channel mapping", num, sendTo);
+				mapping = AudioChannelMapping{};
+			}
+
+			const auto mappingError = mapping->validationError(
+				m_mixerChannels[num]->channelLayout().channels(),
+				m_mixerChannels[sendTo]->channelLayout().channels());
+			MixerRoute* route = createChannelSend(num, sendTo, 1.0f,
+				mappingError.isEmpty() ? *mapping : AudioChannelMapping{});
+			if (!route)
+			{
+				qWarning("Ignoring invalid mixer send %d -> %d", num, sendTo);
+				continue;
+			}
+			if (!mappingError.isEmpty())
+			{
+				// Preserve the saved mapping even though the current endpoint
+				// layouts cannot use it. The route is muted and the error stays
+				// visible in the mixer until the user edits or resets it.
+				route->restoreChannelMapping(*mapping);
+				qWarning("Mixer send %d -> %d channel mapping is invalid: %s",
+					num, sendTo, qPrintable(mappingError));
+			}
+			route->amount()->loadSettings(send, "amount");
+		}
+	}
+
+	refreshPluginBusRoutes();
 	emit dataChanged();
 }
 
@@ -1003,9 +1604,11 @@ void Mixer::validateChannelName( int index, int oldIndex )
 bool Mixer::isChannelInUse(int index)
 {
 	// check if the index mixer channel receives audio from any other channel
-	if (!m_mixerChannels[index]->m_receives.empty())
+	if (!m_mixerChannels[index]->m_receives.empty()) { return true; }
+	for (const MixerPluginRoute& route : m_pluginRoutes)
 	{
-		return true;
+		if (!route.valid()) { continue; }
+		if (route.assignment.channel == index) { return true; }
 	}
 
 	// check if the destination mixer channel on any instrument or sample track is the index mixer channel

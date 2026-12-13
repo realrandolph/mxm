@@ -82,26 +82,17 @@ Vst3Instrument::Vst3Instrument(InstrumentTrack* instrumentTrack,
 		collectErrorForUI(tr("The VST3 instrument could not be loaded."));
 	}
 
+	updateBridgeOutputBus();
+
 	auto iph = new InstrumentPlayHandle(this, instrumentTrack);
 	Engine::audioEngine()->addPlayHandle(iph);
 }
 
 Vst3Instrument::~Vst3Instrument()
 {
+	clearPluginBusRoutes();
 	Engine::audioEngine()->removePlayHandlesOfTypes(instrumentTrack(),
 		PlayHandle::Type::NotePlayHandle | PlayHandle::Type::InstrumentPlayHandle);
-}
-
-void Vst3Instrument::play(SampleFrame* buf)
-{
-	if (!m_bridge || !m_bridge->isValid())
-	{
-		return;
-	}
-
-	const f_cnt_t frames = Engine::audioEngine()->framesPerPeriod();
-	m_bridge->run(frames);
-	m_bridge->copyBuffersToLmms(buf, frames);
 }
 
 bool Vst3Instrument::handleMidiEvent(const MidiEvent& event, const TimePos& time, f_cnt_t offset)
@@ -120,6 +111,7 @@ void Vst3Instrument::saveSettings(QDomDocument& doc, QDomElement& that)
 	{
 		m_bridge->saveSettings(doc, that);
 	}
+	savePluginBusRoutes(doc, that);
 }
 
 void Vst3Instrument::loadSettings(const QDomElement& that)
@@ -128,6 +120,17 @@ void Vst3Instrument::loadSettings(const QDomElement& that)
 	{
 		m_bridge->loadSettings(that);
 	}
+	loadPluginBusRoutes(that);
+}
+
+auto Vst3Instrument::pluginBridge() -> MxmPluginBridge*
+{
+	return m_bridge.get();
+}
+
+auto Vst3Instrument::pluginBridge() const -> const MxmPluginBridge*
+{
+	return m_bridge.get();
 }
 
 QString Vst3Instrument::nodeName() const

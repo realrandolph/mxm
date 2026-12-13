@@ -157,9 +157,9 @@ Lv2ViewBase::Lv2ViewBase(QWidget* meAsWidget, Lv2ControlBase *ctrlBase) :
 	}
 
 #ifdef MXM_HAVE_LV2_UI
-	// A UI using instance-access can only control one DSP instance. Mono LV2s
-	// are duplicated for stereo by MXM, so their generic controls remain the
-	// safe, synchronized interface.
+	// Instance-access UIs can only drive one DSP instance. Mono effects run as
+	// two linked instances for stereo independence, so their generic controls
+	// remain the synchronized interface.
 	if (ctrlBase->processorCount() == 1 && Lv2UiHost::isAvailable(ctrlBase->getPlugin()))
 	{
 		m_toggleUIButton = new QPushButton(QObject::tr("Show GUI"),
@@ -201,11 +201,8 @@ Lv2ViewBase::Lv2ViewBase(QWidget* meAsWidget, Lv2ControlBase *ctrlBase) :
 		break;
 	}
 
-	if (m_reloadPluginButton || m_toggleUIButton || m_helpButton)
-	{
-		grid->addLayout(btnBox, Rows::ButtonRow, 0, 1, m_colNum);
-	}
-	else { delete btnBox; }
+	m_buttonLayout = btnBox;
+	grid->addLayout(btnBox, Rows::ButtonRow, 0, 1, m_colNum);
 
 	m_procView = new Lv2ViewProc(meAsWidget, ctrlBase->control(0), m_colNum);
 	grid->addWidget(m_procView, Rows::ProcRow, 0);

@@ -197,6 +197,8 @@ float InstrumentTrack::baseFreq() const
 
 InstrumentTrack::~InstrumentTrack()
 {
+	beginDestruction();
+
 	// De-assign midi device
 	if (s_autoAssignedTrack == this)
 	{
@@ -211,7 +213,11 @@ InstrumentTrack::~InstrumentTrack()
 	silenceAllNotes( true );
 
 	// now we're save deleting the instrument
-	if( m_instrument ) delete m_instrument;
+	if( m_instrument )
+	{
+		delete m_instrument;
+		m_instrument = nullptr;
+	}
 }
 
 

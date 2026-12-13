@@ -686,6 +686,17 @@ void downmixToStereo(
 	}
 }
 
+auto convertedDestinationChannels(
+	const AudioChannelLayout& srcLayout, const AudioChannelLayout& dstLayout) -> ChannelMask
+{
+	ChannelMask mask;
+	for (const auto& route : buildChannelRoutes(srcLayout, dstLayout))
+	{
+		mask.set(route.dst);
+	}
+	return mask;
+}
+
 void addFrameConverted(const float* src, const AudioChannelLayout& srcLayout,
 	float* dst, const AudioChannelLayout& dstLayout, float gain)
 {

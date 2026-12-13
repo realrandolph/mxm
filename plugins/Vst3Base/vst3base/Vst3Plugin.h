@@ -92,6 +92,10 @@ public:
 	int audioOutputCount() const override { return m_numOutputChannels; }
 	bool hasEventInput() const override { return m_hasEventInput; }
 
+	int32_t audioBusCount(bridge::BusDirection direction) const override;
+	bool audioBusInfo(bridge::BusDirection direction, int32_t index,
+		bridge::AudioBusInfo& out) const override;
+
 	void process(float* const* inputs, float* const* outputs,
 		int32_t numSamples, const bridge::ProcessContext& ctx) override;
 

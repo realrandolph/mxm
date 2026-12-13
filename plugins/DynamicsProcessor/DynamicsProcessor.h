@@ -36,14 +36,14 @@ namespace mxm
 class RmsHelper;
 
 
-class DynProcEffect : public Effect
+class DynProcEffect : public StereoEffectAdapter
 {
 public:
 	DynProcEffect( Model * _parent,
 			const Descriptor::SubPluginFeatures::Key * _key );
 	~DynProcEffect() override;
 
-	ProcessStatus processImpl(SampleFrame* buf, const f_cnt_t frames) override;
+	ProcessStatus processStereo(SampleFrame* buf, const f_cnt_t frames) override;
 	void processBypassedImpl() override;
 
 	EffectControls * controls() override

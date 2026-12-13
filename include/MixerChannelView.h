@@ -101,6 +101,7 @@ private slots:
 private:
 	bool confirmRemoval(int index);
 	QString elideName(const QString& name);
+	void updateToolTip();
 	MixerChannel* mixerChannel() const;
 	auto isMasterChannel() const -> bool { return m_channelIndex == 0; }
 

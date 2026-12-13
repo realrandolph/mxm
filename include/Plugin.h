@@ -30,6 +30,7 @@
 
 #include "JournallingObject.h"
 #include "Model.h"
+#include "PluginBusRouting.h"
 
 
 class QWidget;
@@ -38,6 +39,7 @@ namespace mxm
 {
 
 class AutomatableModel;
+class MxmPluginBridge;
 class PixmapLoader;
 
 namespace gui
@@ -245,7 +247,23 @@ public:
 		const Descriptor::SubPluginFeatures::Key* key = nullptr
 	);
 
-	~Plugin() override = default;
+	~Plugin() override;
+
+	//! Native plugin bridge serving this plugin, or nullptr for in-tree plugins.
+	virtual auto pluginBridge() -> MxmPluginBridge* { return nullptr; }
+	virtual auto pluginBridge() const -> const MxmPluginBridge* { return nullptr; }
+	//! True when the plugin's main input bus is an assignable route (instruments).
+	virtual bool allowsMainInputRoute() const { return false; }
+
+	//! Persistent assignments between mixer channels and this plugin's buses.
+	auto pluginBusRoutes() const -> const PluginBusRouteList& { return m_pluginBusRoutes; }
+	auto setPluginBusRoute(const PluginBusRoute& route) -> QString;
+	auto removePluginBusRoute(bridge::BusDirection direction, const QString& busId) -> QString;
+	auto pluginBusRouteError(const PluginBusRoute& route) const -> QString;
+	void clearPluginBusRoutes();
+
+	//! Feeds routed mixer channels into this plugin's input buses (audio thread).
+	void copyPluginBusInputs(f_cnt_t frames);
 
 	//! Return display-name out of sub plugin or descriptor
 	QString displayName() const override;
@@ -304,11 +322,15 @@ protected:
 	virtual gui::PluginView* instantiateView( QWidget * ) = 0;
 	void collectErrorForUI( QString errMsg );
 
+	void savePluginBusRoutes(QDomDocument& doc, QDomElement& element) const;
+	void loadPluginBusRoutes(const QDomElement& element);
+
 
 private:
 	const Descriptor * m_descriptor;
 
 	Descriptor::SubPluginFeatures::Key m_key;
+	PluginBusRouteList m_pluginBusRoutes;
 
 	// pointer to instantiation-function in plugin
 	using InstantiationHook = Plugin* (*)(Model*, void*);

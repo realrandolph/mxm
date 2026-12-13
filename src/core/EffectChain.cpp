@@ -31,9 +31,18 @@
 #include "AudioBuffer.h"
 #include "Effect.h"
 #include "DummyEffect.h"
+#include "Mixer.h"
 
 namespace mxm
 {
+
+namespace
+{
+void refreshPluginBusRoutes()
+{
+	if (auto* mixer = Engine::mixer()) { mixer->refreshPluginBusRoutes(); }
+}
+} // namespace
 
 
 EffectChain::EffectChain( Model * _parent ) :
@@ -113,6 +122,7 @@ void EffectChain::loadSettings( const QDomElement & _this )
 		node = node.nextSibling();
 	}
 
+	refreshPluginBusRoutes();
 	emit dataChanged();
 }
 
@@ -128,6 +138,7 @@ void EffectChain::appendEffect( Effect * _effect )
 	m_enabledModel.setValue( true );
 
 	emit dataChanged();
+	refreshPluginBusRoutes();
 }
 
 
@@ -153,6 +164,7 @@ void EffectChain::removeEffect( Effect * _effect )
 	}
 
 	emit dataChanged();
+	refreshPluginBusRoutes();
 }
 
 
@@ -165,6 +177,7 @@ void EffectChain::moveDown( Effect * _effect )
 		auto it = std::find(m_effects.begin(), m_effects.end(), _effect);
 		assert(it != m_effects.end());
 		std::swap(*std::next(it), *it);
+		refreshPluginBusRoutes();
 	}
 }
 
@@ -178,13 +191,14 @@ void EffectChain::moveUp( Effect * _effect )
 		auto it = std::find(m_effects.begin(), m_effects.end(), _effect);
 		assert(it != m_effects.end());
 		std::swap(*std::prev(it), *it);
+		refreshPluginBusRoutes();
 	}
 }
 
 
 
 
-bool EffectChain::processAudioBuffer(AudioBuffer& buffer)
+bool EffectChain::processAudioBuffer(AudioBuffer& buffer, const AudioChannelLayout& layout)
 {
 	if( m_enabledModel.value() == false )
 	{
@@ -194,7 +208,7 @@ bool EffectChain::processAudioBuffer(AudioBuffer& buffer)
 	bool moreEffects = false;
 	for (Effect* effect : m_effects)
 	{
-		moreEffects |= effect->processAudioBuffer(buffer);
+		moreEffects |= effect->processAudioBuffer(buffer, layout);
 	}
 
 	return moreEffects;
@@ -219,6 +233,7 @@ void EffectChain::clear()
 	Engine::audioEngine()->doneChangeInModel();
 
 	m_enabledModel.setValue( false );
+	refreshPluginBusRoutes();
 }
 
 } // namespace mxm

@@ -45,25 +45,17 @@ Ladspa2MXM::Ladspa2MXM()
 			m_instruments.append( qMakePair( getName( key ), 
 								key ) );
 		}
-		else if( desc->type == LadspaPluginType::Transfer &&
-			( desc->inputChannels == desc->outputChannels &&
-			( desc->inputChannels == 1 ||
-			desc->inputChannels == 2 ||
-			desc->inputChannels == 4 )/* &&
-			isRealTimeCapable( key )*/ ) )
+		else if( desc->type == LadspaPluginType::Transfer )
 		{
-			m_validEffects.append( qMakePair( getName( key ),
-								key ) );
-		}
-		else if( desc->type == LadspaPluginType::Transfer &&
-			( desc->inputChannels != desc->outputChannels ||
-			( desc->inputChannels != 1 &&
-			desc->inputChannels != 2 &&
-			desc->inputChannels != 4 ) ||
-			!isRealTimeCapable( key ) ) )
-		{
-			m_invalidEffects.append( qMakePair( getName( key ), 
-								key ) );
+			const LADSPA_Descriptor * descriptor = getDescriptor( key );
+			if( descriptor && descriptor->run && descriptor->instantiate )
+			{
+				m_validEffects.append( qMakePair( getName( key ), key ) );
+			}
+			else
+			{
+				m_invalidEffects.append( qMakePair( getName( key ), key ) );
+			}
 		}
 		else if( desc->type == LadspaPluginType::Sink )
 		{

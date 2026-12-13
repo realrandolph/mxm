@@ -34,14 +34,14 @@ namespace mxm
 {
 
 
-class WaveShaperEffect : public Effect
+class WaveShaperEffect : public StereoEffectAdapter
 {
 public:
 	WaveShaperEffect( Model * _parent,
 			const Descriptor::SubPluginFeatures::Key * _key );
 	~WaveShaperEffect() override = default;
 
-	ProcessStatus processImpl(SampleFrame* buf, const f_cnt_t frames) override;
+	ProcessStatus processStereo(SampleFrame* buf, const f_cnt_t frames) override;
 
 	EffectControls * controls() override
 	{

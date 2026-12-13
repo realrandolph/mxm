@@ -57,7 +57,7 @@ Plugin::Descriptor PLUGIN_EXPORT waveshaper_plugin_descriptor =
 
 WaveShaperEffect::WaveShaperEffect( Model * _parent,
 			const Descriptor::SubPluginFeatures::Key * _key ) :
-	Effect( &waveshaper_plugin_descriptor, _parent, _key ),
+	StereoEffectAdapter( &waveshaper_plugin_descriptor, _parent, _key ),
 	m_wsControls( this )
 {
 }
@@ -65,7 +65,7 @@ WaveShaperEffect::WaveShaperEffect( Model * _parent,
 
 
 
-Effect::ProcessStatus WaveShaperEffect::processImpl(SampleFrame* buf, const f_cnt_t frames)
+Effect::ProcessStatus WaveShaperEffect::processStereo(SampleFrame* buf, const f_cnt_t frames)
 {
 // variables for effect
 	int i = 0;

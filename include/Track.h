@@ -257,6 +257,10 @@ public:
 	auto color() const -> const std::optional<QColor>& { return m_color; }
 	void setColor(const std::optional<QColor>& color);
 
+	//! Marks this track as partially destroyed so route refreshes skip it.
+	void beginDestruction() { m_beingDestroyed = true; }
+	bool isBeingDestroyed() const { return m_beingDestroyed; }
+
 	bool isMutedBeforeSolo() const
 	{
 		return m_mutedBeforeSolo;
@@ -321,6 +325,7 @@ private:
 	QMutex m_processingLock;
 	
 	std::optional<QColor> m_color;
+	bool m_beingDestroyed = false;
 
 	friend class gui::TrackView;
 

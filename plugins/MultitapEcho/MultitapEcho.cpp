@@ -53,7 +53,7 @@ Plugin::Descriptor PLUGIN_EXPORT multitapecho_plugin_descriptor =
 
 
 MultitapEchoEffect::MultitapEchoEffect( Model* parent, const Descriptor::SubPluginFeatures::Key* key ) :
-	Effect( &multitapecho_plugin_descriptor, parent, key ),
+	StereoEffectAdapter( &multitapecho_plugin_descriptor, parent, key ),
 	m_stages( 1 ),
 	m_controls( this ),
 	m_buffer( 16100.0f ),
@@ -95,7 +95,7 @@ void MultitapEchoEffect::runFilter( SampleFrame* dst, SampleFrame* src, StereoOn
 }
 
 
-Effect::ProcessStatus MultitapEchoEffect::processImpl(SampleFrame* buf, const f_cnt_t frames)
+Effect::ProcessStatus MultitapEchoEffect::processStereo(SampleFrame* buf, const f_cnt_t frames)
 {
 	const float d = dryLevel();
 	const float w = wetLevel();

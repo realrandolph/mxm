@@ -33,13 +33,13 @@ namespace mxm
 
 
 //! Top level class; handles MXM interface and accumulates data for processing.
-class Vectorscope : public Effect
+class Vectorscope : public StereoEffectAdapter
 {
 public:
 	Vectorscope(Model *parent, const Descriptor::SubPluginFeatures::Key *key);
 	~Vectorscope() override = default;
 
-	ProcessStatus processImpl(SampleFrame* buf, const f_cnt_t frames) override;
+	ProcessStatus processStereo(SampleFrame* buf, const f_cnt_t frames) override;
 
 	EffectControls *controls() override {return &m_controls;}
 	LocklessRingBuffer<SampleFrame> *getBuffer() {return &m_inputBuffer;}

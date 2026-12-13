@@ -30,6 +30,8 @@
 #include <QDomElement>
 #include <QWriteLocker>
 
+#include <utility>
+
 #include "AutomationClip.h"
 #include "embed.h"
 #include "TrackContainer.h"
@@ -234,12 +236,13 @@ void TrackContainer::updateAfterTrackAdd()
 
 void TrackContainer::clearAllTracks()
 {
-	//m_tracksMutex.lockForWrite();
-	while (!m_tracks.empty())
+	auto tracks = std::move(m_tracks);
+	m_tracks.clear();
+	for (Track* track : tracks)
 	{
-		delete m_tracks.front();
+		delete track;
+		emit trackRemoved();
 	}
-	//m_tracksMutex.unlock();
 }
 
 

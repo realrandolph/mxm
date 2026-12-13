@@ -90,6 +90,7 @@ SampleTrack::SampleTrack(TrackContainer* tc) :
 
 SampleTrack::~SampleTrack()
 {
+	beginDestruction();
 	stopRecording(false);
 	if (m_trackInputId != 0 && Engine::audioEngine())
 	{
