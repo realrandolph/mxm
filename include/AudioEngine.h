@@ -158,12 +158,7 @@ public:
 
 
 	// audio-bus-handle-stuff
-	inline void addAudioBusHandle(AudioBusHandle* busHandle)
-	{
-		requestChangeInModel();
-		m_audioBusHandles.push_back(busHandle);
-		doneChangeInModel();
-	}
+	void addAudioBusHandle(AudioBusHandle* busHandle);
 
 	void removeAudioBusHandle(AudioBusHandle* busHandle);
 	auto audioBusHandles() const -> const std::vector<AudioBusHandle*>&

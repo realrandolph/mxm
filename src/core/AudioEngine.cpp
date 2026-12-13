@@ -926,6 +926,7 @@ void AudioEngine::clearInternal()
 			m_playHandlesToRemove.push_back(ph);
 		}
 	}
+	if (auto* mixer = Engine::mixer()) { mixer->resetDelayLines(); }
 }
 
 void AudioEngine::doSetAudioDevice( AudioDevice * _dev )
@@ -1000,6 +1001,14 @@ void AudioEngine::restoreAudioDevice()
 
 
 
+
+void AudioEngine::addAudioBusHandle(AudioBusHandle* busHandle)
+{
+	requestChangeInModel();
+	m_audioBusHandles.push_back(busHandle);
+	doneChangeInModel();
+	if (auto* mixer = Engine::mixer()) { mixer->recalculateLatency(); }
+}
 
 void AudioEngine::removeAudioBusHandle(AudioBusHandle* busHandle)
 {

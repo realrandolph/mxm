@@ -109,6 +109,12 @@ void MixerRoute::prepareChannelMapping()
 }
 
 
+void MixerRoute::prepareCompensation(f_cnt_t delaySamples, f_cnt_t frames)
+{
+	m_compensation.prepare(delaySamples, m_from->channelLayout(), frames);
+}
+
+
 void MixerRoute::updateName()
 {
 	m_amount.setDisplayName(
@@ -275,15 +281,20 @@ void MixerChannel::doProcessing()
 			FloatModel * sendModel = senderRoute->amount();
 			if( ! sendModel ) qFatal( "Error: no send model found from %d to %d", senderRoute->senderIndex(), m_channelIndex );
 
-			if ((sender->m_buffer->hasAnySignal() || sender->m_stillRunning)
-				&& (!senderRoute->channelMapping().isExplicit()
-					|| senderRoute->channelMappingValid()))
+			const bool mappingOk = !senderRoute->channelMapping().isExplicit()
+				|| senderRoute->channelMappingValid();
+			const bool senderActive = sender->m_buffer->hasAnySignal() || sender->m_stillRunning;
+			if (mappingOk && (senderActive || senderRoute->hasPendingDelay()))
 			{
 				// An explicit mapping that no longer fits its endpoints is kept on
 				// the route and reported through channelMappingError(). It is not
 				// replaced by layout conversion here: silently changing what the
 				// user asked for would hide the problem.
-				auto source = logicalBuffers(*sender->m_buffer, sender->m_channelLayout);
+				auto rawSource = logicalBuffers(*sender->m_buffer, sender->m_channelLayout);
+				auto source = senderActive
+					? senderRoute->m_compensation.apply(rawSource, true)
+					: senderRoute->m_compensation.flushSilence();
+				if (source.empty()) { continue; }
 				const auto& mapping = senderRoute->channelMapping();
 				const bool explicitMapping = mapping.isExplicit();
 
@@ -392,6 +403,11 @@ void MixerChannel::doProcessing()
 	}
 	else
 	{
+		// Flush pending receive delay lines while muted so unmuting does not burst stale audio.
+		for (MixerRoute* senderRoute : m_receives)
+		{
+			if (senderRoute->hasPendingDelay()) { senderRoute->m_compensation.flushSilence(); }
+		}
 		// Sidechains read this channel's processed buffer after it completes.
 		// A muted channel must not expose its unprocessed input to them.
 		m_buffer->silenceAllChannels();
@@ -413,6 +429,10 @@ Mixer::Mixer() :
 {
 	// create master channel
 	createChannel();
+	if (auto* audioEngine = Engine::audioEngine())
+	{
+		connect(audioEngine, &AudioEngine::sampleRateChanged, this, &Mixer::recalculateLatency);
+	}
 }
 
 
@@ -1059,7 +1079,426 @@ auto Mixer::pluginBusRouteError(const Plugin* owner, const PluginBusRoute& route
 
 void Mixer::recalculateLatency()
 {
-	refreshPluginBusRoutes();
+	std::optional<AudioEngine::RequestChangesGuard> guard;
+	if (auto* audioEngine = Engine::audioEngine())
+	{
+		guard.emplace(audioEngine->requestChangesGuard());
+	}
+	recalculateLatencyLocked();
+}
+
+
+void Mixer::recalculateLatencyLocked()
+{
+	auto* audioEngine = Engine::audioEngine();
+	const f_cnt_t fpp = audioEngine ? audioEngine->framesPerPeriod() : DEFAULT_BUFFER_SIZE;
+	const auto buses = audioEngine ? audioEngine->audioBusHandles() : std::vector<AudioBusHandle*>{};
+
+	std::unordered_set<const AudioBusHandle*> busSet(buses.begin(), buses.end());
+	std::unordered_map<const AudioBusHandle*, f_cnt_t> busInstLatency;
+	const auto collectTrackInstLatency = [&busInstLatency](Track* track)
+	{
+		if (!track || track->isBeingDestroyed() || track->type() != Track::Type::Instrument) { return; }
+		auto* instTrack = static_cast<InstrumentTrack*>(track);
+		if (auto* inst = instTrack->instrument())
+		{
+			busInstLatency[instTrack->audioBusHandle()] = inst->latencySamples();
+		}
+	};
+	if (Engine::getSong())
+	{
+		for (Track* track : Engine::getSong()->tracks()) { collectTrackInstLatency(track); }
+	}
+	if (Engine::patternStore())
+	{
+		for (Track* track : Engine::patternStore()->tracks()) { collectTrackInstLatency(track); }
+	}
+
+	// Prepare per-effect dry/pass-through alignment lines on the model thread.
+	for (AudioBusHandle* bus : buses)
+	{
+		if (bus && bus->effects()) { bus->effects()->prepareLatencyCompensation(bus->channelLayout()); }
+	}
+	for (MixerChannel* channel : m_mixerChannels)
+	{
+		channel->m_fxChain.prepareLatencyCompensation(channel->channelLayout());
+	}
+
+	// Build DAG adjacency and reverse adjacency over {buses, mixerChannels} from
+	// the authoritative topology (bus -> channel, sends, valid plugin routes).
+	std::unordered_map<const void*, std::vector<const void*>> adj;
+	std::unordered_map<const void*, std::vector<const void*>> revAdj;
+	std::unordered_map<const void*, std::size_t> inDegree;
+	std::vector<const void*> allNodes;
+	allNodes.reserve(buses.size() + m_mixerChannels.size());
+	for (AudioBusHandle* bus : buses)
+	{
+		if (!bus) { continue; }
+		allNodes.push_back(bus);
+		inDegree[bus] = 0;
+	}
+	for (MixerChannel* channel : m_mixerChannels)
+	{
+		allNodes.push_back(channel);
+		inDegree[channel] = 0;
+	}
+
+	const auto addEdge = [&adj, &revAdj, &inDegree](const void* from, const void* to)
+	{
+		if (!from || !to || from == to) { return; }
+		if (inDegree.find(from) == inDegree.end() || inDegree.find(to) == inDegree.end()) { return; }
+		adj[from].push_back(to);
+		revAdj[to].push_back(from);
+		++inDegree[to];
+	};
+
+	for (AudioBusHandle* bus : buses)
+	{
+		if (bus && bus->nextMixerChannel() < m_mixerChannels.size())
+		{
+			addEdge(bus, m_mixerChannels[bus->nextMixerChannel()]);
+		}
+	}
+	for (const MixerRoute* route : m_mixerRoutes)
+	{
+		addEdge(route->sender(), route->receiver());
+	}
+	for (const MixerPluginRoute& route : m_pluginRoutes)
+	{
+		if (!route.valid() || route.assignment.channel >= m_mixerChannels.size()) { continue; }
+		auto* channel = m_mixerChannels[route.assignment.channel];
+		if (route.assignment.direction == bridge::BusDirection::Input)
+		{
+			addEdge(channel, route.hostNode());
+		}
+		else
+		{
+			addEdge(route.hostNode(), channel);
+		}
+	}
+
+	// Kahn's topological sort so every predecessor is finalized before its successors.
+	std::vector<const void*> topoOrder;
+	topoOrder.reserve(allNodes.size());
+	for (const void* node : allNodes)
+	{
+		if (inDegree[node] == 0) { topoOrder.push_back(node); }
+	}
+	for (std::size_t head = 0; head < topoOrder.size(); ++head)
+	{
+		const void* u = topoOrder[head];
+		if (const auto it = adj.find(u); it != adj.end())
+		{
+			for (const void* v : it->second)
+			{
+				if (--inDegree[v] == 0) { topoOrder.push_back(v); }
+			}
+		}
+	}
+
+	// Per-node latency state.
+	std::unordered_map<const MixerChannel*, f_cnt_t> chArrival;
+	std::unordered_map<const MixerChannel*, f_cnt_t> chFxLatency;
+	for (MixerChannel* ch : m_mixerChannels)
+	{
+		chArrival[ch] = 0;
+		chFxLatency[ch] = ch->m_fxChain.latencySamples();
+	}
+	std::unordered_map<const AudioBusHandle*, f_cnt_t> busInstArrival;
+	std::unordered_map<const AudioBusHandle*, f_cnt_t> busFxArrival;
+	std::unordered_map<const AudioBusHandle*, f_cnt_t> busFxLatency;
+	for (AudioBusHandle* bus : buses)
+	{
+		if (!bus) { continue; }
+		busInstArrival[bus] = 0;
+		busFxArrival[bus] = busInstLatency[bus];
+		busFxLatency[bus] = bus->effects() ? bus->effects()->latencySamples() : 0;
+	}
+
+	const auto chOutput = [&chArrival, &chFxLatency](const MixerChannel* ch) -> f_cnt_t
+	{
+		return chArrival[ch] + chFxLatency[ch];
+	};
+	const auto busOutput = [&busFxArrival, &busFxLatency](const AudioBusHandle* bus) -> f_cnt_t
+	{
+		return busFxArrival[bus] + busFxLatency[bus];
+	};
+	const auto pluginOutputTime = [&](const MixerPluginRoute& route) -> f_cnt_t
+	{
+		if (route.hostChannel)
+		{
+			const f_cnt_t prefix = route.effect
+				? route.hostChannel->m_fxChain.effectLatencyPrefix(route.effect)
+					+ route.effect->effectiveLatencySamples()
+				: 0;
+			return chArrival[route.hostChannel] + prefix;
+		}
+		if (route.hostBus && busSet.count(route.hostBus))
+		{
+			if (route.effect)
+			{
+				const f_cnt_t prefix = route.hostBus->effects()
+					? route.hostBus->effects()->effectLatencyPrefix(route.effect)
+						+ route.effect->effectiveLatencySamples()
+					: 0;
+				return busFxArrival[route.hostBus] + prefix;
+			}
+			return busInstArrival[route.hostBus] + busInstLatency[route.hostBus];
+		}
+		return 0;
+	};
+
+	// Propagate arrival times in topological order.
+	std::unordered_set<const MixerChannel*> channelSet(m_mixerChannels.begin(), m_mixerChannels.end());
+	for (const void* node : topoOrder)
+	{
+		if (busSet.count(static_cast<const AudioBusHandle*>(node)))
+		{
+			const auto* bus = static_cast<const AudioBusHandle*>(node);
+			f_cnt_t instArr = 0;
+			for (const MixerPluginRoute& route : m_pluginRoutes)
+			{
+				if (!route.valid() || route.hostBus != bus || route.effect != nullptr
+					|| route.assignment.direction != bridge::BusDirection::Input
+					|| route.assignment.channel >= m_mixerChannels.size())
+				{
+					continue;
+				}
+				instArr = std::max(instArr, chOutput(m_mixerChannels[route.assignment.channel]));
+			}
+			busInstArrival[bus] = instArr;
+
+			f_cnt_t fxArr = instArr + busInstLatency[bus];
+			for (const MixerPluginRoute& route : m_pluginRoutes)
+			{
+				if (!route.valid() || route.hostBus != bus || route.effect == nullptr
+					|| route.assignment.direction != bridge::BusDirection::Input
+					|| route.assignment.channel >= m_mixerChannels.size())
+				{
+					continue;
+				}
+				const f_cnt_t prefix = bus->effects()
+					? bus->effects()->effectLatencyPrefix(route.effect) : 0;
+				const f_cnt_t srcTime = chOutput(m_mixerChannels[route.assignment.channel]);
+				if (srcTime > prefix) { fxArr = std::max(fxArr, srcTime - prefix); }
+			}
+			busFxArrival[bus] = fxArr;
+		}
+		else if (channelSet.count(static_cast<const MixerChannel*>(node)))
+		{
+			const auto* ch = static_cast<const MixerChannel*>(node);
+			f_cnt_t arr = 0;
+			for (AudioBusHandle* bus : buses)
+			{
+				if (bus && bus->nextMixerChannel() == static_cast<mix_ch_t>(ch->index()))
+				{
+					arr = std::max(arr, busOutput(bus));
+				}
+			}
+			for (const MixerRoute* recv : ch->m_receives)
+			{
+				arr = std::max(arr, chOutput(recv->sender()));
+			}
+			for (const MixerPluginRoute& route : m_pluginRoutes)
+			{
+				if (!route.valid() || route.assignment.channel >= m_mixerChannels.size()) { continue; }
+				if (route.assignment.direction == bridge::BusDirection::Input && route.hostChannel == ch)
+				{
+					const f_cnt_t prefix = route.effect
+						? ch->m_fxChain.effectLatencyPrefix(route.effect) : 0;
+					const f_cnt_t srcTime = chOutput(m_mixerChannels[route.assignment.channel]);
+					if (srcTime > prefix) { arr = std::max(arr, srcTime - prefix); }
+				}
+				else if (route.assignment.direction == bridge::BusDirection::Output
+					&& route.assignment.channel == static_cast<mix_ch_t>(ch->index()))
+				{
+					arr = std::max(arr, pluginOutputTime(route));
+				}
+			}
+			chArrival[ch] = arr;
+		}
+	}
+
+	// Prepare delay compensators for buses, mixer sends, and plugin bus routes.
+	for (AudioBusHandle* bus : buses)
+	{
+		if (!bus) { continue; }
+		const f_cnt_t instOut = busInstArrival[bus] + busInstLatency[bus];
+		const f_cnt_t inDelay = busFxArrival[bus] > instOut ? busFxArrival[bus] - instOut : 0;
+		f_cnt_t outDelay = 0;
+		if (bus->nextMixerChannel() < m_mixerChannels.size())
+		{
+			const f_cnt_t dstArr = chArrival[m_mixerChannels[bus->nextMixerChannel()]];
+			const f_cnt_t outTime = busOutput(bus);
+			outDelay = dstArr > outTime ? dstArr - outTime : 0;
+		}
+		bus->prepareLatencyCompensation(inDelay, outDelay);
+	}
+
+	for (MixerRoute* route : m_mixerRoutes)
+	{
+		const f_cnt_t srcTime = chOutput(route->sender());
+		const f_cnt_t dstTime = chArrival[route->receiver()];
+		const f_cnt_t delay = dstTime > srcTime ? dstTime - srcTime : 0;
+		route->prepareCompensation(delay, fpp);
+	}
+
+	for (MixerPluginRoute& route : m_pluginRoutes)
+	{
+		if (!route.valid() || route.assignment.channel >= m_mixerChannels.size())
+		{
+			route.compensation.prepare(0, {}, 0);
+			continue;
+		}
+		if (route.assignment.direction == bridge::BusDirection::Input)
+		{
+			auto* srcCh = m_mixerChannels[route.assignment.channel];
+			const f_cnt_t srcTime = chOutput(srcCh);
+			f_cnt_t targetTime = srcTime;
+			if (route.hostChannel)
+			{
+				const f_cnt_t prefix = route.effect
+					? route.hostChannel->m_fxChain.effectLatencyPrefix(route.effect) : 0;
+				targetTime = chArrival[route.hostChannel] + prefix;
+			}
+			else if (route.hostBus && busSet.count(route.hostBus))
+			{
+				if (route.effect)
+				{
+					const f_cnt_t prefix = route.hostBus->effects()
+						? route.hostBus->effects()->effectLatencyPrefix(route.effect) : 0;
+					targetTime = busFxArrival[route.hostBus] + prefix;
+				}
+				else
+				{
+					targetTime = busInstArrival[route.hostBus];
+				}
+			}
+			const f_cnt_t delay = targetTime > srcTime ? targetTime - srcTime : 0;
+			route.compensation.prepare(delay, srcCh->channelLayout(), fpp);
+		}
+		else
+		{
+			const f_cnt_t srcTime = pluginOutputTime(route);
+			const f_cnt_t dstTime = chArrival[m_mixerChannels[route.assignment.channel]];
+			const f_cnt_t delay = dstTime > srcTime ? dstTime - srcTime : 0;
+			route.compensation.prepare(delay, route.assignment.busLayout, fpp);
+		}
+	}
+
+	// Backward reachability from Master for pathLatencyToMaster().
+	std::unordered_set<const void*> reachesMaster;
+	if (!m_mixerChannels.empty())
+	{
+		std::vector<const void*> pending{m_mixerChannels[0]};
+		reachesMaster.insert(m_mixerChannels[0]);
+		while (!pending.empty())
+		{
+			const void* current = pending.back();
+			pending.pop_back();
+			if (const auto it = revAdj.find(current); it != revAdj.end())
+			{
+				for (const void* prev : it->second)
+				{
+					if (reachesMaster.insert(prev).second) { pending.push_back(prev); }
+				}
+			}
+		}
+	}
+
+	// Publish single sample-based latency view.
+	const f_cnt_t masterTotal = m_mixerChannels.empty() ? 0 : chOutput(m_mixerChannels[0]);
+	m_channelArrivalLatency.resize(m_mixerChannels.size());
+	m_channelOutputLatency.resize(m_mixerChannels.size());
+	for (std::size_t i = 0; i < m_mixerChannels.size(); ++i)
+	{
+		m_channelArrivalLatency[i] = chArrival[m_mixerChannels[i]];
+		m_channelOutputLatency[i] = chOutput(m_mixerChannels[i]);
+	}
+	m_busArrivalLatency.clear();
+	m_busOutputLatency.clear();
+	m_busPathLatency.clear();
+	for (AudioBusHandle* bus : buses)
+	{
+		if (!bus) { continue; }
+		m_busArrivalLatency[bus] = busFxArrival[bus];
+		m_busOutputLatency[bus] = busOutput(bus);
+		const f_cnt_t base = busInstArrival[bus];
+		m_busPathLatency[bus] = reachesMaster.count(bus)
+			? (masterTotal > base ? masterTotal - base : 0)
+			: (busOutput(bus) > base ? busOutput(bus) - base : 0);
+	}
+
+	const f_cnt_t previousTotal = m_totalLatencySamples.exchange(masterTotal, std::memory_order_release);
+	if (previousTotal != masterTotal)
+	{
+		emit latencyChanged(masterTotal);
+	}
+}
+
+
+void Mixer::resetDelayLines()
+{
+	if (auto* audioEngine = Engine::audioEngine())
+	{
+		for (AudioBusHandle* bus : audioEngine->audioBusHandles())
+		{
+			if (!bus) { continue; }
+			bus->resetLatencyCompensation();
+			if (auto* fx = bus->effects()) { fx->resetLatencyCompensation(); }
+		}
+	}
+	for (MixerChannel* channel : m_mixerChannels)
+	{
+		channel->m_fxChain.resetLatencyCompensation();
+	}
+	for (MixerRoute* route : m_mixerRoutes)
+	{
+		route->resetCompensation();
+	}
+	for (MixerPluginRoute& route : m_pluginRoutes)
+	{
+		route.compensation.reset();
+	}
+}
+
+
+auto Mixer::channelLatencySamples(mix_ch_t channel) const -> f_cnt_t
+{
+	return channel < m_channelOutputLatency.size() ? m_channelOutputLatency[channel] : 0;
+}
+
+
+auto Mixer::channelCompensationSamples(mix_ch_t channel) const -> f_cnt_t
+{
+	return channel < m_channelArrivalLatency.size() ? m_channelArrivalLatency[channel] : 0;
+}
+
+
+auto Mixer::busLatencySamples(const AudioBusHandle* bus) const -> f_cnt_t
+{
+	const auto it = m_busOutputLatency.find(bus);
+	return it != m_busOutputLatency.end() ? it->second : 0;
+}
+
+
+auto Mixer::busCompensationSamples(const AudioBusHandle* bus) const -> f_cnt_t
+{
+	return bus ? (bus->inputCompensationSamples() + bus->outputCompensationSamples()) : 0;
+}
+
+
+auto Mixer::pathLatencyToMaster(const AudioBusHandle* bus) const -> f_cnt_t
+{
+	const auto it = m_busPathLatency.find(bus);
+	return it != m_busPathLatency.end() ? it->second : totalLatencySamples();
+}
+
+
+auto Mixer::sendCompensationSamples(mix_ch_t fromChannel, mix_ch_t toChannel) const -> f_cnt_t
+{
+	const auto* route = channelSendRoute(fromChannel, toChannel);
+	return route ? route->compensationSamples() : 0;
 }
 
 
@@ -1077,6 +1516,7 @@ void Mixer::refreshPluginBusRoutes()
 	// assignments never enter the execution graph.
 	auto graph = buildBaseRoutingGraph(hosts);
 
+	auto previousRoutes = std::move(m_pluginRoutes);
 	m_pluginRoutes.clear();
 	m_pluginRoutes.reserve(hosts.size() * 2);
 	for (const auto& host : hosts)
@@ -1107,6 +1547,16 @@ void Mixer::refreshPluginBusRoutes()
 				assignment.busIndex = info.index;
 				assignment.busLayout = info.layout;
 				prepared.lastMixedGeneration = host.bridge->processGeneration();
+				for (auto& prev : previousRoutes)
+				{
+					if (prev.owner.data() == host.owner
+						&& prev.assignment.direction == assignment.direction
+						&& prev.assignment.busId == assignment.busId)
+					{
+						prepared.compensation = std::move(prev.compensation);
+						break;
+					}
+				}
 				addPluginRouteEdges(graph, host.owner, host.hostNode(), assignment);
 			}
 			else
@@ -1117,6 +1567,8 @@ void Mixer::refreshPluginBusRoutes()
 			m_pluginRoutes.push_back(std::move(prepared));
 		}
 	}
+
+	recalculateLatencyLocked();
 }
 
 
@@ -1197,17 +1649,32 @@ void Mixer::processPluginBusOutputsForNode(const void* hostNode)
 		{
 			continue;
 		}
-		if (route.chain && !route.chain->isEnabled()) { continue; }
-		if (route.effect && !route.effect->isProcessingAudio()) { continue; }
 
+		const bool active = (!route.chain || route.chain->isEnabled())
+			&& (!route.effect || route.effect->isProcessingAudio());
 		const auto generation = route.bridge->processGeneration();
-		if (generation <= route.lastMixedGeneration) { continue; }
-		route.lastMixedGeneration = generation;
+		if (active && generation > route.lastMixedGeneration)
+		{
+			route.lastMixedGeneration = generation;
+			const auto output = route.bridge->audioOutputBus(route.assignment.busIndex);
+			if (!output.empty())
+			{
+				const auto compensated = route.compensation.apply(output, true);
+				mixToChannel(compensated, route.assignment.busLayout, route.assignment.channel,
+					route.assignment.mapping, route.assignment.amount);
+				continue;
+			}
+		}
 
-		const auto output = route.bridge->audioOutputBus(route.assignment.busIndex);
-		if (output.empty()) { continue; }
-		mixToChannel(output, route.assignment.busLayout, route.assignment.channel,
-			route.assignment.mapping, route.assignment.amount);
+		if (route.compensation.hasPendingAudio())
+		{
+			const auto flushed = route.compensation.flushSilence();
+			if (!flushed.empty())
+			{
+				mixToChannel(flushed, route.assignment.busLayout, route.assignment.channel,
+					route.assignment.mapping, route.assignment.amount);
+			}
+		}
 	}
 }
 
@@ -1371,6 +1838,32 @@ auto Mixer::channelBuffer(mix_ch_t channel,
 }
 
 
+auto Mixer::channelBufferForPluginInput(const Plugin* owner, const PluginBusRoute& route,
+	AudioChannelLayout& layout) -> PlanarBufferView<const float>
+{
+	const auto raw = channelBuffer(route.channel, layout);
+	if (raw.empty() || !owner) { return raw; }
+
+	for (MixerPluginRoute& prepared : m_pluginRoutes)
+	{
+		if (!prepared.valid() || prepared.owner.data() != owner) { continue; }
+		if (prepared.assignment.direction != bridge::BusDirection::Input
+			|| prepared.assignment.busId != route.busId
+			|| prepared.assignment.channel != route.channel)
+		{
+			continue;
+		}
+		if (prepared.compensation.delaySamples() == 0) { return raw; }
+		auto* srcCh = m_mixerChannels[route.channel];
+		const bool hasSignal = srcCh->m_buffer->hasAnySignal() || srcCh->m_stillRunning;
+		return hasSignal
+			? prepared.compensation.apply(raw, true)
+			: prepared.compensation.flushSilence();
+	}
+	return raw;
+}
+
+
 
 
 void Mixer::prepareMasterMix()
@@ -1436,6 +1929,7 @@ void Mixer::clear()
 	}
 
 	clearChannel(0);
+	resetDelayLines();
 }
 
 

@@ -103,7 +103,7 @@ void Plugin::copyPluginBusInputs(f_cnt_t frames)
 		}
 
 		AudioChannelLayout sourceLayout;
-		const auto source = mixer->channelBuffer(route.channel, sourceLayout);
+		const auto source = mixer->channelBufferForPluginInput(this, route, sourceLayout);
 		if (source.empty()) { continue; }
 		bridge->copyBuffersFromLmms(source, sourceLayout, frames,
 			route.busIndex, route.mapping, route.amount);
