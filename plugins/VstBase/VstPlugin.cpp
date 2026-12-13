@@ -493,6 +493,17 @@ bool VstPlugin::processMessage( const message & _m )
 			}
 			break;
 		}
+		case IdVstPluginLatency:
+		{
+			const int latency = std::max( 0, _m.getInt() );
+			if( latency != m_latencySamples )
+			{
+				m_latencySamples = latency;
+				emit latencyChanged( m_latencySamples );
+			}
+			break;
+		}
+
 		default:
 			return RemotePlugin::processMessage( _m );
 	}

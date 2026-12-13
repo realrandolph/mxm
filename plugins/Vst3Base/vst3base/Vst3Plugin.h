@@ -27,6 +27,7 @@
 
 #include "MxmBridge.h"
 
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <string>
@@ -91,6 +92,8 @@ public:
 	int audioInputCount() const override { return m_numInputChannels; }
 	int audioOutputCount() const override { return m_numOutputChannels; }
 	bool hasEventInput() const override { return m_hasEventInput; }
+	uint32_t latencySamples() const override { return m_latencySamples.load(std::memory_order_relaxed); }
+	void refreshLatency() override;
 
 	int32_t audioBusCount(bridge::BusDirection direction) const override;
 	bool audioBusInfo(bridge::BusDirection direction, int32_t index,
@@ -157,6 +160,7 @@ private:
 	bool m_hasEventInput = false;
 	bool m_active = false;
 	bool m_processing = false;
+	std::atomic<uint32_t> m_latencySamples{0};
 
 	bridge::IHost* m_host = nullptr;
 

@@ -299,6 +299,7 @@ public:
 		return m_host.audioBusLimitations();
 	}
 	bool hasEventInput() const override { return m_host.hasNoteInput(); }
+	uint32_t latencySamples() const override { return m_host.latencySamples(); }
 
 	void process(float* const* inputs, float* const* outputs,
 		int32_t numSamples, const bridge::ProcessContext&) override
@@ -454,6 +455,16 @@ bool Lv2ControlBase::isValid() const
 QString Lv2ControlBase::pluginName() const
 {
 	return qStringFromPluginNode(m_plugin, lilv_plugin_get_name);
+}
+
+uint32_t Lv2ControlBase::latencySamples() const
+{
+	uint32_t latency = 0;
+	for (const auto& proc : m_procs)
+	{
+		latency = std::max(latency, proc->latencySamples());
+	}
+	return latency;
 }
 
 

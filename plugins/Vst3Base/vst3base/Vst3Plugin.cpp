@@ -133,6 +133,10 @@ public:
 		if (auto* host = m_plugin->host())
 		{
 			host->restartRequested(flags);
+			if (flags & RestartFlags::kLatencyChanged)
+			{
+				host->latencyChanged();
+			}
 		}
 		return kResultOk;
 	}
@@ -707,6 +711,7 @@ void Vst3Plugin::setActive(bool active)
 			m_component->setActive(true);
 			m_processor->setProcessing(true);
 			m_active = true;
+			m_latencySamples.store(m_processor->getLatencySamples(), std::memory_order_relaxed);
 		}
 	}
 	else if (m_active)
@@ -714,6 +719,23 @@ void Vst3Plugin::setActive(bool active)
 		m_processor->setProcessing(false);
 		m_component->setActive(false);
 		m_active = false;
+	}
+}
+
+void Vst3Plugin::refreshLatency()
+{
+	if (!m_valid || !m_component || !m_processor) { return; }
+
+	// Per VST3 spec (RestartFlags::kLatencyChanged), deactivate and reactivate
+	// before re-querying IAudioProcessor::getLatencySamples().
+	if (m_active)
+	{
+		setActive(false);
+		setActive(true);
+	}
+	else
+	{
+		m_latencySamples.store(m_processor->getLatencySamples(), std::memory_order_relaxed);
 	}
 }
 

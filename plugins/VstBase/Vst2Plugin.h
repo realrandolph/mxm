@@ -31,6 +31,7 @@
 #include <utility>
 #include <vector>
 
+#include <QMetaObject>
 #include <QSharedPointer>
 #include <QStringList>
 
@@ -101,6 +102,7 @@ public:
 	int audioInputCount() const override { return m_inputChannels; }
 	int audioOutputCount() const override { return m_outputChannels; }
 	bool hasEventInput() const override { return true; }
+	uint32_t latencySamples() const override;
 
 	int32_t audioBusCount(bridge::BusDirection direction) const override;
 	bool audioBusInfo(bridge::BusDirection direction, int32_t index,
@@ -167,6 +169,7 @@ private:
 	bridge::IHost* m_host = nullptr;
 	double m_sampleRate = 0.0;
 	std::optional<bool> m_savedEditorVisible;
+	QMetaObject::Connection m_latencyConnection;
 };
 
 } // namespace mxm

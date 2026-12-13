@@ -25,6 +25,7 @@
 #ifndef MXM_LADSPA_BRIDGE_H
 #define MXM_LADSPA_BRIDGE_H
 
+#include <atomic>
 #include <vector>
 
 #include <QByteArray>
@@ -80,6 +81,10 @@ public:
 	int audioInputCount() const override { return m_busInputChannels; }
 	int audioOutputCount() const override { return m_busOutputChannels; }
 	QStringList audioBusLimitations() const override { return m_limitations; }
+	uint32_t latencySamples() const override
+	{
+		return m_latencySamples.load(std::memory_order_relaxed);
+	}
 
 	void process(float* const* inputs, float* const* outputs,
 		int32_t numSamples, const bridge::ProcessContext& ctx) override;
@@ -110,10 +115,12 @@ private:
 	QVector<LADSPA_Handle> m_handles;
 	QVector<multi_proc_t> m_ports;
 	multi_proc_t m_portControls;
+	std::vector<port_desc_t*> m_latencyPorts;
 	std::vector<bridge::AudioBusInfo> m_inputBuses;
 	std::vector<bridge::AudioBusInfo> m_outputBuses;
 	QStringList m_limitations;
 	QString m_error;
+	std::atomic<uint32_t> m_latencySamples{0};
 
 	double m_sampleRate = 44100.0;
 	int32_t m_blockSize = 0;

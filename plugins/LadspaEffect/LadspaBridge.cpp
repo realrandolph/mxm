@@ -129,6 +129,7 @@ LadspaBridge::~LadspaBridge()
 	}
 	m_ports.clear();
 	m_portControls.clear();
+	m_latencyPorts.clear();
 }
 
 QString LadspaBridge::name() const
@@ -153,6 +154,7 @@ void LadspaBridge::buildPorts()
 {
 	m_limitations.clear();
 	m_portControls.clear();
+	m_latencyPorts.clear();
 	m_audioInputs = LadspaManager::audioPortCount(m_descriptor, true);
 	m_audioOutputs = LadspaManager::audioPortCount(m_descriptor, false);
 
@@ -232,6 +234,12 @@ void LadspaBridge::buildPorts()
 			{
 				info->control_id = static_cast<uint16_t>(controlId++);
 				m_portControls.append(info);
+			}
+			else if (info->rate == BufferRate::ControlRateOutput
+				&& (info->name.compare(QStringLiteral("latency"), Qt::CaseInsensitive) == 0
+					|| info->name.compare(QStringLiteral("_latency"), Qt::CaseInsensitive) == 0))
+			{
+				m_latencyPorts.push_back(info);
 			}
 		}
 		m_ports.append(ports);
@@ -396,6 +404,7 @@ void LadspaBridge::destroyInstances()
 		}
 	}
 	m_handles.clear();
+	m_latencySamples.store(0, std::memory_order_relaxed);
 	releaseBuffers();
 }
 
@@ -532,6 +541,20 @@ void LadspaBridge::process(float* const* inputs, float* const* outputs,
 	for (ch_cnt_t proc = 0; proc < m_processors; ++proc)
 	{
 		if (m_handles[proc]) { m_descriptor->run(m_handles[proc], frames); }
+	}
+
+	if (!m_latencyPorts.empty())
+	{
+		uint32_t reported = 0;
+		for (const auto* port : m_latencyPorts)
+		{
+			if (port && port->buffer && std::isfinite(port->buffer[0]) && port->buffer[0] > 0.0f)
+			{
+				reported = std::max(reported,
+					static_cast<uint32_t>(std::lround(port->buffer[0])));
+			}
+		}
+		m_latencySamples.store(reported, std::memory_order_relaxed);
 	}
 
 	for (ch_cnt_t proc = 0; proc < m_processors; ++proc)

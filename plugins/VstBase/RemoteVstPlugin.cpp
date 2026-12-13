@@ -209,6 +209,21 @@ public:
 	{
 		m_resumed = resumed;
 		pluginDispatch( effMainsChanged, 0, resumed ? 1 : 0 );
+		if( resumed )
+		{
+			sendLatencyIfChanged();
+		}
+	}
+
+	void sendLatencyIfChanged()
+	{
+		const int latency = m_plugin && m_plugin->initialDelay > 0
+			? static_cast<int>( m_plugin->initialDelay ) : 0;
+		if( latency != m_reportedLatency )
+		{
+			m_reportedLatency = latency;
+			sendMessage( message( IdVstPluginLatency ).addInt( latency ) );
+		}
 	}
 
 	inline bool isResumed() const
@@ -450,6 +465,7 @@ private:
 
 	bool m_initialized;
 	bool m_resumed;
+	int m_reportedLatency = -1;
 
 	bool m_processing;
 
@@ -1314,6 +1330,7 @@ void RemoteVstPlugin::setProgram( int program )
 		program = m_plugin->numPrograms - 1;
 	}
 	pluginDispatch( effSetProgram, 0, program );
+	sendLatencyIfChanged();
 
 	sendCurrentProgramName();
 }
@@ -1673,6 +1690,7 @@ void RemoteVstPlugin::loadChunkFromFile(const std::string& _file, std::size_t _l
 	close_check( fp );
 
 	pluginDispatch(effSetChunk, 0, _len, chunk.get());
+	sendLatencyIfChanged();
 }
 
 
@@ -1680,6 +1698,7 @@ void RemoteVstPlugin::loadChunkFromFile(const std::string& _file, std::size_t _l
 
 int RemoteVstPlugin::updateInOutCount()
 {
+	sendLatencyIfChanged();
 	if( inputCount() == RemotePluginClient::inputCount() &&
 		outputCount() == RemotePluginClient::outputCount() )
 	{
