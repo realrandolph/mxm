@@ -39,6 +39,7 @@
 #include "CaptionMenu.h"
 #include "ControllerConnection.h"
 #include "ControllerConnectionDialog.h"
+#include "DeprecationHelper.h"
 #include "Engine.h"
 #include "GuiApplication.h"
 #include "MainWindow.h"
@@ -496,7 +497,7 @@ void SurroundPannerWidget::mousePressEvent(QMouseEvent* event)
 		return;
 	}
 
-	const QPointF pos = event->position();
+	const QPointF pos = positionF(event);
 	if (centerButtonRect().contains(pos))
 	{
 		beginJournalling(m_panXModel);
@@ -537,7 +538,7 @@ void SurroundPannerWidget::mousePressEvent(QMouseEvent* event)
 
 void SurroundPannerWidget::mouseMoveEvent(QMouseEvent* event)
 {
-	const QPointF pos = event->position();
+	const QPointF pos = positionF(event);
 
 	if (m_dragTarget == DragTarget::Stage)
 	{
@@ -592,7 +593,7 @@ void SurroundPannerWidget::mouseDoubleClickEvent(QMouseEvent* event)
 		QWidget::mouseDoubleClickEvent(event);
 		return;
 	}
-	const QPointF pos = event->position();
+	const QPointF pos = positionF(event);
 	if (hasLfeChannel() && lfeTrackRect().adjusted(-5.0, -4.0, 5.0, 4.0).contains(pos))
 	{
 		if (m_lfeModel) { m_lfeModel->setValue(0.f); }

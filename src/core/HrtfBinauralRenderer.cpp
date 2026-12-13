@@ -160,7 +160,7 @@ void HrtfBinauralRenderer::ChannelProcessor::reset()
 void HrtfBinauralRenderer::prepare(const AudioChannelLayout& layout, sample_rate_t sampleRate)
 {
 	m_layout = layout;
-	m_sampleRate = sampleRate > 0 ? sampleRate : DefaultSampleRate;
+	m_sampleRate = sampleRate > 0 ? sampleRate : sample_rate_t{44100};
 
 	for (auto& proc : m_channels)
 	{

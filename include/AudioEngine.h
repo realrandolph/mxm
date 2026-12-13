@@ -570,7 +570,6 @@ private:
 	AudioChannelLayout m_masterLayout;
 	std::unique_ptr<AudioBuffer> m_masterBufferRead;
 	std::unique_ptr<AudioBuffer> m_masterBufferWrite;
-	std::atomic<bool> m_hrtfEnabled{false};
 	HrtfBinauralRenderer m_hrtfRenderer;
 	std::vector<SampleFrame> m_hrtfOutputRead;
 
@@ -601,6 +600,7 @@ private:
 
 	bool m_clearSignal;
 	std::atomic<bool> m_sanitizationEnabled = false;
+	std::atomic<bool> m_hrtfEnabled{false};
 
 	mutable std::recursive_mutex m_changeMutex;
 

@@ -192,9 +192,9 @@ private slots:
 		bus.setChannelLayout(AudioChannelLayout::surround51());
 
 		ConstantStereoPlayHandle ph(&bus, 0.8f, 0.4f);
-		ph.play(ph.buffer());
+		ph.doProcessing();
 		bus.addPlayHandle(&ph);
-		bus.doProcessing();
+		Engine::mixer()->processGraph({&bus});
 		bus.removePlayHandle(&ph);
 
 		const auto out = logicalBuffers(bus.audioBuffer(), bus.channelLayout());

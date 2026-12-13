@@ -251,7 +251,7 @@ bool EffectChain::processAudioBuffer(AudioBuffer& buffer, const AudioChannelLayo
 		return false;
 	}
 
-	const bool foldMono = layout.channels() == 1 && buffer.channels() >= DEFAULT_CHANNELS;
+	const bool foldMono = layout.channels() == 1 && buffer.totalChannels() >= DEFAULT_CHANNELS;
 	if (foldMono)
 	{
 		// Duplicate mono into the stereo pair so stereo-only effects receive both sides.

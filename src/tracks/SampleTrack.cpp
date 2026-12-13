@@ -256,7 +256,9 @@ void SampleTrack::loadTrackSpecificSettings(const QDomElement & thisElem)
 	}
 	m_volumeModel.loadSettings(thisElem, "vol");
 	m_panningModel.loadSettings(thisElem, "pan");
+	m_surroundFrontBackModel.setInitValue(0.f);
 	m_surroundFrontBackModel.loadSettings(thisElem, "pan_y");
+	m_lfeSendModel.setInitValue(0.f);
 	m_lfeSendModel.loadSettings(thisElem, "lfe");
 	const auto layout = AudioChannelLayout::fromString(
 		thisElem.attribute("channel_layout"), DEFAULT_CHANNELS);
