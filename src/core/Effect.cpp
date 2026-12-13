@@ -37,6 +37,7 @@
 #include "EffectControls.h"
 #include "EffectView.h"
 #include "Mixer.h"
+#include "MxmPluginBridge.h"
 #include "SampleFrame.h"
 
 namespace mxm
@@ -149,18 +150,20 @@ void Effect::loadSettings( const QDomElement & _this )
 
 
 
-bool Effect::processAudioBuffer(AudioBuffer& inOut)
-{
-	return processAudioBufferCommon(inOut, nullptr);
-}
-
 bool Effect::processAudioBuffer(AudioBuffer& inOut, const AudioChannelLayout& layout)
 {
-	return processAudioBufferCommon(inOut, &layout);
+	return processAudioBufferCommon(inOut, layout);
 }
 
 auto Effect::processedChannels(const AudioChannelLayout& layout) const -> AudioBuffer::ChannelFlags
 {
+	bridge::AudioBusInfo output;
+	if (const auto* bridge = pluginBridge();
+		bridge && bridge->audioMainBusInfo(bridge::BusDirection::Output, output))
+	{
+		return convertedDestinationChannels(output.layout, layout);
+	}
+
 	AudioBuffer::ChannelFlags channels;
 	for (ch_cnt_t channel = 0; channel < layout.channels(); ++channel)
 	{
@@ -266,17 +269,24 @@ auto Effect::pluginBusRouteError(const PluginBusRoute& route) const -> QString
 	return mixer ? mixer->pluginBusRouteError(this, route) : QString{};
 }
 
-bool Effect::processAudioBufferCommon(AudioBuffer& inOut, const AudioChannelLayout* layout)
+bool Effect::processAudioBufferCommon(AudioBuffer& inOut, const AudioChannelLayout& layout)
 {
+	// Mono track and mixer buses keep a duplicated stereo pair for effects.
+	// Process that pair so channel-aware effects, like stereo-only effects,
+	// leave a correct result when the host folds it back to mono.
+	const AudioChannelLayout effectLayout = layout.channels() == 1
+		? AudioChannelLayout::stereo() : layout;
+
 	if (!isAwake())
 	{
-		if (!inOut.hasSignal(0b11))
+		const auto channels = processedChannels(effectLayout);
+		if (!inOut.hasSignal(channels))
 		{
-			// Sleeping plugins need to zero any track channels their output is routed to in order to
-			// prevent sudden track channel passthrough behavior when the plugin is put to sleep.
-			// Otherwise auto-quit could become audibly noticeable, which is not intended.
+			// Sleeping plugins zero the channels they write to, preventing a
+			// sudden passthrough when auto-quit sleeps them. Channels the
+			// effect does not write stay untouched.
 
-			inOut.silenceChannels(0b11);
+			inOut.silenceChannels(channels);
 
 			return false;
 		}
@@ -292,32 +302,16 @@ bool Effect::processAudioBufferCommon(AudioBuffer& inOut, const AudioChannelLayo
 	}
 
 	ProcessStatus status = ProcessStatus::ContinueIfNotQuiet;
-	const bool channelAware = layout
-		&& processAudioBufferImpl(inOut, *layout, status);
-
-	bool silentOutput = false;
-	if (channelAware)
+	if (!processAudioBufferImpl(inOut, effectLayout, status))
 	{
-		const auto channels = processedChannels(*layout);
-		const auto sanitized = Engine::audioEngine()->sanitizationEnabled()
-			? inOut.sanitize(channels) : false;
-		m_corrupted.store(sanitized, std::memory_order_relaxed);
-		silentOutput = inOut.updateSilenceFlags(channels);
+		return false;
 	}
-	else
-	{
-		status = processImpl(inOut.interleavedBuffer().asSampleFrames().data(), inOut.frames());
 
-		// Copy interleaved plugin output to planar
-		toPlanar(inOut.interleavedBuffer(), inOut.groupBuffers(0));
-
-		const auto sanitized = Engine::audioEngine()->sanitizationEnabled()
-			? inOut.sanitize(0b11) : false;
-		m_corrupted.store(sanitized, std::memory_order_relaxed);
-
-		// Update silence status for track channels the processor wrote to
-		silentOutput = inOut.updateSilenceFlags(0b11);
-	}
+	const auto channels = processedChannels(effectLayout);
+	const auto sanitized = Engine::audioEngine()->sanitizationEnabled()
+		? inOut.sanitize(channels) : false;
+	m_corrupted.store(sanitized, std::memory_order_relaxed);
+	const bool silentOutput = inOut.updateSilenceFlags(channels);
 
 	switch (status)
 	{

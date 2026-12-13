@@ -47,22 +47,16 @@ public:
 	void saveSettings(QDomDocument& doc, QDomElement& parent) override;
 	void loadSettings(const QDomElement& element) override;
 
-	ProcessStatus processImpl(SampleFrame* buf, const f_cnt_t frames) override;
 	bool processAudioBufferImpl(AudioBuffer& inOut,
 		const AudioChannelLayout& layout, ProcessStatus& status) override;
 
 	auto pluginBridge() -> MxmPluginBridge* override { return m_bridge.get(); }
 	auto pluginBridge() const -> const MxmPluginBridge* override { return m_bridge.get(); }
 
-	void setControl(int control, LADSPA_Data data);
 	const multi_proc_t& getPortControls() const { return m_ladspa->portControls(); }
 	ch_cnt_t processorCount() const { return m_ladspa->processorCount(); }
 
 	EffectControls* controls() override { return m_controls; }
-
-protected:
-	auto processedChannels(const AudioChannelLayout& layout) const
-		-> AudioBuffer::ChannelFlags override;
 
 private slots:
 	void changeSampleRate();

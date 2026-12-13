@@ -112,15 +112,6 @@ void LadspaEffect::loadSettings(const QDomElement& element)
 	if (m_bridge) { m_bridge->loadSettings(element); }
 }
 
-Effect::ProcessStatus LadspaEffect::processImpl(SampleFrame* /*buf*/,
-	const f_cnt_t /*frames*/)
-{
-	// MXM always supplies a channel layout, so LADSPA effects run through
-	// processAudioBufferImpl(). This override only satisfies the base class;
-	// it deliberately does not implement a second stereo processing path.
-	return ProcessStatus::ContinueIfNotQuiet;
-}
-
 bool LadspaEffect::processAudioBufferImpl(AudioBuffer& inOut,
 	const AudioChannelLayout& layout, ProcessStatus& status)
 {
@@ -158,23 +149,6 @@ bool LadspaEffect::processAudioBufferImpl(AudioBuffer& inOut,
 
 	status = ProcessStatus::ContinueIfNotQuiet;
 	return true;
-}
-
-void LadspaEffect::setControl(int control, LADSPA_Data data)
-{
-	m_ladspa->setControl(control, data);
-}
-
-auto LadspaEffect::processedChannels(const AudioChannelLayout& layout) const
-	-> AudioBuffer::ChannelFlags
-{
-	bridge::AudioBusInfo output;
-	if (!m_bridge || !m_bridge->isValid()
-		|| !m_bridge->audioBusInfo(bridge::BusDirection::Output, 0, output))
-	{
-		return {};
-	}
-	return convertedDestinationChannels(output.layout, layout);
 }
 
 void LadspaEffect::changeSampleRate()

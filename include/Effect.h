@@ -70,10 +70,10 @@ public:
 		return "effect";
 	}
 
-	//! Returns true if audio was processed and should continue being processed
-	bool processAudioBuffer(AudioBuffer& inOut);
 	//! Channel-aware processing. Effects that only process stereo keep using the
 	//! front pair; channel-aware implementations override processAudioBufferImpl.
+	//! Mono layouts are presented as the host's duplicated stereo pair and are
+	//! folded back to mono after the effect chain.
 	bool processAudioBuffer(AudioBuffer& inOut, const AudioChannelLayout& layout);
 
 	//! Native plugin bridge serving this effect, or nullptr for in-tree effects.
@@ -180,25 +180,13 @@ protected:
 	};
 
 	/**
-	 * Legacy interleaved stereo processing method used by the fallback path.
-	 * In-tree effects use StereoEffectAdapter; LADSPA and VST2 still implement
-	 * this method until they migrate.
-	 */
-	virtual ProcessStatus processImpl(SampleFrame* buf, const f_cnt_t frames) = 0;
-
-	/**
-	 * Optional channel-aware processing path. Return true when the effect
-	 * handled the block itself (including its wet/dry mix). The default stereo
-	 * path is used otherwise.
+	 * Channel-aware processing. Runs for the host's full channel layout and
+	 * applies the effect's wet/dry mix. Returns true when the block was
+	 * handled; a false return skips the block without falling back to a
+	 * stereo-only path.
 	 */
 	virtual bool processAudioBufferImpl(AudioBuffer& inOut, const AudioChannelLayout& layout,
-		ProcessStatus& status)
-	{
-		Q_UNUSED(inOut)
-		Q_UNUSED(layout)
-		Q_UNUSED(status)
-		return false;
-	}
+		ProcessStatus& status) = 0;
 
 	/**
 	 * Channels this effect writes for @a layout. The host limits sanitization
@@ -209,8 +197,8 @@ protected:
 		-> AudioBuffer::ChannelFlags;
 
 	/**
-	 * Optional method that runs instead of `processImpl` when an effect
-	 * is awake but not running.
+	 * Optional method that runs instead of processing when an effect is
+	 * awake but not running.
 	 */
 	virtual void processBypassedImpl() {}
 
@@ -238,7 +226,7 @@ private:
 	 * turned off and won't be processed again until it receives new audio input.
 	 */
 	void handleAutoQuit(bool silentOutput);
-	bool processAudioBufferCommon(AudioBuffer& inOut, const AudioChannelLayout* layout);
+	bool processAudioBufferCommon(AudioBuffer& inOut, const AudioChannelLayout& layout);
 
 	PluginBusRouteList m_pluginBusRoutes;
 
@@ -285,12 +273,6 @@ protected:
 		ProcessStatus& status) final;
 	auto processedChannels(const AudioChannelLayout& layout) const
 		-> AudioBuffer::ChannelFlags final;
-
-	//! Legacy interleaved path, retained until LADSPA and VST2 migrate.
-	ProcessStatus processImpl(SampleFrame* buf, f_cnt_t frames) final
-	{
-		return processStereo(buf, frames);
-	}
 };
 
 using EffectKey = Effect::Descriptor::SubPluginFeatures::Key;

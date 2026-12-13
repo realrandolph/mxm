@@ -206,11 +206,6 @@ void EffectChain::moveUp( Effect * _effect )
 
 
 
-bool EffectChain::processAudioBuffer(AudioBuffer& buffer)
-{
-	return processAudioBuffer(buffer, AudioChannelLayout::stereo());
-}
-
 bool EffectChain::processAudioBuffer(AudioBuffer& buffer, const AudioChannelLayout& layout)
 {
 	if( m_enabledModel.value() == false )

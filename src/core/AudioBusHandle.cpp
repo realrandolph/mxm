@@ -355,11 +355,9 @@ void AudioBusHandle::doProcessing()
 		m_buffer->updateAllSilenceFlags();
 	}
 
-	// Effects are stereo processors. Keep the scratch interleaved buffer in
-	// sync with the front pair; remaining surround channels pass through
-	// untouched instead of being discarded. This also feeds an all-silent
-	// period so stereo effect tails can finish correctly.
-	toInterleaved(m_buffer->groupBuffers(0), m_buffer->interleavedBuffer());
+	// Effects process the host's planar channels directly; channels they do
+	// not write stay untouched. Processing runs even for an all-silent period
+	// so effect tails can finish correctly.
 	const bool anyOutputAfterEffects = processEffects();
 
 	if (m_bufferUsage || anyOutputAfterEffects)

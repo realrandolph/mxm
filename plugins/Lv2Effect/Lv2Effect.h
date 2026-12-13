@@ -48,9 +48,6 @@ public:
 	auto pluginBridge() -> MxmPluginBridge* override { return m_bridge.get(); }
 	auto pluginBridge() const -> const MxmPluginBridge* override { return m_bridge.get(); }
 
-	//! Required by the base class. Channel-aware processing is implemented
-	//! exclusively in processAudioBufferImpl().
-	ProcessStatus processImpl(SampleFrame* buf, const f_cnt_t frames) override;
 	bool processAudioBufferImpl(AudioBuffer& inOut, const AudioChannelLayout& layout,
 		ProcessStatus& status) override;
 

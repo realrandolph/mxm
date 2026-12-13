@@ -214,11 +214,6 @@ public:
 	auto pluginBridge() const -> const MxmPluginBridge* override { return m_bridge.get(); }
 
 protected:
-	ProcessStatus processImpl(SampleFrame*, const f_cnt_t) override
-	{
-		return ProcessStatus::ContinueIfNotQuiet;
-	}
-
 	bool processAudioBufferImpl(AudioBuffer& inOut, const AudioChannelLayout&,
 		ProcessStatus& status) override
 	{

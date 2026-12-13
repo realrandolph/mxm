@@ -231,22 +231,8 @@ void Lv2Instrument::updateOutputBus()
 	m_outputLayout = AudioChannelLayout::stereo();
 	if (!m_bridge || !m_bridge->isValid()) { return; }
 
-	int mainIndex = -1;
-	for (int index = 0; index < m_bridge->audioBusCount(bridge::BusDirection::Output);
-		++index)
-	{
-		bridge::AudioBusInfo info;
-		if (m_bridge->audioBusInfo(bridge::BusDirection::Output, index, info)
-			&& info.isMain)
-		{
-			mainIndex = index;
-			break;
-		}
-	}
-	if (mainIndex < 0) { mainIndex = 0; }
-
 	bridge::AudioBusInfo info;
-	if (!m_bridge->audioBusInfo(bridge::BusDirection::Output, mainIndex, info)
+	if (!m_bridge->audioMainBusInfo(bridge::BusDirection::Output, info)
 		|| info.channels <= 0)
 	{
 		return;

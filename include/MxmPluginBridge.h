@@ -130,6 +130,10 @@ public:
 	//! Identity of one audio bus. Returns false past the reported bus count.
 	bool audioBusInfo(bridge::BusDirection direction, int index,
 		bridge::AudioBusInfo& out) const;
+	//! Cached identity of the main bus in @a direction, or of the first bus
+	//! when the adapter marks none. Returns false before the first initialize.
+	bool audioMainBusInfo(bridge::BusDirection direction,
+		bridge::AudioBusInfo& out) const;
 	//! Resolves a stable adapter bus id to its current info/index.
 	bool audioBusInfoById(bridge::BusDirection direction, const QString& id,
 		bridge::AudioBusInfo& out) const;
@@ -171,7 +175,7 @@ private:
 	void syncModelsFromPlugin();
 	float normalizedValue(int index) const;
 	float fromModelValue(int index, float modelValue) const;
-	void setModelFromNormalized(int index, float normalized, bool markPending);
+	void setModelFromNormalized(int index, float normalized);
 
 	struct Bus
 	{

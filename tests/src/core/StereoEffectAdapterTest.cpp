@@ -227,5 +227,5 @@ private slots:
 	}
 };
 
-QTEST_MAIN(StereoEffectAdapterTest)
+QTEST_GUILESS_MAIN(StereoEffectAdapterTest)
 #include "StereoEffectAdapterTest.moc"

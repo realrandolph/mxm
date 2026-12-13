@@ -266,7 +266,7 @@ private slots:
 
 	void ControlStateRoundTrips()
 	{
-		FakeDefinition definition(1, 1, 1);
+		FakeDefinition definition(2, 2, 1);
 		LadspaBridge adapter(&definition.descriptor);
 		QVERIFY(adapter.initialize(44100.0, 8));
 		adapter.setControl(0, 0.75f);
@@ -280,7 +280,7 @@ private slots:
 
 	void SampleRateDependentControlsAreScaled()
 	{
-		FakeDefinition definition(1, 1, 1);
+		FakeDefinition definition(2, 2, 1);
 		LadspaBridge adapter(&definition.descriptor);
 		QVERIFY(adapter.initialize(8000.0, 8));
 		QCOMPARE(static_cast<int>(adapter.portControls().size()), 1);
@@ -292,7 +292,7 @@ private slots:
 
 	void TimeControlsKeepScaleAfterReinitialize()
 	{
-		FakeDefinition definition(1, 1, 1, "Delay (S)");
+		FakeDefinition definition(2, 2, 1, "Delay (S)");
 		LadspaBridge adapter(&definition.descriptor);
 		QVERIFY(adapter.initialize(44100.0, 8));
 		QCOMPARE(static_cast<int>(adapter.portControls().size()), 1);

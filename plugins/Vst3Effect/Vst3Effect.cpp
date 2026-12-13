@@ -95,14 +95,6 @@ EffectControls* Vst3Effect::controls()
 	return m_controls;
 }
 
-Effect::ProcessStatus Vst3Effect::processImpl(SampleFrame* /*buf*/, const f_cnt_t /*frames*/)
-{
-	// MXM always supplies a channel layout, so the bridge effect runs through
-	// processAudioBufferImpl(). This override only satisfies the base class;
-	// it deliberately does not implement a second stereo processing path.
-	return ProcessStatus::ContinueIfNotQuiet;
-}
-
 bool Vst3Effect::processAudioBufferImpl(AudioBuffer& inOut,
 	const AudioChannelLayout& layout, ProcessStatus& status)
 {

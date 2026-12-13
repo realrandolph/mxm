@@ -41,8 +41,7 @@ namespace mxm
  * larger). Layouts with one channel reserve a silent second channel; logical
  * views expose only @ref AudioChannelLayout::channels() channels.
  *
- * The returned buffer owns an interleaved stereo scratch buffer because
- * stereo-only effects and plugins still use it.
+ * The returned buffer exposes every physical channel as a planar view.
  */
 inline auto createChannelBuffer(f_cnt_t frames, const AudioChannelLayout& layout)
 	-> std::unique_ptr<AudioBuffer>
@@ -60,7 +59,6 @@ inline auto createChannelBuffer(f_cnt_t frames, const AudioChannelLayout& layout
 				? static_cast<ch_cnt_t>(std::min<ch_cnt_t>(physicalChannels, DEFAULT_CHANNELS))
 				: static_cast<ch_cnt_t>(physicalChannels - DEFAULT_CHANNELS);
 		});
-	buffer->allocateInterleavedBuffer();
 	return buffer;
 }
 

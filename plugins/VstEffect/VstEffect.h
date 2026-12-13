@@ -57,7 +57,6 @@ public:
 	auto bridge() const -> const std::unique_ptr<MxmPluginBridge>& { return m_bridge; }
 
 protected:
-	ProcessStatus processImpl(SampleFrame* buf, const f_cnt_t frames) override;
 	bool processAudioBufferImpl(AudioBuffer& inOut, const AudioChannelLayout& layout,
 		ProcessStatus& status) override;
 

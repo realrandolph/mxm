@@ -380,13 +380,12 @@ void MixerChannel::doProcessing()
 			}
 		}
 
-		// Keep the interleaved scratch in sync with the stereo pair used by
-		// effects. Off-front channels pass through the chain untouched.
+		// Mono is processed as a duplicated stereo pair so stereo effects
+		// still receive both sides; off-front channels pass through untouched.
 		if (m_channelLayout.channels() == 1)
 		{
 			std::copy_n(destination.bufferPtr(0), fpp, m_buffer->buffer(1).data());
 		}
-		toInterleaved(m_buffer->groupBuffers(0), m_buffer->interleavedBuffer());
 
 		m_stillRunning = m_fxChain.processAudioBuffer(*m_buffer, m_channelLayout);
 

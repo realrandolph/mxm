@@ -45,6 +45,7 @@
 #include "ConfigManager.h"
 #include "embed.h"
 #include "Engine.h"
+#include "Mixer.h"
 #include "FileDialog.h"
 #include "FontHelper.h"
 #include "GuiApplication.h"
@@ -422,20 +423,8 @@ void VestigeInstrument::updateOutputBus()
 	m_outputLayout = AudioChannelLayout::stereo();
 	if( m_bridge == nullptr || !m_bridge->isValid() ) { return; }
 
-	int mainIndex = 0;
-	for( int index = 0; index < m_bridge->audioBusCount( bridge::BusDirection::Output ); ++index )
-	{
-		bridge::AudioBusInfo info;
-		if( m_bridge->audioBusInfo( bridge::BusDirection::Output, index, info )
-			&& info.isMain )
-		{
-			mainIndex = info.index;
-			break;
-		}
-	}
-
 	bridge::AudioBusInfo info;
-	if( !m_bridge->audioBusInfo( bridge::BusDirection::Output, mainIndex, info )
+	if( !m_bridge->audioMainBusInfo( bridge::BusDirection::Output, info )
 		|| info.channels <= 0 )
 	{
 		return;

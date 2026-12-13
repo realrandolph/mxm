@@ -63,7 +63,6 @@ public:
 	void removeEffect( Effect * _effect );
 	void moveDown( Effect * _effect );
 	void moveUp( Effect * _effect );
-	bool processAudioBuffer(AudioBuffer& buffer);
 	bool processAudioBuffer(AudioBuffer& buffer, const AudioChannelLayout& layout);
 
 	//! All effects in processing order.

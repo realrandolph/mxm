@@ -205,7 +205,8 @@ void MxmPluginBridge::createParameterModels()
 		m_pending.emplace_back(false);
 
 		QObject::connect(model, &AutomatableModel::dataChanged,
-			[this, index]() { onParameterModelChanged(index); });	}
+			[this, index]() { onParameterModelChanged(index); });
+	}
 }
 
 AutomatableModel* MxmPluginBridge::parameterModel(int index) const
@@ -239,7 +240,7 @@ float MxmPluginBridge::normalizedValue(int index) const
 	return fromModelValue(index, p.model->value<float>());
 }
 
-void MxmPluginBridge::setModelFromNormalized(int index, float normalized, bool markPending)
+void MxmPluginBridge::setModelFromNormalized(int index, float normalized)
 {
 	Parameter& p = m_parameters[static_cast<std::size_t>(index)];
 	if (p.stepCount == 1)
@@ -284,7 +285,7 @@ void MxmPluginBridge::parameterEdited(uint32_t id, float valueNormalized)
 		if (m_parameters[i].id == id)
 		{
 			m_syncingFromPlugin.store(true, std::memory_order_relaxed);
-			setModelFromNormalized(static_cast<int>(i), valueNormalized, false);
+			setModelFromNormalized(static_cast<int>(i), valueNormalized);
 			m_syncingFromPlugin.store(false, std::memory_order_relaxed);
 			return;
 		}
@@ -332,7 +333,7 @@ void MxmPluginBridge::syncModelsFromPlugin()
 	for (std::size_t i = 0; i < m_parameters.size(); ++i)
 	{
 		setModelFromNormalized(static_cast<int>(i),
-			m_plugin->parameterValue(m_parameters[i].id), false);
+			m_plugin->parameterValue(m_parameters[i].id));
 	}
 }
 
@@ -594,6 +595,18 @@ bool MxmPluginBridge::audioBusInfo(bridge::BusDirection direction, int index,
 				? QStringLiteral("input") : QStringLiteral("output"))
 			.arg(out.index);
 	}
+	return true;
+}
+
+bool MxmPluginBridge::audioMainBusInfo(bridge::BusDirection direction,
+	bridge::AudioBusInfo& out) const
+{
+	if (!m_initialized) { return false; }
+	const auto& buses = direction == bridge::BusDirection::Input
+		? m_inputBuses : m_outputBuses;
+	const Bus* bus = findBus(buses, -1);
+	if (!bus) { return false; }
+	out = bus->info;
 	return true;
 }
 

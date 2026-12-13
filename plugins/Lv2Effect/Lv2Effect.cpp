@@ -92,16 +92,6 @@ Lv2Effect::~Lv2Effect() = default;
 
 
 
-Effect::ProcessStatus Lv2Effect::processImpl(SampleFrame* /*buf*/, const f_cnt_t /*frames*/)
-{
-	// MXM always supplies a channel layout, so LV2 effects run through
-	// processAudioBufferImpl(). This override only satisfies the base class.
-	return ProcessStatus::ContinueIfNotQuiet;
-}
-
-
-
-
 bool Lv2Effect::processAudioBufferImpl(AudioBuffer& inOut,
 	const AudioChannelLayout& layout, ProcessStatus& status)
 {

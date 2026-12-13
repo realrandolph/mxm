@@ -25,6 +25,7 @@ set(MXM_TESTS
 	src/core/SampleDecoderChannelTest.cpp
 	src/core/SampleClipChannelTest.cpp
 	src/core/SampleTrackAssignmentTest.cpp
+	src/core/StereoEffectAdapterTest.cpp
 	src/core/TimelineTest.cpp
 	src/tracks/AutomationTrackTest.cpp
 )
@@ -39,6 +40,10 @@ endif()
 
 if(MXM_HAVE_LV2)
 	list(APPEND MXM_TESTS src/core/Lv2PortBufferTest.cpp)
+endif()
+
+if(MXM_HAVE_VST)
+	list(APPEND MXM_TESTS src/core/Vst2BusContractTest.cpp)
 endif()
 
 foreach(MXM_TEST_SRC IN LISTS MXM_TESTS)
@@ -73,6 +78,26 @@ if(MXM_HAVE_OGGVORBIS)
 		MXM_TEST_HAVE_OGGVORBIS
 		MXM_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
 endif()
+
+# LADSPA bridge adapter test. The adapter is compiled directly into the test so
+# the plugin module does not need to be loaded or linked.
+add_executable(LadspaBridgeTest
+	src/core/LadspaBridgeTest.cpp
+	${CMAKE_SOURCE_DIR}/plugins/LadspaEffect/LadspaBridge.cpp
+)
+add_test(NAME LadspaBridgeTest COMMAND LadspaBridgeTest)
+set_tests_properties(LadspaBridgeTest PROPERTIES LABELS "unit;ladspa")
+target_include_directories(LadspaBridgeTest PRIVATE
+	$<TARGET_PROPERTY:mxmobjs,INCLUDE_DIRECTORIES>
+	${CMAKE_SOURCE_DIR}/plugins/LadspaEffect
+)
+target_static_libraries(LadspaBridgeTest PRIVATE mxmobjs)
+target_link_libraries(LadspaBridgeTest PRIVATE
+	${QT_LIBRARIES}
+	${QT_QTTEST_LIBRARY}
+)
+target_compile_features(LadspaBridgeTest PRIVATE cxx_std_20)
+target_compile_definitions(LadspaBridgeTest PRIVATE MXM_TESTING)
 
 # Native VST3 host adapter test (no GUI session required).
 if(MXM_HAVE_VST3 AND TARGET vst3base)

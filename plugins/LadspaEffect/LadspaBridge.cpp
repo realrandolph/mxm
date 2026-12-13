@@ -35,6 +35,7 @@
 
 #include "AudioChannelLayout.h"
 #include "Engine.h"
+#include "Ladspa2MXM.h"
 #include "LadspaControl.h"
 
 namespace mxm

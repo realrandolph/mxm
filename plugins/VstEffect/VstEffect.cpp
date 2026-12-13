@@ -117,16 +117,6 @@ bool VstEffect::openPlugin(const QString& plugin)
 
 
 
-Effect::ProcessStatus VstEffect::processImpl(SampleFrame* /*buf*/, const f_cnt_t /*frames*/)
-{
-	// Bridge effects always run through processAudioBufferImpl with an explicit
-	// channel layout. This override only satisfies the base class.
-	return ProcessStatus::ContinueIfNotQuiet;
-}
-
-
-
-
 bool VstEffect::processAudioBufferImpl(AudioBuffer& inOut,
 	const AudioChannelLayout& layout, ProcessStatus& status)
 {
