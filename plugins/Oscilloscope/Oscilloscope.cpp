@@ -53,14 +53,14 @@ PLUGIN_EXPORT Plugin* mxm_plugin_main(Model* parent, void* data)
 
 
 Oscilloscope::Oscilloscope(Model* parent, const Descriptor::SubPluginFeatures::Key* key) :
-	Effect(&oscilloscope_plugin_descriptor, parent, key),
+	StereoEffectAdapter(&oscilloscope_plugin_descriptor, parent, key),
 	m_controls(this),
 	m_inputBuffer(InputBufferSize)
 {
 }
 
 
-Effect::ProcessStatus Oscilloscope::processImpl(SampleFrame* buffer, const f_cnt_t frames)
+Effect::ProcessStatus Oscilloscope::processStereo(SampleFrame* buffer, const f_cnt_t frames)
 {
 	if (!m_controls.m_pauseModel.value())
 	{

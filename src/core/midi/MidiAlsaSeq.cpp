@@ -22,6 +22,8 @@
  *
  */
 
+#include <chrono>
+
 #include "MidiAlsaSeq.h"
 #include "ConfigManager.h"
 #include "Engine.h"
@@ -503,6 +505,14 @@ void MidiAlsaSeq::run()
 			}
 			m_seqMutex.unlock();
 
+			// ALSA sequencer stamps cannot be mapped onto the steady clock:
+			// tick stamps depend on the tempo of the sender's queue, and the
+			// sequencer's "real-time" stamps are the queue timer's position
+			// since it started, not epoch time. The time the input thread
+			// reads the event is therefore the reliable arrival time.
+			const MidiEvent::InputTimestamp inputTime =
+					std::chrono::steady_clock::now();
+
 			snd_seq_addr_t * source = nullptr;
 			MidiPort * dest = nullptr;
 			for( int i = 0; i < m_portIDs.size(); ++i )
@@ -524,10 +534,17 @@ void MidiAlsaSeq::run()
 				continue;
 			}
 
+			auto processInput = [dest, inputTime]( MidiEvent event,
+								const TimePos& time )
+			{
+				event.setInputTimestamp( inputTime );
+				dest->processInEvent( event, time );
+			};
+
 			switch( ev->type )
 			{
 				case SND_SEQ_EVENT_NOTEON:
-					dest->processInEvent( MidiEvent( MidiNoteOn,
+					processInput( MidiEvent( MidiNoteOn,
 								ev->data.note.channel,
 								ev->data.note.note,
 								ev->data.note.velocity,
@@ -537,7 +554,7 @@ void MidiAlsaSeq::run()
 					break;
 
 				case SND_SEQ_EVENT_NOTEOFF:
-					dest->processInEvent( MidiEvent( MidiNoteOff,
+					processInput( MidiEvent( MidiNoteOff,
 								ev->data.note.channel,
 								ev->data.note.note,
 								ev->data.note.velocity,
@@ -547,7 +564,7 @@ void MidiAlsaSeq::run()
 					break;
 
 				case SND_SEQ_EVENT_KEYPRESS:
-					dest->processInEvent( MidiEvent(
+					processInput( MidiEvent(
 									MidiKeyPressure,
 								ev->data.note.channel,
 								ev->data.note.note,
@@ -557,7 +574,7 @@ void MidiAlsaSeq::run()
 					break;
 
 				case SND_SEQ_EVENT_CONTROLLER:
-					dest->processInEvent( MidiEvent(
+					processInput( MidiEvent(
 							MidiControlChange,
 							ev->data.control.channel,
 							ev->data.control.param,
@@ -566,7 +583,7 @@ void MidiAlsaSeq::run()
 					break;
 
 				case SND_SEQ_EVENT_PGMCHANGE:
-					dest->processInEvent( MidiEvent(
+					processInput( MidiEvent(
 							MidiProgramChange,
 							ev->data.control.channel,
 							ev->data.control.value,	0,
@@ -575,7 +592,7 @@ void MidiAlsaSeq::run()
 					break;
 
 				case SND_SEQ_EVENT_CHANPRESS:
-					dest->processInEvent( MidiEvent(
+					processInput( MidiEvent(
 								MidiChannelPressure,
 							ev->data.control.channel,
 							ev->data.control.param,
@@ -584,7 +601,7 @@ void MidiAlsaSeq::run()
 					break;
 
 				case SND_SEQ_EVENT_PITCHBEND:
-					dest->processInEvent( MidiEvent( MidiPitchBend,
+					processInput( MidiEvent( MidiPitchBend,
 							ev->data.control.channel,
 							ev->data.control.value + 8192, 0, source ),
 									TimePos() );

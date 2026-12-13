@@ -28,6 +28,7 @@
 #include <QDebug>
 #include <QFile>
 #include <QMessageBox>
+#include <QThread>
 
 #include <algorithm>
 #include <cmath>
@@ -239,11 +240,9 @@ void Song::processNextBuffer()
 			break;
 
 		case PlayMode::MidiClip:
-			if (m_midiClipToPlay)
-			{
-				clipNum = m_midiClipToPlay->getTrack()->getClipNum(m_midiClipToPlay);
-				trackList.push_back(m_midiClipToPlay->getTrack());
-			}
+			if (!m_midiClipToPlay) { return; }
+			clipNum = m_midiClipToPlay->getTrack()->getClipNum(m_midiClipToPlay);
+			trackList.push_back(m_midiClipToPlay->getTrack());
 			break;
 
 		default:
@@ -259,6 +258,7 @@ void Song::processNextBuffer()
 	{
 		if (getPlayPos() < begin || getPlayPos() >= end)
 		{
+			if (m_recording.isCapturing()) { m_recording.notifyLoopWrap(); }
 			getTimeline().setTicks(begin.getTicks());
 			return true;
 		}
@@ -267,13 +267,36 @@ void Song::processNextBuffer()
 
 	const auto loopEnabled = !m_exporting && timeline.loopEnabled();
 
+	if (m_recording.isCapturing())
+	{
+		tick_t loopStart = 0;
+		tick_t loopEnd = 0;
+		if (m_playMode == PlayMode::Pattern)
+		{
+			loopEnd = TimePos{Engine::patternStore()->lengthOfCurrentPattern(), 0}.getTicks();
+		}
+		else if (loopEnabled)
+		{
+			loopStart = timeline.loopBegin().getTicks();
+			loopEnd = timeline.loopEnd().getTicks();
+		}
+		else if (m_playMode == PlayMode::MidiClip && m_loopMidiClip && m_midiClipToPlay)
+		{
+			const auto offset = m_midiClipToPlay->startTimeOffset().getTicks();
+			loopStart = -offset;
+			loopEnd = m_midiClipToPlay->length().getTicks() - offset;
+		}
+		m_recording.observeTransportLoop(loopStart, loopEnd);
+	}
+
 	// Ensure playback begins within the loop if it is enabled
 	if (loopEnabled) { enforceLoop(timeline.loopBegin(), timeline.loopEnd()); }
 
 	const auto framesPerTick = Engine::framesPerTick();
 	const auto framesPerPeriod = Engine::audioEngine()->framesPerPeriod();
 
-	f_cnt_t frameOffsetInPeriod = 0;
+	f_cnt_t frameOffsetInPeriod = m_recordingSkipFrames;
+	m_recordingSkipFrames = 0;
 
 	while (frameOffsetInPeriod < framesPerPeriod)
 	{
@@ -665,8 +688,76 @@ void Song::stop()
 }
 
 
+void Song::engageRecordingPlayback(f_cnt_t skipFrames)
+{
+	engageRecordingPlayback(PlayMode::Song, skipFrames);
+}
+
+
+void Song::engageRecordingPlayback(PlayMode mode, f_cnt_t skipFrames,
+	const MidiClip* midiClip, bool loopMidiClip)
+{
+	const auto wasPlaying = m_playing.load(std::memory_order_relaxed);
+	const auto previousMode = m_playMode.load(std::memory_order_relaxed);
+	const auto period = Engine::audioEngine() ? Engine::audioEngine()->framesPerPeriod() : skipFrames;
+	m_recordingSkipFrames = std::min(skipFrames, period);
+	switch (mode)
+	{
+	case PlayMode::Pattern:
+		m_playMode = PlayMode::Pattern;
+		break;
+	case PlayMode::MidiClip:
+		m_midiClipToPlay = midiClip;
+		m_loopMidiClip = loopMidiClip;
+		m_playMode = PlayMode::MidiClip;
+		break;
+	case PlayMode::Song:
+		m_playMode = PlayMode::Song;
+		break;
+	default:
+		return;
+	}
+	m_recordingOnly = false;
+	m_playing = true;
+	m_paused = false;
+	m_vstSyncController.setPlaybackState(true);
+	if (!wasPlaying || previousMode != mode)
+	{
+		if (QThread::currentThread() == thread())
+		{
+			emit playbackStateChanged();
+		}
+		else
+		{
+			// Count-in/input-trigger start on the audio thread. The session's
+			// service pass emits this from the model thread.
+			m_playbackStateNotificationPending.store(true, std::memory_order_release);
+		}
+	}
+}
+
+
+void Song::flushPlaybackStateNotification()
+{
+	if (m_playbackStateNotificationPending.exchange(false, std::memory_order_acq_rel))
+	{
+		emit playbackStateChanged();
+	}
+}
+
+
+void Song::notifyRecordingState()
+{
+	emit recordingStateChanged();
+}
+
+
 void Song::stopImpl(bool preserveRecordingPosition)
 {
+	if (m_recording.isCapturing()) { m_recording.stop(); }
+	else if (m_recording.isActive()) { m_recording.cancel(); }
+	m_playbackStateNotificationPending.store(false, std::memory_order_release);
+
 	if (m_playMode == PlayMode::None)
 	{
 		const bool wasRecording = isRecording();
@@ -730,7 +821,7 @@ void Song::stopImpl(bool preserveRecordingPosition)
 		case Timeline::StopBehaviour::BackToZero:
 			if (m_playMode == PlayMode::MidiClip)
 			{
-				timeline.setTicks(std::max(0, -m_midiClipToPlay->startTimeOffset()));
+				timeline.setTicks(m_midiClipToPlay ? std::max(0, -m_midiClipToPlay->startTimeOffset()) : 0);
 			}
 			else
 			{
@@ -919,6 +1010,7 @@ AutomatedValueMap Song::automatedValuesAt(TimePos time, int clipNum) const
 void Song::clearProject()
 {
 	using gui::getGUI;
+	if (m_recording.isActive()) { stop(); }
 
 	Engine::projectJournal()->setJournalling( false );
 

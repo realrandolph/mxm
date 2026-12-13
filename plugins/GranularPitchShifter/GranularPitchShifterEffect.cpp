@@ -51,7 +51,7 @@ Plugin::Descriptor PLUGIN_EXPORT granularpitchshifter_plugin_descriptor =
 
 
 GranularPitchShifterEffect::GranularPitchShifterEffect(Model* parent, const Descriptor::SubPluginFeatures::Key* key) :
-	Effect(&granularpitchshifter_plugin_descriptor, parent, key),
+	StereoEffectAdapter(&granularpitchshifter_plugin_descriptor, parent, key),
 	m_granularpitchshifterControls(this),
 	m_prefilter({PrefilterLowpass(), PrefilterLowpass()})
 {
@@ -61,7 +61,7 @@ GranularPitchShifterEffect::GranularPitchShifterEffect(Model* parent, const Desc
 }
 
 
-Effect::ProcessStatus GranularPitchShifterEffect::processImpl(SampleFrame* buf, const f_cnt_t frames)
+Effect::ProcessStatus GranularPitchShifterEffect::processStereo(SampleFrame* buf, const f_cnt_t frames)
 {
 	const float d = dryLevel();
 	const float w = wetLevel();

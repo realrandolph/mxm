@@ -26,6 +26,10 @@
 #define MXM_AUDIO_CHANNEL_LAYOUT_H
 
 #include <array>
+#include <bitset>
+#include <optional>
+#include <span>
+#include <vector>
 
 #include <QString>
 
@@ -67,6 +71,8 @@ enum class SpeakerRole : std::uint8_t
 //! Maximum number of channels that can carry an explicit speaker role.
 inline constexpr auto MaxChannelsPerLayout = MaxChannelsPerAudioBuffer;
 
+struct LayoutPreset;
+
 /**
  * A channel count paired with an optional speaker assignment.
  *
@@ -78,6 +84,11 @@ class MXM_EXPORT AudioChannelLayout
 {
 public:
 	using Roles = std::array<SpeakerRole, MaxChannelsPerLayout>;
+	using LayoutPreset = mxm::LayoutPreset;
+
+	static auto presets() -> const std::vector<LayoutPreset>&;
+	static auto fromPresetIndex(int index) -> AudioChannelLayout;
+	static auto presetIndex(const AudioChannelLayout& layout) -> int; // -1 if not a preset
 
 	AudioChannelLayout() = default;
 	explicit AudioChannelLayout(ch_cnt_t channels);
@@ -85,8 +96,12 @@ public:
 
 	static auto mono() -> AudioChannelLayout { return AudioChannelLayout{1, rolesFor(1)}; }
 	static auto stereo() -> AudioChannelLayout { return AudioChannelLayout{2, rolesFor(2)}; }
+	static auto quadraphonic() -> AudioChannelLayout { return AudioChannelLayout{4, rolesFor(4)}; }
+	static auto surround50() -> AudioChannelLayout { return AudioChannelLayout{5, rolesFor(5)}; }
 	static auto surround51() -> AudioChannelLayout { return AudioChannelLayout{6, rolesFor(6)}; }
+	static auto surround61() -> AudioChannelLayout { return AudioChannelLayout{7, rolesFor(7)}; }
 	static auto surround71() -> AudioChannelLayout { return AudioChannelLayout{8, rolesFor(8)}; }
+	static auto surround712() -> AudioChannelLayout { return AudioChannelLayout{10, rolesFor(10)}; }
 
 	//! A layout with `channels` channels whose speaker roles are unknown.
 	static auto discrete(ch_cnt_t channels) -> AudioChannelLayout { return AudioChannelLayout{channels}; }
@@ -127,8 +142,31 @@ private:
 	Roles m_roles{};
 };
 
+struct LayoutPreset
+{
+	QString name;
+	AudioChannelLayout layout;
+};
+
 MXM_EXPORT auto speakerRoleName(SpeakerRole role) -> const char*;
 MXM_EXPORT auto speakerRoleFromName(const QString& name) -> SpeakerRole;
+MXM_EXPORT auto speakerRoleShortLabel(SpeakerRole role, ch_cnt_t channelIndex = 0) -> QString;
+
+//! Normalized 2D soundstage position of a speaker role: x in [-1, 1] (L..R), y in [-1, 1] (Back..Front).
+struct SpeakerPosition2D
+{
+	float x = 0.f;
+	float y = 0.f;
+	bool spatial = false;
+};
+
+MXM_EXPORT auto speakerPosition2D(SpeakerRole role) -> SpeakerPosition2D;
+
+//! Computes per-channel stereo-to-surround panning gains for @a layout given
+//! panX in [-1, 1] (L..R), panY in [-1, 1] (Back..Front), and lfeSend in [0, 1].
+//! Shared by AudioBusHandle DSP and SurroundPannerWidget visual feedback.
+MXM_EXPORT void computeSurroundPanGains(const AudioChannelLayout& layout,
+	float panX, float panY, float lfeSend, std::span<float> outGains);
 
 /**
  * @brief Mixes an interleaved frame with the given layout down to stereo.
@@ -160,6 +198,21 @@ MXM_EXPORT void downmixToStereo(
  */
 MXM_EXPORT void downmixToStereo(InterleavedBufferView<const float> src, const AudioChannelLayout& layout,
 	PlanarBufferView<float, 2> dst);
+
+//! Converts one interleaved frame from srcLayout to dstLayout and adds it into dst
+//! with the given gain. dst must have dstLayout.channels() samples and is not cleared.
+MXM_EXPORT void addFrameConverted(const float* src, const AudioChannelLayout& srcLayout,
+	float* dst, const AudioChannelLayout& dstLayout, float gain = 1.0f);
+
+//! Adds a planar block from srcLayout into dstLayout. Frames = min(src/dst frames).
+MXM_EXPORT void addPlanarConverted(PlanarBufferView<const float> src,
+	const AudioChannelLayout& srcLayout, PlanarBufferView<float> dst,
+	const AudioChannelLayout& dstLayout, float gain = 1.0f);
+
+//! Destination channels that receive signal when converting srcLayout to dstLayout.
+using ChannelMask = std::bitset<MaxChannelsPerAudioBuffer>;
+MXM_EXPORT auto convertedDestinationChannels(
+	const AudioChannelLayout& srcLayout, const AudioChannelLayout& dstLayout) -> ChannelMask;
 
 } // namespace mxm
 

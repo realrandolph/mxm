@@ -26,6 +26,7 @@
 #include "AudioEngine.h"
 #include "AutomationClip.h"
 #include "ConfigManager.h"
+#include "ChannelLayoutModel.h"
 #include "ControllerConnection.h"
 #include "DataFile.h"
 #include "GuiApplication.h"
@@ -61,12 +62,17 @@ InstrumentTrack::InstrumentTrack(TrackContainer* tc) :
 	m_hasAutoMidiDev(false),
 	m_volumeModel(DefaultVolume, MinVolume, MaxVolume, 0.1f, this, tr("Volume")),
 	m_panningModel(DefaultPanning, PanningLeft, PanningRight, 0.1f, this, tr("Panning")),
-	m_audioBusHandle(tr("unnamed_track"), true, &m_volumeModel, &m_panningModel, &m_mutedModel),
+	m_surroundFrontBackModel(0.0f, -100.0f, 100.0f, 0.1f, this, tr("Front/Back")),
+	m_lfeSendModel(0.0f, 0.0f, 100.0f, 0.1f, this, tr("LFE send")),
+	m_instrument(nullptr),
+	m_audioBusHandle(tr("unnamed_track"), true, &m_volumeModel, &m_panningModel, &m_mutedModel,
+		&m_surroundFrontBackModel, &m_lfeSendModel),
 	m_pitchModel(0, MinPitchDefault, MaxPitchDefault, 1, this, tr("Pitch")),
 	m_pitchRangeModel(1, 1, 60, this, tr("Pitch range")),
 	m_mixerChannelModel(0, 0, 0, this, tr("Mixer channel")),
+	m_channelLayoutModel(this),
+	m_layoutChoices(),
 	m_useMasterPitchModel(true, this, tr("Master pitch")),
-	m_instrument(nullptr),
 	m_soundShaping(this),
 	m_arpeggio(this),
 	m_noteStacking(this),
@@ -77,11 +83,13 @@ InstrumentTrack::InstrumentTrack(TrackContainer* tc) :
 	m_pitchModel.setCenterValue( 0 );
 	m_pitchModel.setStrictStepSize(true);
 	m_panningModel.setCenterValue( DefaultPanning );
+	m_surroundFrontBackModel.setCenterValue(0.0f);
 	m_baseNoteModel.setInitValue( DefaultKey );
 	m_firstKeyModel.setInitValue(0);
 	m_lastKeyModel.setInitValue(NumKeys - 1);
 
 	m_mixerChannelModel.setRange( 0, Engine::mixer()->numChannels()-1, 1);
+	populateChannelLayoutModel(m_channelLayoutModel, m_layoutChoices, m_audioBusHandle.channelLayout());
 
 	for( int i = 0; i < NumKeys; ++i )
 	{
@@ -111,6 +119,11 @@ InstrumentTrack::InstrumentTrack(TrackContainer* tc) :
 	connect(&m_pitchModel, SIGNAL(dataChanged()), this, SLOT(updatePitch()), Qt::DirectConnection);
 	connect(&m_pitchRangeModel, SIGNAL(dataChanged()), this, SLOT(updatePitchRange()), Qt::DirectConnection);
 	connect(&m_mixerChannelModel, SIGNAL(dataChanged()), this, SLOT(updateMixerChannel()), Qt::DirectConnection);
+	connect(&m_channelLayoutModel, SIGNAL(dataChanged()), this, SLOT(updateChannelLayout()), Qt::DirectConnection);
+	connect(this, &InstrumentTrack::instrumentChanged, this, []
+	{
+		if (auto* mixer = Engine::mixer()) { mixer->refreshPluginBusRoutes(); }
+	});
 
 	autoAssignMidiDevice(true);
 }
@@ -192,6 +205,8 @@ float InstrumentTrack::baseFreq() const
 
 InstrumentTrack::~InstrumentTrack()
 {
+	beginDestruction();
+
 	// De-assign midi device
 	if (s_autoAssignedTrack == this)
 	{
@@ -206,7 +221,11 @@ InstrumentTrack::~InstrumentTrack()
 	silenceAllNotes( true );
 
 	// now we're save deleting the instrument
-	if( m_instrument ) delete m_instrument;
+	if( m_instrument )
+	{
+		delete m_instrument;
+		m_instrument = nullptr;
+	}
 }
 
 
@@ -349,6 +368,16 @@ void InstrumentTrack::processInEvent( const MidiEvent& event, const TimePos& tim
 		case MidiNoteOn:
 			if( event.velocity() > 0 )
 			{
+				if (auto* song = Engine::getSong())
+				{
+					// MidiPort has already applied the input channel filter. The
+					// output channel routes outgoing events and must not decide
+					// whether an incoming note is recorded.
+					Note recorded(TimePos(1), TimePos(), event.key(),
+						event.volume(midiPort()->baseVelocity()));
+					recorded.setMidiChannel(event.channel());
+					song->recording().noteOn(this, recorded, offset, event.inputTimestamp());
+				}
 				// A pitch can be active on several MIDI channels at once.
 				if (findMidiInputNote(event.key()) == nullptr &&
 					event.key() >= firstKey() && event.key() <= lastKey())
@@ -372,6 +401,15 @@ void InstrumentTrack::processInEvent( const MidiEvent& event, const TimePos& tim
 			}
 
 		case MidiNoteOff:
+			if (auto* song = Engine::getSong())
+			{
+				// See the MidiNoteOn case: routing was decided by the input
+				// channel filter in MidiPort, not by the output channel.
+				Note recorded(TimePos(1), TimePos(), event.key(),
+					event.volume(midiPort()->baseVelocity()));
+				recorded.setMidiChannel(event.channel());
+				song->recording().noteOff(this, recorded, offset, event.inputTimestamp());
+			}
 			if (auto* note = findMidiInputNote(event.key()))
 			{
 				// do actual note off and remove internal reference to NotePlayHandle (which itself will
@@ -708,6 +746,16 @@ void InstrumentTrack::updateMixerChannel()
 
 
 
+void InstrumentTrack::updateChannelLayout()
+{
+	m_audioBusHandle.setChannelLayout(
+		channelLayoutAt(m_layoutChoices, m_channelLayoutModel.value()));
+	Engine::getSong()->setModified();
+}
+
+
+
+
 int InstrumentTrack::masterKey( int _midi_key ) const
 {
 
@@ -864,10 +912,19 @@ void InstrumentTrack::saveTrackSpecificSettings(QDomDocument& doc, QDomElement& 
 {
 	m_volumeModel.saveSettings( doc, thisElement, "vol" );
 	m_panningModel.saveSettings( doc, thisElement, "pan" );
+	if (m_surroundFrontBackModel.value() != 0.f || m_surroundFrontBackModel.isAutomatedOrControlled())
+	{
+		m_surroundFrontBackModel.saveSettings(doc, thisElement, "pan_y");
+	}
+	if (m_lfeSendModel.value() != 0.f || m_lfeSendModel.isAutomatedOrControlled())
+	{
+		m_lfeSendModel.saveSettings(doc, thisElement, "lfe");
+	}
 	m_pitchModel.saveSettings( doc, thisElement, "pitch" );
 	m_pitchRangeModel.saveSettings( doc, thisElement, "pitchrange" );
 
 	m_mixerChannelModel.saveSettings( doc, thisElement, "mixch" );
+	thisElement.setAttribute("channel_layout", m_audioBusHandle.channelLayout().toString());
 	m_baseNoteModel.saveSettings( doc, thisElement, "basenote" );
 	m_firstKeyModel.saveSettings(doc, thisElement, "firstkey");
 	m_lastKeyModel.saveSettings(doc, thisElement, "lastkey");
@@ -934,6 +991,10 @@ void InstrumentTrack::loadTrackSpecificSettings( const QDomElement & thisElement
 
 	m_volumeModel.loadSettings( thisElement, "vol" );
 	m_panningModel.loadSettings( thisElement, "pan" );
+	m_surroundFrontBackModel.setInitValue(0.f);
+	m_surroundFrontBackModel.loadSettings(thisElement, "pan_y");
+	m_lfeSendModel.setInitValue(0.f);
+	m_lfeSendModel.loadSettings(thisElement, "lfe");
 	m_pitchRangeModel.loadSettings( thisElement, "pitchrange" );
 	m_pitchModel.loadSettings( thisElement, "pitch" );
 	m_mixerChannelModel.setRange( 0, Engine::mixer()->numChannels()-1 );
@@ -941,6 +1002,10 @@ void InstrumentTrack::loadTrackSpecificSettings( const QDomElement & thisElement
 	{
 		m_mixerChannelModel.loadSettings( thisElement, "mixch" );
 	}
+	const auto layout = AudioChannelLayout::fromString(
+		thisElement.attribute("channel_layout"), DEFAULT_CHANNELS);
+	populateChannelLayoutModel(m_channelLayoutModel, m_layoutChoices, layout);
+	m_audioBusHandle.setChannelLayout(layout);
 	m_baseNoteModel.loadSettings( thisElement, "basenote" );
 	m_firstKeyModel.loadSettings(thisElement, "firstkey");
 	m_lastKeyModel.loadSettings(thisElement, "lastkey");

@@ -5,7 +5,9 @@ IF(MXM_BUILD_LINUX)
 ENDIF()
 
 BUILD_PLUGIN(vstbase
-	../vst_base.cpp ../VstPlugin.cpp ../VstPlugin.h ../communication.h
+	../vst_base.cpp ../VstPlugin.cpp ../VstPlugin.h ../Vst2Plugin.cpp
+	../Vst2Plugin.h ../Vst2ParameterView.cpp
+	../Vst2ParameterView.h ../communication.h
 	MOCFILES ../VstPlugin.h
 	EXPORT_BASE_NAME vstbase
 	LINK SHARED

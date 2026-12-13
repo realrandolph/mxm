@@ -39,8 +39,10 @@ public:
 	Vst3Instrument(InstrumentTrack* instrumentTrack, const Descriptor::SubPluginFeatures::Key* key);
 	~Vst3Instrument() override;
 
-	void play(SampleFrame* buf) override;
 	bool handleMidiEvent(const MidiEvent& event, const TimePos& time, f_cnt_t offset) override;
+
+	auto pluginBridge() -> MxmPluginBridge* override;
+	auto pluginBridge() const -> const MxmPluginBridge* override;
 
 	void saveSettings(QDomDocument& doc, QDomElement& that) override;
 	void loadSettings(const QDomElement& that) override;

@@ -40,10 +40,12 @@ namespace mxm::gui
 {
 
 class AutomatableButton;
+class ComboBox;
 class EffectRackView;
 class Knob;
 class MixerChannelLcdSpinBox;
 class SampleTrackView;
+class SurroundPannerWidget;
 
 
 class SampleTrackWindow : public QWidget, public ModelView, public SerializingObjectHook
@@ -89,6 +91,7 @@ private:
 
 	void refreshInputSources();
 	void updateInputStatus();
+	void updateSurroundPanner();
 
 	SampleTrack * m_track;
 	SampleTrackView * m_stv;
@@ -100,6 +103,8 @@ private:
 	AutomatableButton* m_muteBtn;
 	AutomatableButton* m_soloBtn;
 	MixerChannelLcdSpinBox * m_mixerChannelNumber;
+	ComboBox* m_channelLayoutComboBox;
+	SurroundPannerWidget* m_surroundPanner = nullptr;
 	QComboBox* m_inputSourceComboBox;
 	QLabel* m_inputStatusLabel;
 	QComboBox* m_recordChannelComboBox;

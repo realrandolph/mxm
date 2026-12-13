@@ -32,6 +32,7 @@
 #include <samplerate.h>
 
 #include <array>
+#include <chrono>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -39,8 +40,11 @@
 
 #include "AudioBuffer.h"
 #include "AudioBufferView.h"
+#include "AudioChannelBuffer.h"
+#include "AudioChannelLayout.h"
 #include "AudioInputSource.h"
 #include "AudioDevice.h"
+#include "HrtfBinauralRenderer.h"
 #include "MxmTypes.h"
 #include "SampleFrame.h"
 #include "LocklessList.h"
@@ -155,14 +159,13 @@ public:
 
 
 	// audio-bus-handle-stuff
-	inline void addAudioBusHandle(AudioBusHandle* busHandle)
-	{
-		requestChangeInModel();
-		m_audioBusHandles.push_back(busHandle);
-		doneChangeInModel();
-	}
+	void addAudioBusHandle(AudioBusHandle* busHandle);
 
 	void removeAudioBusHandle(AudioBusHandle* busHandle);
+	auto audioBusHandles() const -> const std::vector<AudioBusHandle*>&
+	{
+		return m_audioBusHandles;
+	}
 
 
 	// MIDI-client-stuff
@@ -270,14 +273,40 @@ public:
 
 	//! Publishes backend track-port audio. Real-time safe in normal use.
 	void pushTrackInputFrames(quint64 id, PlanarBufferView<const float> frames);
+	void pushTrackInputFrames(quint64 id, PlanarBufferView<const float> frames, std::uint64_t startSample);
 	void pushTrackInputFrames(quint64 id, InterleavedBufferView<const float> frames);
+	void pushTrackInputFrames(quint64 id, InterleavedBufferView<const float> frames, std::uint64_t startSample);
 	//! Changes the active source channel count at a backend-controlled safe boundary.
 	void setTrackInputChannels(quint64 id, ch_cnt_t channels);
 	auto trackInputChannels(quint64 id) const -> ch_cnt_t;
 
 	//! @returns the last drained block for a track input port.
 	auto trackInputBuffer(quint64 id) const -> PlanarBufferView<const float>;
+	auto trackInputStartSample(quint64 id) const -> std::uint64_t;
 	auto trackInputDroppedFrames(quint64 id) const -> std::uint64_t;
+	auto trackInputClockGap(quint64 id) const -> bool;
+	void resetTrackInputClockGap(quint64 id);
+	void setInputBlockStamp(std::uint64_t sample) { m_inputBlockStamp.store(sample, std::memory_order_relaxed); }
+	auto inputBlockStamp() const -> std::uint64_t { return m_inputBlockStamp.load(std::memory_order_relaxed); }
+
+	//! Monotonic arrival time of an input event (steady clock domain).
+	using InputClockTime = std::chrono::steady_clock::time_point;
+
+	//! Publishes the session sample at the first frame of an audio block, and
+	//! the monotonic time at which that frame is rendered. The engine publishes
+	//! this at every rendered period; a capture start inside the block is
+	//! derived from the same mapping, so count-in and trigger transitions do not
+	//! shift it by an intra-block offset.
+	void setInputClockAnchor(std::uint64_t sample, InputClockTime time);
+	//! Invalidates the arrival-time mapping. Called when a recording session
+	//! restarts its sample clock at zero.
+	void resetInputClockAnchor();
+	//! @returns the session sample for an input arrival time, or std::nullopt
+	//! before the first anchor is published. Does not allocate or block, so
+	//! input callbacks can call it.
+	auto inputSampleForTime(InputClockTime time) const -> std::optional<std::uint64_t>;
+	//! Drains queued capture blocks into the snapshot the record handle reads.
+	void drainTrackInputFrames();
 	//! Records that an assigned capture failed to open or its reader exited.
 	void setTrackInputCaptureFailed(quint64 id, bool failed);
 	auto trackInputCaptureFailed(quint64 id) const -> bool;
@@ -298,20 +327,13 @@ public:
 	f_cnt_t framesPerAudioBuffer() const { return m_framesPerAudioBuffer; }
 
 	/**
-	 * @brief Renders the next audio period.
+	 * @brief Renders the next audio period into the master layout buffer.
 	 *
 	 * An audio period is a fixed-size chunk of audio the engine generates, and represents a single cycle of the
 	 * engine's output. The rendering is chunked into smaller periods to timely handle per-buffer updates like
 	 * non-sample-accurate automation, as well as to improve memory cache performance.
-	 *
-	 * The audio period generated is interleaved and stereo.
-	 *
-	 * @note The audio period returned is non-owning and will be changed on subsequent calls to @ref renderNextPeriod()
-	 * and @ref renderNextBuffer(). Callers must copy the data into their own local buffers if they need it to persist.
-	 *
-	 * @returns A non-owning buffer to the next audio period.
 	 */
-	std::span<const SampleFrame> renderNextPeriod();
+	void renderNextPeriod();
 
 	/**
 	 * @brief Renders an audio buffer into @a dst.
@@ -331,10 +353,32 @@ public:
 	//! @copydoc renderNextBuffer(InterleavedBufferView<float>)
 	void renderNextBuffer(PlanarBufferView<float> dst) { renderNextBuffer<PlanarBufferView<float>>(dst); }
 
+	/**
+	 * @brief Changes the master bus layout used for rendering and export.
+	 *
+	 * Reallocates the engine-owned master buffers while the audio thread is
+	 * paused. The mixer calls this when the master channel layout changes.
+	 */
+	void setMasterLayout(const AudioChannelLayout& layout);
+	auto masterLayout() const -> const AudioChannelLayout& { return m_masterLayout; }
+
+	//! @returns the last rendered master period in the master channel layout.
+	auto renderedMasterBuffer() const -> PlanarBufferView<const float>
+	{
+		if (!m_masterBufferRead) { return {}; }
+		return logicalBuffers(*m_masterBufferRead, m_masterLayout);
+	}
+
+	//! Copies a stereo downmix of the last rendered master period into @a dst
+	//! for UI visualization without blocking the audio callback.
+	auto copyRenderedMasterStereo(SampleFrame* dst, f_cnt_t maxFrames) const -> bool;
+
 	//! Block until a change in model can be done (i.e. wait for audio thread)
 	void requestChangeInModel();
 	void doneChangeInModel();
 	auto tryRequestChangeInModel() -> bool;
+	static auto isRenderingThread() -> bool;
+	static void setRenderingThread(bool rendering);
 
 	RequestChangesGuard requestChangesGuard()
 	{
@@ -351,47 +395,98 @@ public:
 	//! Enable/disable sanitization of inf/nan values
 	void setSanitizationEnabled(bool enabled) { m_sanitizationEnabled.store(enabled, std::memory_order_relaxed); }
 
+	//! Optional live HRTF binaural monitoring when listening to surround projects on stereo headphones.
+	auto hrtfEnabled() const -> bool { return m_hrtfEnabled.load(std::memory_order_acquire); }
+	void setHrtfEnabled(bool enabled);
+
 signals:
 	void qualitySettingsChanged();
 	void sampleRateChanged();
 	void inputSourcesChanged();
+	void hrtfChanged(bool enabled);
 	void audioDeviceChanged(
 		bool input, const QString& previousDevice, const QString& currentDevice, bool available);
-	void nextAudioBuffer(const mxm::SampleFrame* buffer);
 
 
 private:
+	template<typename Buffer>
+	void pushTrackInputFramesImpl(quint64 id, Buffer frames, std::uint64_t startSample);
+
 	void renderNextBuffer(AudioBufferView<float> auto dst)
 	{
+		if (!m_masterBufferRead || dst.channels() == 0) { return; }
+		beginRenderCallback();
+
+		auto source = logicalBuffers(*m_masterBufferRead, m_masterLayout);
+		auto sourceChannels = source.channels();
+		std::array<float, MaxChannelsPerAudioBuffer> sourceFrame{};
+
 		for (auto frame = f_cnt_t{0}; frame < dst.frames(); ++frame)
 		{
-			if (m_outputBufferReadIndex == m_framesPerPeriod) { m_outputBufferReadIndex = 0; }
-			if (m_outputBufferReadIndex == 0) { renderNextPeriod(); }
-
-			switch (dst.channels())
+			if (m_outputBufferReadIndex >= m_framesPerPeriod) { m_outputBufferReadIndex = 0; }
+			if (m_outputBufferReadIndex == 0)
 			{
-			case 0:
-				assert(false);
-				break;
-			case 1:
-				dst.sample(0, frame) = m_outputBufferRead[m_outputBufferReadIndex].average();
-				break;
-			case 2:
-				dst.sample(0, frame) = m_outputBufferRead[m_outputBufferReadIndex][0];
-				dst.sample(1, frame) = m_outputBufferRead[m_outputBufferReadIndex][1];
-				break;
-			default:
-				dst.sample(0, frame) = m_outputBufferRead[m_outputBufferReadIndex][0];
-				dst.sample(1, frame) = m_outputBufferRead[m_outputBufferReadIndex][1];
-				for (auto channel = 2; channel < dst.channels(); ++channel)
+				// A period starts at this offset in the device callback. Keep
+				// that offset so its sample/time correlation is not compressed
+				// when several periods are rendered in one callback.
+				m_renderCallbackFrame = frame;
+				renderNextPeriod();
+				source = logicalBuffers(*m_masterBufferRead, m_masterLayout);
+				sourceChannels = source.channels();
+			}
+
+			const bool useHrtf = dst.channels() == DEFAULT_CHANNELS
+				&& m_hrtfEnabled.load(std::memory_order_acquire)
+				&& m_masterLayout.channels() > DEFAULT_CHANNELS
+				&& m_hrtfOutputRead.size() >= static_cast<std::size_t>(m_framesPerPeriod);
+
+			if (useHrtf)
+			{
+				const auto& binaural = m_hrtfOutputRead[static_cast<std::size_t>(m_outputBufferReadIndex)];
+				dst.sample(0, frame) = binaural[0];
+				dst.sample(1, frame) = binaural[1];
+				++m_outputBufferReadIndex;
+				continue;
+			}
+
+			for (ch_cnt_t channel = 0; channel < sourceChannels; ++channel)
+			{
+				sourceFrame[channel] = source.bufferPtr(channel)[m_outputBufferReadIndex];
+			}
+
+			if (dst.channels() == 1 || dst.channels() == 2)
+			{
+				float left = 0.f;
+				float right = 0.f;
+				downmixFrameToStereo(sourceFrame.data(), m_masterLayout, left, right);
+				if (dst.channels() == 1)
 				{
-					dst.sample(channel, frame) = 0.f;
+					dst.sample(0, frame) = 0.5f * (left + right);
 				}
-				break;
+				else
+				{
+					dst.sample(0, frame) = left;
+					dst.sample(1, frame) = right;
+				}
+			}
+			else
+			{
+				// Hardware layouts do not carry roles, so bind the count to the
+				// standard speaker order. Conversion never discards a source
+				// channel: unmatched roles fold into the front pair.
+				const auto dstLayout = AudioChannelLayout::standard(dst.channels());
+				std::array<float, MaxChannelsPerAudioBuffer> destinationFrame{};
+				addFrameConverted(sourceFrame.data(), m_masterLayout,
+					destinationFrame.data(), dstLayout);
+				for (ch_cnt_t channel = 0; channel < dst.channels(); ++channel)
+				{
+					dst.sample(channel, frame) = destinationFrame[channel];
+				}
 			}
 
 			++m_outputBufferReadIndex;
 		}
+		endRenderCallback();
 	}
 
 	AudioEngine( bool renderOnly );
@@ -404,14 +499,18 @@ private:
 	AudioDevice * tryAudioDevices();
 	MidiClient * tryMidiClients();
 
-	void drainTrackInputFrames();
-	void renderStageNoteSetup();
-	void renderStageInstruments();
-	void renderStageEffects();
+	void beginRenderCallback();
+	void endRenderCallback();
+	//! Monotonic time of the first frame of the block being rendered.
+	auto audioBlockStartTime() const -> InputClockTime;
+
+	void renderStageNoteSetup(InputClockTime blockStartTime);
+	void renderStageGraph();
 	void renderStageMix();
 
 
 	void swapBuffers();
+	void prepareHrtfRendererLocked();
 
 	void clearInternal();
 
@@ -434,8 +533,11 @@ private:
 		std::unique_ptr<AudioBuffer> queue;
 		std::unique_ptr<AudioBuffer> snapshot;
 		std::vector<f_cnt_t> blockFrames;
+		std::array<std::uint64_t, InputCaptureBlocks> blockStartSample{};
 		f_cnt_t queueBlockFrames = 0;
 		f_cnt_t snapshotFrames = 0;
+		std::uint64_t snapshotStartSample = 0;
+		std::atomic_bool clockGap{false};
 		std::atomic<std::uint32_t> readIndex{0};
 		std::atomic<std::uint32_t> writeIndex{0};
 		std::atomic<std::uint64_t> droppedFrames{0};
@@ -443,11 +545,32 @@ private:
 	};
 
 	std::array<TrackInputSlot, MaxTrackInputs> m_trackInputs;
+	std::atomic<std::uint64_t> m_inputBlockStamp{0};
+	//! Seqlock-protected anchor from a steady-clock arrival time to the session
+	//! sample clock. Published at audio block boundaries, so sample, time and
+	//! rate agree for the block being rendered.
+	std::atomic<std::uint32_t> m_inputClockGeneration{0};
+	std::atomic<std::uint64_t> m_inputClockSample{0};
+	std::atomic<std::int64_t> m_inputClockTime{0};
+	std::atomic<sample_rate_t> m_inputClockRate{0};
+	//! Audio-thread-only state for the current device callback. A callback can
+	//! render several engine periods; their block times advance by elapsed
+	//! frames rather than by however long each period took to render.
+	bool m_renderCallbackActive = false;
+	InputClockTime m_renderCallbackStart{};
+	sample_rate_t m_renderCallbackRate = 0;
+	f_cnt_t m_renderCallbackFrame = 0;
 	mutable std::mutex m_trackInputMutex;
 
-	std::unique_ptr<SampleFrame[]> m_outputBufferRead;
-	std::unique_ptr<SampleFrame[]> m_outputBufferWrite;
 	f_cnt_t m_outputBufferReadIndex;
+
+	//! Master-layout render buffers. Hardware devices and UI visualization
+	//! read/downmix from these directly.
+	AudioChannelLayout m_masterLayout;
+	std::unique_ptr<AudioBuffer> m_masterBufferRead;
+	std::unique_ptr<AudioBuffer> m_masterBufferWrite;
+	HrtfBinauralRenderer m_hrtfRenderer;
+	std::vector<SampleFrame> m_hrtfOutputRead;
 
 	// worker thread stuff
 	std::vector<AudioEngineWorkerThread *> m_workers;
@@ -476,8 +599,9 @@ private:
 
 	bool m_clearSignal;
 	std::atomic<bool> m_sanitizationEnabled = false;
+	std::atomic<bool> m_hrtfEnabled{false};
 
-	std::recursive_mutex m_changeMutex;
+	mutable std::recursive_mutex m_changeMutex;
 
 	friend class Engine;
 	friend class AudioEngineWorkerThread;

@@ -139,7 +139,6 @@ RemotePlugin::RemotePlugin() :
 #endif
 	m_failed( true ),
 	m_watcher( this ),
-	m_splitChannels( false ),
 	m_audioBufferSize( 0 ),
 	m_inputCount( DEFAULT_CHANNELS ),
 	m_outputCount( DEFAULT_CHANNELS )
@@ -365,18 +364,7 @@ bool RemotePlugin::process( const SampleFrame* _in_buf, SampleFrame* _out_buf )
 
 	if( _in_buf != nullptr && inputs > 0 )
 	{
-		if( m_splitChannels )
-		{
-			for( ch_cnt_t ch = 0; ch < inputs; ++ch )
-			{
-				for( f_cnt_t frame = 0; frame < frames; ++frame )
-				{
-					m_audioBuffer[ch * frames + frame] =
-							_in_buf[frame][ch];
-				}
-			}
-		}
-		else if( inputs == DEFAULT_CHANNELS )
+		if( inputs == DEFAULT_CHANNELS )
 		{
 			auto target = m_audioBuffer.get();
 			copyFromSampleFrames(target, _in_buf, frames);
@@ -408,18 +396,7 @@ bool RemotePlugin::process( const SampleFrame* _in_buf, SampleFrame* _out_buf )
 
 	const ch_cnt_t outputs = std::min<ch_cnt_t>(m_outputCount,
 							DEFAULT_CHANNELS);
-	if( m_splitChannels )
-	{
-		for( ch_cnt_t ch = 0; ch < outputs; ++ch )
-		{
-			for( f_cnt_t frame = 0; frame < frames; ++frame )
-			{
-				_out_buf[frame][ch] = m_audioBuffer[( m_inputCount+ch )*
-								frames + frame];
-			}
-		}
-	}
-	else if( outputs == DEFAULT_CHANNELS )
+	if( outputs == DEFAULT_CHANNELS )
 	{
 		auto source = m_audioBuffer.get() + m_inputCount * frames;
 		copyToSampleFrames(_out_buf, source, frames);
@@ -437,6 +414,80 @@ bool RemotePlugin::process( const SampleFrame* _in_buf, SampleFrame* _out_buf )
 			{
 				_out_buf[frame][ch] = o[frame][ch];
 			}
+		}
+	}
+
+	return true;
+}
+
+
+
+
+bool RemotePlugin::process( const float* const* _in_buf, float* const* _out_buf )
+{
+	const f_cnt_t frames = Engine::audioEngine()->framesPerPeriod();
+	const auto clearOutputs = [_out_buf, frames, count = m_outputCount]
+	{
+		if( _out_buf == nullptr ) { return; }
+		for( int ch = 0; ch < count; ++ch )
+		{
+			if( _out_buf[ch] != nullptr )
+			{
+				memset( _out_buf[ch], 0, frames * sizeof( float ) );
+			}
+		}
+	};
+
+	if( m_failed || !isRunning() )
+	{
+		clearOutputs();
+		return false;
+	}
+
+	if( !m_audioBuffer )
+	{
+		if( m_audioBufferSize == 0 )
+		{
+			lock();
+			fetchAndProcessAllMessages();
+			unlock();
+		}
+		clearOutputs();
+		return false;
+	}
+
+	memset( m_audioBuffer.get(), 0, m_audioBufferSize );
+
+	if( _in_buf != nullptr )
+	{
+		for( int ch = 0; ch < m_inputCount; ++ch )
+		{
+			if( _in_buf[ch] == nullptr ) { continue; }
+			memcpy( m_audioBuffer.get() + ch * frames, _in_buf[ch],
+				frames * sizeof( float ) );
+		}
+	}
+
+	lock();
+	sendMessage( IdStartProcessing );
+
+	if( m_failed )
+	{
+		unlock();
+		return false;
+	}
+
+	waitForMessage( IdProcessingDone );
+	unlock();
+
+	if( _out_buf != nullptr )
+	{
+		for( int ch = 0; ch < m_outputCount; ++ch )
+		{
+			if( _out_buf[ch] == nullptr ) { continue; }
+			memcpy( _out_buf[ch], m_audioBuffer.get()
+					+ ( m_inputCount + ch ) * frames,
+				frames * sizeof( float ) );
 		}
 	}
 

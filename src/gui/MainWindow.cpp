@@ -24,8 +24,15 @@
 
 #include "MainWindow.h"
 
+#include <algorithm>
+
+#include <QAction>
 #include <QApplication>
 #include <QCloseEvent>
+#include <QHBoxLayout>
+#include <QKeyEvent>
+#include <QKeySequence>
+#include <QLabel>
 #include <QDesktopServices>
 #include <QDomElement>
 #include <QFileInfo>
@@ -47,12 +54,14 @@
 #include "FileBrowser.h"
 #include "FileDialog.h"
 #include "Metronome.h"
+#include "Song.h"
 #include "MixerView.h"
 #include "GuiApplication.h"
 #include "ImportFilter.h"
 #include "InstrumentTrackView.h"
 #include "InstrumentTrackWindow.h"
 #include "MicrotunerConfig.h"
+#include "Mixer.h"
 #include "PathUtil.h"
 #include "PatternEditor.h"
 #include "PianoRoll.h"
@@ -246,6 +255,20 @@ MainWindow::MainWindow() :
 
 	connect(Engine::getSong(), SIGNAL(modified()), SLOT(onSongModified()));
 	connect(Engine::getSong(), SIGNAL(projectFileNameChanged()), SLOT(onProjectFileNameChanged()));
+	connect(Engine::getSong(), &Song::recordingStateChanged, this, &MainWindow::updateRecordingStatus);
+	connect(this, &MainWindow::periodicUpdate, this, &MainWindow::updateRecordingStatus);
+
+	m_stopRecordingAction = new QAction(tr("Stop recording"), this);
+	m_stopRecordingAction->setObjectName(QStringLiteral("stopRecordingAction"));
+	m_stopRecordingAction->setShortcut(Qt::Key_Space);
+	// The take can be running while any editor has focus, not only this window.
+	m_stopRecordingAction->setShortcutContext(Qt::ApplicationShortcut);
+	m_stopRecordingAction->setEnabled(false);
+	connect(m_stopRecordingAction, &QAction::triggered, this, [] {
+		auto* song = Engine::getSong();
+		if (song && song->recording().isActive()) { song->stop(); }
+	});
+	addAction(m_stopRecordingAction);
 
 	maximized = isMaximized();
 	new QShortcut(QKeySequence(Qt::Key_F11), this, SLOT(toggleFullscreen()));
@@ -1395,6 +1418,83 @@ void MainWindow::timerEvent( QTimerEvent * _te)
 }
 
 
+QLabel* MainWindow::createRecordingStatusOverlay(QWidget* parent)
+{
+	auto* overlay = new QLabel(parent);
+	overlay->setObjectName(QStringLiteral("recordingCountdown"));
+	overlay->setAlignment(Qt::AlignCenter);
+	overlay->setTextFormat(Qt::RichText);
+	overlay->setStyleSheet(QStringLiteral(
+		"QLabel#recordingCountdown { color: white; background: rgba(18,18,18,210); "
+		"border: 2px solid #d32f2f; border-radius: 12px; padding: 16px 32px; }"));
+	overlay->hide();
+	return overlay;
+}
+
+
+QString MainWindow::recordingStatusText() const
+{
+	auto* song = Engine::getSong();
+	if (!song) { return {}; }
+
+	const auto& session = song->recording();
+	QString text;
+	const auto phase = session.phase();
+	if (phase == RecordingSession::Phase::CountingIn)
+	{
+		text = QString::number(session.countInSecondsRemaining());
+	}
+	else if (phase == RecordingSession::Phase::WaitingForTrigger) { text = tr("WAIT"); }
+	else { text = tr("REC"); }
+
+	// Show a visual metronome pulse alongside the state. During count-in its
+	// pulse follows the once-per-second audio cues; while waiting for input or
+	// capturing it follows the song tempo.
+	const auto rate = std::max<sample_rate_t>(Engine::audioEngine()->outputSampleRate(), 1);
+	const auto clock = session.sampleClock();
+	bool tick = false;
+	if (phase == RecordingSession::Phase::CountingIn)
+	{
+		tick = clock % rate < rate / 8;
+	}
+	else if (phase == RecordingSession::Phase::WaitingForTrigger || session.isCapturing())
+	{
+		const auto tempo = std::max<bpm_t>(song->getTempo(), 1);
+		const auto beatFrames = std::max<f_cnt_t>(1, static_cast<f_cnt_t>(rate) * 60 / tempo);
+		const auto elapsed = session.isCapturing() ? clock - session.captureStartSample() : clock;
+		tick = elapsed % beatFrames < std::max<f_cnt_t>(1, beatFrames / 8);
+	}
+
+	QString stopHint;
+	if (m_stopRecordingAction)
+	{
+		const auto binding = m_stopRecordingAction->shortcut().toString(QKeySequence::NativeText);
+		if (!binding.isEmpty()) { stopHint = tr("%1: STOP").arg(binding); }
+	}
+	if (stopHint.isEmpty()) { stopHint = tr("STOP"); }
+
+	const auto escapedText = text.toHtmlEscaped();
+	const auto tickColor = tick ? QStringLiteral("#ff5252") : QStringLiteral("#858585");
+	const auto tickGlyph = tick ? QStringLiteral("●") : QStringLiteral("○");
+	return QStringLiteral(
+		"<div style='font-size:64pt;font-weight:bold;color:white'>%1 "
+		"<span style='font-size:42pt;color:%2'>%3</span></div>"
+		"<div style='font-size:11pt;font-weight:normal;color:#dddddd;margin-top:8px'>"
+		"%4&nbsp;&nbsp;&nbsp; %5</div>")
+		.arg(escapedText, tickColor, tickGlyph, tr("METRONOME"), stopHint);
+}
+
+
+void MainWindow::updateRecordingStatus()
+{
+	if (auto* mixer = Engine::mixer()) { mixer->serviceLatencyChanges(); }
+	auto* song = Engine::getSong();
+	if (!song || !m_stopRecordingAction) { return; }
+	song->recording().service();
+	m_stopRecordingAction->setEnabled(song->recording().isActive());
+}
+
+
 
 
 
@@ -1664,6 +1764,16 @@ MainWindow::MovableQMdiArea::MovableQMdiArea(QWidget* parent) :
 
 void MainWindow::MovableQMdiArea::mousePressEvent(QMouseEvent* event)
 {
+	// Only the left button pans the workspace. Other buttons must not enter
+	// drag mode: a right-click opens a context menu (e.g. on the Song Editor
+	// record button), and the menu's mouse grab means the matching release
+	// never reaches this widget. Starting a drag here would therefore leave
+	// the closed-hand cursor and m_isBeingMoved stuck.
+	if (event->button() != Qt::LeftButton)
+	{
+		return;
+	}
+
 	const auto pos = position(event);
 	m_lastX = pos.x();
 	m_lastY = pos.y();
@@ -1674,6 +1784,16 @@ void MainWindow::MovableQMdiArea::mousePressEvent(QMouseEvent* event)
 void MainWindow::MovableQMdiArea::mouseMoveEvent(QMouseEvent* event)
 {
 	if (m_isBeingMoved == false) { return; }
+
+	// Self-heal if the release was never delivered to this widget, for
+	// example because a popup grabbed the mouse during the drag. Without
+	// this, the workspace would keep panning on plain mouse movement.
+	if ((event->buttons() & Qt::LeftButton) == 0)
+	{
+		unsetCursor();
+		m_isBeingMoved = false;
+		return;
+	}
 
 	int minXBoundary = window()->width() - 100;
 	int maxXBoundary = 100;
@@ -1722,7 +1842,14 @@ void MainWindow::MovableQMdiArea::mouseMoveEvent(QMouseEvent* event)
 
 void MainWindow::MovableQMdiArea::mouseReleaseEvent(QMouseEvent* event)
 {
-	setCursor(Qt::ArrowCursor);
+	if (event->button() != Qt::LeftButton)
+	{
+		return;
+	}
+
+	// Relinquish ownership of the drag cursor rather than forcing an arrow,
+	// so the widget falls back to its inherited/default cursor.
+	unsetCursor();
 	m_isBeingMoved = false;
 }
 

@@ -45,6 +45,7 @@ namespace gui
 {
 
 class AutomatableButton;
+class ComboBox;
 class EffectRackView;
 class MixerChannelLcdSpinBox;
 class InstrumentFunctionArpeggioView;
@@ -58,6 +59,7 @@ class LcdSpinBox;
 class LeftRightNav;
 class PianoView;
 class PluginView;
+class SurroundPannerWidget;
 class TabWidget;
 
 
@@ -138,9 +140,7 @@ private:
 
 	QMdiSubWindow* findSubWindowInParents();
 	void updateSubWindow();
-	void startRecording();
-	void armRecording(bool waitForInput);
-	void cancelArmedRecording();
+	void updateSurroundPanner();
 	void setRecordChannel(int channel);
 
 	InstrumentTrack * m_track;
@@ -158,12 +158,11 @@ private:
 	LcdSpinBox* m_pitchRangeSpinBox;
 	QLabel * m_pitchRangeLabel;
 	MixerChannelLcdSpinBox * m_mixerChannelNumber;
+	ComboBox* m_channelLayoutComboBox;
+	QWidget* m_surroundPannerContainer = nullptr;
+	SurroundPannerWidget* m_surroundPanner = nullptr;
 	QToolButton* m_recordButton;
 	QComboBox* m_recordChannelComboBox;
-	QTimer m_recordStartTimer;
-	bool m_waitingForInput{false};
-	int m_recordTriggerNoteKey{-1};
-	int m_recordTriggerNoteChannel{-1};
 
 
 

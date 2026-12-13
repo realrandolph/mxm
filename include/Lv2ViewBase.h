@@ -36,6 +36,7 @@
 #include <memory>
 
 
+class QHBoxLayout;
 class QPushButton;
 class QMdiSubWindow;
 namespace mxm
@@ -54,7 +55,7 @@ class Lv2UiHost;
 #endif
 
 
-//! View for one processor, Lv2ViewBase contains 2 of those for mono plugins
+//! View for the Lv2 processor
 class Lv2ViewProc : public LinkedModelGroupView
 {
 public:
@@ -95,6 +96,7 @@ protected:
 	QPushButton* m_reloadPluginButton = nullptr;
 	QPushButton* m_toggleUIButton = nullptr;
 	QPushButton* m_helpButton = nullptr;
+	QHBoxLayout* m_buttonLayout = nullptr;
 
 	void toggleUI();
 	void toggleHelp(bool visible);
@@ -108,8 +110,7 @@ private:
 	enum Rows
 	{
 		ButtonRow,
-		ProcRow,
-		LinkChannelsRow
+		ProcRow
 	};
 
 	static AutoLilvNode uri(const char *uriStr);
@@ -124,7 +125,7 @@ private:
 	std::unique_ptr<Lv2UiHost> m_uiHost;
 #endif
 
-	//! Numbers of controls per row; must be multiple of 2 for mono effects
+	//! Numbers of controls per row
 	const int m_colNum = 6;
 	QMdiSubWindow* m_helpWindow = nullptr;
 	HelpWindowEventFilter m_helpWindowEventFilter;

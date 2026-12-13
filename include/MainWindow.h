@@ -36,6 +36,7 @@
 class QAction;
 class QDomElement;
 class QGridLayout;
+class QLabel;
 
 namespace mxm
 {
@@ -62,6 +63,11 @@ public:
 	{
 		return m_toolBar;
 	}
+
+	//! Creates the shared recording-status overlay shown inside an editor.
+	static QLabel* createRecordingStatusOverlay(QWidget* parent);
+	//! HTML describing the current recording session, including the stop binding.
+	QString recordingStatusText() const;
 
 	int addWidgetToToolBar( QWidget * _w, int _row = -1, int _col = -1 );
 	void addSpacingToToolBar( int _size );
@@ -248,6 +254,7 @@ private:
 	QMenu * m_viewMenu;
 
 	ToolButton * m_metronomeToggle;
+	QAction* m_stopRecordingAction = nullptr;
 
 	SessionState m_session;
 	
@@ -264,6 +271,7 @@ private slots:
 	void onImportProject();
 	void onSongModified();
 	void onProjectFileNameChanged();
+	void updateRecordingStatus();
 
 signals:
 	void periodicUpdate();

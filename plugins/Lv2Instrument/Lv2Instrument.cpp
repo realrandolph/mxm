@@ -26,6 +26,7 @@
 
 #include <QDebug>
 #include <QDragEnterEvent>
+#include <QHBoxLayout>
 #include <QPushButton>
 
 #include "AudioEngine.h"
@@ -33,6 +34,10 @@
 #include "InstrumentPlayHandle.h"
 #include "InstrumentTrack.h"
 #include "Lv2SubPluginFeatures.h"
+#include "Mixer.h"
+#include "MxmPluginBridge.h"
+#include "PluginBusRouting.h"
+#include "PluginBusRoutingView.h"
 #include "StringPairDrag.h"
 #include "Clipboard.h"
 
@@ -82,6 +87,15 @@ Lv2Instrument::Lv2Instrument(InstrumentTrack *instrumentTrackArg,
 	),
 	Lv2ControlBase(this, key->attributes["uri"])
 {
+	m_bridge = createBridge(this);
+	if (m_bridge) { m_bridge->init(); }
+	setReloadCallback([this]()
+	{
+		if (m_bridge) { m_bridge->refresh(); }
+		updateBridgeOutputBus();
+	});
+	updateBridgeOutputBus();
+
 	clearRunningNotes();
 
 	connect(instrumentTrack()->pitchRangeModel(), SIGNAL(dataChanged()),
@@ -99,6 +113,7 @@ Lv2Instrument::Lv2Instrument(InstrumentTrack *instrumentTrackArg,
 
 Lv2Instrument::~Lv2Instrument()
 {
+	clearPluginBusRoutes();
 	Engine::audioEngine()->removePlayHandlesOfTypes(instrumentTrack(),
 		PlayHandle::Type::NotePlayHandle | PlayHandle::Type::InstrumentPlayHandle);
 }
@@ -110,6 +125,7 @@ void Lv2Instrument::reload()
 {
 	Lv2ControlBase::reload();
 	clearRunningNotes();
+	if (auto* mixer = Engine::mixer()) { mixer->refreshPluginBusRoutes(); }
 	emit modelChanged();
 }
 
@@ -140,6 +156,7 @@ void Lv2Instrument::onSampleRateChanged()
 void Lv2Instrument::saveSettings(QDomDocument &doc, QDomElement &that)
 {
 	Lv2ControlBase::saveSettings(doc, that);
+	savePluginBusRoutes(doc, that);
 }
 
 
@@ -148,6 +165,7 @@ void Lv2Instrument::saveSettings(QDomDocument &doc, QDomElement &that)
 void Lv2Instrument::loadSettings(const QDomElement &that)
 {
 	Lv2ControlBase::loadSettings(that);
+	loadPluginBusRoutes(that);
 }
 
 
@@ -181,21 +199,6 @@ void Lv2Instrument::playNote(NotePlayHandle *nph, SampleFrame*)
 {
 }
 #endif
-
-
-
-
-void Lv2Instrument::play(SampleFrame* buf)
-{
-	copyModelsFromLmms();
-
-	f_cnt_t fpp = Engine::audioEngine()->framesPerPeriod();
-
-	run(fpp);
-
-	copyModelsToLmms();
-	copyBuffersToLmms(buf, fpp);
-}
 
 
 
@@ -249,6 +252,17 @@ Lv2InsView::Lv2InsView(Lv2Instrument *_instrument, QWidget *_parent) :
 	if (m_helpButton) {
 		connect(m_helpButton, &QPushButton::toggled,
 			this, [this](bool visible){ toggleHelp(visible); });
+	}
+
+	Lv2Instrument* instrument = castModel<Lv2Instrument>();
+	if (instrument->pluginBridge() && m_buttonLayout)
+	{
+		auto* routingButton = new QPushButton(tr("Plugin bus routing..."), this);
+		connect(routingButton, &QPushButton::clicked, this, [this, instrument]
+		{
+			showPluginBusRoutingDialog(this, instrument);
+		});
+		m_buttonLayout->addWidget(routingButton);
 	}
 }
 

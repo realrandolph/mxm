@@ -85,12 +85,17 @@ public:
 		m_compressionLevel = level;
 	}
 
+	//! When true, surround master buses are spatialized to mastered stereo via HRTF binaural rendering.
+	auto hrtfBinaural() const -> bool { return m_hrtfBinaural; }
+	void setHrtfBinaural(bool enabled) { m_hrtfBinaural = enabled; }
+
 private:
 	sample_rate_t m_sampleRate;
 	bitrate_t m_bitRate;
 	BitDepth m_bitDepth;
 	StereoMode m_stereoMode;
 	double m_compressionLevel;
+	bool m_hrtfBinaural = false;
 };
 
 

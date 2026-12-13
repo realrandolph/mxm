@@ -30,11 +30,8 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
-#include <QMenu>
 #include <QPushButton>
 #include <QSignalBlocker>
-#include <QToolButton>
-#include <QTimer>
 #include <QVBoxLayout>
 
 #include "AutomatableButton.h"
@@ -44,6 +41,7 @@
 #include "EffectRackView.h"
 #include "embed.h"
 #include "Engine.h"
+#include "RecordingSession.h"
 #include "FileBrowser.h"
 #include "FileDialog.h"
 #include "GroupBox.h"
@@ -66,9 +64,11 @@
 #include "PianoRoll.h"
 #include "PluginFactory.h"
 #include "PluginView.h"
+#include "RecordButton.h"
 #include "Song.h"
 #include "StringPairDrag.h"
 #include "SubWindow.h"
+#include "SurroundPannerWidget.h"
 #include "TabWidget.h"
 #include "TrackContainerView.h"
 #include "TrackLabelButton.h"
@@ -183,6 +183,19 @@ InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
 
 	basicControlsLayout->setColumnStretch(3, 1);
 
+	// Output channel layout (mono through surround). The track bus converts
+	// into the destination mixer channel layout by speaker role.
+	m_channelLayoutComboBox = new ComboBox(this, tr("Output channel layout"));
+	m_channelLayoutComboBox->setFixedWidth(82);
+	m_channelLayoutComboBox->setToolTip(tr("Output channel layout of this instrument track"));
+	basicControlsLayout->addWidget(m_channelLayoutComboBox, 0, 3);
+	basicControlsLayout->setAlignment(m_channelLayoutComboBox, widgetAlignment);
+
+	label = new QLabel(tr("OUT"), this);
+	label->setStyleSheet(labelStyleSheet);
+	basicControlsLayout->addWidget(label, 1, 3);
+	basicControlsLayout->setAlignment(label, labelAlignment);
+
 	// set up pitch knob
 	m_pitchKnob = new Knob( KnobType::Bright26, nullptr, tr( "Pitch" ) );
 	m_pitchKnob->setHintText( tr( "Pitch:" ), " " + tr( "cents" ) );
@@ -235,6 +248,15 @@ InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
 
 	generalSettingsLayout->addLayout( basicControlsLayout );
 
+	m_surroundPannerContainer = new QWidget(this);
+	m_surroundPannerContainer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+	auto surroundPannerLayout = new QVBoxLayout(m_surroundPannerContainer);
+	surroundPannerLayout->setContentsMargins(6, 0, 6, 4);
+	surroundPannerLayout->setSpacing(0);
+	m_surroundPanner = new SurroundPannerWidget(m_surroundPannerContainer);
+	surroundPannerLayout->addWidget(m_surroundPanner);
+	m_surroundPannerContainer->hide();
+
 
 	m_tabWidget = new TabWidget( "", this, true, true );
 	// "-1" :
@@ -279,43 +301,9 @@ InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
 	m_pianoView->setMaximumHeight( PIANO_HEIGHT );
 	m_pianoView->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 
-	m_recordButton = new QToolButton(this);
-	m_recordButton->setObjectName("recordButton");
-	m_recordButton->setText(tr("REC"));
-	m_recordButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
-	m_recordButton->setCheckable(true);
-	m_recordButton->setFixedSize(34, 18);
-	m_recordButton->setAccessibleName(tr("Record MIDI notes"));
-	m_recordButton->setToolTip(tr("Record MIDI notes to this instrument track. Right-click for start options."));
-	m_recordButton->setStyleSheet(
-		"QToolButton { border: 1px solid palette(mid); border-radius: 2px; padding: 0; font-size: 8px; }"
-		"QToolButton:checked { background-color: #d32f2f; color: white; }");
-	m_recordButton->setContextMenuPolicy(Qt::CustomContextMenu);
-	connect(m_recordButton, &QToolButton::clicked, this, [this]
-	{
-		if (getGUI()->pianoRoll()->isRecordingTrack(m_track))
-		{
-			cancelArmedRecording();
-			m_recordTriggerNoteKey = -1;
-			m_recordTriggerNoteChannel = -1;
-			getGUI()->pianoRoll()->stop();
-		}
-		else if (m_recordStartTimer.isActive() || m_waitingForInput) { cancelArmedRecording(); }
-		else { startRecording(); }
-		updateRecordingControls();
-	});
-	connect(m_recordButton, &QToolButton::customContextMenuRequested, this, [this](const QPoint& pos)
-	{
-		if (getGUI()->pianoRoll()->isRecording()) { return; }
-		QMenu menu(m_recordButton);
-		auto* delayed = menu.addAction(tr("Start recording in 3 seconds"));
-		auto* onInput = menu.addAction(tr("Start recording when a note is played"));
-		connect(delayed, &QAction::triggered, this, [this] { armRecording(false); });
-		connect(onInput, &QAction::triggered, this, [this] { armRecording(true); });
-		menu.exec(m_recordButton->mapToGlobal(pos));
-	});
-	m_recordStartTimer.setSingleShot(true);
-	connect(&m_recordStartTimer, &QTimer::timeout, this, [this] { startRecording(); });
+	m_recordButton = createRecordButton(m_track, this, tr("Record MIDI notes"),
+		tr("Arm this instrument track for recording."),
+		[this] { updateRecordingControls(); });
 
 	m_recordChannelComboBox = new QComboBox(this);
 	m_recordChannelComboBox->setObjectName("recordChannelComboBox");
@@ -365,42 +353,16 @@ InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
 	m_tabWidget->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 
 	vlayout->addWidget( generalSettingsWidget );
+	vlayout->addWidget(m_surroundPannerContainer);
 	// Use QWidgetItem explicitly to make the size hint change on instrument changes
 	// QLayout::addWidget() uses QWidgetItemV2 with size hint caching
-	vlayout->insertItem(1, new QWidgetItem(m_tabWidget));
+	vlayout->insertItem(2, new QWidgetItem(m_tabWidget));
 	vlayout->addWidget(pianoSection);
 	setModel( _itv->model() );
 	updateRecordingControls();
 	connect(getGUI()->mainWindow(), &MainWindow::periodicUpdate,
 		this, &InstrumentTrackWindow::updateRecordingControls);
-	connect(m_track, &InstrumentTrack::midiNoteOn, this,
-		[this](const Note& note)
-	{
-		if (!m_waitingForInput) { return; }
-		m_waitingForInput = false;
-		m_recordTriggerNoteKey = note.key();
-		m_recordTriggerNoteChannel = note.midiChannel();
-		auto pianoRoll = getGUI()->pianoRoll();
-		if (pianoRoll->recordTrack(m_track))
-		{
-			pianoRoll->recordInputNoteOn(note);
-		}
-		else
-		{
-			m_recordTriggerNoteKey = -1;
-			m_recordTriggerNoteChannel = -1;
-		}
-		updateRecordingControls();
-	}, Qt::QueuedConnection);
-	connect(m_track, &InstrumentTrack::midiNoteOff, this,
-		[this](const Note& note)
-	{
-		if (m_recordTriggerNoteKey != note.key() || m_recordTriggerNoteChannel != note.midiChannel()) { return; }
-		m_recordTriggerNoteKey = -1;
-		m_recordTriggerNoteChannel = -1;
-		auto pianoRoll = getGUI()->pianoRoll();
-		if (pianoRoll->isRecordingTrack(m_track)) { pianoRoll->recordInputNoteOff(note); }
-	}, Qt::QueuedConnection);
+	connect(Engine::getSong(), &Song::recordingStateChanged, this, &InstrumentTrackWindow::updateRecordingControls);
 
 	QMdiSubWindow* subWin = getGUI()->mainWindow()->addWindowedWidget( this );
 
@@ -470,6 +432,12 @@ void InstrumentTrackWindow::modelChanged()
 	m_volumeKnob->setModel( &m_track->m_volumeModel );
 	m_panningKnob->setModel( &m_track->m_panningModel );
 	m_mixerChannelNumber->setModel( &m_track->m_mixerChannelModel );
+	m_channelLayoutComboBox->setModel( m_track->channelLayoutModel() );
+	connect(m_track->channelLayoutModel(), &ComboBoxModel::dataChanged,
+		this, &InstrumentTrackWindow::updateSurroundPanner, Qt::UniqueConnection);
+	m_surroundPanner->setModels(&m_track->m_panningModel,
+		&m_track->m_surroundFrontBackModel, &m_track->m_lfeSendModel);
+	updateSurroundPanner();
 	m_pianoView->setModel( &m_track->m_piano );
 	{
 		const QSignalBlocker blocker(m_recordChannelComboBox);
@@ -529,56 +497,15 @@ void InstrumentTrackWindow::setRecordChannel(int channel)
 }
 
 
-void InstrumentTrackWindow::startRecording()
-{
-	cancelArmedRecording();
-	getGUI()->pianoRoll()->recordTrack(m_track);
-	updateRecordingControls();
-}
-
-
-void InstrumentTrackWindow::armRecording(bool waitForInput)
-{
-	cancelArmedRecording();
-	m_waitingForInput = waitForInput;
-	if (!waitForInput) { m_recordStartTimer.start(3000); }
-	updateRecordingControls();
-}
-
-
-void InstrumentTrackWindow::cancelArmedRecording()
-{
-	m_recordStartTimer.stop();
-	m_waitingForInput = false;
-}
-
-
 void InstrumentTrackWindow::updateRecordingControls()
 {
-	auto pianoRoll = getGUI()->pianoRoll();
 	const auto outputChannel = m_track->midiPort()->outputChannel();
 	if (m_recordChannelComboBox->currentIndex() != outputChannel)
 	{
 		const QSignalBlocker blocker(m_recordChannelComboBox);
 		m_recordChannelComboBox->setCurrentIndex(outputChannel);
 	}
-	const bool recording = pianoRoll->isRecordingTrack(m_track);
-	const bool armed = m_recordStartTimer.isActive() || m_waitingForInput;
-	if (!recording && !m_waitingForInput)
-	{
-		m_recordTriggerNoteKey = -1;
-		m_recordTriggerNoteChannel = -1;
-	}
-	if (m_recordButton->isChecked() != (recording || armed))
-	{
-		const QSignalBlocker blocker(m_recordButton);
-		m_recordButton->setChecked(recording || armed);
-	}
-	m_recordButton->setText(recording ? tr("STOP") : armed ? tr("ARM") : tr("REC"));
-	m_recordButton->setToolTip(recording ? tr("Stop recording this instrument track") : armed ?
-		tr("Recording is armed; click to cancel. Right-click to change start mode.") :
-		tr("Record MIDI notes to this instrument track. Right-click for delayed or input-triggered start."));
-	m_recordButton->setEnabled(recording || !pianoRoll->isRecording());
+	updateRecordButton(m_recordButton, m_track);
 }
 
 
@@ -934,6 +861,29 @@ QMdiSubWindow* InstrumentTrackWindow::findSubWindowInParents()
 
 	return nullptr;
 }
+
+void InstrumentTrackWindow::updateSurroundPanner()
+{
+	if (!m_track || !m_surroundPanner || !m_surroundPannerContainer) { return; }
+	const auto& layout = m_track->channelLayout();
+	m_surroundPanner->setChannelLayout(layout);
+	const bool showSurround = layout.channels() > DEFAULT_CHANNELS;
+	if (m_surroundPannerContainer->isVisible() != showSurround)
+	{
+		const int deltaH = m_surroundPannerContainer->sizeHint().height();
+		m_surroundPannerContainer->setVisible(showSurround);
+		if (auto* l = this->layout()) { l->activate(); }
+		updateSubWindow();
+		if (auto* subWindow = findSubWindowInParents())
+		{
+			const int targetH = showSurround
+				? subWindow->height() + deltaH
+				: std::max(subWindow->minimumSizeHint().height(), subWindow->height() - deltaH);
+			subWindow->resize(subWindow->width(), targetH);
+		}
+	}
+}
+
 
 void InstrumentTrackWindow::updateSubWindow()
 {

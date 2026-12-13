@@ -37,20 +37,22 @@ namespace mxm
 
 constexpr float COMP_LOG = -2.2f;
 
-class CompressorEffect : public Effect
+class CompressorEffect : public StereoEffectAdapter
 {
 	Q_OBJECT
 public:
 	CompressorEffect(Model* parent, const Descriptor::SubPluginFeatures::Key* key);
 	~CompressorEffect() override = default;
 
-	ProcessStatus processImpl(SampleFrame* buf, const f_cnt_t frames) override;
+	ProcessStatus processStereo(SampleFrame* buf, const f_cnt_t frames) override;
 	void processBypassedImpl() override;
 
 	EffectControls* controls() override
 	{
 		return &m_compressorControls;
 	}
+
+	auto latencySamples() const -> f_cnt_t override;
 
 private slots:
 	void calcAutoMakeup();

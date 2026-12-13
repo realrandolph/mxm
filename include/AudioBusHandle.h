@@ -27,10 +27,14 @@
 #define MXM_AUDIO_BUS_HANDLE_H
 
 #include <memory>
+#include <atomic>
+#include <cstddef>
 #include <QString>
 #include <QMutex>
 
 #include "AudioBuffer.h"
+#include "AudioChannelLayout.h"
+#include "AudioDelayLine.h"
 #include "PlayHandle.h"
 
 namespace mxm
@@ -56,7 +60,9 @@ class AudioBusHandle : public ThreadableJob
 public:
 	AudioBusHandle(const QString& name, bool hasEffectChain = true,
 		FloatModel* volumeModel = nullptr, FloatModel* panningModel = nullptr,
-		BoolModel* mutedModel = nullptr);
+		BoolModel* mutedModel = nullptr,
+		FloatModel* surroundFrontBackModel = nullptr,
+		FloatModel* lfeSendModel = nullptr);
 	virtual ~AudioBusHandle();
 
 	// indicate whether JACK & Co should provide output-buffer at ext. port
@@ -66,17 +72,55 @@ public:
 	// next mixer-channel after this audio-bus-handle
 	// (-1 = none  0 = master)
 	mix_ch_t nextMixerChannel() const { return m_nextMixerChannel; }
-	void setNextMixerChannel(const mix_ch_t chnl) { m_nextMixerChannel = chnl; }
+	void setNextMixerChannel(const mix_ch_t chnl);
+
+	//! @returns the channel layout of this bus, including speaker roles.
+	auto channelLayout() const -> const AudioChannelLayout& { return m_channelLayout; }
+
+	/**
+	 * @brief Replaces the bus channel layout and reallocates its buffer.
+	 *
+	 * Must be called from the model thread. The audio engine is paused for the
+	 * duration of the buffer swap so workers never observe a partial layout.
+	 */
+	void setChannelLayout(const AudioChannelLayout& layout);
+
+	//! @returns the number of logical output channels.
+	auto channels() const -> ch_cnt_t { return m_channelLayout.channels(); }
+
+	//! @returns the planar output buffer for hardware port registration.
+	auto audioBuffer() -> AudioBuffer& { return *m_buffer; }
 
 	const QString& name() const { return m_name; }
 	void setName(const QString& newName);
 
 	EffectChain* effects() { return m_effects.get(); }
+	const EffectChain* effects() const { return m_effects.get(); }
 	bool processEffects();
 
 	// ThreadableJob stuff
 	void doProcessing() override;
+	void onProcessingFinished() override;
 	bool requiresProcessing() const override { return true; }
+	bool isMuted() const;
+
+	//! Graph scheduling used by Mixer::processGraph().
+	void prepareGraph();
+	void setActiveInGraph(bool active) { m_activeInGraph = active; }
+	auto isActiveInGraph() const -> bool { return m_activeInGraph; }
+	void setGraphDependencyCount(std::size_t count) { m_graphDependencyCount = count; }
+	void addGraphDependency() { ++m_graphDependencyCount; }
+	auto graphDependencyCount() const -> std::size_t { return m_graphDependencyCount; }
+	void incrementGraphDependencies();
+	void queueGraphJob();
+	void setTopologyIndex(std::size_t index) { m_topologyIndex = index; }
+	auto topologyIndex() const -> std::size_t { return m_topologyIndex; }
+
+	//! Delay compensation prepared on the model thread by Mixer::recalculateLatency().
+	void prepareLatencyCompensation(f_cnt_t inputDelaySamples, f_cnt_t outputDelaySamples);
+	void resetLatencyCompensation();
+	auto inputCompensationSamples() const -> f_cnt_t { return m_inputDelay.delaySamples(); }
+	auto outputCompensationSamples() const -> f_cnt_t { return m_outputDelay.delaySamples(); }
 
 	void addPlayHandle(PlayHandle* handle);
 	void removePlayHandle(PlayHandle* handle);
@@ -85,9 +129,13 @@ public:
 	bool isCorrupted() const { return m_corrupted.load(std::memory_order_relaxed); }
 
 private:
+	//! Applies this bus's volume and 2D surround pan / LFE models to its logical channels.
+	void applyVolumeAndPan(bool hasNativeMultichannelInput);
+
 	volatile bool m_bufferUsage;
 
-	AudioBuffer m_buffer;
+	AudioChannelLayout m_channelLayout;
+	std::unique_ptr<AudioBuffer> m_buffer;
 
 	bool m_extOutputEnabled;
 	mix_ch_t m_nextMixerChannel;
@@ -102,8 +150,19 @@ private:
 	FloatModel* m_volumeModel;
 	FloatModel* m_panningModel;
 	BoolModel* m_mutedModel;
+	FloatModel* m_surroundFrontBackModel;
+	FloatModel* m_lfeSendModel;
 	
 	std::atomic<bool> m_corrupted = false;
+
+	std::size_t m_graphDependencyCount = 0;
+	std::size_t m_topologyIndex = static_cast<std::size_t>(-1);
+	bool m_activeInGraph = false;
+	std::atomic<std::size_t> m_graphDependenciesMet{0};
+	std::atomic<bool> m_graphQueued{false};
+
+	AudioDelayLine m_inputDelay;
+	AudioDelayLine m_outputDelay;
 
 	friend class AudioEngine;
 	friend class AudioEngineWorkerThread;

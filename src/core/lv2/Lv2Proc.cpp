@@ -202,14 +202,8 @@ Plugin::Type Lv2Proc::check(const LilvPlugin *plugin,
 		}
 	}
 
-	if (audioChannels[inCount] > 2)
-		issues.emplace_back(PluginIssueType::TooManyInputChannels,
-			std::to_string(audioChannels[inCount]));
 	if (audioChannels[outCount] == 0)
 		issues.emplace_back(PluginIssueType::NoOutputChannel);
-	else if (audioChannels[outCount] > 2)
-		issues.emplace_back(PluginIssueType::TooManyOutputChannels,
-			std::to_string(audioChannels[outCount]));
 
 	if (midiChannels[inCount] > 1)
 		issues.emplace_back(PluginIssueType::TooManyMidiInputChannels,
@@ -244,11 +238,6 @@ Plugin::Type Lv2Proc::check(const LilvPlugin *plugin,
 				issues.emplace_back(PluginIssueType::FeatureNotSupported, ro);
 			}
 		}
-	}
-
-	if (audioChannels[inCount] > 2 || audioChannels[outCount] > 2)
-	{
-		return Plugin::Type::Undefined;
 	}
 
 	const bool declaredInstrument = Engine::getLv2Manager()->isSubclassOf(
@@ -550,50 +539,6 @@ void Lv2Proc::copyModelsToCore()
 
 
 
-void Lv2Proc::copyBuffersFromCore(const SampleFrame* buf,
-									unsigned firstChan, unsigned num,
-									f_cnt_t frames)
-{
-	inPorts().m_left->copyBuffersFromCore(buf, firstChan, frames);
-	if (num > 1)
-	{
-		// if the caller requests to take input from two channels, but we only
-		// have one input channel... take medium of left and right for
-		// mono input
-		// (this happens if we have two outputs and only one input)
-		if (inPorts().m_right)
-		{
-			inPorts().m_right->copyBuffersFromCore(buf, firstChan + 1, frames);
-		}
-		else
-		{
-			inPorts().m_left->averageWithBuffersFromCore(buf, firstChan + 1, frames);
-		}
-	}
-}
-
-
-
-
-void Lv2Proc::copyBuffersToCore(SampleFrame* buf,
-								unsigned firstChan, unsigned num,
-								f_cnt_t frames) const
-{
-	outPorts().m_left->copyBuffersToCore(buf, firstChan + 0, frames);
-	if (num > 1)
-	{
-		// if the caller requests to copy into two channels, but we only have
-		// one output channel, duplicate our output
-		// (this happens if we have two inputs and only one output)
-		Lv2Ports::Audio* ap = outPorts().m_right
-			? outPorts().m_right : outPorts().m_left;
-		ap->copyBuffersToCore(buf, firstChan + 1, frames);
-	}
-}
-
-
-
-
 void Lv2Proc::run(f_cnt_t frames)
 {
 	if (m_worker)
@@ -603,6 +548,7 @@ void Lv2Proc::run(f_cnt_t frames)
 	}
 
 	lilv_instance_run(m_instance, static_cast<uint32_t>(frames));
+	updateReportedLatency();
 
 	if (m_worker)
 	{
@@ -824,6 +770,12 @@ void Lv2Proc::initPlugin()
 			connectPort(portNum);
 		}
 		lilv_instance_activate(m_instance);
+		if (m_latencyPort)
+		{
+			// Probe initial latency with a zero-frame run before period 0.
+			lilv_instance_run(m_instance, 0);
+			updateReportedLatency();
+		}
 	}
 	else
 	{
@@ -839,6 +791,15 @@ void Lv2Proc::initPlugin()
 
 
 
+void Lv2Proc::updateReportedLatency()
+{
+	if (!m_latencyPort) { return; }
+	const auto value = std::isfinite(m_latencyPort->m_val) && m_latencyPort->m_val > 0.0f
+		? static_cast<uint32_t>(std::lround(m_latencyPort->m_val)) : 0u;
+	m_latencySamples.store(value, std::memory_order_relaxed);
+}
+
+
 void Lv2Proc::shutdownPlugin()
 {
 	m_worker.reset();
@@ -848,6 +809,7 @@ void Lv2Proc::shutdownPlugin()
 
 	m_features.clear();
 	m_options.clear();
+	m_latencySamples.store(0, std::memory_order_relaxed);
 }
 
 
@@ -1019,6 +981,12 @@ void Lv2Proc::createPort(std::size_t portNum)
 				}
 
 			} // if m_flow == Input
+			else if (meta.m_flow == Lv2Ports::Flow::Output
+				&& lilv_port_has_property(m_plugin, lilvPort, uri(LV2_CORE__reportsLatency).get()))
+			{
+				ctrl->m_val = 0.0f;
+				m_latencyPort = ctrl;
+			}
 			port = ctrl;
 			break;
 		}
@@ -1108,29 +1076,6 @@ void Lv2Proc::createPorts()
 			}
 		}
 
-		void visit(Lv2Ports::Audio& audio) override
-		{
-			if (audio.mustBeUsed())
-			{
-				StereoPortRef dummy;
-				StereoPortRef* portRef = &dummy;
-				switch (audio.m_flow)
-				{
-					case Lv2Ports::Flow::Input:
-						portRef = &m_proc->m_inPorts;
-						break;
-					case Lv2Ports::Flow::Output:
-						portRef = &m_proc->m_outPorts;
-						break;
-					case Lv2Ports::Flow::Unknown:
-						break;
-				}
-				// in Lv2, leftPort is defined to be the first port
-				if (!portRef->m_left) { portRef->m_left = &audio; }
-				else if (!portRef->m_right) { portRef->m_right = &audio; }
-			}
-		}
-
 		void visit(Lv2Ports::AtomSeq& atomPort) override
 		{
 			if(atomPort.m_flow == Lv2Ports::Flow::Input)
@@ -1159,6 +1104,8 @@ void Lv2Proc::createPorts()
 		}
 	};
 
+	m_latencyPort = nullptr;
+	m_latencySamples.store(0, std::memory_order_relaxed);
 	std::size_t maxPorts = lilv_plugin_get_num_ports(m_plugin);
 	m_ports.resize(maxPorts);
 
@@ -1196,7 +1143,7 @@ struct ConnectPortVisitor : public Lv2Ports::Visitor
 	void visit(Lv2Ports::Control& ctrl) override { connectPort(&ctrl.m_val); }
 	void visit(Lv2Ports::Audio& audio) override
 	{
-		connectPort((audio.mustBeUsed()) ? audio.m_buffer.data() : nullptr);
+		connectPort(audio.m_buffer.data());
 	}
 	void visit(Lv2Ports::Unknown&) override { connectPort(nullptr); }
 	~ConnectPortVisitor() override = default;
@@ -1264,15 +1211,6 @@ bool Lv2Proc::portIsSideChain(const LilvPlugin *plugin, const LilvPort *port)
 {
 	return	lilv_port_has_property(plugin, port,
 									uri(LV2_CORE_PREFIX "isSidechain").get());
-}
-
-
-
-
-bool Lv2Proc::portIsOptional(const LilvPlugin *plugin, const LilvPort *port)
-{
-	return	lilv_port_has_property(plugin, port,
-									uri(LV2_CORE__connectionOptional).get());
 }
 
 

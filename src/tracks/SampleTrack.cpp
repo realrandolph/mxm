@@ -34,6 +34,7 @@
 #include <QStringList>
 
 #include "AudioDevice.h"
+#include "ChannelLayoutModel.h"
 #include "AudioEngine.h"
 #include "AudioInputSource.h"
 #include "EffectChain.h"
@@ -59,15 +60,23 @@ SampleTrack::SampleTrack(TrackContainer* tc) :
 	Track(Track::Type::Sample, tc),
 	m_volumeModel(DefaultVolume, MinVolume, MaxVolume, 0.1f, this, tr("Volume")),
 	m_panningModel(DefaultPanning, PanningLeft, PanningRight, 0.1f, this, tr("Panning")),
+	m_surroundFrontBackModel(0.0f, -100.0f, 100.0f, 0.1f, this, tr("Front/Back")),
+	m_lfeSendModel(0.0f, 0.0f, 100.0f, 0.1f, this, tr("LFE send")),
 	m_mixerChannelModel(0, 0, 0, this, tr("Mixer channel")),
-	m_audioBusHandle(tr("Sample track"), true, &m_volumeModel, &m_panningModel, &m_mutedModel),
+	m_channelLayoutModel(this),
+	m_layoutChoices(),
+	m_audioBusHandle(tr("Sample track"), true, &m_volumeModel, &m_panningModel, &m_mutedModel,
+		&m_surroundFrontBackModel, &m_lfeSendModel),
 	m_isPlaying(false)
 {
 	setName(tr("Sample track"));
 	m_panningModel.setCenterValue(DefaultPanning);
+	m_surroundFrontBackModel.setCenterValue(0.0f);
 	m_mixerChannelModel.setRange(0, Engine::mixer()->numChannels()-1, 1);
+	populateChannelLayoutModel(m_channelLayoutModel, m_layoutChoices, m_audioBusHandle.channelLayout());
 
 	connect(&m_mixerChannelModel, SIGNAL(dataChanged()), this, SLOT(updateMixerChannel()));
+	connect(&m_channelLayoutModel, SIGNAL(dataChanged()), this, SLOT(updateChannelLayout()));
 
 	auto* engine = Engine::audioEngine();
 	if (engine && engine->audioDev() && engine->audioDev()->supportsTrackInputPorts())
@@ -85,6 +94,7 @@ SampleTrack::SampleTrack(TrackContainer* tc) :
 
 SampleTrack::~SampleTrack()
 {
+	beginDestruction();
 	stopRecording(false);
 	if (m_trackInputId != 0 && Engine::audioEngine())
 	{
@@ -208,9 +218,18 @@ Clip * SampleTrack::createClip(const TimePos & pos)
 
 void SampleTrack::saveTrackSpecificSettings(QDomDocument& doc, QDomElement& thisElem, bool /*presetMode*/)
 {
+	thisElem.setAttribute("channel_layout", m_audioBusHandle.channelLayout().toString());
 	m_audioBusHandle.effects()->saveState(doc, thisElem);
 	m_volumeModel.saveSettings(doc, thisElem, "vol");
 	m_panningModel.saveSettings(doc, thisElem, "pan");
+	if (m_surroundFrontBackModel.value() != 0.f || m_surroundFrontBackModel.isAutomatedOrControlled())
+	{
+		m_surroundFrontBackModel.saveSettings(doc, thisElem, "pan_y");
+	}
+	if (m_lfeSendModel.value() != 0.f || m_lfeSendModel.isAutomatedOrControlled())
+	{
+		m_lfeSendModel.saveSettings(doc, thisElem, "lfe");
+	}
 	m_mixerChannelModel.saveSettings(doc, thisElem, "mixch");
 	thisElem.setAttribute("input_source", m_inputSourceId);
 	thisElem.setAttribute("recordchannel", recordChannel());
@@ -237,6 +256,14 @@ void SampleTrack::loadTrackSpecificSettings(const QDomElement & thisElem)
 	}
 	m_volumeModel.loadSettings(thisElem, "vol");
 	m_panningModel.loadSettings(thisElem, "pan");
+	m_surroundFrontBackModel.setInitValue(0.f);
+	m_surroundFrontBackModel.loadSettings(thisElem, "pan_y");
+	m_lfeSendModel.setInitValue(0.f);
+	m_lfeSendModel.loadSettings(thisElem, "lfe");
+	const auto layout = AudioChannelLayout::fromString(
+		thisElem.attribute("channel_layout"), DEFAULT_CHANNELS);
+	populateChannelLayoutModel(m_channelLayoutModel, m_layoutChoices, layout);
+	m_audioBusHandle.setChannelLayout(layout);
 	m_mixerChannelModel.setRange(0, Engine::mixer()->numChannels() - 1);
 	m_mixerChannelModel.loadSettings(thisElem, "mixch");
 	auto inputSource = thisElem.attribute("input_source", "system-default");
@@ -355,12 +382,32 @@ auto SampleTrack::inputAssignmentStatus() const -> QString
 }
 
 
+void SampleTrack::bindCaptureSource(quint64 id, AudioInputSource source)
+{
+	m_trackInputId = id;
+	m_boundSource = std::move(source);
+}
+
+
 bool SampleTrack::startRecording()
 {
-	if (isRecording()) { return true; }
+	const auto playMode = Engine::getSong()->playMode();
+	const auto position = playMode == Song::PlayMode::None
+		? Engine::getSong()->getPlayPos(Song::PlayMode::None)
+		: Engine::getSong()->getPlayPos(Song::PlayMode::Song);
+	if (!openSessionCapture(position)) { return false; }
+	engageSessionCapture();
+	Engine::getSong()->startTrackRecordingTransport(position);
+	return true;
+}
+
+
+bool SampleTrack::openSessionCapture(const TimePos& position)
+{
+	if (isRecording() || m_recordingSession) { return true; }
 	auto* engine = Engine::audioEngine();
 	auto* audioDevice = engine ? engine->audioDev() : nullptr;
-	if (!audioDevice || !audioDevice->supportsCapture())
+	if (!m_boundSource && (!audioDevice || !audioDevice->supportsCapture()))
 	{
 		if (Engine::getSong())
 		{
@@ -369,7 +416,7 @@ bool SampleTrack::startRecording()
 		return false;
 	}
 
-	const auto source = resolvedInputSource();
+	const auto source = m_boundSource ? m_boundSource : resolvedInputSource();
 	if (!source || engine->trackInputCaptureFailed(m_trackInputId))
 	{
 		if (Engine::getSong())
@@ -405,7 +452,7 @@ bool SampleTrack::startRecording()
 	if (recordChannel() == 1 || recordChannel() == 2)
 	{
 		firstInputChannel = std::min<ch_cnt_t>(
-			static_cast<ch_cnt_t>(recordChannel() - 1), source->channels - 1);
+			static_cast<ch_cnt_t>(recordChannel() - 1), takeSource.channels - 1);
 		takeSource.channels = 1;
 		takeSource.layout = AudioChannelLayout::mono();
 		captureLayout = AudioChannelLayout::stereo();
@@ -426,15 +473,10 @@ bool SampleTrack::startRecording()
 		}
 	}
 
-	auto song = Engine::getSong();
-	const auto playMode = song->playMode();
-	const auto position = playMode == Song::PlayMode::None
-		? song->getPlayPos(Song::PlayMode::None) : song->getPlayPos(Song::PlayMode::Song);
 	auto clip = static_cast<SampleClip*>(createClip(position));
-	if (m_recording.exchange(true, std::memory_order_relaxed)) { delete clip; return true; }
-
 	m_recordingSession = std::make_shared<SampleRecordSession>();
 	m_recordingSession->engineDroppedAtStart = engine->trackInputDroppedFrames(m_trackInputId);
+	engine->resetTrackInputClockGap(m_trackInputId);
 	m_recordingSession->source = std::move(takeSource);
 	m_recordingSession->destinationChannels = std::move(destinationChannels);
 	m_recordingSession->trackInputId = m_trackInputId;
@@ -443,10 +485,34 @@ bool SampleTrack::startRecording()
 		engine->outputSampleRate(), captureLayout, engine->framesPerPeriod(), 64);
 	m_recordingClip = clip;
 	clip->changeLength(TimePos(1));
-	song->trackRecordingStarted();
 	engine->addPlayHandle(new SampleRecordHandle(clip, m_recordingSession));
-	song->startTrackRecordingTransport(position);
 	return true;
+}
+
+
+void SampleTrack::engageSessionCapture()
+{
+	if (!m_recordingSession || m_recording.exchange(true, std::memory_order_relaxed)) { return; }
+	if (auto* song = Engine::getSong()) { song->trackRecordingStarted(); }
+}
+
+
+void SampleTrack::discardSessionCapture()
+{
+	if (m_recording.load(std::memory_order_relaxed))
+	{
+		stopRecording(false);
+		return;
+	}
+	if (m_recordingSession) { m_recordingSession->active.store(false, std::memory_order_relaxed); }
+	if (auto* engine = Engine::audioEngine())
+	{
+		const auto guard = engine->requestChangesGuard();
+		delete m_recordingClip.data();
+	}
+	else { delete m_recordingClip.data(); }
+	m_recordingClip = nullptr;
+	m_recordingSession.reset();
 }
 
 
@@ -501,12 +567,23 @@ void SampleTrack::stopRecording(bool stopTransport)
 					Engine::getSong()->collectError(tr("Recording on \"%1\": the assigned input became unavailable; no other input was substituted.")
 						.arg(name()));
 				}
+				if (Engine::audioEngine()->trackInputClockGap(m_recordingSession->trackInputId) && Engine::getSong())
+				{
+					Engine::getSong()->collectError(tr("Recording on \"%1\" lost input frames; later audio was not shifted to fill the gap.")
+						.arg(name()));
+				}
 			}
 		}
 
 		if (m_recordingClip)
 		{
-			if (recorded && !recorded->empty()) { m_recordingClip->setSampleBuffer(std::move(recorded)); }
+			if (recorded && !recorded->empty())
+			{
+				const auto frames = recorded->frames();
+				m_recordingClip->setSampleBuffer(std::move(recorded));
+				const auto framesPerTick = Engine::framesPerTick(Engine::audioEngine()->outputSampleRate());
+				m_recordingClip->changeLength(std::max(TimePos(1), TimePos::fromFrames(frames, framesPerTick)));
+			}
 			else { delete m_recordingClip; }
 		}
 		m_recordingClip = nullptr;
@@ -581,6 +658,15 @@ void SampleTrack::updateMixerChannel()
 {
 	m_audioBusHandle.setNextMixerChannel(m_mixerChannelModel.value());
 }
+
+
+void SampleTrack::updateChannelLayout()
+{
+	m_audioBusHandle.setChannelLayout(
+		channelLayoutAt(m_layoutChoices, m_channelLayoutModel.value()));
+	Engine::getSong()->setModified();
+}
+
 
 
 } // namespace mxm

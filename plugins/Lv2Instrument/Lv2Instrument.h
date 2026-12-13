@@ -27,6 +27,7 @@
 
 #include <QString>
 #include <array>
+#include <memory>
 
 #include "Instrument.h"
 #include "InstrumentView.h"
@@ -80,7 +81,9 @@ public:
 #else
 	void playNote(NotePlayHandle *nph, SampleFrame*) override;
 #endif
-	void play(SampleFrame* buf) override;
+
+	auto pluginBridge() -> MxmPluginBridge* override { return m_bridge.get(); }
+	auto pluginBridge() const -> const MxmPluginBridge* override { return m_bridge.get(); }
 
 	/*
 		misc
@@ -92,6 +95,8 @@ private slots:
 
 private:
 	QString nodeName() const override;
+
+	std::unique_ptr<MxmPluginBridge> m_bridge;
 
 #ifdef LV2_INSTRUMENT_USE_MIDI
 	std::array<int, NumKeys> m_runningNotes = {};

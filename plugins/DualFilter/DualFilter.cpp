@@ -54,7 +54,7 @@ Plugin::Descriptor PLUGIN_EXPORT dualfilter_plugin_descriptor =
 
 
 DualFilterEffect::DualFilterEffect( Model* parent, const Descriptor::SubPluginFeatures::Key* key ) :
-	Effect( &dualfilter_plugin_descriptor, parent, key ),
+	StereoEffectAdapter( &dualfilter_plugin_descriptor, parent, key ),
 	m_dfControls( this )
 {
 	m_filter1 = new BasicFilters<2>( Engine::audioEngine()->outputSampleRate() );
@@ -77,7 +77,7 @@ DualFilterEffect::~DualFilterEffect()
 
 
 
-Effect::ProcessStatus DualFilterEffect::processImpl(SampleFrame* buf, const f_cnt_t frames)
+Effect::ProcessStatus DualFilterEffect::processStereo(SampleFrame* buf, const f_cnt_t frames)
 {
 	const float d = dryLevel();
 	const float w = wetLevel();

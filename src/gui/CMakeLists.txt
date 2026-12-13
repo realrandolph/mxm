@@ -35,6 +35,7 @@ SET(MXM_SRCS
 	gui/ModelView.cpp
 	gui/PeakControllerDialog.cpp
 	gui/PluginBrowser.cpp
+	gui/PluginBusRoutingView.cpp
 	gui/ProjectNotes.cpp
 	gui/RowTableView.cpp
 	gui/SampleTrackWindow.cpp
@@ -124,6 +125,7 @@ SET(MXM_SRCS
 	gui/widgets/PeakIndicator.cpp
 	gui/widgets/PixmapButton.cpp
 	gui/widgets/SimpleTextFloat.cpp
+	gui/widgets/SurroundPannerWidget.cpp
 	gui/widgets/TabBar.cpp
 	gui/widgets/TabWidget.cpp
 	gui/widgets/TempoSyncBarModelEditor.cpp

@@ -33,13 +33,13 @@
 namespace mxm
 {
 
-class BassBoosterEffect : public Effect
+class BassBoosterEffect : public StereoEffectAdapter
 {
 public:
 	BassBoosterEffect( Model* parent, const Descriptor::SubPluginFeatures::Key* key );
 	~BassBoosterEffect() override = default;
 
-	ProcessStatus processImpl(SampleFrame* buf, const f_cnt_t frames) override;
+	ProcessStatus processStereo(SampleFrame* buf, const f_cnt_t frames) override;
 
 	EffectControls* controls() override
 	{

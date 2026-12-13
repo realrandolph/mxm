@@ -26,9 +26,82 @@
 
 #ifdef MXM_HAVE_WINMM
 
+#include <chrono>
+
 
 namespace mxm
 {
+
+namespace
+{
+
+//! WinMM counts input milliseconds from midiInStart(), so the counter restarts
+//! on every device start. A drop of more than half of the 32-bit range can
+//! only be the wrap after about 49.7 days; a smaller step back is an
+//! out-of-order callback and must not shift the anchor.
+constexpr DWORD InputClockWrapThreshold = 0x7fffffffu;
+
+//! A driver timestamp further behind the callback than this cannot describe a
+//! real input backlog; fall back to the receipt time instead of mapping the
+//! event to an arbitrary point in the past.
+constexpr auto MaxInputBacklog = std::chrono::seconds( 5 );
+
+} // namespace
+
+
+
+MidiEvent::InputTimestamp MidiWinMM::inputTimestamp( HMIDIIN hm, DWORD winmmTime )
+{
+	const auto receiptTime = std::chrono::steady_clock::now();
+
+	QMutexLocker locker( &m_inputClockMutex );
+
+	auto it = m_inputClocks.find( hm );
+	if( it == m_inputClocks.end() )
+	{
+		return receiptTime;
+	}
+
+	if( winmmTime >= it->lastTimestamp )
+	{
+		it->lastTimestamp = winmmTime;
+	}
+	else if( it->lastTimestamp - winmmTime > InputClockWrapThreshold )
+	{
+		it->anchor += std::chrono::milliseconds( 1LL << 32 );
+		it->lastTimestamp = winmmTime;
+	}
+
+	const auto eventTime = it->anchor + std::chrono::milliseconds( winmmTime );
+
+	// Driver timestamps must not run ahead of the receipt time, and an
+	// implausibly old stamp means the driver does not use the documented
+	// midiInStart() base.
+	if( eventTime > receiptTime || receiptTime - eventTime > MaxInputBacklog )
+	{
+		return receiptTime;
+	}
+
+	return eventTime;
+}
+
+
+
+void MidiWinMM::resetInputClock( HMIDIIN hm,
+				MidiEvent::InputTimestamp startTime )
+{
+	QMutexLocker locker( &m_inputClockMutex );
+	m_inputClocks.insert( hm, InputClock{ startTime, 0 } );
+}
+
+
+
+void MidiWinMM::clearInputClocks()
+{
+	QMutexLocker locker( &m_inputClockMutex );
+	m_inputClocks.clear();
+}
+
 
 
 MidiWinMM::MidiWinMM() :
@@ -178,14 +251,17 @@ void WINAPI CALLBACK MidiWinMM::inputCallback( HMIDIIN hm, UINT msg, DWORD_PTR i
 {
 	if( msg == MIM_DATA )
 	{
-		( (MidiWinMM *) inst )->handleInputEvent( hm, param1 );
+		MidiWinMM * client = reinterpret_cast<MidiWinMM *>( inst );
+		client->handleInputEvent( hm, static_cast<DWORD>( param1 ),
+				client->inputTimestamp( hm, static_cast<DWORD>( param2 ) ) );
 	}
 }
 
 
 
 
-void MidiWinMM::handleInputEvent( HMIDIIN hm, DWORD ev )
+void MidiWinMM::handleInputEvent( HMIDIIN hm, DWORD ev,
+					MidiEvent::InputTimestamp inputTime )
 {
 	const int cmd = ev & 0xff;
 	if( cmd == MidiActiveSensing )
@@ -203,28 +279,32 @@ void MidiWinMM::handleInputEvent( HMIDIIN hm, DWORD ev )
 		return;
 	}
 
+	MidiEvent event;
+	switch (cmdtype)
+	{
+		case MidiNoteOn:
+		case MidiNoteOff:
+		case MidiKeyPressure:
+		case MidiControlChange:
+		case MidiProgramChange:
+		case MidiChannelPressure:
+			event = MidiEvent(cmdtype, chan, par1, par2 & 0xff, &hm);
+			break;
+
+		case MidiPitchBend:
+			event = MidiEvent(cmdtype, chan, par1 + par2 * 128, 0, &hm);
+			break;
+
+		default:
+			qWarning("MidiWinMM: unhandled input event %d\n", cmdtype);
+			return;
+	}
+	event.setInputTimestamp(inputTime);
+
 	const MidiPortList & l = m_inputSubs[d];
 	for (MidiPortList::ConstIterator it = l.begin(); it != l.end(); ++it)
 	{
-		switch (cmdtype)
-		{
-			case MidiNoteOn:
-			case MidiNoteOff:
-			case MidiKeyPressure:
-			case MidiControlChange:
-			case MidiProgramChange:
-			case MidiChannelPressure:
-				(*it)->processInEvent(MidiEvent(cmdtype, chan, par1, par2 & 0xff, &hm));
-				break;
-
-			case MidiPitchBend:
-				(*it)->processInEvent(MidiEvent(cmdtype, chan, par1 + par2 * 128, 0, &hm));
-				break;
-
-			default:
-				qWarning("MidiWinMM: unhandled input event %d\n", cmdtype);
-				break;
-		}
+		(*it)->processInEvent(event);
 	}
 }
 
@@ -265,6 +345,8 @@ void MidiWinMM::closeDevices()
 
 	m_inputDevices.clear();
 	m_outputDevices.clear();
+
+	clearInputClocks();
 }
 
 
@@ -284,6 +366,9 @@ void MidiWinMM::openDevices()
 		if( res == MMSYSERR_NOERROR )
 		{
 			m_inputDevices[hm] = QString::fromWCharArray(c.szPname);
+			// The WinMM timestamp counter starts at midiInStart(), so the
+			// anchor must be taken immediately before the call.
+			resetInputClock( hm, std::chrono::steady_clock::now() );
 			midiInStart( hm );
 		}
 	}

@@ -33,7 +33,6 @@
 #include "Engine.h"
 #include "Ladspa2MXM.h"
 #include "LadspaBase.h"
-#include "mxm_constants.h"
 
 namespace mxm
 {
@@ -63,6 +62,8 @@ void LadspaSubPluginFeatures::fillDescriptionWidget( QWidget * _parent,
 	const ladspa_key_t & lkey = subPluginKeyToLadspaKey( _key );
 	Ladspa2MXM * lm = Engine::getLADSPAManager();
 	const auto ldesc = lm->getDescription(lkey);
+	const int inputChannels = ldesc ? ldesc->inputChannels : 0;
+	const int outputChannels = ldesc ? ldesc->outputChannels : 0;
 
 	// HACK: Markup inside translation strings due to RTL not being handled correctly.
 	// Move the markup out of the translation strings and into the QString template as soon as RTL layout works properly
@@ -77,7 +78,7 @@ void LadspaSubPluginFeatures::fillDescriptionWidget( QWidget * _parent,
 		QWidget::tr("<b>File: </b>"), lkey.first,
 		QWidget::tr("<b>Author: </b>"), lm->getMaker(lkey).replace(" at ", "@").replace(" dot ", ".").toHtmlEscaped(),
 		QWidget::tr("<b>Copyright: </b>"), lm->getCopyright(lkey),
-		QWidget::tr("<b>Channels: </b>"), QWidget::tr("%1 in, %2 out").arg(ldesc->inputChannels).arg(ldesc->outputChannels)
+		QWidget::tr("<b>Channels: </b>"), QWidget::tr("%1 in, %2 out").arg(inputChannels).arg(outputChannels)
 	);
 
 	if (lm->hasRealTimeDependency(lkey))
@@ -110,14 +111,13 @@ void LadspaSubPluginFeatures::listSubPluginKeys(
 	Ladspa2MXM * lm = Engine::getLADSPAManager();
 
 	l_sortable_plugin_t plugins;
-	switch( m_type )
+	switch (m_type)
 	{
 		case Plugin::Type::Instrument:
 			plugins = lm->getInstruments();
 			break;
 		case Plugin::Type::Effect:
 			plugins = lm->getValidEffects();
-			//plugins += lm->getInvalidEffects();
 			break;
 		case Plugin::Type::Tool:
 			plugins = lm->getAnalysisTools();
@@ -129,13 +129,9 @@ void LadspaSubPluginFeatures::listSubPluginKeys(
 			break;
 	}
 
-	for( l_sortable_plugin_t::const_iterator it = plugins.begin();
-						it != plugins.end(); ++it )
+	for (const auto& plugin : plugins)
 	{
-		if (lm->getDescription((*it).second)->inputChannels <= DEFAULT_CHANNELS)
-		{
-			_kl.push_back( ladspaKeyToSubPluginKey( _desc, ( *it ).first, ( *it ).second ) );
-		}
+		_kl.push_back(ladspaKeyToSubPluginKey(_desc, plugin.first, plugin.second));
 	}
 }
 

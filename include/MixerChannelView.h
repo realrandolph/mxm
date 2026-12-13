@@ -30,7 +30,9 @@
 class QGraphicsView;
 class QLabel;
 class QLineEdit;
+class QMenu;
 class QStackedWidget;
+class QToolButton;
 
 namespace mxm {
 class MixerChannel;
@@ -101,6 +103,11 @@ private slots:
 private:
 	bool confirmRemoval(int index);
 	QString elideName(const QString& name);
+	void updateToolTip();
+	void updateChannelLayoutUi();
+	void updateHrtfUi();
+	void populateChannelLayoutMenu(QMenu& menu);
+	void openChannelLayoutMenu();
 	MixerChannel* mixerChannel() const;
 	auto isMasterChannel() const -> bool { return m_channelIndex == 0; }
 
@@ -118,6 +125,8 @@ private:
 	QLabel* m_sendArrow;
 	AutomatableButton* m_muteButton;
 	AutomatableButton* m_soloButton;
+	QToolButton* m_layoutBadge = nullptr;
+	QToolButton* m_hrtfButton = nullptr;
 	PeakIndicator* m_peakIndicator = nullptr;
 	Fader* m_fader;
 	EffectRackView* m_effectRackView;

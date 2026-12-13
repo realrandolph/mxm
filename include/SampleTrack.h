@@ -34,6 +34,7 @@
 #include <QPointer>
 
 #include "AudioBusHandle.h"
+#include "ComboBoxModel.h"
 #include "AudioInputSource.h"
 #include "Track.h"
 
@@ -72,7 +73,14 @@ public:
 
 	bool isRecording() const { return m_recording.load(std::memory_order_relaxed); }
 	bool startRecording();
+	//! Prepares a take at @a position without engaging capture or transport.
+	bool openSessionCapture(const TimePos& position);
+	void engageSessionCapture();
+	void discardSessionCapture();
 	void stopRecording(bool stopTransport = true);
+	auto trackInputId() const -> quint64 { return m_trackInputId; }
+	//! Binds a registered input for headless capture when the device has no ports.
+	void bindCaptureSource(quint64 id, AudioInputSource source);
 	int recordChannel() const { return m_recordChannel.load(std::memory_order_relaxed); }
 	void setRecordChannel(int channel);
 
@@ -101,12 +109,28 @@ public:
 	float inputPeak() const;
 	void updateRecordingClipLength();
 
+	FloatModel* volumeModel() { return &m_volumeModel; }
+	FloatModel* panningModel() { return &m_panningModel; }
+	FloatModel* surroundFrontBackModel() { return &m_surroundFrontBackModel; }
+	FloatModel* lfeSendModel() { return &m_lfeSendModel; }
+
 	inline IntModel * mixerChannelModel()
 	{
 		return &m_mixerChannelModel;
 	}
 
+	//! @returns the selectable channel layouts of this track's output bus.
+	ComboBoxModel* channelLayoutModel() { return &m_channelLayoutModel; }
+	auto channelLayout() const -> const AudioChannelLayout&
+	{
+		return m_audioBusHandle.channelLayout();
+	}
+
 	inline AudioBusHandle* audioBusHandle()
+	{
+		return &m_audioBusHandle;
+	}
+	inline const AudioBusHandle* audioBusHandle() const
 	{
 		return &m_audioBusHandle;
 	}
@@ -135,18 +159,24 @@ public slots:
 	void updateClips();
 	void setPlayingClips( bool isPlaying );
 	void updateMixerChannel();
+	void updateChannelLayout();
 
 private:
 	auto lookupAssignedInput(QString& id) const -> std::optional<AudioInputSource>;
 
 	FloatModel m_volumeModel;
 	FloatModel m_panningModel;
+	FloatModel m_surroundFrontBackModel;
+	FloatModel m_lfeSendModel;
 	IntModel m_mixerChannelModel;
+	ComboBoxModel m_channelLayoutModel;
+	std::vector<AudioChannelLayout> m_layoutChoices;
 	AudioBusHandle m_audioBusHandle;
 	bool m_isPlaying;
 	std::atomic_bool m_recording{false};
 	std::atomic_int m_recordChannel{0};
 	QString m_inputSourceId = QStringLiteral("system-default");
+	std::optional<AudioInputSource> m_boundSource;
 	std::atomic_bool m_inputMonitoring{false};
 	std::shared_ptr<SampleRecordSession> m_recordingSession;
 	QPointer<SampleClip> m_recordingClip;

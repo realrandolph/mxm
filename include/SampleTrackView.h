@@ -94,9 +94,6 @@ private slots:
 	void createMixerLine();
 	void corruptStateUpdate();
 	void updateRecordingControls();
-	void armRecording(bool waitForInput);
-	void cancelArmedRecording();
-	void startRecording();
 
 
 private:
@@ -106,8 +103,6 @@ private:
 	FadeButton * m_activityIndicator;
 	QToolButton* m_recordButton;
 	QProgressBar* m_inputLevelMeter;
-	QTimer m_recordStartTimer;
-	bool m_waitingForInput{false};
 
 	TrackLabelButton * m_tlb;
 

@@ -24,6 +24,7 @@
 
 #include "MxmPluginBridge.h"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 
@@ -34,12 +35,96 @@
 #include "Engine.h"
 #include "Midi.h"
 #include "MidiEvent.h"
-#include "SampleFrame.h"
+#include "Mixer.h"
+#include "Plugin.h"
 #include "Song.h"
 #include "ValueBuffer.h"
 
 namespace mxm
 {
+
+namespace
+{
+
+auto findRoleChannel(const AudioChannelLayout& layout, SpeakerRole role) -> int
+{
+	if (role == SpeakerRole::Unknown) { return -1; }
+	for (ch_cnt_t channel = 0; channel < layout.channels(); ++channel)
+	{
+		if (layout.role(channel) == role) { return channel; }
+	}
+	return -1;
+}
+
+auto frontChannel(const AudioChannelLayout& layout, int fallback) -> int
+{
+	if (const int frontLeft = findRoleChannel(layout, SpeakerRole::FrontLeft); frontLeft >= 0)
+	{
+		return frontLeft;
+	}
+	return layout.channels() == 0 ? -1 : std::min(fallback, static_cast<int>(layout.channels()) - 1);
+}
+
+//! Maps a host layout into a plugin input bus by speaker role.
+void copyInputToPlugin(float* dst, int32_t stride,
+	const AudioChannelLayout& pluginLayout, f_cnt_t frames,
+	const AudioChannelLayout& hostLayout, float amount,
+	PlanarBufferView<const float> src)
+{
+	const auto pluginChannels = static_cast<int>(pluginLayout.channels());
+	for (int pluginChannel = 0; pluginChannel < pluginChannels; ++pluginChannel)
+	{
+		const auto role = pluginLayout.role(static_cast<ch_cnt_t>(pluginChannel));
+		int hostChannel = findRoleChannel(hostLayout, role);
+		float* out = dst + pluginChannel * stride;
+
+		if (hostChannel < 0 && pluginChannels == 1 && role == SpeakerRole::FrontCenter)
+		{
+			// A mono bus without a centre speaker consumes the host front pair
+			// as a mono fold instead of silently dropping the right channel.
+			const int left = findRoleChannel(hostLayout, SpeakerRole::FrontLeft);
+			const int right = findRoleChannel(hostLayout, SpeakerRole::FrontRight);
+			if (left >= 0 && right >= 0)
+			{
+				const auto* leftBuf = src.bufferPtr(static_cast<ch_cnt_t>(left));
+				const auto* rightBuf = src.bufferPtr(static_cast<ch_cnt_t>(right));
+				for (f_cnt_t frame = 0; frame < frames; ++frame)
+				{
+					out[frame] = (leftBuf[frame] + rightBuf[frame]) * 0.5f * amount;
+				}
+				continue;
+			}
+			hostChannel = frontChannel(hostLayout, 0);
+		}
+		else if (hostChannel < 0)
+		{
+			if (pluginChannels == 1) { hostChannel = frontChannel(hostLayout, 0); }
+			else if ((hostLayout.isDiscrete() || role == SpeakerRole::Unknown)
+				&& pluginChannel < hostLayout.channels())
+			{
+				hostChannel = pluginChannel;
+			}
+			else if (hostLayout.channels() == 1
+				&& (role == SpeakerRole::FrontLeft || role == SpeakerRole::FrontRight))
+			{
+				hostChannel = 0;
+			}
+		}
+
+		if (hostChannel < 0)
+		{
+			std::fill_n(out, frames, 0.0f);
+			continue;
+		}
+		const auto* in = src.bufferPtr(static_cast<ch_cnt_t>(hostChannel));
+		for (f_cnt_t frame = 0; frame < frames; ++frame)
+		{
+			out[frame] = in[frame] * amount;
+		}
+	}
+}
+
+} // namespace
 
 MxmPluginBridge::MxmPluginBridge(Model* meAsModel, std::unique_ptr<bridge::IPlugin> plugin)
 	: m_meAsModel(meAsModel)
@@ -67,6 +152,24 @@ void MxmPluginBridge::init()
 		createParameterModels();
 		syncModelsFromPlugin();
 	}
+	prepare();
+}
+
+void MxmPluginBridge::prepare()
+{
+	ensureInitialized();
+}
+
+void MxmPluginBridge::refresh()
+{
+	if (!m_plugin)
+	{
+		return;
+	}
+
+	m_plugin->setActive(false);
+	m_initialized = false;
+	ensureInitialized();
 }
 
 void MxmPluginBridge::createParameterModels()
@@ -106,7 +209,8 @@ void MxmPluginBridge::createParameterModels()
 		m_pending.emplace_back(false);
 
 		QObject::connect(model, &AutomatableModel::dataChanged,
-			[this, index]() { onParameterModelChanged(index); });	}
+			[this, index]() { onParameterModelChanged(index); });
+	}
 }
 
 AutomatableModel* MxmPluginBridge::parameterModel(int index) const
@@ -140,7 +244,7 @@ float MxmPluginBridge::normalizedValue(int index) const
 	return fromModelValue(index, p.model->value<float>());
 }
 
-void MxmPluginBridge::setModelFromNormalized(int index, float normalized, bool markPending)
+void MxmPluginBridge::setModelFromNormalized(int index, float normalized)
 {
 	Parameter& p = m_parameters[static_cast<std::size_t>(index)];
 	if (p.stepCount == 1)
@@ -185,7 +289,7 @@ void MxmPluginBridge::parameterEdited(uint32_t id, float valueNormalized)
 		if (m_parameters[i].id == id)
 		{
 			m_syncingFromPlugin.store(true, std::memory_order_relaxed);
-			setModelFromNormalized(static_cast<int>(i), valueNormalized, false);
+			setModelFromNormalized(static_cast<int>(i), valueNormalized);
 			m_syncingFromPlugin.store(false, std::memory_order_relaxed);
 			return;
 		}
@@ -194,6 +298,23 @@ void MxmPluginBridge::parameterEdited(uint32_t id, float valueNormalized)
 
 void MxmPluginBridge::restartRequested(int32_t /*flags*/)
 {
+}
+
+void MxmPluginBridge::latencyChanged()
+{
+	if (!m_plugin || !m_plugin->isValid()) { return; }
+	m_latencyRefreshNeeded.store(true, std::memory_order_release);
+	if (auto* mixer = Engine::mixer()) { mixer->requestLatencyRecalculation(); }
+}
+
+void MxmPluginBridge::syncLatencyOnModelThread()
+{
+	if (!m_plugin || !m_plugin->isValid()) { return; }
+	if (m_latencyRefreshNeeded.exchange(false, std::memory_order_acq_rel))
+	{
+		m_plugin->refreshLatency();
+	}
+	m_latencySamples.store(m_plugin->latencySamples(), std::memory_order_release);
 }
 
 void MxmPluginBridge::queueAllPendingParameters()
@@ -233,8 +354,67 @@ void MxmPluginBridge::syncModelsFromPlugin()
 	for (std::size_t i = 0; i < m_parameters.size(); ++i)
 	{
 		setModelFromNormalized(static_cast<int>(i),
-			m_plugin->parameterValue(m_parameters[i].id), false);
+			m_plugin->parameterValue(m_parameters[i].id));
 	}
+}
+
+void MxmPluginBridge::rebuildBusTopology()
+{
+	m_inputBuses.clear();
+	m_outputBuses.clear();
+	m_busLimitations.clear();
+	m_inputBufferChannels = 0;
+	m_outputBufferChannels = 0;
+
+	const auto build = [this](bridge::BusDirection direction, std::vector<Bus>& buses,
+		int32_t& totalChannels, const QString& directionName)
+	{
+		const int busCount = audioBusCount(direction);
+		for (int index = 0; index < busCount; ++index)
+		{
+			bridge::AudioBusInfo info;
+			if (!audioBusInfo(direction, index, info) || info.channels <= 0) { continue; }
+
+			if (info.channels > MaxChannelsPerAudioBuffer)
+			{
+				m_busLimitations << QStringLiteral(
+					"Audio %1 bus %2 \"%3\" has %4 channels; only the first %5 are connected.")
+					.arg(directionName).arg(index).arg(info.name)
+					.arg(info.channels).arg(static_cast<int>(MaxChannelsPerAudioBuffer));
+				info.channels = MaxChannelsPerAudioBuffer;
+				info.layout = AudioChannelLayout::standard(
+					static_cast<ch_cnt_t>(info.channels));
+			}
+			buses.push_back({info, totalChannels});
+			totalChannels += info.channels;
+		}
+
+		const int declared = direction == bridge::BusDirection::Input
+			? (m_plugin ? m_plugin->audioInputCount() : 0)
+			: (m_plugin ? m_plugin->audioOutputCount() : 0);
+
+		// The flat channel lists are defined as the concatenation of the
+		// reported buses. Keep the adapter's declared count allocated even
+		// when its metadata disagrees, but never invent a bus for it.
+		if (declared > totalChannels)
+		{
+			m_busLimitations << QStringLiteral(
+				"%1 channels are reported without a matching audio bus and are not connected.")
+				.arg(directionName);
+			totalChannels = declared;
+		}
+		else if (declared < totalChannels)
+		{
+			m_busLimitations << QStringLiteral(
+				"Audio %1 buses report more channels than the adapter's flat channel list.")
+				.arg(directionName);
+		}
+	};
+
+	build(bridge::BusDirection::Input, m_inputBuses, m_inputBufferChannels, QStringLiteral("input"));
+	build(bridge::BusDirection::Output, m_outputBuses, m_outputBufferChannels, QStringLiteral("output"));
+
+	if (m_plugin) { m_busLimitations += m_plugin->audioBusLimitations(); }
 }
 
 void MxmPluginBridge::ensureInitialized()
@@ -267,8 +447,10 @@ void MxmPluginBridge::ensureInitialized()
 	m_initializedSampleRate = sampleRate;
 	m_initializedBlockSize = blockSize;
 
-	const int in = m_plugin->audioInputCount();
-	const int out = m_plugin->audioOutputCount();
+	rebuildBusTopology();
+
+	const int in = std::max(m_inputBufferChannels, m_plugin->audioInputCount());
+	const int out = std::max(m_outputBufferChannels, m_plugin->audioOutputCount());
 	m_inputBuffers.assign(static_cast<std::size_t>(in * blockSize), 0.0f);
 	m_outputBuffers.assign(static_cast<std::size_t>(out * blockSize), 0.0f);
 	m_inputPtrs.resize(static_cast<std::size_t>(in));
@@ -283,61 +465,208 @@ void MxmPluginBridge::ensureInitialized()
 	}
 
 	m_plugin->setActive(true);
+	m_latencySamples.store(m_plugin->latencySamples(), std::memory_order_relaxed);
 }
 
-void MxmPluginBridge::copyBuffersFromLmms(const SampleFrame* buf, f_cnt_t frames)
+const MxmPluginBridge::Bus* MxmPluginBridge::findBus(
+	const std::vector<Bus>& buses, int busIndex) const
 {
-	const int in = m_plugin->audioInputCount();
-	if (in == 0 || !m_initialized)
+	if (buses.empty()) { return nullptr; }
+	if (busIndex < 0)
 	{
-		return;
-	}
-
-	const int32_t blockSize = m_initializedBlockSize;
-	if (in == 1)
-	{
-		for (f_cnt_t f = 0; f < frames; ++f)
+		for (const Bus& bus : buses)
 		{
-			m_inputBuffers[static_cast<std::size_t>(f)] = buf[f].left();
+			if (bus.info.isMain) { return &bus; }
 		}
+		return &buses.front();
 	}
-	else
+	for (const Bus& bus : buses)
 	{
-		for (f_cnt_t f = 0; f < frames; ++f)
-		{
-			m_inputBuffers[static_cast<std::size_t>(f)] = buf[f].left();
-			m_inputBuffers[static_cast<std::size_t>(blockSize + f)] = buf[f].right();
-		}
+		if (bus.info.index == busIndex) { return &bus; }
 	}
+	return nullptr;
 }
 
-void MxmPluginBridge::copyBuffersToLmms(SampleFrame* buf, f_cnt_t frames) const
+void MxmPluginBridge::copyInputBus(const Bus& bus, PlanarBufferView<const float> src,
+	const AudioChannelLayout& srcLayout, f_cnt_t frames,
+	const AudioChannelMapping& mapping, float amount)
 {
-	const int out = m_plugin->audioOutputCount();
-	if (out == 0)
+	if (bus.info.channels <= 0) { return; }
+
+	const auto block = static_cast<std::size_t>(m_initializedBlockSize);
+	float* busStart = m_inputBuffers.data() + static_cast<std::size_t>(bus.offset) * block;
+	std::fill_n(busStart, static_cast<std::size_t>(bus.info.channels) * block, 0.0f);
+	if (src.empty()) { return; }
+
+	const auto layout = srcLayout.channels() <= src.channels()
+		? srcLayout : AudioChannelLayout::discrete(src.channels());
+	const auto count = std::min({frames, static_cast<f_cnt_t>(m_initializedBlockSize), src.frames()});
+	if (mapping.isExplicit())
 	{
-		zeroSampleFrames(buf, frames);
+		if (!mapping.isValid(layout.channels(), bus.info.layout.channels())) { return; }
+		auto dst = PlanarBufferView<float>{m_inputPtrs.data() + bus.offset,
+			static_cast<ch_cnt_t>(bus.info.channels),
+			static_cast<f_cnt_t>(m_initializedBlockSize)};
+		addPlanarMapped(mapping, src, dst, amount, count);
 		return;
 	}
+	copyInputToPlugin(busStart, m_initializedBlockSize, bus.info.layout, count, layout,
+		amount, src);
+}
 
-	const int32_t blockSize = m_initializedBlockSize;
-	if (out == 1)
+void MxmPluginBridge::copyOutputBus(const Bus& bus, PlanarBufferView<float> dst,
+	const AudioChannelLayout& dstLayout, f_cnt_t frames,
+	float wet, float dry, bool mix) const
+{
+	if (bus.info.channels <= 0 || dst.empty()) { return; }
+
+	const auto layout = dstLayout.channels() <= dst.channels()
+		? dstLayout : AudioChannelLayout::discrete(dst.channels());
+	const auto count = std::min({frames, static_cast<f_cnt_t>(m_initializedBlockSize), dst.frames()});
+	if (count == 0) { return; }
+
+	const auto targets = convertedDestinationChannels(bus.info.layout, layout);
+	for (ch_cnt_t channel = 0; channel < layout.channels(); ++channel)
 	{
-		for (f_cnt_t f = 0; f < frames; ++f)
+		if (!targets.test(channel)) { continue; }
+		auto* samples = dst.bufferPtr(channel);
+		if (mix)
 		{
-			const float v = m_outputBuffers[static_cast<std::size_t>(f)];
-			buf[f].setLeft(v);
-			buf[f].setRight(v);
+			if (dry != 1.0f)
+			{
+				for (f_cnt_t frame = 0; frame < count; ++frame) { samples[frame] *= dry; }
+			}
+		}
+		else
+		{
+			std::fill_n(samples, count, 0.0f);
 		}
 	}
-	else
+
+	const auto src = PlanarBufferView<const float>{
+		reinterpret_cast<const float* const*>(m_outputPtrs.data() + bus.offset),
+		static_cast<ch_cnt_t>(bus.info.channels), count};
+	auto dstView = PlanarBufferView<float>{dst.data(), layout.channels(), count};
+	addPlanarConverted(src, bus.info.layout, dstView, layout, mix ? wet : 1.0f);
+}
+
+void MxmPluginBridge::copyBuffersFromLmms(PlanarBufferView<const float> src,
+	const AudioChannelLayout& srcLayout, f_cnt_t frames, int busIndex,
+	const AudioChannelMapping& mapping, float amount)
+{
+	if (!m_initialized || !m_plugin) { return; }
+	const Bus* bus = findBus(m_inputBuses, busIndex);
+	if (!bus) { return; }
+	copyInputBus(*bus, src, srcLayout, frames, mapping, amount);
+}
+
+void MxmPluginBridge::copyBuffersToLmms(PlanarBufferView<float> dst,
+	const AudioChannelLayout& dstLayout, f_cnt_t frames, int busIndex) const
+{
+	if (dst.empty()) { return; }
+
+	const Bus* bus = findBus(m_outputBuses, busIndex);
+	if (!m_initialized || !bus)
 	{
-		for (f_cnt_t f = 0; f < frames; ++f)
+		for (ch_cnt_t channel = 0; channel < dst.channels(); ++channel)
 		{
-			buf[f].setLeft(m_outputBuffers[static_cast<std::size_t>(f)]);
-			buf[f].setRight(m_outputBuffers[static_cast<std::size_t>(blockSize + f)]);
+			std::fill_n(dst.bufferPtr(channel), dst.frames(), 0.0f);
+		}
+		return;
+	}
+	copyOutputBus(*bus, dst, dstLayout, frames, 1.0f, 0.0f, false);
+}
+
+void MxmPluginBridge::mixBuffersToLmms(PlanarBufferView<float> dst,
+	const AudioChannelLayout& dstLayout, f_cnt_t frames,
+	float wet, float dry, int busIndex) const
+{
+	const Bus* bus = findBus(m_outputBuses, busIndex);
+	if (!m_initialized || !bus) { return; }
+	copyOutputBus(*bus, dst, dstLayout, frames, wet, dry, true);
+}
+
+int MxmPluginBridge::audioBusCount(bridge::BusDirection direction) const
+{
+	return m_plugin ? m_plugin->audioBusCount(direction) : 0;
+}
+
+bool MxmPluginBridge::audioBusInfo(bridge::BusDirection direction, int index,
+	bridge::AudioBusInfo& out) const
+{
+	if (!m_plugin || index < 0) { return false; }
+
+	out = {};
+	out.index = index;
+	if (!m_plugin->audioBusInfo(direction, index, out)) { return false; }
+
+	if (out.layout.channels() != out.channels)
+	{
+		out.layout = AudioChannelLayout::standard(static_cast<ch_cnt_t>(out.channels));
+	}
+	if (out.id.isEmpty())
+	{
+		out.id = QStringLiteral("%1:%2")
+			.arg(direction == bridge::BusDirection::Input
+				? QStringLiteral("input") : QStringLiteral("output"))
+			.arg(out.index);
+	}
+	return true;
+}
+
+bool MxmPluginBridge::audioMainBusInfo(bridge::BusDirection direction,
+	bridge::AudioBusInfo& out) const
+{
+	if (!m_initialized) { return false; }
+	const auto& buses = direction == bridge::BusDirection::Input
+		? m_inputBuses : m_outputBuses;
+	const Bus* bus = findBus(buses, -1);
+	if (!bus) { return false; }
+	out = bus->info;
+	return true;
+}
+
+bool MxmPluginBridge::audioBusInfoById(bridge::BusDirection direction, const QString& id,
+	bridge::AudioBusInfo& out) const
+{
+	for (int index = 0; index < audioBusCount(direction); ++index)
+	{
+		bridge::AudioBusInfo info;
+		if (!audioBusInfo(direction, index, info)) { continue; }
+		if (info.id == id)
+		{
+			out = info;
+			return true;
 		}
 	}
+	return false;
+}
+
+int MxmPluginBridge::audioBusIndexById(bridge::BusDirection direction, const QString& id) const
+{
+	bridge::AudioBusInfo info;
+	return audioBusInfoById(direction, id, info) ? info.index : -1;
+}
+
+PlanarBufferView<float> MxmPluginBridge::audioInputBus(int busIndex)
+{
+	const Bus* bus = m_initialized ? findBus(m_inputBuses, busIndex) : nullptr;
+	if (!bus) { return {}; }
+	return {m_inputPtrs.data() + bus->offset, static_cast<ch_cnt_t>(bus->info.channels),
+		static_cast<f_cnt_t>(m_initializedBlockSize)};
+}
+
+PlanarBufferView<const float> MxmPluginBridge::audioOutputBus(int busIndex) const
+{
+	const Bus* bus = m_initialized ? findBus(m_outputBuses, busIndex) : nullptr;
+	if (!bus) { return {}; }
+	return {reinterpret_cast<const float* const*>(m_outputPtrs.data() + bus->offset),
+		static_cast<ch_cnt_t>(bus->info.channels), static_cast<f_cnt_t>(m_initializedBlockSize)};
+}
+
+QStringList MxmPluginBridge::audioBusLimitations() const
+{
+	return m_busLimitations;
 }
 
 void MxmPluginBridge::run(f_cnt_t frames)
@@ -351,14 +680,27 @@ void MxmPluginBridge::run(f_cnt_t frames)
 		return;
 	}
 
-	// Drain pending note events into the plugin.
-	std::vector<bridge::NoteEvent> events;
+	// Drain pending note events lock-free and stably sort by sampleOffset so
+	// concurrent multicore producers always deliver deterministic in-block order.
+	std::size_t eventCount = 0;
+	while (eventCount < EventQueueCapacity && m_pendingEvents.tryPop(m_eventScratch[eventCount]))
 	{
-		std::lock_guard<std::mutex> lock(m_eventMutex);
-		events.swap(m_pendingEvents);
+		++eventCount;
 	}
-	for (const bridge::NoteEvent& e : events)
+	for (std::size_t i = 1; i < eventCount; ++i)
 	{
+		const bridge::NoteEvent key = m_eventScratch[i];
+		std::size_t j = i;
+		while (j > 0 && m_eventScratch[j - 1].sampleOffset > key.sampleOffset)
+		{
+			m_eventScratch[j] = m_eventScratch[j - 1];
+			--j;
+		}
+		m_eventScratch[j] = key;
+	}
+	for (std::size_t i = 0; i < eventCount; ++i)
+	{
+		const bridge::NoteEvent& e = m_eventScratch[i];
 		if (e.type == bridge::NoteEvent::Type::NoteOn)
 		{
 			m_plugin->noteOn(e.sampleOffset, e.channel, e.pitch, e.velocity);
@@ -370,6 +712,8 @@ void MxmPluginBridge::run(f_cnt_t frames)
 	}
 
 	queueAllPendingParameters();
+
+	const auto count = std::min<f_cnt_t>(frames, static_cast<f_cnt_t>(m_initializedBlockSize));
 
 	bridge::ProcessContext ctx;
 	Song* song = Engine::getSong();
@@ -386,11 +730,26 @@ void MxmPluginBridge::run(f_cnt_t frames)
 		ctx.timeSigNumerator = song->getTimeSigModel().getNumerator();
 		ctx.timeSigDenominator = song->getTimeSigModel().getDenominator();
 		ctx.playing = song->isPlaying() || song->isExporting();
-		ctx.recording = song->isRecording();
+		ctx.recording = song->recording().isCapturing();
 	}
 
+	// Clear outputs before processing so an adapter that leaves a bus
+	// untouched cannot leak the previous period. Inputs are cleared afterwards
+	// so an unconnected auxiliary/sidechain bus is silent on the next block.
+	std::fill(m_outputBuffers.begin(), m_outputBuffers.end(), 0.0f);
 	m_plugin->process(m_inputPtrs.empty() ? nullptr : m_inputPtrs.data(),
-		m_outputPtrs.empty() ? nullptr : m_outputPtrs.data(), static_cast<int32_t>(frames), ctx);
+		m_outputPtrs.empty() ? nullptr : m_outputPtrs.data(), static_cast<int32_t>(count), ctx);
+	std::fill(m_inputBuffers.begin(), m_inputBuffers.end(), 0.0f);
+	m_processGeneration.fetch_add(1, std::memory_order_relaxed);
+
+	// Detect audio-thread latency updates (e.g. LV2/LADSPA control-output ports)
+	// with a lock-free atomic flag; never allocate or post Qt events here.
+	const auto reportedLatency = m_plugin->latencySamples();
+	if (reportedLatency != m_latencySamples.load(std::memory_order_relaxed))
+	{
+		m_latencySamples.store(reportedLatency, std::memory_order_release);
+		if (auto* mixer = Engine::mixer()) { mixer->requestLatencyRecalculation(); }
+	}
 }
 
 void MxmPluginBridge::handleMidiEvent(const MidiEvent& event, f_cnt_t offset)
@@ -429,8 +788,10 @@ void MxmPluginBridge::handleMidiEvent(const MidiEvent& event, f_cnt_t offset)
 		return;
 	}
 
-	std::lock_guard<std::mutex> lock(m_eventMutex);
-	m_pendingEvents.push_back(ne);
+	if (!m_pendingEvents.tryPush(ne))
+	{
+		m_droppedMidiEvents.fetch_add(1, std::memory_order_relaxed);
+	}
 }
 
 //------------------------------------------------------------------------

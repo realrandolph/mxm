@@ -31,6 +31,7 @@
 
 class QLabel;
 class QScrollBar;
+class QToolButton;
 
 namespace mxm
 {
@@ -194,6 +195,7 @@ public:
 protected:
 	void resizeEvent( QResizeEvent * event ) override;
 	void changeEvent( QEvent * ) override;
+	void updateRecordingStatus();
 
 protected slots:
 	void play() override;
@@ -203,6 +205,11 @@ protected slots:
 	void adjustUiAfterProjectLoad();
 
 	void updateSnapLabel();
+
+private:
+	QAction* m_sessionRecordAction = nullptr;
+	QToolButton* m_sessionRecordButton = nullptr;
+	QLabel* m_recordingOverlay = nullptr;
 
 signals:
 	void playTriggered();

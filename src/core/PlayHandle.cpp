@@ -23,6 +23,7 @@
  */
  
 #include "PlayHandle.h"
+#include "AudioBusHandle.h"
 #include "AudioEngine.h"
 #include "BufferManager.h"
 #include "Engine.h"
@@ -62,6 +63,19 @@ void PlayHandle::doProcessing()
 	else
 	{
 		play( nullptr );
+	}
+}
+
+
+void PlayHandle::onProcessingFinished()
+{
+	if (m_notifyBusOnComplete)
+	{
+		m_notifyBusOnComplete = false;
+		if (m_audioBusHandle)
+		{
+			m_audioBusHandle->incrementGraphDependencies();
+		}
 	}
 }
 

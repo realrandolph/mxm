@@ -34,6 +34,7 @@
 #include <weak_libjack.h>
 #endif
 
+#include <array>
 #include <atomic>
 #include <vector>
 #include <QMap>
@@ -114,6 +115,7 @@ private:
 
 	auto supportsTrackInputPorts() const -> bool override;
 	auto supportsExternalPatchbayInput() const -> bool override;
+	auto hardwareLatencyFrames() const -> f_cnt_t override;
 	auto registerTrackInputPort(quint64 id, const QString& name, ch_cnt_t channels) -> bool override;
 	void unregisterTrackInputPort(quint64 id) override;
 	void renameTrackInputPort(quint64 id, const QString& name) override;
@@ -139,12 +141,12 @@ private:
 	std::atomic_bool m_portsDisconnectedReported{false};
 
 #ifdef AUDIO_BUS_HANDLE_SUPPORT
-	struct StereoPort
+	struct BusPorts
 	{
-		jack_port_t* ports[2];
+		std::array<jack_port_t*, MaxChannelsPerAudioBuffer> ports{};
 	};
 
-	using JackPortMap = QMap<AudioBusHandle*, StereoPort>;
+	using JackPortMap = QMap<AudioBusHandle*, BusPorts>;
 	JackPortMap m_portMap;
 #endif
 

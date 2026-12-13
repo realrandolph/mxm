@@ -33,6 +33,8 @@
 #include "GuiApplication.h"
 #include "DummyPlugin.h"
 #include "AutomatableModel.h"
+#include "Mixer.h"
+#include "MxmPluginBridge.h"
 #include "Song.h"
 #include "PluginFactory.h"
 
@@ -67,6 +69,91 @@ Plugin::Plugin(const Descriptor * descriptor, Model * parent, const
 	if( m_descriptor == nullptr )
 	{
 		m_descriptor = &dummyPluginDescriptor;
+	}
+}
+
+Plugin::~Plugin()
+{
+	clearPluginBusRoutes();
+}
+
+auto Plugin::latencySamples() const -> f_cnt_t
+{
+	const auto* bridge = pluginBridge();
+	return bridge ? bridge->latencySamples() : 0;
+}
+
+void Plugin::notifyLatencyChanged()
+{
+	if (auto* mixer = Engine::mixer()) { mixer->requestLatencyRecalculation(); }
+}
+
+void Plugin::copyPluginBusInputs(f_cnt_t frames)
+{
+	auto* bridge = pluginBridge();
+	auto* mixer = Engine::mixer();
+	if (!bridge || !mixer) { return; }
+
+	for (const PluginBusRoute& route : m_pluginBusRoutes.routes())
+	{
+		if (route.direction != bridge::BusDirection::Input
+			|| !route.active || route.busIndex < 0)
+		{
+			continue;
+		}
+
+		AudioChannelLayout sourceLayout;
+		const auto source = mixer->channelBufferForPluginInput(this, route, sourceLayout);
+		if (source.empty()) { continue; }
+		bridge->copyBuffersFromLmms(source, sourceLayout, frames,
+			route.busIndex, route.mapping, route.amount);
+	}
+}
+
+auto Plugin::setPluginBusRoute(const PluginBusRoute& route) -> QString
+{
+	const auto error = pluginBusRouteError(route);
+	if (!error.isEmpty()) { return error; }
+	if (!m_pluginBusRoutes.set(route)) { return tr("The plugin bus assignment is invalid."); }
+	if (auto* mixer = Engine::mixer()) { mixer->refreshPluginBusRoutes(); }
+	return {};
+}
+
+auto Plugin::removePluginBusRoute(bridge::BusDirection direction, const QString& busId) -> QString
+{
+	if (!m_pluginBusRoutes.remove(direction, busId))
+	{
+		return tr("The plugin bus assignment does not exist.");
+	}
+	if (auto* mixer = Engine::mixer()) { mixer->refreshPluginBusRoutes(); }
+	return {};
+}
+
+auto Plugin::pluginBusRouteError(const PluginBusRoute& route) const -> QString
+{
+	auto* mixer = Engine::mixer();
+	return mixer ? mixer->pluginBusRouteError(this, route) : QString{};
+}
+
+void Plugin::clearPluginBusRoutes()
+{
+	if (m_pluginBusRoutes.routes().empty()) { return; }
+	m_pluginBusRoutes.clear();
+	if (auto* mixer = Engine::mixer()) { mixer->refreshPluginBusRoutes(); }
+}
+
+void Plugin::savePluginBusRoutes(QDomDocument& doc, QDomElement& element) const
+{
+	m_pluginBusRoutes.save(doc, element);
+}
+
+void Plugin::loadPluginBusRoutes(const QDomElement& element)
+{
+	const bool hadRoutes = !m_pluginBusRoutes.routes().empty();
+	m_pluginBusRoutes.load(element);
+	if (hadRoutes || !m_pluginBusRoutes.routes().empty())
+	{
+		if (auto* mixer = Engine::mixer()) { mixer->refreshPluginBusRoutes(); }
 	}
 }
 

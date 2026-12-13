@@ -34,14 +34,14 @@ namespace mxm
 {
 
 
-class StereoEnhancerEffect : public Effect
+class StereoEnhancerEffect : public StereoEffectAdapter
 {
 public:
 	StereoEnhancerEffect( Model * parent,
 	                      const Descriptor::SubPluginFeatures::Key * _key );
 	~StereoEnhancerEffect() override;
 
-	ProcessStatus processImpl(SampleFrame* buf, const f_cnt_t frames) override;
+	ProcessStatus processStereo(SampleFrame* buf, const f_cnt_t frames) override;
 	void processBypassedImpl() override;
 
 	EffectControls * controls() override

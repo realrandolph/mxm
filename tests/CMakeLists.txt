@@ -8,18 +8,27 @@ set(MXM_TESTS
 	src/core/AudioBufferTest.cpp
 	src/core/AudioChannelLayoutTest.cpp
 	src/core/AudioEngineCaptureTest.cpp
+	src/core/AudioEngineClockCorrelationTest.cpp
 	src/core/AudioEngineTrackInputTest.cpp
 	src/core/AutomatableModelTest.cpp
 	src/core/MathTest.cpp
+	src/core/InstrumentRoutingTest.cpp
+	src/core/LatencyCompensationTest.cpp
+	src/core/MixerLayoutTest.cpp
+	src/core/MulticoreSchedulerTest.cpp
+	src/core/MxmPluginBridgeTest.cpp
 	src/core/NoteTest.cpp
 	src/core/PerTrackRecordingTest.cpp
 	src/core/ProjectVersionTest.cpp
+	src/core/RecordingSessionTest.cpp
 	src/core/RelativePathsTest.cpp
 	src/core/SampleBufferTest.cpp
 	src/core/SampleCaptureTest.cpp
 	src/core/SampleDecoderChannelTest.cpp
 	src/core/SampleClipChannelTest.cpp
 	src/core/SampleTrackAssignmentTest.cpp
+	src/core/StereoEffectAdapterTest.cpp
+	src/core/SurroundHrtfTest.cpp
 	src/core/TimelineTest.cpp
 	src/tracks/AutomationTrackTest.cpp
 )
@@ -30,6 +39,14 @@ endif()
 
 if(MXM_HAVE_PORTAUDIO)
 	list(APPEND MXM_TESTS src/core/AudioPortAudioTrackInputTest.cpp)
+endif()
+
+if(MXM_HAVE_LV2)
+	list(APPEND MXM_TESTS src/core/Lv2PortBufferTest.cpp)
+endif()
+
+if(MXM_HAVE_VST)
+	list(APPEND MXM_TESTS src/core/Vst2BusContractTest.cpp)
 endif()
 
 foreach(MXM_TEST_SRC IN LISTS MXM_TESTS)
@@ -65,6 +82,26 @@ if(MXM_HAVE_OGGVORBIS)
 		MXM_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
 endif()
 
+# LADSPA bridge adapter test. The adapter is compiled directly into the test so
+# the plugin module does not need to be loaded or linked.
+add_executable(LadspaBridgeTest
+	src/core/LadspaBridgeTest.cpp
+	${CMAKE_SOURCE_DIR}/plugins/LadspaEffect/LadspaBridge.cpp
+)
+add_test(NAME LadspaBridgeTest COMMAND LadspaBridgeTest)
+set_tests_properties(LadspaBridgeTest PROPERTIES LABELS "unit;ladspa")
+target_include_directories(LadspaBridgeTest PRIVATE
+	$<TARGET_PROPERTY:mxmobjs,INCLUDE_DIRECTORIES>
+	${CMAKE_SOURCE_DIR}/plugins/LadspaEffect
+)
+target_static_libraries(LadspaBridgeTest PRIVATE mxmobjs)
+target_link_libraries(LadspaBridgeTest PRIVATE
+	${QT_LIBRARIES}
+	${QT_QTTEST_LIBRARY}
+)
+target_compile_features(LadspaBridgeTest PRIVATE cxx_std_20)
+target_compile_definitions(LadspaBridgeTest PRIVATE MXM_TESTING)
+
 # Native VST3 host adapter test (no GUI session required).
 if(MXM_HAVE_VST3 AND TARGET vst3base)
 	add_executable(Vst3AdapterTest src/core/Vst3AdapterTest.cpp)
@@ -73,8 +110,10 @@ if(MXM_HAVE_VST3 AND TARGET vst3base)
 		LABELS "unit;vst3"
 		TIMEOUT 300
 	)
-	target_include_directories(Vst3AdapterTest PRIVATE ${CMAKE_SOURCE_DIR}/include)
+	target_include_directories(Vst3AdapterTest PRIVATE ${CMAKE_SOURCE_DIR}/include ${CMAKE_BINARY_DIR})
 	target_link_libraries(Vst3AdapterTest PRIVATE vst3base Qt${QT_VERSION_MAJOR}::Core)
+	target_static_libraries(Vst3AdapterTest PRIVATE mxmobjs)
+	target_link_libraries(Vst3AdapterTest PRIVATE ${QT_LIBRARIES})
 	target_compile_features(Vst3AdapterTest PRIVATE cxx_std_20)
 	# End-to-end render test through the mxm CLI (no GUI session required).
 	add_executable(Vst3RenderTest src/core/Vst3RenderTest.cpp)
@@ -83,8 +122,10 @@ if(MXM_HAVE_VST3 AND TARGET vst3base)
 		LABELS "integration;render;vst3"
 		TIMEOUT 300
 	)
-	target_include_directories(Vst3RenderTest PRIVATE ${CMAKE_SOURCE_DIR}/include)
+	target_include_directories(Vst3RenderTest PRIVATE ${CMAKE_SOURCE_DIR}/include ${CMAKE_BINARY_DIR})
 	target_link_libraries(Vst3RenderTest PRIVATE vst3base Qt${QT_VERSION_MAJOR}::Core)
+	target_static_libraries(Vst3RenderTest PRIVATE mxmobjs)
+	target_link_libraries(Vst3RenderTest PRIVATE ${QT_LIBRARIES})
 	target_compile_features(Vst3RenderTest PRIVATE cxx_std_20)
 	if(MXM_BUILD_LINUX)
 		set_tests_properties(Vst3AdapterTest Vst3RenderTest PROPERTIES

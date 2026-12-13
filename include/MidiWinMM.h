@@ -31,6 +31,8 @@
 #include <windows.h>
 #include <mmsystem.h>
 
+#include <QMutex>
+
 #include "MidiClient.h"
 #include "MidiPort.h"
 
@@ -121,6 +123,14 @@ private:// slots:
 
 
 private:
+	//! Anchor mapping a device's WinMM millisecond counter, which restarts at
+	//! midiInStart(), onto the monotonic clock.
+	struct InputClock
+	{
+		MidiEvent::InputTimestamp anchor;
+		DWORD lastTimestamp = 0;
+	};
+
 	void openDevices();
 	void closeDevices();
 
@@ -128,10 +138,18 @@ private:
 						DWORD_PTR _inst,
 						DWORD_PTR _param1,
 							DWORD_PTR _param2 );
-	void handleInputEvent( HMIDIIN _hm, DWORD _ev );
+	void handleInputEvent( HMIDIIN _hm, DWORD _ev,
+				MidiEvent::InputTimestamp _inputTime );
+	MidiEvent::InputTimestamp inputTimestamp( HMIDIIN _hm,
+							DWORD _winmmTime );
+	void resetInputClock( HMIDIIN _hm,
+				MidiEvent::InputTimestamp _startTime );
+	void clearInputClocks();
 
 	QMap<HMIDIIN, QString> m_inputDevices;
 	QMap<HMIDIOUT, QString> m_outputDevices;
+	QMap<HMIDIIN, InputClock> m_inputClocks;
+	QMutex m_inputClockMutex;
 
 	// subscriptions
 	using SubMap = QMap<QString, MidiPortList>;

@@ -28,6 +28,7 @@
 
 
 #include "AudioBusHandle.h"
+#include "ComboBoxModel.h"
 #include "InstrumentFunctions.h"
 #include "InstrumentSoundShaping.h"
 #include "Microtuner.h"
@@ -147,6 +148,10 @@ public:
 	{
 		return &m_audioBusHandle;
 	}
+	const AudioBusHandle* audioBusHandle() const
+	{
+		return &m_audioBusHandle;
+	}
 
 	MidiPort * midiPort()
 	{
@@ -227,6 +232,16 @@ public:
 		return &m_panningModel;
 	}
 
+	FloatModel * surroundFrontBackModel()
+	{
+		return &m_surroundFrontBackModel;
+	}
+
+	FloatModel * lfeSendModel()
+	{
+		return &m_lfeSendModel;
+	}
+
 	IntModel* pitchRangeModel()
 	{
 		return &m_pitchRangeModel;
@@ -235,6 +250,13 @@ public:
 	IntModel * mixerChannelModel()
 	{
 		return &m_mixerChannelModel;
+	}
+
+	//! @returns the selectable channel layouts of this track's output bus.
+	ComboBoxModel* channelLayoutModel() { return &m_channelLayoutModel; }
+	auto channelLayout() const -> const AudioChannelLayout&
+	{
+		return m_audioBusHandle.channelLayout();
 	}
 
 	BoolModel* useMasterPitchModel()
@@ -280,6 +302,7 @@ protected slots:
 	void updatePitch();
 	void updatePitchRange();
 	void updateMixerChannel();
+	void updateChannelLayout();
 
 
 private:
@@ -311,15 +334,19 @@ private:
 
 	FloatModel m_volumeModel;
 	FloatModel m_panningModel;
+	FloatModel m_surroundFrontBackModel;
+	FloatModel m_lfeSendModel;
 
+	Instrument * m_instrument = nullptr;
 	AudioBusHandle m_audioBusHandle;
 
 	FloatModel m_pitchModel;
 	IntModel m_pitchRangeModel;
 	IntModel m_mixerChannelModel;
+	ComboBoxModel m_channelLayoutModel;
+	std::vector<AudioChannelLayout> m_layoutChoices;
 	BoolModel m_useMasterPitchModel;
 
-	Instrument * m_instrument;
 	InstrumentSoundShaping m_soundShaping;
 	InstrumentFunctionArpeggio m_arpeggio;
 	InstrumentFunctionNoteStacking m_noteStacking;

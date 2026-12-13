@@ -60,7 +60,6 @@ enum VstRemoteMessageIDs
 	IdVstClosePlugin,
 	IdVstSetTempo,
 	IdVstSetLanguage,
-	IdVstGetParameterCount,
 	IdVstGetParameterDump,
 	IdVstSetParameterDump,
 	IdVstProgramNames,
@@ -69,10 +68,7 @@ enum VstRemoteMessageIDs
 	IdVstSetProgram,
 	IdVstRotateProgram,
 	IdVstIdleUpdate,
-	IdVstLoadAllParameterDisplays,
 	IdVstLoadAllParameterLabels,
-	IdVstUpdateParameterDisplay,
-	IdVstUpdateParameterLabel,
 
 	// remoteVstPlugin -> vstPlugin
 	IdVstFailedLoadingPlugin,
@@ -82,11 +78,10 @@ enum VstRemoteMessageIDs
 	IdVstPluginVersion,
 	IdVstPluginVendorString,
 	IdVstPluginProductString,
-	IdVstPluginPresetsString,
 	IdVstPluginUniqueID,
 	IdVstSetParameter,
-	IdVstParameterCount,
-	IdVstParameterDump
+	IdVstParameterDump,
+	IdVstPluginLatency
 
 } ;
 

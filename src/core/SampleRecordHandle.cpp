@@ -29,12 +29,15 @@
 
 #include <QMetaObject>
 
+#include "AudioChannelBuffer.h"
 #include "AudioChannelLayout.h"
 #include "AudioEngine.h"
 #include "Engine.h"
+#include "RecordingSession.h"
 #include "SampleCapture.h"
 #include "SampleClip.h"
 #include "SampleTrack.h"
+#include "Song.h"
 
 
 namespace mxm
@@ -54,9 +57,33 @@ SampleRecordHandle::SampleRecordHandle(SampleClip* clip, std::shared_ptr<SampleR
 	{
 		m_recordChannel = m_track->recordChannel();
 		m_inputMonitoring = m_track->isInputMonitoring();
-		if (m_inputMonitoring) { setAudioBusHandle(m_track->audioBusHandle()); }
+		if (m_inputMonitoring)
+		{
+			auto* bus = m_track->audioBusHandle();
+			setAudioBusHandle(bus);
+			if (bus)
+			{
+				prepareForBusLayout(bus->channelLayout(), Engine::audioEngine()->framesPerPeriod());
+			}
+		}
 	}
 	setUsesBuffer(m_inputMonitoring);
+}
+
+
+
+
+void SampleRecordHandle::prepareForBusLayout(const AudioChannelLayout& layout, f_cnt_t frames)
+{
+	if (!m_inputMonitoring || m_recordChannel != 0 || layout.channels() <= DEFAULT_CHANNELS)
+	{
+		return;
+	}
+	if (!m_multichannelBuffer || m_multichannelLayout != layout || m_multichannelBuffer->frames() != frames)
+	{
+		m_multichannelLayout = layout;
+		m_multichannelBuffer = createChannelBuffer(frames, m_multichannelLayout);
+	}
 }
 
 
@@ -76,6 +103,7 @@ SampleRecordHandle::~SampleRecordHandle()
 
 void SampleRecordHandle::play(SampleFrame* workingBuffer)
 {
+	m_useMultichannel = false;
 	if (!m_track || !m_session->active.load(std::memory_order_relaxed)) { return; }
 
 	auto* engine = Engine::audioEngine();
@@ -86,6 +114,7 @@ void SampleRecordHandle::play(SampleFrame* workingBuffer)
 		m_session->inputUnavailable.store(true, std::memory_order_relaxed);
 	}
 	const auto input = engine->trackInputBuffer(m_session->trackInputId);
+	const auto blockStart = engine->trackInputStartSample(m_session->trackInputId);
 	if (input.empty()) { return; }
 
 	const auto source = inputSourceView(input, m_session->source,
@@ -101,10 +130,34 @@ void SampleRecordHandle::play(SampleFrame* workingBuffer)
 
 	if (m_inputMonitoring && workingBuffer)
 	{
-		monitor(source, workingBuffer,
-			std::min(source.frames(), Engine::audioEngine()->framesPerPeriod()));
+		auto* bus = audioBusHandle();
+		const auto fpp = Engine::audioEngine()->framesPerPeriod();
+		if (bus && bus->channels() > DEFAULT_CHANNELS && m_recordChannel == 0
+			&& m_multichannelBuffer && m_multichannelLayout == bus->channelLayout()
+			&& m_multichannelBuffer->frames() >= fpp)
+		{
+			// Monitoring follows the track output layout. The capture itself
+			// keeps its original channel layout and is written unchanged below.
+			m_multichannelBuffer->silenceAllChannels();
+			const auto frames = std::min(source.frames(), fpp);
+			const auto start = source.frames() - frames;
+			std::array<const float*, MaxChannelsPerAudioBuffer> channelPointers{};
+			for (ch_cnt_t channel = 0; channel < source.channels(); ++channel)
+			{
+				channelPointers[channel] = source.bufferPtr(channel) + start;
+			}
+			addPlanarConverted(
+				{channelPointers.data(), source.channels(), frames}, m_session->source.layout,
+				logicalBuffers(*m_multichannelBuffer, m_multichannelLayout), m_multichannelLayout);
+			m_multichannelBuffer->updateAllSilenceFlags();
+			m_useMultichannel = true;
+		}
+		else
+		{
+			monitor(source, workingBuffer, std::min(source.frames(), fpp));
+		}
 	}
-	writeBuffer(source);
+	writeBuffer(source, blockStart);
 }
 
 
@@ -160,11 +213,19 @@ bool SampleRecordHandle::isFromTrack( const Track * _track ) const
 
 
 
-void SampleRecordHandle::writeBuffer( PlanarBufferView<const float> frames )
+void SampleRecordHandle::writeBuffer(PlanarBufferView<const float> frames, std::uint64_t blockStart)
 {
 	if (frames.empty() || !m_session->capture) { return; }
+	const auto window = Engine::getSong()->recording().slice(blockStart, frames.frames());
+	if (window.count == 0) { return; }
 
-	m_session->capture->write(frames, m_session->destinationChannels);
+	auto sliced = std::array<const float*, MaxChannelsPerAudioBuffer>{};
+	for (ch_cnt_t channel = 0; channel < frames.channels(); ++channel)
+	{
+		sliced[channel] = frames.bufferPtr(channel) + window.skip;
+	}
+	m_session->capture->write(
+		{sliced.data(), frames.channels(), window.count}, m_session->destinationChannels);
 	m_session->recordedFrames.store(m_session->capture->recordedFrames(), std::memory_order_relaxed);
 }
 

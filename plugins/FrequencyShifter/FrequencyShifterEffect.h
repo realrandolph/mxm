@@ -39,14 +39,14 @@
 namespace mxm
 {
 
-class FrequencyShifterEffect : public Effect
+class FrequencyShifterEffect : public StereoEffectAdapter
 {
 	Q_OBJECT
 public:
 	FrequencyShifterEffect(Model* parent, const Descriptor::SubPluginFeatures::Key* key);
 	~FrequencyShifterEffect() override = default;
 
-	ProcessStatus processImpl(SampleFrame* buf, const f_cnt_t frames) override;
+	ProcessStatus processStereo(SampleFrame* buf, const f_cnt_t frames) override;
 	EffectControls* controls() override
 	{
 		return &m_controls;

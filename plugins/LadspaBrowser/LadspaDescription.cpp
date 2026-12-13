@@ -32,7 +32,6 @@
 
 #include "Engine.h"
 #include "Ladspa2MXM.h"
-#include "mxm_constants.h"
 
 
 namespace mxm::gui
@@ -73,11 +72,8 @@ LadspaDescription::LadspaDescription( QWidget * _parent,
 	QList<QString> pluginNames;
 	for (const auto& plugin : plugins)
 	{
-		if (_type != LadspaPluginType::Valid || manager->getDescription(plugin.second)->inputChannels <= DEFAULT_CHANNELS)
-		{
-			pluginNames.push_back(plugin.first);
-			m_pluginKeys.push_back(plugin.second);
-		}
+		pluginNames.push_back(plugin.first);
+		m_pluginKeys.push_back(plugin.second);
 	}
 
 	auto pluginsBox = new QGroupBox(tr("Plugins"), this);

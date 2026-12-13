@@ -51,6 +51,55 @@ namespace mxm
 using namespace Steinberg;
 using namespace Steinberg::Vst;
 
+namespace
+{
+auto toVst3Direction(bridge::BusDirection direction) -> BusDirection
+{
+	return direction == bridge::BusDirection::Input ? BusDirections::kInput : BusDirections::kOutput;
+}
+
+auto toMxmRole(Speaker speaker) -> SpeakerRole
+{
+	switch (speaker)
+	{
+	case kSpeakerL: return SpeakerRole::FrontLeft;
+	case kSpeakerR: return SpeakerRole::FrontRight;
+	case kSpeakerC:
+	case kSpeakerM: return SpeakerRole::FrontCenter;
+	case kSpeakerLfe: return SpeakerRole::Lfe;
+	case kSpeakerLs: return SpeakerRole::BackLeft;
+	case kSpeakerRs: return SpeakerRole::BackRight;
+	case kSpeakerSl: return SpeakerRole::SideLeft;
+	case kSpeakerSr: return SpeakerRole::SideRight;
+	case kSpeakerLc: return SpeakerRole::FrontLeftOfCenter;
+	case kSpeakerRc: return SpeakerRole::FrontRightOfCenter;
+	case kSpeakerCs: return SpeakerRole::BackCenter;
+	case kSpeakerTfl: return SpeakerRole::TopFrontLeft;
+	case kSpeakerTfr: return SpeakerRole::TopFrontRight;
+	case kSpeakerTrl: return SpeakerRole::TopBackLeft;
+	case kSpeakerTrr: return SpeakerRole::TopBackRight;
+	default: return SpeakerRole::Unknown;
+	}
+}
+
+//! Converts a VST3 speaker arrangement in its defined channel order.
+auto toMxmLayout(SpeakerArrangement arrangement) -> AudioChannelLayout
+{
+	const int channels = SpeakerArr::getChannelCount(arrangement);
+	if (channels <= 0) { return {}; }
+
+	AudioChannelLayout::Roles roles{};
+	int index = 0;
+	for (int bit = 0; bit < 64 && index < channels; ++bit)
+	{
+		const auto speaker = static_cast<Speaker>(SpeakerArrangement{1} << bit);
+		if ((arrangement & speaker) == 0) { continue; }
+		roles[static_cast<std::size_t>(index++)] = toMxmRole(speaker);
+	}
+	return AudioChannelLayout{static_cast<ch_cnt_t>(channels), roles};
+}
+} // namespace
+
 //------------------------------------------------------------------------
 // Internal host classes
 //------------------------------------------------------------------------
@@ -84,6 +133,10 @@ public:
 		if (auto* host = m_plugin->host())
 		{
 			host->restartRequested(flags);
+			if (flags & RestartFlags::kLatencyChanged)
+			{
+				host->latencyChanged();
+			}
 		}
 		return kResultOk;
 	}
@@ -529,81 +582,119 @@ bool Vst3Plugin::setupBusLayout()
 	const int inBusCount = m_component->getBusCount(MediaTypes::kAudio, BusDirections::kInput);
 	const int outBusCount = m_component->getBusCount(MediaTypes::kAudio, BusDirections::kOutput);
 
-	int inChannels = 0;
-	int outChannels = 0;
-	if (inBusCount > 0)
+	// MXM is a stereo-compatible host. If a main bus is mono, ask the plugin to
+	// run it as stereo so the existing stereo path keeps both sides. Auxiliary
+	// bus arrangements are passed through unchanged.
+	std::vector<SpeakerArrangement> inputArrangements(std::max(0, inBusCount), SpeakerArr::kEmpty);
+	std::vector<SpeakerArrangement> outputArrangements(std::max(0, outBusCount), SpeakerArr::kEmpty);
+	bool needArrangements = false;
+	for (int bus = 0; bus < inBusCount; ++bus)
 	{
-		BusInfo info;
-		if (m_component->getBusInfo(MediaTypes::kAudio, BusDirections::kInput, 0, info) == kResultOk)
+		SpeakerArrangement arrangement = SpeakerArr::kEmpty;
+		if (m_processor->getBusArrangement(BusDirections::kInput, bus, arrangement) == kResultOk)
 		{
-			inChannels = info.channelCount;
+			inputArrangements[static_cast<std::size_t>(bus)] = arrangement;
+		}
+		if (bus == 0 && SpeakerArr::getChannelCount(arrangement) < 2)
+		{
+			inputArrangements[0] = SpeakerArr::kStereo;
+			needArrangements = true;
 		}
 	}
-	if (outBusCount > 0)
+	for (int bus = 0; bus < outBusCount; ++bus)
 	{
-		BusInfo info;
-		if (m_component->getBusInfo(MediaTypes::kAudio, BusDirections::kOutput, 0, info) == kResultOk)
+		SpeakerArrangement arrangement = SpeakerArr::kEmpty;
+		if (m_processor->getBusArrangement(BusDirections::kOutput, bus, arrangement) == kResultOk)
 		{
-			outChannels = info.channelCount;
+			outputArrangements[static_cast<std::size_t>(bus)] = arrangement;
+		}
+		if (bus == 0 && SpeakerArr::getChannelCount(arrangement) < 2)
+		{
+			outputArrangements[0] = SpeakerArr::kStereo;
+			needArrangements = true;
 		}
 	}
-
-	// MXM is a stereo host. If the plugin's main bus is mono, ask it to run with
-	// a stereo arrangement so a single instance covers both channels.
-	const bool wantStereoIn = inBusCount > 0 && inChannels < 2;
-	const bool wantStereoOut = outChannels < 2;
-	if (wantStereoIn || wantStereoOut)
+	if (needArrangements)
 	{
-		const int maxIn = std::max(1, inBusCount);
-		const int maxOut = std::max(1, outBusCount);
-		std::vector<SpeakerArrangement> inputs(maxIn, SpeakerArr::kEmpty);
-		std::vector<SpeakerArrangement> outputs(maxOut, SpeakerArr::kEmpty);
-		if (inBusCount > 0)
-		{
-			inputs[0] = SpeakerArr::kStereo;
-		}
-		if (outBusCount > 0)
-		{
-			outputs[0] = SpeakerArr::kStereo;
-		}
-		if (m_processor->setBusArrangements(inputs.data(), maxIn, outputs.data(), maxOut) == kResultOk)
-		{
-			if (inBusCount > 0)
-			{
-				BusInfo info;
-				if (m_component->getBusInfo(MediaTypes::kAudio, BusDirections::kInput, 0, info) == kResultOk)
-				{
-					inChannels = info.channelCount;
-				}
-			}
-			if (outBusCount > 0)
-			{
-				BusInfo info;
-				if (m_component->getBusInfo(MediaTypes::kAudio, BusDirections::kOutput, 0, info) == kResultOk)
-				{
-					outChannels = info.channelCount;
-				}
-			}
-		}
+		m_processor->setBusArrangements(
+			inputArrangements.empty() ? nullptr : inputArrangements.data(), inBusCount,
+			outputArrangements.empty() ? nullptr : outputArrangements.data(), outBusCount);
 	}
 
-	// Activate the main input/output audio buses and the main event input bus.
-	if (inBusCount > 0)
+	// Every reported bus is addressable by the bridge. The host routes main,
+	// auxiliary and sidechain buses through explicit bus indices.
+	for (int bus = 0; bus < inBusCount; ++bus)
 	{
-		m_component->activateBus(MediaTypes::kAudio, BusDirections::kInput, 0, true);
+		m_component->activateBus(MediaTypes::kAudio, BusDirections::kInput, bus, true);
 	}
-	if (outBusCount > 0)
+	for (int bus = 0; bus < outBusCount; ++bus)
 	{
-		m_component->activateBus(MediaTypes::kAudio, BusDirections::kOutput, 0, true);
+		m_component->activateBus(MediaTypes::kAudio, BusDirections::kOutput, bus, true);
 	}
 	if (m_hasEventInput)
 	{
 		m_component->activateBus(MediaTypes::kEvent, BusDirections::kInput, 0, true);
 	}
 
-	m_numInputChannels = inChannels;
-	m_numOutputChannels = outChannels;
-	return outChannels > 0;
+	// Channel counts may change after setBusArrangements, so re-read them.
+	for (int bus = 0; bus < inBusCount; ++bus)
+	{
+		BusInfo info;
+		if (m_component->getBusInfo(MediaTypes::kAudio, BusDirections::kInput, bus, info) == kResultOk)
+		{
+			m_numInputChannels += info.channelCount;
+		}
+	}
+	for (int bus = 0; bus < outBusCount; ++bus)
+	{
+		BusInfo info;
+		if (m_component->getBusInfo(MediaTypes::kAudio, BusDirections::kOutput, bus, info) == kResultOk)
+		{
+			m_numOutputChannels += info.channelCount;
+		}
+	}
+	return m_numOutputChannels > 0;
+}
+
+int32_t Vst3Plugin::audioBusCount(bridge::BusDirection direction) const
+{
+	if (!m_component) { return 0; }
+	return m_component->getBusCount(MediaTypes::kAudio, toVst3Direction(direction));
+}
+
+bool Vst3Plugin::audioBusInfo(bridge::BusDirection direction, int32_t index,
+	bridge::AudioBusInfo& out) const
+{
+	if (!m_component) { return false; }
+
+	BusInfo info;
+	if (m_component->getBusInfo(MediaTypes::kAudio, toVst3Direction(direction), index, info) != kResultOk)
+	{
+		return false;
+	}
+
+	out = {};
+	out.index = index;
+	out.id = QStringLiteral("%1:%2")
+		.arg(direction == bridge::BusDirection::Input
+			? QStringLiteral("input") : QStringLiteral("output"))
+		.arg(index);
+	out.name = QString::fromStdString(StringConvert::convert(info.name));
+	out.channels = info.channelCount;
+	out.isMain = info.busType == BusTypes::kMain;
+
+	SpeakerArrangement arrangement = SpeakerArr::kEmpty;
+	if (m_processor
+		&& m_processor->getBusArrangement(toVst3Direction(direction), index, arrangement) == kResultOk
+		&& SpeakerArr::getChannelCount(arrangement) == out.channels)
+	{
+		out.layout = toMxmLayout(arrangement);
+	}
+	if (out.layout.channels() != out.channels)
+	{
+		out.layout = AudioChannelLayout::standard(static_cast<ch_cnt_t>(out.channels));
+	}
+	return true;
 }
 
 void Vst3Plugin::setActive(bool active)
@@ -620,6 +711,7 @@ void Vst3Plugin::setActive(bool active)
 			m_component->setActive(true);
 			m_processor->setProcessing(true);
 			m_active = true;
+			m_latencySamples.store(m_processor->getLatencySamples(), std::memory_order_relaxed);
 		}
 	}
 	else if (m_active)
@@ -627,6 +719,23 @@ void Vst3Plugin::setActive(bool active)
 		m_processor->setProcessing(false);
 		m_component->setActive(false);
 		m_active = false;
+	}
+}
+
+void Vst3Plugin::refreshLatency()
+{
+	if (!m_valid || !m_component || !m_processor) { return; }
+
+	// Per VST3 spec (RestartFlags::kLatencyChanged), deactivate and reactivate
+	// before re-querying IAudioProcessor::getLatencySamples().
+	if (m_active)
+	{
+		setActive(false);
+		setActive(true);
+	}
+	else
+	{
+		m_latencySamples.store(m_processor->getLatencySamples(), std::memory_order_relaxed);
 	}
 }
 
@@ -696,10 +805,12 @@ void Vst3Plugin::process(float* const* inputs, float* const* outputs,
 	m_processData.numSamples = numSamples;
 
 	// Point the input/output bus buffers at the (deinterleaved) buffers passed
-	// by the bridge.
+	// by the bridge. The flat channel lists are ordered by bus, so every main,
+	// auxiliary and sidechain bus keeps its identity and channel order.
 	for (int32_t b = 0; b < m_processData.numInputs; ++b)
 	{
 		AudioBusBuffers& bus = m_processData.inputs[b];
+		bus.silenceFlags = 0;
 		for (int32_t ch = 0; ch < bus.numChannels; ++ch)
 		{
 			bus.channelBuffers32[ch] = nullptr;
@@ -715,12 +826,22 @@ void Vst3Plugin::process(float* const* inputs, float* const* outputs,
 		}
 	}
 	ch = 0;
+	for (int32_t b = 0; b < m_processData.numOutputs; ++b)
+	{
+		AudioBusBuffers& bus = m_processData.outputs[b];
+		bus.silenceFlags = 0;
+		for (int32_t c = 0; c < bus.numChannels; ++c)
+		{
+			bus.channelBuffers32[c] = nullptr;
+		}
+	}
+	ch = 0;
 	for (int32_t b = 0; b < m_processData.numOutputs && ch < m_numOutputChannels; ++b)
 	{
 		AudioBusBuffers& bus = m_processData.outputs[b];
 		for (int32_t c = 0; c < bus.numChannels && ch < m_numOutputChannels; ++c, ++ch)
 		{
-			bus.channelBuffers32[c] = outputs[ch];
+			bus.channelBuffers32[c] = outputs ? outputs[ch] : nullptr;
 		}
 	}
 

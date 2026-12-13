@@ -65,7 +65,7 @@ Plugin::Descriptor PLUGIN_EXPORT peakcontrollereffect_plugin_descriptor =
 PeakControllerEffect::PeakControllerEffect(
 			Model * _parent,
 			const Descriptor::SubPluginFeatures::Key * _key ) :
-	Effect( &peakcontrollereffect_plugin_descriptor, _parent, _key ),
+	StereoEffectAdapter( &peakcontrollereffect_plugin_descriptor, _parent, _key ),
 	m_effectId(fastRand()),
 	m_peakControls( this ),
 	m_lastSample( 0 ),
@@ -93,7 +93,7 @@ PeakControllerEffect::~PeakControllerEffect()
 }
 
 
-Effect::ProcessStatus PeakControllerEffect::processImpl(SampleFrame* buf, const f_cnt_t frames)
+Effect::ProcessStatus PeakControllerEffect::processStereo(SampleFrame* buf, const f_cnt_t frames)
 {
 	PeakControllerEffectControls & c = m_peakControls;
 

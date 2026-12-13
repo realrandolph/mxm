@@ -2,7 +2,8 @@
  * Vestige.h - instrument VeSTige for hosting VST-plugins
  *
  * Copyright (c) 2005-2014 Tobias Doerffel <tobydox/at/users.sourceforge.net>
- * 
+ * Copyright (c) 2026 Randolph Nimmer <dolf/at/dolfsdomain.com>
+ *
  * This file is part of MXM (Musica ex Machina), a fork of LMMS - https://lmms.io
  *
  * This program is free software; you can redistribute it and/or
@@ -27,30 +28,26 @@
 #define _VESTIGE_H
 
 
+#include <memory>
+
 #include <QMutex>
 
 #include "Instrument.h"
 #include "InstrumentView.h"
-#include "SubWindow.h"
 
-
-class QGridLayout;
-class QMdiSubWindow;
 class QPushButton;
-class QScrollArea;
 
 namespace mxm
 {
 
-class FloatModel;
+class MxmPluginBridge;
+class Vst2Plugin;
 class VstPlugin;
 
 namespace gui
 {
-class ManageVestigeInstrumentView;
 class PixmapButton;
 class VestigeInstrumentView;
-class VstPluginKnob;
 } // namespace gui
 
 
@@ -59,110 +56,68 @@ class VestigeInstrument : public Instrument
 	Q_OBJECT
 public:
 	VestigeInstrument( InstrumentTrack * _instrument_track );
-	virtual ~VestigeInstrument();
+	~VestigeInstrument() override;
 
-	virtual void play( SampleFrame* _working_buffer );
+	void play( SampleFrame* _working_buffer ) override;
 
-	virtual void saveSettings( QDomDocument & _doc, QDomElement & _parent );
-	virtual void loadSettings( const QDomElement & _this );
+	void saveSettings( QDomDocument & _doc, QDomElement & _parent ) override;
+	void loadSettings( const QDomElement & _this ) override;
 
-	virtual QString nodeName() const;
+	QString nodeName() const override;
 
-	virtual void loadFile( const QString & _file );
+	void loadFile( const QString & _file );
 
-	virtual bool handleMidiEvent( const MidiEvent& event, const TimePos& time, f_cnt_t offset = 0 );
+	bool handleMidiEvent( const MidiEvent& event, const TimePos& time, f_cnt_t offset = 0 ) override;
 
-	virtual gui::PluginView* instantiateView( QWidget * _parent );
+	gui::PluginView* instantiateView( QWidget * _parent ) override;
 
-protected slots:
-	void setParameter( mxm::Model * action );
-	void handleConfigChange( QString cls, QString attr, QString value );
-	void reloadPlugin();
+	auto pluginBridge() -> MxmPluginBridge* override;
+	auto pluginBridge() const -> const MxmPluginBridge* override;
+	auto bridge() -> std::unique_ptr<MxmPluginBridge>& { return m_bridge; }
+	auto bridge() const -> const std::unique_ptr<MxmPluginBridge>& { return m_bridge; }
+	VstPlugin* vstPlugin() const;
+	Vst2Plugin* vst2Plugin() const { return m_vst2; }
 
 private:
 	void closePlugin();
 
-
-	VstPlugin * m_plugin;
+	std::unique_ptr<MxmPluginBridge> m_bridge;
+	Vst2Plugin* m_vst2 = nullptr;
+	QString m_pluginDLL;
 	QMutex m_pluginMutex;
 
-	QString m_pluginDLL;
-	gui::SubWindow* m_subWindow;
-	QScrollArea * m_scrollArea;
-	FloatModel ** knobFModel;
-	QObject * p_subWindow;
-	int paramCount;
-
-
 	friend class gui::VestigeInstrumentView;
-	friend class gui::ManageVestigeInstrumentView;
-
-} ;
+};
 
 
 namespace gui
 {
-
-class ManageVestigeInstrumentView : public InstrumentViewFixedSize
-{
-	Q_OBJECT
-public:
-	ManageVestigeInstrumentView( Instrument * _instrument, QWidget * _parent, VestigeInstrument * m_vi2 );
-	~ManageVestigeInstrumentView() override;
-
-protected slots:
-	void syncPlugin();
-	void displayAutomatedOnly();
-	void setParameter( mxm::Model * action );
-	void closeWindow();
-
-protected:
-	virtual void dragEnterEvent( QDragEnterEvent * _dee );
-	virtual void dropEvent( QDropEvent * _de );
-	virtual void paintEvent( QPaintEvent * _pe );
-
-private:
-	VestigeInstrument * m_vi;
-
-	QWidget *widget;
-	QGridLayout * l;
-	QPushButton * m_syncButton;
-	QPushButton * m_displayAutomatedOnly;
-	QPushButton * m_closeButton;
-	std::vector<VstPluginKnob*> m_vstKnobs;
-};
-
 
 class VestigeInstrumentView : public InstrumentViewFixedSize
 {
 	Q_OBJECT
 public:
 	VestigeInstrumentView( Instrument * _instrument, QWidget * _parent );
-	virtual ~VestigeInstrumentView() = default;
-
+	~VestigeInstrumentView() override = default;
 
 protected slots:
 	void updateMenu();
 	void openPlugin();
-	void managePlugin();
+	void showRouting();
 	void openPreset();
 	void savePreset();
 	void nextProgram();
 	void previousProgram();
-	void selPreset();
 	void toggleGUI();
 	void noteOffAll();
 
-
 protected:
-	virtual void dragEnterEvent( QDragEnterEvent * _dee );
-	virtual void dropEvent( QDropEvent * _de );
-	virtual void paintEvent( QPaintEvent * _pe );
-
+	void dragEnterEvent( QDragEnterEvent * _dee ) override;
+	void dropEvent( QDropEvent * _de ) override;
+	void paintEvent( QPaintEvent * _pe ) override;
 
 private:
-	virtual void modelChanged();
-
+	void modelChanged() override;
 
 	VestigeInstrument * m_vi;
 
@@ -174,13 +129,9 @@ private:
 	QPushButton* m_rolRPresetButton;
 	QPushButton * m_selPresetButton;
 	QPushButton * m_toggleGUIButton;
-	PixmapButton * m_managePluginButton;
+	QPushButton * m_routingButton;
 	PixmapButton * m_savePresetButton;
-
-	Instrument * _instrument2;
-	QWidget * _parent2;
-
-} ;
+};
 
 
 } // namespace gui

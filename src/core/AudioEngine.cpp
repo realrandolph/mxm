@@ -25,10 +25,14 @@
 #include "AudioEngine.h"
 
 #include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <type_traits>
 
 #include <QMetaObject>
 
 #include "MixHelpers.h"
+#include "ValueBuffer.h"
 
 #include "mxmconfig.h"
 
@@ -77,8 +81,6 @@ AudioEngine::AudioEngine(bool renderOnly)
 	, m_framesPerPeriod(std::min(m_framesPerAudioBuffer, DEFAULT_BUFFER_SIZE))
 	, m_baseSampleRate(
 		std::max(ConfigManager::inst()->value("audioengine", "samplerate").toInt(), SUPPORTED_SAMPLERATES.front()))
-	, m_outputBufferRead(nullptr)
-	, m_outputBufferWrite(nullptr)
 	, m_outputBufferReadIndex(0)
 	, m_workers()
 	, m_numWorkers(QThread::idealThreadCount() - 1)
@@ -90,10 +92,14 @@ AudioEngine::AudioEngine(bool renderOnly)
 	, m_profiler()
 	, m_clearSignal(false)
 	, m_sanitizationEnabled(ConfigManager::inst()->value("audioengine", "sanitizemix", "1").toInt())
+	, m_hrtfEnabled(ConfigManager::inst()->value("audioengine", "hrtf", "0").toInt() != 0)
 {
 	BufferManager::init( m_framesPerPeriod );
-	m_outputBufferRead = std::make_unique<SampleFrame[]>(m_framesPerPeriod);
-	m_outputBufferWrite = std::make_unique<SampleFrame[]>(m_framesPerPeriod);
+	m_masterLayout = AudioChannelLayout::stereo();
+	m_masterBufferRead = createChannelBuffer(m_framesPerPeriod, m_masterLayout);
+	m_masterBufferWrite = createChannelBuffer(m_framesPerPeriod, m_masterLayout);
+	m_hrtfOutputRead.assign(static_cast<std::size_t>(m_framesPerPeriod), SampleFrame{});
+	prepareHrtfRendererLocked();
 
 
 	for( int i = 0; i < m_numWorkers+1; ++i )
@@ -146,6 +152,7 @@ void AudioEngine::initDevices()
 		m_midiClient = tryMidiClients();
 	}
 	// Loading audio device may have changed the sample rate
+	prepareHrtfRendererLocked();
 	emit sampleRateChanged();
 }
 
@@ -186,6 +193,12 @@ void AudioEngine::setTrackInputSource(quint64 id, const QString& sourceId)
 		return;
 	}
 	const auto source = inputSource(sourceId);
+	if (source && !source->channelsFollowCapture && trackInputChannels(id) != source->channels)
+	{
+		// Stop the previous capture callback before resizing its queue.
+		m_audioDev->setTrackInputSource(id, {});
+		setTrackInputChannels(id, source->channels);
+	}
 	m_audioDev->setTrackInputSource(id,
 		source ? source->endpointPorts : QStringList{});
 }
@@ -217,6 +230,9 @@ void AudioEngine::registerTrackInput(quint64 id, const QString& name, ch_cnt_t c
 			slot.blockFrames.assign(InputCaptureBlocks, 0);
 			slot.queueBlockFrames = blockFrames;
 			slot.snapshotFrames = 0;
+			slot.snapshotStartSample = 0;
+			slot.blockStartSample.fill(0);
+			slot.clockGap.store(false, std::memory_order_relaxed);
 			slot.readIndex.store(0, std::memory_order_relaxed);
 			slot.writeIndex.store(0, std::memory_order_relaxed);
 			slot.droppedFrames.store(0, std::memory_order_relaxed);
@@ -252,6 +268,9 @@ void AudioEngine::unregisterTrackInput(quint64 id)
 			slot.channels = 0;
 			slot.queueBlockFrames = 0;
 			slot.snapshotFrames = 0;
+			slot.snapshotStartSample = 0;
+			slot.blockStartSample.fill(0);
+			slot.clockGap.store(false, std::memory_order_relaxed);
 			break;
 		}
 	}
@@ -285,6 +304,9 @@ void AudioEngine::setTrackInputChannels(quint64 id, ch_cnt_t channels)
 		slot.blockFrames = std::move(blockFrameCounts);
 		slot.channels = channels;
 		slot.snapshotFrames = 0;
+		slot.snapshotStartSample = 0;
+		slot.blockStartSample.fill(0);
+		slot.clockGap.store(false, std::memory_order_relaxed);
 		slot.readIndex.store(0, std::memory_order_relaxed);
 		slot.writeIndex.store(0, std::memory_order_relaxed);
 		return;
@@ -349,7 +371,8 @@ namespace
 {
 
 template<typename Slot, typename Copy>
-void enqueueTrackInputBlocks(Slot& slot, f_cnt_t frames, std::uint32_t blockCount, Copy&& copy)
+void enqueueTrackInputBlocks(Slot& slot, f_cnt_t frames, std::uint32_t blockCount,
+	std::uint64_t startSample, Copy&& copy)
 {
 	f_cnt_t frameOffset = 0;
 	while (frameOffset < frames)
@@ -365,6 +388,7 @@ void enqueueTrackInputBlocks(Slot& slot, f_cnt_t frames, std::uint32_t blockCoun
 		const auto copied = std::min(frames - frameOffset, slot.queueBlockFrames);
 		copy(write, frameOffset, copied);
 		slot.blockFrames[write] = copied;
+		slot.blockStartSample[write] = startSample + frameOffset;
 		slot.writeIndex.store(next, std::memory_order_release);
 		frameOffset += copied;
 	}
@@ -373,6 +397,13 @@ void enqueueTrackInputBlocks(Slot& slot, f_cnt_t frames, std::uint32_t blockCoun
 } // namespace
 
 void AudioEngine::pushTrackInputFrames(quint64 id, PlanarBufferView<const float> frames)
+{
+	pushTrackInputFrames(id, frames, inputBlockStamp());
+}
+
+
+template<typename Buffer>
+void AudioEngine::pushTrackInputFramesImpl(quint64 id, Buffer frames, std::uint64_t startSample)
 {
 	if (id == 0 || frames.empty() || frames.channels() == 0) { return; }
 
@@ -390,41 +421,40 @@ void AudioEngine::pushTrackInputFrames(quint64 id, PlanarBufferView<const float>
 		return;
 	}
 
-	enqueueTrackInputBlocks(*slot, frames.frames(), InputCaptureBlocks,
+	enqueueTrackInputBlocks(*slot, frames.frames(), InputCaptureBlocks, startSample,
 		[&](std::uint32_t write, f_cnt_t frameOffset, f_cnt_t copied) {
 			for (ch_cnt_t channel = 0; channel < slot->channels; ++channel)
 			{
-				std::copy_n(frames.bufferPtr(channel) + frameOffset, copied,
-					slot->queue->buffer(channel).data() + write * slot->queueBlockFrames);
+				auto* destination = slot->queue->buffer(channel).data() + write * slot->queueBlockFrames;
+				if constexpr (std::is_same_v<Buffer, PlanarBufferView<const float>>)
+				{
+					std::copy_n(frames.bufferPtr(channel) + frameOffset, copied, destination);
+				}
+				else
+				{
+					for (f_cnt_t frame = 0; frame < copied; ++frame)
+					{
+						destination[frame] = frames.framePtr(frameOffset + frame)[channel];
+					}
+				}
 			}
 		});
 }
 
+void AudioEngine::pushTrackInputFrames(quint64 id, PlanarBufferView<const float> frames, std::uint64_t startSample)
+{
+	pushTrackInputFramesImpl(id, frames, startSample);
+}
+
 void AudioEngine::pushTrackInputFrames(quint64 id, InterleavedBufferView<const float> frames)
 {
-	if (id == 0 || frames.empty() || frames.channels() == 0) { return; }
+	pushTrackInputFrames(id, frames, inputBlockStamp());
+}
 
-	const auto found = std::ranges::find_if(m_trackInputs, [id](const auto& slot) {
-		return slot.id.load(std::memory_order_acquire) == id;
-	});
-	if (found == m_trackInputs.end() || !found->queue || found->queueBlockFrames == 0) { return; }
-	if (frames.channels() != found->channels)
-	{
-		found->droppedFrames.fetch_add(frames.frames(), std::memory_order_relaxed);
-		return;
-	}
 
-	enqueueTrackInputBlocks(*found, frames.frames(), InputCaptureBlocks,
-		[&](std::uint32_t write, f_cnt_t frameOffset, f_cnt_t copied) {
-			for (ch_cnt_t channel = 0; channel < found->channels; ++channel)
-			{
-				auto* destination = found->queue->buffer(channel).data() + write * found->queueBlockFrames;
-				for (f_cnt_t frame = 0; frame < copied; ++frame)
-				{
-					destination[frame] = frames.framePtr(frameOffset + frame)[channel];
-				}
-			}
-		});
+void AudioEngine::pushTrackInputFrames(quint64 id, InterleavedBufferView<const float> frames, std::uint64_t startSample)
+{
+	pushTrackInputFramesImpl(id, frames, startSample);
 }
 
 
@@ -441,6 +471,47 @@ auto AudioEngine::trackInputBuffer(quint64 id) const -> PlanarBufferView<const f
 	}
 	return {};
 }
+
+auto AudioEngine::trackInputStartSample(quint64 id) const -> std::uint64_t
+{
+	if (id == 0) { return 0; }
+	const auto lock = std::lock_guard{m_trackInputMutex};
+	for (const auto& slot : m_trackInputs)
+	{
+		if (slot.id.load(std::memory_order_acquire) == id) { return slot.snapshotStartSample; }
+	}
+	return 0;
+}
+
+
+auto AudioEngine::trackInputClockGap(quint64 id) const -> bool
+{
+	if (id == 0) { return false; }
+	const auto lock = std::lock_guard{m_trackInputMutex};
+	for (const auto& slot : m_trackInputs)
+	{
+		if (slot.id.load(std::memory_order_acquire) == id)
+		{
+			return slot.clockGap.load(std::memory_order_relaxed);
+		}
+	}
+	return false;
+}
+
+
+void AudioEngine::resetTrackInputClockGap(quint64 id)
+{
+	const auto lock = std::lock_guard{m_trackInputMutex};
+	for (auto& slot : m_trackInputs)
+	{
+		if (slot.id.load(std::memory_order_acquire) == id)
+		{
+			slot.clockGap.store(false, std::memory_order_relaxed);
+			return;
+		}
+	}
+}
+
 
 auto AudioEngine::trackInputDroppedFrames(quint64 id) const -> std::uint64_t
 {
@@ -498,10 +569,24 @@ void AudioEngine::drainTrackInputFrames()
 		const auto write = slot.writeIndex.load(std::memory_order_acquire);
 		f_cnt_t outputFrames = 0;
 		const auto capacity = slot.queueBlockFrames * InputCaptureBlocks;
+		auto expected = std::uint64_t{0};
+		auto haveStamp = false;
 
 		while (read != write && outputFrames < capacity)
 		{
 			const auto frames = slot.blockFrames[read];
+			const auto stamp = slot.blockStartSample[read];
+			if (!haveStamp)
+			{
+				slot.snapshotStartSample = stamp;
+				expected = stamp;
+				haveStamp = true;
+			}
+			else if (stamp != expected)
+			{
+				slot.clockGap.store(true, std::memory_order_relaxed);
+				expected = stamp;
+			}
 			const auto copied = std::min(frames, capacity - outputFrames);
 			for (ch_cnt_t channel = 0; channel < slot.channels; ++channel)
 			{
@@ -509,7 +594,9 @@ void AudioEngine::drainTrackInputFrames()
 				auto* destination = slot.snapshot->buffer(channel).data() + outputFrames;
 				std::copy_n(source, copied, destination);
 			}
+			if (copied < frames) { slot.clockGap.store(true, std::memory_order_relaxed); }
 			outputFrames += copied;
+			expected += frames;
 			read = (read + 1) % static_cast<std::uint32_t>(InputCaptureBlocks);
 		}
 		slot.readIndex.store(read, std::memory_order_release);
@@ -520,11 +607,85 @@ void AudioEngine::drainTrackInputFrames()
 
 
 
-void AudioEngine::renderStageNoteSetup()
+void AudioEngine::setInputClockAnchor(std::uint64_t sample, InputClockTime time)
+{
+	// The render thread publishes one anchor per audio block. Resets publish
+	// from the model thread while holding the change guard, which excludes the
+	// render thread. Readers may run on an input callback thread, hence the
+	// seqlock.
+	const auto generation = m_inputClockGeneration.load(std::memory_order_relaxed);
+	m_inputClockGeneration.store(generation + 1, std::memory_order_relaxed);
+	m_inputClockSample.store(sample, std::memory_order_relaxed);
+	m_inputClockTime.store(
+		std::chrono::duration_cast<std::chrono::nanoseconds>(time.time_since_epoch()).count(),
+		std::memory_order_relaxed);
+	m_inputClockRate.store(time == InputClockTime{} ? 0 : outputSampleRate(), std::memory_order_relaxed);
+	m_inputClockGeneration.store(generation + 2, std::memory_order_release);
+}
+
+
+void AudioEngine::resetInputClockAnchor()
+{
+	setInputClockAnchor(0, {});
+}
+
+
+auto AudioEngine::inputSampleForTime(InputClockTime time) const -> std::optional<std::uint64_t>
+{
+	if (time == InputClockTime{}) { return std::nullopt; }
+	const auto nanos = std::chrono::duration_cast<std::chrono::nanoseconds>(
+		time.time_since_epoch()).count();
+
+	// A publisher holds the seqlock for a few stores only, so retry briefly and
+	// fall back instead of spinning an input callback indefinitely.
+	for (auto attempt = 0; attempt < 8; ++attempt)
+	{
+		const auto generation = m_inputClockGeneration.load(std::memory_order_acquire);
+		if ((generation & 1) != 0) { continue; }
+		const auto sample = m_inputClockSample.load(std::memory_order_relaxed);
+		const auto anchor = m_inputClockTime.load(std::memory_order_relaxed);
+		const auto rate = m_inputClockRate.load(std::memory_order_relaxed);
+		if (m_inputClockGeneration.load(std::memory_order_acquire) != generation) { continue; }
+		if (rate == 0) { return std::nullopt; }
+
+		// Split whole seconds from the remainder so the multiply stays in
+		// 64 bits and sub-frame rounding is independent of the session age.
+		const auto elapsed = nanos - anchor;
+		const auto seconds = elapsed / 1'000'000'000;
+		const auto remainder = elapsed % 1'000'000'000;
+		const auto frames = seconds * static_cast<std::int64_t>(rate)
+			+ static_cast<std::int64_t>(std::llround(
+				static_cast<double>(remainder) * rate / 1'000'000'000.0));
+		if (frames >= 0) { return sample + static_cast<std::uint64_t>(frames); }
+		const auto before = static_cast<std::uint64_t>(-frames);
+		return sample > before ? sample - before : std::uint64_t{0};
+	}
+	return std::nullopt;
+}
+
+
+
+
+void AudioEngine::renderStageNoteSetup(InputClockTime blockStartTime)
 {
 	AudioEngineProfiler::Probe profilerProbe(m_profiler, AudioEngineProfiler::DetailType::NoteSetup);
 
 	drainTrackInputFrames();
+	if (auto* song = Engine::getSong())
+	{
+		auto& recording = song->recording();
+		// Correlate this audio block's first frame before trigger polling and
+		// count-in advancement, which can start capture partway through it.
+		// Only device callbacks define an arrival-time domain; offline and dummy
+		// renders have no real input timeline to correlate with.
+		if (recording.isActive() && m_renderCallbackActive)
+		{
+			setInputClockAnchor(recording.sampleClock(), blockStartTime);
+		}
+		recording.pollInputTriggers();
+		recording.advance(m_framesPerPeriod);
+		setInputBlockStamp(recording.sampleClock());
+	}
 
 	if( m_clearSignal )
 	{
@@ -575,42 +736,30 @@ void AudioEngine::renderStageNoteSetup()
 
 
 
-void AudioEngine::renderStageInstruments()
-{
-	AudioEngineProfiler::Probe profilerProbe(m_profiler, AudioEngineProfiler::DetailType::Instruments);
-
-	AudioEngineWorkerThread::fillJobQueue(m_playHandles);
-	AudioEngineWorkerThread::startAndWaitForJobs();
-}
-
-
-
-void AudioEngine::renderStageEffects()
+void AudioEngine::renderStageGraph()
 {
 	AudioEngineProfiler::Probe profilerProbe(m_profiler, AudioEngineProfiler::DetailType::Effects);
 
-	// STAGE 2: process effects of all instrument- and sampletracks
-	AudioEngineWorkerThread::fillJobQueue(m_audioBusHandles);
-	AudioEngineWorkerThread::startAndWaitForJobs();
+	// Execute PlayHandles -> AudioBusHandles (instruments & track FX) -> MixerChannels -> Master
+	// in a single dependency-aware DAG without a global instrument-to-effect barrier.
+	Engine::mixer()->processGraph(m_audioBusHandles, &m_playHandles);
 
-	// removed all play handles which are done
-	for( PlayHandleList::Iterator it = m_playHandles.begin();
-						it != m_playHandles.end(); )
+	// Remove finished play handles, honoring thread-affinity deletion constraints.
+	for (PlayHandleList::Iterator it = m_playHandles.begin(); it != m_playHandles.end(); )
 	{
-		if( ( *it )->affinityMatters() &&
-			( *it )->affinity() != QThread::currentThread() )
+		if ((*it)->affinityMatters() && (*it)->affinity() != QThread::currentThread())
 		{
 			++it;
 			continue;
 		}
-		if( ( *it )->isFinished() )
+		if ((*it)->isFinished())
 		{
 			if (auto bus = (*it)->audioBusHandle()) { bus->removePlayHandle(*it); }
-			if((*it)->type() == PlayHandle::Type::NotePlayHandle)
+			if ((*it)->type() == PlayHandle::Type::NotePlayHandle)
 			{
-				NotePlayHandleManager::release((NotePlayHandle*)*it);
+				NotePlayHandleManager::release(static_cast<NotePlayHandle*>(*it));
 			}
-			else delete *it;
+			else { delete *it; }
 			it = m_playHandles.erase(it);
 		}
 		else
@@ -627,11 +776,18 @@ void AudioEngine::renderStageMix()
 	AudioEngineProfiler::Probe profilerProbe(m_profiler, AudioEngineProfiler::DetailType::Mixing);
 
 	Mixer *mixer = Engine::mixer();
-	mixer->masterMix(m_outputBufferWrite.get());
+	mixer->masterMix(*m_masterBufferWrite);
 
-	MixHelpers::multiply(m_outputBufferWrite.get(), m_masterGain, m_framesPerPeriod);
-
-	emit nextAudioBuffer(m_outputBufferRead.get());
+	// Apply master gain to every logical channel.
+	auto master = logicalBuffers(*m_masterBufferWrite, m_masterLayout);
+	for (ch_cnt_t channel = 0; channel < master.channels(); ++channel)
+	{
+		auto* samples = master.bufferPtr(channel);
+		for (f_cnt_t frame = 0; frame < m_framesPerPeriod; ++frame)
+		{
+			samples[frame] *= m_masterGain;
+		}
+	}
 
 	// and trigger LFOs
 	EnvelopeAndLfoParameters::instances()->trigger();
@@ -641,29 +797,127 @@ void AudioEngine::renderStageMix()
 
 
 
-std::span<const SampleFrame> AudioEngine::renderNextPeriod()
+void AudioEngine::beginRenderCallback()
+{
+	// Device callbacks are the only boundary where the engine observes the
+	// audio timeline. Periods rendered from one callback advance by frames, not
+	// by their (possibly much shorter) processing time.
+	m_renderCallbackStart = std::chrono::steady_clock::now();
+	m_renderCallbackRate = outputSampleRate();
+	m_renderCallbackFrame = 0;
+	m_renderCallbackActive = true;
+}
+
+void AudioEngine::endRenderCallback()
+{
+	m_renderCallbackActive = false;
+}
+
+auto AudioEngine::audioBlockStartTime() const -> InputClockTime
+{
+	if (!m_renderCallbackActive)
+	{
+		// Direct renderNextPeriod() callers (offline rendering and tests) have
+		// no device callback, so each period is its own block.
+		return std::chrono::steady_clock::now();
+	}
+	const auto rate = std::max<sample_rate_t>(m_renderCallbackRate, 1);
+	const auto offset = std::chrono::nanoseconds{std::llround(
+		static_cast<double>(m_renderCallbackFrame) * 1'000'000'000.0 / rate)};
+	return m_renderCallbackStart
+		+ std::chrono::duration_cast<InputClockTime::duration>(offset);
+}
+
+void AudioEngine::renderNextPeriod()
 {
 	const auto lock = std::lock_guard{m_changeMutex};
+	const auto blockStartTime = audioBlockStartTime();
 
 	m_profiler.startPeriod();
 	s_renderingThread = true;
 
-	renderStageNoteSetup();     // STAGE 0: clear old play handles and buffers, setup new play handles
-	renderStageInstruments();   // STAGE 1: run and render all play handles
-	renderStageEffects();       // STAGE 2: process effects of all instrument- and sampletracks
-	renderStageMix();           // STAGE 3: do master mix in mixer
+	renderStageNoteSetup(blockStartTime); // STAGE 0: setup play handles and swap buffers
+	renderStageGraph();                   // STAGE 1: unified dependency-aware DAG (play handles -> buses -> mixer)
+	renderStageMix();                     // STAGE 2: master mix and modulation tick
 
 	s_renderingThread = false;
 	m_profiler.finishPeriod(outputSampleRate(), m_framesPerPeriod);
 	m_outputBufferReadIndex = 0;
+}
 
-	return {m_outputBufferRead.get(), m_framesPerPeriod};
+auto AudioEngine::copyRenderedMasterStereo(SampleFrame* dst, f_cnt_t maxFrames) const -> bool
+{
+	if (!dst || maxFrames == 0) { return false; }
+	std::unique_lock<std::recursive_mutex> lock(m_changeMutex, std::try_to_lock);
+	if (!lock.owns_lock() || !m_masterBufferRead) { return false; }
+	const f_cnt_t frames = std::min(maxFrames, m_framesPerPeriod);
+	if (m_hrtfEnabled.load(std::memory_order_acquire)
+		&& m_masterLayout.channels() > DEFAULT_CHANNELS
+		&& m_hrtfOutputRead.size() >= static_cast<std::size_t>(frames))
+	{
+		std::copy_n(m_hrtfOutputRead.data(), frames, dst);
+		return true;
+	}
+	const auto source = logicalBuffers(*m_masterBufferRead, m_masterLayout);
+	downmixToStereo(source, m_masterLayout, InterleavedBufferView<float, 2>{dst, frames});
+	return true;
+}
+
+void AudioEngine::prepareHrtfRendererLocked()
+{
+	const auto rate = outputSampleRate() > 0 ? outputSampleRate() : m_baseSampleRate;
+	m_hrtfRenderer.prepare(m_masterLayout, rate);
+	if (m_hrtfOutputRead.size() != static_cast<std::size_t>(m_framesPerPeriod))
+	{
+		m_hrtfOutputRead.assign(static_cast<std::size_t>(m_framesPerPeriod), SampleFrame{});
+	}
+	else
+	{
+		std::fill(m_hrtfOutputRead.begin(), m_hrtfOutputRead.end(), SampleFrame{});
+	}
+}
+
+void AudioEngine::setHrtfEnabled(bool enabled)
+{
+	const bool previous = m_hrtfEnabled.load(std::memory_order_acquire);
+	ConfigManager::inst()->setValue("audioengine", "hrtf", enabled ? "1" : "0");
+	if (previous == enabled) { return; }
+
+	{
+		const auto guard = requestChangesGuard();
+		m_hrtfEnabled.store(enabled, std::memory_order_release);
+		prepareHrtfRendererLocked();
+	}
+	emit hrtfChanged(enabled);
 }
 
 void AudioEngine::swapBuffers()
 {
-	std::swap(m_outputBufferRead, m_outputBufferWrite);
-	zeroSampleFrames(m_outputBufferWrite.get(), m_framesPerPeriod);
+	std::swap(m_masterBufferRead, m_masterBufferWrite);
+	if (m_masterBufferWrite) { m_masterBufferWrite->silenceAllChannels(); }
+	if (m_masterBufferRead && m_hrtfEnabled.load(std::memory_order_acquire)
+		&& m_masterLayout.channels() > DEFAULT_CHANNELS
+		&& m_hrtfRenderer.isPrepared()
+		&& m_hrtfOutputRead.size() >= static_cast<std::size_t>(m_framesPerPeriod))
+	{
+		m_hrtfRenderer.process(
+			logicalBuffers(*m_masterBufferRead, m_masterLayout),
+			InterleavedBufferView<float, 2>{m_hrtfOutputRead.data(), m_framesPerPeriod});
+	}
+}
+
+
+
+
+void AudioEngine::setMasterLayout(const AudioChannelLayout& layout)
+{
+	if (layout.channels() == 0 || layout == m_masterLayout) { return; }
+
+	const auto guard = requestChangesGuard();
+	m_masterLayout = layout;
+	m_masterBufferRead = createChannelBuffer(m_framesPerPeriod, m_masterLayout);
+	m_masterBufferWrite = createChannelBuffer(m_framesPerPeriod, m_masterLayout);
+	prepareHrtfRendererLocked();
 }
 
 void AudioEngine::clear()
@@ -695,11 +949,20 @@ void AudioEngine::clearInternal()
 	// TODO: m_midiClient->noteOffAll();
 	for (auto ph : m_playHandles)
 	{
+		// A transport clear must not delete a capture that was armed after the
+		// clear was requested, or one that is still writing.
+		if (ph->type() == PlayHandle::Type::SampleRecordPlayHandle && !ph->isFinished())
+		{
+			continue;
+		}
 		if (ph->type() != PlayHandle::Type::InstrumentPlayHandle)
 		{
 			m_playHandlesToRemove.push_back(ph);
 		}
 	}
+	if (auto* mixer = Engine::mixer()) { mixer->resetDelayLines(); }
+	m_hrtfRenderer.reset();
+	std::fill(m_hrtfOutputRead.begin(), m_hrtfOutputRead.end(), SampleFrame{});
 }
 
 void AudioEngine::doSetAudioDevice( AudioDevice * _dev )
@@ -729,6 +992,7 @@ void AudioEngine::setAudioDevice(AudioDevice* _dev, bool startNow)
 	stopProcessing();
 
 	doSetAudioDevice( _dev );
+	prepareHrtfRendererLocked();
 
 	emit qualitySettingsChanged();
 	emit sampleRateChanged();
@@ -764,6 +1028,7 @@ void AudioEngine::restoreAudioDevice()
 		delete m_audioDev;
 
 		m_audioDev = m_oldAudioDev;
+		prepareHrtfRendererLocked();
 		emit inputSourcesChanged();
 		emit sampleRateChanged();
 
@@ -775,6 +1040,14 @@ void AudioEngine::restoreAudioDevice()
 
 
 
+void AudioEngine::addAudioBusHandle(AudioBusHandle* busHandle)
+{
+	requestChangeInModel();
+	m_audioBusHandles.push_back(busHandle);
+	doneChangeInModel();
+	if (auto* mixer = Engine::mixer()) { mixer->recalculateLatency(); }
+}
+
 void AudioEngine::removeAudioBusHandle(AudioBusHandle* busHandle)
 {
 	requestChangeInModel();
@@ -785,6 +1058,7 @@ void AudioEngine::removeAudioBusHandle(AudioBusHandle* busHandle)
 		m_audioBusHandles.erase(it);
 	}
 	doneChangeInModel();
+	if (auto* mixer = Engine::mixer()) { mixer->recalculateLatency(); }
 }
 
 
@@ -904,6 +1178,16 @@ void AudioEngine::removePlayHandlesOfTypes(Track * track, PlayHandle::Types type
 
 
 
+
+auto AudioEngine::isRenderingThread() -> bool
+{
+	return s_renderingThread;
+}
+
+void AudioEngine::setRenderingThread(bool rendering)
+{
+	s_renderingThread = rendering;
+}
 
 void AudioEngine::requestChangeInModel()
 {

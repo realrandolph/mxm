@@ -30,6 +30,7 @@
 
 #include "mxm_export.h"
 
+#include "AudioChannelLayout.h"
 #include "Flags.h"
 #include "ThreadableJob.h"
 #include "MxmTypes.h"
@@ -40,6 +41,7 @@ namespace mxm
 {
 
 class Track;
+class AudioBuffer;
 class AudioBusHandle;
 class SampleFrame;
 
@@ -89,6 +91,9 @@ public:
 
 	// required for ThreadableJob
 	void doProcessing() override;
+	void onProcessingFinished() override;
+
+	void setGraphNotifyBus(bool notify) { m_notifyBusOnComplete = notify; }
 
 	bool requiresProcessing() const override
 	{
@@ -144,7 +149,30 @@ public:
 	{
 		m_audioBusHandle = busHandle;
 	}
-	
+
+	/**
+	 * @brief Optional native multichannel output.
+	 *
+	 * Play handles that can produce more than stereo return the buffer they
+	 * rendered into here. The owning audio bus adds these channels with an
+	 * explicit layout conversion instead of reading @ref buffer().
+	 */
+	virtual auto multichannelBuffer() -> AudioBuffer* { return nullptr; }
+
+	//! @returns the layout of @ref multichannelBuffer(), if any.
+	virtual auto multichannelLayout() const -> AudioChannelLayout
+	{
+		return AudioChannelLayout::stereo();
+	}
+
+	/**
+	 * @brief Prepares any per-layout multichannel buffers off the audio thread.
+	 *
+	 * Called by @ref AudioBusHandle::setChannelLayout() while the audio engine
+	 * is paused, and by handle constructors when attaching to a surround bus.
+	 */
+	virtual void prepareForBusLayout(const AudioChannelLayout& /*layout*/, f_cnt_t /*frames*/) {}
+
 	void releaseBuffer();
 	
 	SampleFrame* buffer();
@@ -157,6 +185,7 @@ private:
 	SampleFrame* m_playHandleBuffer;
 	bool m_bufferReleased;
 	bool m_usesBuffer;
+	bool m_notifyBusOnComplete = false;
 	AudioBusHandle* m_audioBusHandle;
 } ;
 

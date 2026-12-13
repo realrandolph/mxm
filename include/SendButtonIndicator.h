@@ -25,42 +25,38 @@
 #ifndef MXM_GUI_SEND_BUTTON_INDICATOR_H
 #define MXM_GUI_SEND_BUTTON_INDICATOR_H
 
-#include <QLabel>
+#include <QAbstractButton>
+#include <QString>
 #include "embed.h"
 
 
-namespace mxm
-{
-
-class FloatModel;
-
-namespace gui
+namespace mxm::gui
 {
 
 class MixerChannelView;
 class MixerView;
 
-class SendButtonIndicator : public QLabel
+class SendButtonIndicator : public QAbstractButton
 {
 public:
 	SendButtonIndicator(QWidget* parent, MixerChannelView* owner, MixerView* mv);
 
-	void mousePressEvent(QMouseEvent* e) override;
-	void updateLightStatus();
+	void setRouteState(bool active, bool enabled, const QString& text);
+
+protected:
+	void paintEvent(QPaintEvent* event) override;
 
 private:
+	void toggleSend();
 
 	MixerChannelView* m_parent;
 	MixerView* m_mv;
 	QPixmap m_qpmOff = embed::getIconPixmap("mixer_send_off", 29, 20);
 	QPixmap m_qpmOn = embed::getIconPixmap("mixer_send_on", 29, 20);
-
-	FloatModel* getSendModel();
+	bool m_sendActive = false;
 };
 
 
-} // namespace gui
-
-} // namespace mxm
+} // namespace mxm::gui
 
 #endif // MXM_GUI_SEND_BUTTON_INDICATOR_H

@@ -25,15 +25,25 @@
 
 #include "EffectChain.h"
 
+#include <algorithm>
 #include <QDomElement>
 #include <cassert>
 
 #include "AudioBuffer.h"
 #include "Effect.h"
 #include "DummyEffect.h"
+#include "Mixer.h"
 
 namespace mxm
 {
+
+namespace
+{
+void refreshPluginBusRoutes()
+{
+	if (auto* mixer = Engine::mixer()) { mixer->refreshPluginBusRoutes(); }
+}
+} // namespace
 
 
 EffectChain::EffectChain( Model * _parent ) :
@@ -41,6 +51,10 @@ EffectChain::EffectChain( Model * _parent ) :
 	SerializingObject(),
 	m_enabledModel( false, nullptr, tr( "Effects enabled" ) )
 {
+	connect(&m_enabledModel, &BoolModel::dataChanged, this, []
+	{
+		if (auto* mixer = Engine::mixer()) { mixer->requestLatencyRecalculation(); }
+	});
 }
 
 
@@ -113,6 +127,7 @@ void EffectChain::loadSettings( const QDomElement & _this )
 		node = node.nextSibling();
 	}
 
+	refreshPluginBusRoutes();
 	emit dataChanged();
 }
 
@@ -128,6 +143,7 @@ void EffectChain::appendEffect( Effect * _effect )
 	m_enabledModel.setValue( true );
 
 	emit dataChanged();
+	refreshPluginBusRoutes();
 }
 
 
@@ -153,6 +169,7 @@ void EffectChain::removeEffect( Effect * _effect )
 	}
 
 	emit dataChanged();
+	refreshPluginBusRoutes();
 }
 
 
@@ -165,6 +182,7 @@ void EffectChain::moveDown( Effect * _effect )
 		auto it = std::find(m_effects.begin(), m_effects.end(), _effect);
 		assert(it != m_effects.end());
 		std::swap(*std::next(it), *it);
+		refreshPluginBusRoutes();
 	}
 }
 
@@ -178,23 +196,84 @@ void EffectChain::moveUp( Effect * _effect )
 		auto it = std::find(m_effects.begin(), m_effects.end(), _effect);
 		assert(it != m_effects.end());
 		std::swap(*std::prev(it), *it);
+		refreshPluginBusRoutes();
 	}
 }
 
 
 
 
-bool EffectChain::processAudioBuffer(AudioBuffer& buffer)
+auto EffectChain::latencySamples() const -> f_cnt_t
 {
-	if( m_enabledModel.value() == false )
+	if (!isEnabled()) { return 0; }
+	f_cnt_t total = 0;
+	for (const Effect* effect : m_effects)
+	{
+		if (effect) { total += effect->effectiveLatencySamples(); }
+	}
+	return total;
+}
+
+auto EffectChain::effectLatencyPrefix(const Effect* target) const -> f_cnt_t
+{
+	if (!isEnabled() || !target) { return 0; }
+	f_cnt_t total = 0;
+	for (const Effect* effect : m_effects)
+	{
+		if (effect == target) { break; }
+		if (effect) { total += effect->effectiveLatencySamples(); }
+	}
+	return total;
+}
+
+void EffectChain::prepareLatencyCompensation(const AudioChannelLayout& layout)
+{
+	const auto zeroLayout = AudioChannelLayout{};
+	for (Effect* effect : m_effects)
+	{
+		if (!effect) { continue; }
+		effect->prepareLatencyCompensation(isEnabled() ? layout : zeroLayout);
+	}
+}
+
+void EffectChain::resetLatencyCompensation()
+{
+	for (Effect* effect : m_effects)
+	{
+		if (effect) { effect->resetLatencyCompensation(); }
+	}
+}
+
+bool EffectChain::processAudioBuffer(AudioBuffer& buffer, const AudioChannelLayout& layout)
+{
+	if (!m_enabledModel.value() || m_effects.empty())
 	{
 		return false;
+	}
+
+	const bool foldMono = layout.channels() == 1 && buffer.totalChannels() >= DEFAULT_CHANNELS;
+	if (foldMono)
+	{
+		// Duplicate mono into the stereo pair so stereo-only effects receive both sides.
+		std::copy_n(buffer.buffer(0).data(), buffer.frames(), buffer.buffer(1).data());
+		buffer.updateAllSilenceFlags();
 	}
 
 	bool moreEffects = false;
 	for (Effect* effect : m_effects)
 	{
-		moreEffects |= effect->processAudioBuffer(buffer);
+		moreEffects |= effect->processAudioBuffer(buffer, layout);
+	}
+
+	if (foldMono)
+	{
+		auto* mono = buffer.buffer(0).data();
+		const auto* side = buffer.buffer(1).data();
+		for (f_cnt_t frame = 0; frame < buffer.frames(); ++frame)
+		{
+			mono[frame] = 0.5f * (mono[frame] + side[frame]);
+		}
+		buffer.silenceChannels(0b10, 2);
 	}
 
 	return moreEffects;
@@ -219,6 +298,7 @@ void EffectChain::clear()
 	Engine::audioEngine()->doneChangeInModel();
 
 	m_enabledModel.setValue( false );
+	refreshPluginBusRoutes();
 }
 
 } // namespace mxm

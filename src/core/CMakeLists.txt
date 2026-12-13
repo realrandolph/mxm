@@ -27,6 +27,7 @@ set(MXM_SRCS
 	core/Engine.cpp
 	core/EnvelopeAndLfoParameters.cpp
 	core/fft_helpers.cpp
+	core/HrtfBinauralRenderer.cpp
 	core/Mixer.cpp
 	core/ImportFilter.cpp
 	core/InlineAutomation.cpp
@@ -60,6 +61,7 @@ set(MXM_SRCS
 	core/Piano.cpp
 	core/PlayHandle.cpp
 	core/Plugin.cpp
+	core/PluginBusRouting.cpp
 	core/PluginIssue.cpp
 	core/PluginFactory.cpp
 	core/PresetPreviewPlayHandle.cpp
@@ -76,6 +78,7 @@ set(MXM_SRCS
 	core/SampleDecoder.cpp
 	core/SamplePlayHandle.cpp
 	core/SampleRecordHandle.cpp
+	core/RecordingSession.cpp
 	core/Scale.cpp
 	core/MxmSemaphore.cpp
 	core/SerializingObject.cpp

@@ -36,8 +36,11 @@
 #include "TimePos.h"
 
 #include <cmath>
+#include <memory>
 #include <optional>
 #include <string_view>
+
+#include "AudioChannelLayout.h"
 
 namespace mxm
 {
@@ -48,6 +51,7 @@ class MidiEvent;
 class NotePlayHandle;
 class Track;
 class SampleFrame;
+class AudioBuffer;
 
 
 class MXM_EXPORT Instrument : public Plugin
@@ -67,7 +71,7 @@ public:
 			const Descriptor * _descriptor,
 			const Descriptor::SubPluginFeatures::Key * key = nullptr,
 			Flags flags = Flag::NoFlags);
-	~Instrument() override = default;
+	~Instrument() override;
 
 	// --------------------------------------------------------------------
 	// functions that can/should be re-implemented:
@@ -79,6 +83,30 @@ public:
 	// play-handle and re-implement this method, so that it mixes its
 	// output buffer only once per audio engine period
 	virtual void play( SampleFrame* _working_buffer );
+
+	/**
+	 * @brief Optional native multichannel output from @ref play.
+	 *
+	 * Instruments that render more than stereo return the buffer they filled
+	 * here. Bridge-backed instruments populate this via @ref updateBridgeOutputBus.
+	 */
+	virtual auto multichannelBuffer() -> AudioBuffer* { return m_bridgeOutputBuffer.get(); }
+	virtual auto multichannelLayout() const -> AudioChannelLayout
+	{
+		return m_bridgeOutputLayout;
+	}
+
+	bool allowsMainInputRoute() const override { return true; }
+
+protected:
+	//! Prepares or clears the main-bus output buffer for bridge-backed instruments.
+	//! Must be called on the model thread (never inside the audio render callback).
+	void updateBridgeOutputBus();
+	//! Runs the attached plugin bridge and copies its main output bus into the
+	//! prepared multichannel buffer without allocating on the audio thread.
+	void playPluginBridge();
+
+public:
 
 	// to be implemented by actual plugin
 	virtual void playNote( NotePlayHandle * /* _note_to_play */,
@@ -189,6 +217,8 @@ protected:
 private:
 	InstrumentTrack * m_instrumentTrack;
 	Flags m_flags;
+	std::unique_ptr<AudioBuffer> m_bridgeOutputBuffer;
+	AudioChannelLayout m_bridgeOutputLayout;
 };
 
 

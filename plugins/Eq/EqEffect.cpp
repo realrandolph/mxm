@@ -54,7 +54,7 @@ Plugin::Descriptor PLUGIN_EXPORT eq_plugin_descriptor =
 
 
 EqEffect::EqEffect( Model *parent, const Plugin::Descriptor::SubPluginFeatures::Key *key) :
-	Effect( &eq_plugin_descriptor, parent, key ),
+	StereoEffectAdapter( &eq_plugin_descriptor, parent, key ),
 	m_eqControls( this ),
 	m_inGain( 1.0 ),
 	m_outGain( 1.0 )
@@ -64,7 +64,7 @@ EqEffect::EqEffect( Model *parent, const Plugin::Descriptor::SubPluginFeatures::
 
 
 
-Effect::ProcessStatus EqEffect::processImpl(SampleFrame* buf, const f_cnt_t frames)
+Effect::ProcessStatus EqEffect::processStereo(SampleFrame* buf, const f_cnt_t frames)
 {
 	const int sampleRate = Engine::audioEngine()->outputSampleRate();
 

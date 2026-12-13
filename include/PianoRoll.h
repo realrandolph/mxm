@@ -36,10 +36,12 @@
 #include "SerializingObject.h"
 #include "Note.h"
 #include "MxmTypes.h"
+#include "RecordingSession.h"
 #include "Song.h"
 #include "StepRecorder.h"
 #include "StepRecorderWidget.h"
 
+class QLabel;
 class QPushButton;
 class QScrollBar;
 class QMenu;
@@ -50,7 +52,6 @@ namespace mxm
 
 
 class MidiClip;
-class InstrumentTrack;
 
 
 namespace gui
@@ -123,20 +124,13 @@ public:
 	void showPanTextFloat(panning_t pan, const QPoint &pos, int timeout=-1);
 
 	void setCurrentMidiClip( MidiClip* newMidiClip );
-	bool recordTrack(InstrumentTrack* track);
-	bool isRecordingTrack(const InstrumentTrack* track) const;
-	void updateRecordingClipLength();
-	void recordInputNoteOn(const Note& note) { startRecordNote(note); }
-	void recordInputNoteOff(const Note& note) { finishRecordNote(note); }
 	void setGhostMidiClip( MidiClip* newMidiClip );
 	void loadGhostNotes( const QDomElement & de );
-	void loadMarkedSemiTones(const QDomElement & de);
-
-	void stopRecording();
+	void loadMarkedSemiTones( const QDomElement & de);
 
 	inline bool isRecording() const
 	{
-		return m_recording;
+		return m_sessionRecording;
 	}
 
 	inline bool isStepRecording() const
@@ -155,8 +149,6 @@ public:
 	}
 	
 	int trackOctaveSize() const;
-
-	Song::PlayMode desiredPlayModeForAccompany() const;
 
 	int quantization() const;
 
@@ -207,12 +199,13 @@ protected:
 protected slots:
 	void play();
 	void record();
+	void recordAfterCountIn();
+	void recordOnInput();
 	void recordAccompany();
 	bool toggleStepRecording();
 	void stop();
 
-	void startRecordNote( const mxm::Note & n );
-	void finishRecordNote( const mxm::Note & n );
+	void updateRecordingState();
 
 	void horScrolled( int new_pos );
 	void verScrolled( int new_pos );
@@ -309,6 +302,13 @@ private:
 
 	void autoScroll(const TimePos & t );
 
+	//! The shared session is currently recording into this exact clip.
+	bool isSharedSessionRecording() const;
+
+	//! Starts a take into the selected clip with the requested transport.
+	void startClipRecording(RecordingSession::Transport transport,
+		RecordingSession::ArmMode mode);
+
 	TimePos newNoteLen() const;
 
 	void shiftPos(int amount);
@@ -395,10 +395,8 @@ private:
 	void adjustLeftRightScoll(int value);
 
 	TimePos m_currentPosition;
-	bool m_recording;
-	bool m_recordingTrack;
+	bool m_sessionRecording{false};
 	bool m_doAutoQuantization{false};
-	QList<Note> m_recordingNotes;
 
 	Note * m_currentNote;
 	Action m_action;
@@ -578,13 +576,8 @@ public:
 	void play() override;
 	void stop() override;
 	void record() override;
-	bool recordTrack(InstrumentTrack* track);
-	bool isRecordingTrack(const InstrumentTrack* track) const;
-	void recordInputNoteOn(const Note& note);
-	void recordInputNoteOff(const Note& note);
 	void recordAccompany() override;
 	void toggleStepRecording() override;
-	void stopRecording();
 
 	bool isRecording() const;
 
@@ -613,6 +606,9 @@ private slots:
 	void ghostClipSet( bool state );
 	void exportMidiClip();
 	void importMidiClip();
+	void recordAfterCountIn();
+	void recordOnInput();
+	void updateRecordingStatus();
 
 private:
 	void clipRenamed();
@@ -623,6 +619,7 @@ private:
 	void updateStepRecordingIcon();
 
 	PianoRoll* m_editor;
+	QLabel* m_recordingOverlay = nullptr;
 
 	QToolButton* m_fileToolsButton;
 	ComboBox * m_zoomingComboBox;
