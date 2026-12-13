@@ -8393,68 +8393,6 @@ Double clicking any of the plugins will bring up information on the ports.</sour
     </message>
 </context>
 <context>
-    <name>ManageVSTEffectView</name>
-    <message>
-        <source> - VST parameter control</source>
-        <translation type="unfinished"/>
-    </message>
-    <message>
-        <source>VST Sync</source>
-        <translation type="unfinished"/>
-    </message>
-    <message>
-        <source>Click here if you want to synchronize all parameters with VST plugin.</source>
-        <translation type="unfinished"/>
-    </message>
-    <message>
-        <source>Automated</source>
-        <translation type="unfinished"/>
-    </message>
-    <message>
-        <source>Click here if you want to display automated parameters only.</source>
-        <translation type="unfinished"/>
-    </message>
-    <message>
-        <source>    Close    </source>
-        <translation type="unfinished"/>
-    </message>
-    <message>
-        <source>Close VST effect knob-controller window.</source>
-        <translation type="unfinished"/>
-    </message>
-</context>
-<context>
-    <name>ManageVestigeInstrumentView</name>
-    <message>
-        <source> - VST plugin control</source>
-        <translation type="unfinished"/>
-    </message>
-    <message>
-        <source>VST Sync</source>
-        <translation type="unfinished"/>
-    </message>
-    <message>
-        <source>Click here if you want to synchronize all parameters with VST plugin.</source>
-        <translation type="unfinished"/>
-    </message>
-    <message>
-        <source>Automated</source>
-        <translation type="unfinished"/>
-    </message>
-    <message>
-        <source>Click here if you want to display automated parameters only.</source>
-        <translation type="unfinished"/>
-    </message>
-    <message>
-        <source>    Close    </source>
-        <translation type="unfinished"/>
-    </message>
-    <message>
-        <source>Close VST plugin knob-controller window.</source>
-        <translation type="unfinished"/>
-    </message>
-</context>
-<context>
     <name>OpulenzInstrument</name>
     <message>
         <source>Patch</source>

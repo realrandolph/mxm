@@ -529,7 +529,7 @@ void MxmPluginBridge::copyOutputBus(const Bus& bus, PlanarBufferView<float> dst,
 
 	const auto src = PlanarBufferView<const float>{
 		reinterpret_cast<const float* const*>(m_outputPtrs.data() + bus.offset),
-		bus.info.channels, count};
+		static_cast<ch_cnt_t>(bus.info.channels), count};
 	auto dstView = PlanarBufferView<float>{dst.data(), layout.channels(), count};
 	addPlanarConverted(src, bus.info.layout, dstView, layout, mix ? wet : 1.0f);
 }
@@ -636,7 +636,7 @@ PlanarBufferView<float> MxmPluginBridge::audioInputBus(int busIndex)
 {
 	const Bus* bus = m_initialized ? findBus(m_inputBuses, busIndex) : nullptr;
 	if (!bus) { return {}; }
-	return {m_inputPtrs.data() + bus->offset, bus->info.channels,
+	return {m_inputPtrs.data() + bus->offset, static_cast<ch_cnt_t>(bus->info.channels),
 		static_cast<f_cnt_t>(m_initializedBlockSize)};
 }
 
@@ -645,7 +645,7 @@ PlanarBufferView<const float> MxmPluginBridge::audioOutputBus(int busIndex) cons
 	const Bus* bus = m_initialized ? findBus(m_outputBuses, busIndex) : nullptr;
 	if (!bus) { return {}; }
 	return {reinterpret_cast<const float* const*>(m_outputPtrs.data() + bus->offset),
-		bus->info.channels, static_cast<f_cnt_t>(m_initializedBlockSize)};
+		static_cast<ch_cnt_t>(bus->info.channels), static_cast<f_cnt_t>(m_initializedBlockSize)};
 }
 
 QStringList MxmPluginBridge::audioBusLimitations() const
