@@ -606,6 +606,35 @@ private slots:
 		QCOMPARE(loadedOut->amount, 0.75f);
 		QVERIFY(!loadedOut->mapping.isExplicit());
 	}
+
+	//! Explicit input mappings sum multiple source channels into one bus channel.
+	void ExplicitInputMappingSumsMultipleSources()
+	{
+		auto bridge = makeBridge(2, 2, 1, 1);
+		constexpr f_cnt_t frames = 8;
+		bridge->run(frames);
+
+		BusView source(2, frames);
+		source.channels[0].assign(frames, 0.4f);
+		source.channels[1].assign(frames, 0.6f);
+
+		AudioChannelMapping mapping;
+		QVERIFY(mapping.addConnection(0, 0, 0.5f));
+		QVERIFY(mapping.addConnection(1, 0, 0.25f));
+
+		bridge->copyBuffersFromLmms(source.view(), AudioChannelLayout::stereo(),
+			frames, 1, mapping, 0.5f);
+		bridge->run(frames);
+
+		BusView auxOut(2, frames);
+		bridge->copyBuffersToLmms(auxOut.view(), AudioChannelLayout::stereo(), frames, 1);
+		const float expected = (0.4f * 0.5f + 0.6f * 0.25f) * 0.5f;
+		for (f_cnt_t frame = 0; frame < frames; ++frame)
+		{
+			QVERIFY(isClose(auxOut.channels[0][frame], expected));
+			QCOMPARE(auxOut.channels[1][frame], 0.0f);
+		}
+	}
 };
 
 QTEST_GUILESS_MAIN(MxmPluginBridgeTest)

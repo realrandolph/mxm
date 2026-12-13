@@ -489,7 +489,7 @@ void MxmPluginBridge::copyInputBus(const Bus& bus, PlanarBufferView<const float>
 			const float gain = connection.gain * amount;
 			for (f_cnt_t frame = 0; frame < count; ++frame)
 			{
-				out[frame] = in[frame] * gain;
+				out[frame] += in[frame] * gain;
 			}
 		}
 		return;
