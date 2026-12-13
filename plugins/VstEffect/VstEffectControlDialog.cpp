@@ -27,6 +27,7 @@
 #include <QPushButton>
 
 #include "VstEffectControlDialog.h"
+#include "Vst2ParameterView.h"
 #include "VstEffect.h"
 #include "VstPlugin.h"
 
@@ -55,10 +56,10 @@ VstEffectControlDialog::VstEffectControlDialog( VstEffectControls * _ctl ) :
 
 	bool embed_vst = false;
 
-	if( _ctl != nullptr && _ctl->m_effect != nullptr &&
-					_ctl->m_effect->m_plugin != nullptr )
+	if( _ctl != nullptr && _ctl->effect() != nullptr &&
+					_ctl->effect()->vstPlugin() != nullptr )
 	{
-		m_plugin = _ctl->m_effect->m_plugin;
+		m_plugin = _ctl->effect()->vstPlugin();
 		embed_vst = m_plugin->embedMethod() != "none";
 
 		if (embed_vst) {
@@ -82,7 +83,7 @@ VstEffectControlDialog::VstEffectControlDialog( VstEffectControls * _ctl ) :
 						SLOT( togglePluginUI( bool ) ) );
 		} else {
 			connect( btn, SIGNAL( clicked() ),
-						m_plugin.data(), SLOT( toggleUI() ) );
+						m_plugin, SLOT( toggleUI() ) );
 		}
 
 		btn->setMinimumWidth( 78 );
@@ -90,22 +91,6 @@ VstEffectControlDialog::VstEffectControlDialog( VstEffectControls * _ctl ) :
 		btn->setMinimumHeight( 24 );
 		btn->setMaximumHeight( 24 );
 		m_togglePluginButton = btn;
-
-		m_managePluginButton = new PixmapButton( this, "" );
-		m_managePluginButton->setCheckable( false );
-		m_managePluginButton->setCursor( Qt::PointingHandCursor );
-		m_managePluginButton->setActiveGraphic( PLUGIN_NAME::getIconPixmap(
-							"controls_active" ) );
-		m_managePluginButton->setInactiveGraphic( PLUGIN_NAME::getIconPixmap(
-							"controls" ) );
-		connect( m_managePluginButton, SIGNAL( clicked() ),  _ctl,
-						SLOT( managePlugin() ) );
-		m_managePluginButton->setToolTip(tr("Control VST plugin from MXM host"));
-
-		m_managePluginButton->setMinimumWidth( 26 );
-		m_managePluginButton->setMaximumWidth( 26 );
-		m_managePluginButton->setMinimumHeight( 21 );
-		m_managePluginButton->setMaximumHeight( 21 );
 
 		m_openPresetButton = new PixmapButton( this, "" );
 		m_openPresetButton->setCheckable( false );
@@ -214,7 +199,17 @@ VstEffectControlDialog::VstEffectControlDialog( VstEffectControls * _ctl ) :
 		tb->addWidget( _ctl->m_selPresetButton );
 		tb->addWidget( m_openPresetButton );
 		tb->addWidget( m_savePresetButton );
-		tb->addWidget( m_managePluginButton );
+
+		auto* parameters = new QPushButton(tr("Parameters"), this);
+		VstEffect* effect = _ctl->effect();
+		connect(parameters, &QPushButton::clicked, this, [this, effect]
+		{
+			if (auto& bridge = effect->bridge())
+			{
+				(new Vst2ParameterView(bridge.get(), this))->show();
+			}
+		});
+		tb->addWidget(parameters);
 		tb->addWidget( btn );
 		tb->addWidget(space1);
 

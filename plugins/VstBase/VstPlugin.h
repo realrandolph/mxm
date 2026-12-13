@@ -31,7 +31,6 @@
 #include <QString>
 #include <QTimer>
 
-#include "Knob.h"
 #include "JournallingObject.h"
 #include "RemotePlugin.h"
 
@@ -55,6 +54,11 @@ public:
 	inline bool hasEditor() const
 	{
 		return m_pluginWindowID != 0;
+	}
+
+	QSize editorSize() const
+	{
+		return m_pluginGeometry;
 	}
 
 	/// Same as pluginWidget(), but can be overwritten in sub-classes to modify
@@ -97,11 +101,6 @@ public:
 		return m_allParameterLabels;
 	}
 
-	const std::vector<QString>& allParameterDisplays() const
-	{
-		return m_allParameterDisplays;
-	}
-
 	int currentProgram();
 
 	const QMap<QString, QString> & parameterDump();
@@ -132,9 +131,6 @@ public slots:
 	void rotateProgram( int offset );
 	void loadProgramNames();
 	void loadParameterLabels();
-	void loadParameterDisplays();
-	void updateParameterLabel(int index);
-	void updateParameterDisplay(int index);
 	void savePreset();
 	void setParam( int i, float f );
 	void idleUpdate();
@@ -164,7 +160,6 @@ private:
 	QString m_currentProgramName;
 	QString m_allProgramNames;
 	std::vector<QString> m_allParameterLabels;
-	std::vector<QString> m_allParameterDisplays;
 
 	QString p_name;
 
@@ -176,30 +171,6 @@ private:
 
 } ;
 
-namespace gui {
-
-class VSTBASE_EXPORT VstPluginKnob : public Knob
-{
-public:
-	VstPluginKnob(VstPlugin* plugin, int paramIndex, const QString& name, QWidget* parent);
-	~VstPluginKnob() override = default;
-
-private:
-	void timerEvent(QTimerEvent* event) override;
-
-	auto currentValueToText() -> QString override;
-	auto currentValueToTextUpdate() -> std::optional<QString> override;
-
-	auto getParameterText() const -> QString;
-
-	VstPlugin* m_plugin = nullptr;
-	int m_paramIndex = 0;
-
-	int m_rateLimitTimerId = 0;
-	bool m_updateNow = false;
-};
-
-} // namespace gui
 } // namespace mxm
 
 #endif

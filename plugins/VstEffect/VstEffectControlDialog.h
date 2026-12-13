@@ -27,8 +27,6 @@
 
 #include "EffectControlDialog.h"
 
-#include <QSharedPointer>
-
 class QPushButton;
 class QLabel;
 
@@ -58,16 +56,15 @@ protected:
 private:
 	QWidget * m_pluginWidget;
 
-	QPushButton * m_togglePluginButton;
-	PixmapButton * m_openPresetButton;
-	QPushButton* m_rolLPresetButton;
-	QPushButton* m_rolRPresetButton;
-	PixmapButton * m_managePluginButton;
-	PixmapButton * m_savePresetButton;
+	QPushButton * m_togglePluginButton = nullptr;
+	PixmapButton * m_openPresetButton = nullptr;
+	QPushButton* m_rolLPresetButton = nullptr;
+	QPushButton* m_rolRPresetButton = nullptr;
+	PixmapButton * m_savePresetButton = nullptr;
 
-	QSharedPointer<VstPlugin> m_plugin;
+	VstPlugin * m_plugin = nullptr;
 
-	QLabel * tbLabel;
+	QLabel * tbLabel = nullptr;
 
 public slots:
 	void togglePluginUI( bool checked );

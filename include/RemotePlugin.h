@@ -99,6 +99,13 @@ public:
 	bool processMessage( const message & _m ) override;
 
 	bool process( const SampleFrame* _in_buf, SampleFrame* _out_buf );
+	//! Planar multi-channel processing for channel-aware plugin hosts.
+	//! Transfer at most one audio period; Engine::framesPerPeriod() defines it.
+	bool process( const float* const* _in_buf, float* const* _out_buf );
+
+	//! Channel counts currently negotiated with the remote process.
+	auto inputCount() const -> int { return m_inputCount; }
+	auto outputCount() const -> int { return m_outputCount; }
 
 	void processMidiEvent( const MidiEvent&, const f_cnt_t _offset );
 
@@ -147,12 +154,6 @@ public slots:
 	virtual void hideUI();
 
 protected:
-	inline void setSplittedChannels( bool _on )
-	{
-		m_splitChannels = _on;
-	}
-
-
 	bool m_failed;
 private:
 	void resizeSharedProcessingMemory();
@@ -165,7 +166,6 @@ private:
 	QStringList m_args;
 
 	QRecursiveMutex m_commMutex;
-	bool m_splitChannels;
 
 	SharedMemory<float[]> m_audioBuffer;
 	std::size_t m_audioBufferSize;

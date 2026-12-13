@@ -1,0 +1,170 @@
+/*
+ * Vst2Plugin.h - bridge adapter for hosted VST2 plugins
+ *
+ * Copyright (c) 2026 Randolph Nimmer <dolf/at/dolfsdomain.com>
+ *
+ * This file is part of MXM (Musica ex Machina), a fork of LMMS - https://lmms.io
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public
+ * License along with this program (see COPYING); if not, write to the
+ * Free Software Foundation, Inc., 51 Franklin Street, Fifth Floor,
+ * Boston, MA 02110-1301 USA.
+ *
+ */
+
+#ifndef MXM_VST2_PLUGIN_H
+#define MXM_VST2_PLUGIN_H
+
+#include <functional>
+#include <mutex>
+#include <utility>
+#include <vector>
+
+#include <QMutex>
+#include <QSharedPointer>
+#include <QStringList>
+
+#include "MidiEvent.h"
+#include "MxmBridge.h"
+#include "Vst2BusLayout.h"
+#include "vstbase_export.h"
+
+class QDomDocument;
+class QDomElement;
+
+namespace mxm
+{
+
+class VstPlugin;
+
+//! Rebuilds a `<models>` element from pre-bridge `<paramN>` children so that
+//! VST2 parameter automation survives projects saved before the bridge.
+VSTBASE_EXPORT auto legacyVst2ParameterModels(const QDomElement& source,
+	QDomDocument& doc) -> QDomElement;
+
+/**
+ * Format adapter turning the legacy VST2/VeSTige host into the MXM bridge.
+ *
+ * It keeps the established RemoteVstPlugin process, including Wine isolation
+ * for Windows plugins, and translates its flat channel list into main/aux buses
+ * plus bridge events, parameters and state. All remote calls are serialized so
+ * the audio thread and editor/state code cannot interleave messages.
+ */
+class VSTBASE_EXPORT Vst2Plugin : public bridge::IPlugin
+{
+public:
+	explicit Vst2Plugin(QSharedPointer<VstPlugin> plugin);
+	~Vst2Plugin() override;
+
+	Vst2Plugin(const Vst2Plugin&) = delete;
+	Vst2Plugin& operator=(const Vst2Plugin&) = delete;
+
+	VstPlugin* vstPlugin() const { return m_vst.data(); }
+
+	//! Restores the direct attributes used by projects saved before the bridge.
+	void loadLegacySettings(const QDomElement& element);
+	//! Re-reads parameter values and updates the host's automatable models.
+	void syncParameters();
+
+	// --- bridge::IPlugin ---
+	void setHost(bridge::IHost* host) override { m_host = host; }
+
+	bool isValid() const override;
+	QString name() const override;
+	QString vendor() const override;
+	QString version() const override;
+	QString subCategories() const override;
+	bool hasEditor() const override;
+
+	bool initialize(double sampleRate, int32_t blockSize) override;
+	void setActive(bool active) override;
+	void terminate() override;
+
+	int audioInputCount() const override { return m_inputChannels; }
+	int audioOutputCount() const override { return m_outputChannels; }
+	bool hasEventInput() const override { return true; }
+
+	int32_t audioBusCount(bridge::BusDirection direction) const override;
+	bool audioBusInfo(bridge::BusDirection direction, int32_t index,
+		bridge::AudioBusInfo& out) const override;
+	QStringList audioBusLimitations() const override { return m_busLimitations; }
+
+	void process(float* const* inputs, float* const* outputs,
+		int32_t numSamples, const bridge::ProcessContext& ctx) override;
+
+	void noteOn(int32_t sampleOffset, int16_t channel, int16_t pitch, float velocity) override;
+	void noteOff(int32_t sampleOffset, int16_t channel, int16_t pitch, float velocity) override;
+	//! Queues any MIDI event (notes, CC, pitch bend) for the next block.
+	void queueMidiEvent(const MidiEvent& event, f_cnt_t offset);
+	void queueParameterChange(uint32_t id, float valueNormalized, int32_t sampleOffset) override;
+
+	int32_t parameterCount() const override;
+	bool parameterInfo(int32_t index, bridge::ParameterInfo& out) const override;
+	float parameterValue(uint32_t id) const override;
+	void setParameterValue(uint32_t id, float valueNormalized) override;
+
+	bool saveState(QByteArray& out) override;
+	bool loadState(const QByteArray& in) override;
+
+	bool openEditor(void* parentWindowHandle) override;
+	void closeEditor() override;
+	QSize editorSize() const override;
+	bool editorIsResizable() const override { return false; }
+	QSize resizeEditor(const QSize& /*size*/) override { return editorSize(); }
+	void setEditorResizeCallback(std::function<void(int32_t, int32_t)> /*cb*/) override
+	{
+		// VST2 editors are fixed-size native windows.
+	}
+
+private:
+	struct Parameter
+	{
+		QString name;
+		QString unit;
+		float value = 0.0f;
+	};
+
+	struct QueuedEvent
+	{
+		MidiEvent event;
+		f_cnt_t offset = 0;
+	};
+
+	void rebuildBuses();
+	void refreshParameters(bool notifyHost);
+	void flushEvents();
+	void flushParameterChanges();
+
+	QSharedPointer<VstPlugin> m_vst;
+	QMutex m_remoteMutex;
+
+	std::vector<vst2::BusLayout> m_inputBuses;
+	std::vector<vst2::BusLayout> m_outputBuses;
+	QStringList m_busLimitations;
+	int m_inputChannels = 0;
+	int m_outputChannels = 0;
+
+	std::vector<Parameter> m_parameters;
+	std::vector<std::pair<uint32_t, float>> m_parameterChanges;
+
+	std::mutex m_eventMutex;
+	std::vector<QueuedEvent> m_events;
+	std::vector<QueuedEvent> m_eventScratch;
+
+	bridge::IHost* m_host = nullptr;
+	double m_sampleRate = 0.0;
+};
+
+} // namespace mxm
+
+#endif // MXM_VST2_PLUGIN_H

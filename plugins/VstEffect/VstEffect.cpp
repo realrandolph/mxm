@@ -2,6 +2,7 @@
  * VstEffect.cpp - class for handling VST effect plugins
  *
  * Copyright (c) 2006-2014 Tobias Doerffel <tobydox/at/users.sourceforge.net>
+ * Copyright (c) 2026 Randolph Nimmer <dolf/at/dolfsdomain.com>
  *
  * This file is part of MXM (Musica ex Machina), a fork of LMMS - https://lmms.io
  *
@@ -22,12 +23,15 @@
  *
  */
 
-
 #include "VstEffect.h"
 
+#include "AudioChannelBuffer.h"
+#include "Engine.h"
 #include "GuiApplication.h"
-#include "Song.h"
+#include "Mixer.h"
+#include "MxmPluginBridge.h"
 #include "TextFloat.h"
+#include "Vst2Plugin.h"
 #include "VstPlugin.h"
 #include "VstSubPluginFeatures.h"
 
@@ -36,7 +40,6 @@
 
 namespace mxm
 {
-
 
 extern "C"
 {
@@ -61,17 +64,15 @@ Plugin::Descriptor PLUGIN_EXPORT vsteffect_plugin_descriptor =
 VstEffect::VstEffect( Model * _parent,
 			const Descriptor::SubPluginFeatures::Key * _key ) :
 	Effect( &vsteffect_plugin_descriptor, _parent, _key ),
-	m_pluginMutex(),
-	m_key( *_key ),
 	m_vstControls( this )
 {
 	bool loaded = false;
-	if( !m_key.attributes["file"].isEmpty() )
+	if( !_key->attributes["file"].isEmpty() )
 	{
-		loaded = openPlugin(m_key.attributes["file"]);
+		loaded = openPlugin(_key->attributes["file"]);
 	}
-	setDisplayName( m_key.attributes["file"].section( ".dll", 0, 0 ).isEmpty()
-		? m_key.name : m_key.attributes["file"].section( ".dll", 0, 0 ) );
+	setDisplayName( _key->attributes["file"].section( ".dll", 0, 0 ).isEmpty()
+		? _key->name : _key->attributes["file"].section( ".dll", 0, 0 ) );
 
 	setDontRun(!loaded);
 }
@@ -79,28 +80,7 @@ VstEffect::VstEffect( Model * _parent,
 
 
 
-Effect::ProcessStatus VstEffect::processImpl(SampleFrame* buf, const f_cnt_t frames)
-{
-	assert(m_plugin != nullptr);
-	static thread_local auto tempBuf = std::array<SampleFrame, MAXIMUM_BUFFER_SIZE>();
-
-	std::memcpy(tempBuf.data(), buf, sizeof(SampleFrame) * frames);
-	if (m_pluginMutex.tryLock(Engine::getSong()->isExporting() ? -1 : 0))
-	{
-		m_plugin->process(tempBuf.data(), tempBuf.data());
-		m_pluginMutex.unlock();
-	}
-
-	const float w = wetLevel();
-	const float d = dryLevel();
-	for (f_cnt_t f = 0; f < frames; ++f)
-	{
-		buf[f][0] = w * tempBuf[f][0] + d * buf[f][0];
-		buf[f][1] = w * tempBuf[f][1] + d * buf[f][1];
-	}
-
-	return ProcessStatus::ContinueIfNotQuiet;
-}
+VstEffect::~VstEffect() = default;
 
 
 
@@ -116,7 +96,6 @@ bool VstEffect::openPlugin(const QString& plugin)
 				PLUGIN_NAME::getIconPixmap( "logo", 24, 24 ), 0 );
 	}
 
-	QMutexLocker ml( &m_pluginMutex ); Q_UNUSED( ml );
 	m_plugin = QSharedPointer<VstPlugin>(new VstPlugin(plugin));
 	if( m_plugin->failed() )
 	{
@@ -126,10 +105,76 @@ bool VstEffect::openPlugin(const QString& plugin)
 		return false;
 	}
 
-	delete tf;
+	m_bridge = std::make_unique<MxmPluginBridge>(this,
+		std::make_unique<Vst2Plugin>(m_plugin));
+	m_vst2 = static_cast<Vst2Plugin*>(m_bridge->plugin());
+	m_bridge->init();
 
-	m_key.attributes["file"] = plugin;
+	delete tf;
+	return m_bridge->isValid();
+}
+
+
+
+
+Effect::ProcessStatus VstEffect::processImpl(SampleFrame* /*buf*/, const f_cnt_t /*frames*/)
+{
+	// Bridge effects always run through processAudioBufferImpl with an explicit
+	// channel layout. This override only satisfies the base class.
+	return ProcessStatus::ContinueIfNotQuiet;
+}
+
+
+
+
+bool VstEffect::processAudioBufferImpl(AudioBuffer& inOut,
+	const AudioChannelLayout& layout, ProcessStatus& status)
+{
+	if (!m_bridge || !m_bridge->isValid() || m_bridge->audioOutputBus().empty())
+	{
+		return false;
+	}
+
+	const auto buffers = logicalBuffers(inOut, layout);
+	if (buffers.empty()) { return false; }
+
+	const f_cnt_t frames = inOut.frames();
+	m_bridge->copyBuffersFromLmms(buffers, layout, frames);
+
+	if (auto* mixer = Engine::mixer())
+	{
+		for (const PluginBusRoute& route : pluginBusRoutes().routes())
+		{
+			if (route.direction != bridge::BusDirection::Input
+				|| !route.active || route.busIndex < 0)
+			{
+				continue;
+			}
+			AudioChannelLayout sourceLayout;
+			const auto source = mixer->channelBuffer(route.channel, sourceLayout);
+			m_bridge->copyBuffersFromLmms(source, sourceLayout, frames,
+				route.busIndex, route.mapping, route.amount);
+		}
+	}
+
+	m_bridge->run(frames);
+	m_bridge->mixBuffersToLmms(buffers, layout, frames, wetLevel(), dryLevel());
+
+	status = ProcessStatus::ContinueIfNotQuiet;
 	return true;
+}
+
+
+
+
+auto VstEffect::pluginBridge() -> MxmPluginBridge*
+{
+	return m_bridge.get();
+}
+
+auto VstEffect::pluginBridge() const -> const MxmPluginBridge*
+{
+	return m_bridge.get();
 }
 
 
