@@ -41,7 +41,9 @@ namespace mxm
 
 AudioBusHandle::AudioBusHandle(const QString& name, bool hasEffectChain,
 	FloatModel* volumeModel, FloatModel* panningModel,
-	BoolModel* mutedModel) :
+	BoolModel* mutedModel,
+	FloatModel* surroundFrontBackModel,
+	FloatModel* lfeSendModel) :
 	m_bufferUsage(false),
 	m_channelLayout(AudioChannelLayout::stereo()),
 	m_buffer(nullptr),
@@ -51,7 +53,9 @@ AudioBusHandle::AudioBusHandle(const QString& name, bool hasEffectChain,
 	m_effects(hasEffectChain ? new EffectChain(nullptr) : nullptr),
 	m_volumeModel(volumeModel),
 	m_panningModel(panningModel),
-	m_mutedModel(mutedModel)
+	m_mutedModel(mutedModel),
+	m_surroundFrontBackModel(surroundFrontBackModel),
+	m_lfeSendModel(lfeSendModel)
 {
 	m_buffer = createChannelBuffer(Engine::audioEngine()->framesPerPeriod(), m_channelLayout);
 
@@ -191,7 +195,7 @@ bool AudioBusHandle::processEffects()
 
 
 
-void AudioBusHandle::applyVolumeAndPan()
+void AudioBusHandle::applyVolumeAndPan(bool hasNativeMultichannelInput)
 {
 	auto logical = logicalBuffers(*m_buffer, m_channelLayout);
 	const auto channels = logical.channels();
@@ -199,16 +203,104 @@ void AudioBusHandle::applyVolumeAndPan()
 
 	ValueBuffer* volBuf = m_volumeModel ? m_volumeModel->valueBuffer() : nullptr;
 	ValueBuffer* panBuf = m_panningModel ? m_panningModel->valueBuffer() : nullptr;
+	ValueBuffer* panYBuf = m_surroundFrontBackModel ? m_surroundFrontBackModel->valueBuffer() : nullptr;
+	ValueBuffer* lfeBuf = m_lfeSendModel ? m_lfeSendModel->valueBuffer() : nullptr;
 
 	const auto staticVolume = m_volumeModel ? m_volumeModel->value() * 0.01f : 1.0f;
 	const auto staticPan = m_panningModel ? m_panningModel->value() * 0.01f : 0.0f;
+	const auto staticPanY = m_surroundFrontBackModel ? m_surroundFrontBackModel->value() * 0.01f : 0.0f;
+	const auto staticLfe = m_lfeSendModel ? m_lfeSendModel->value() * 0.01f : 0.0f;
+
+	const bool surroundBus = channels > DEFAULT_CHANNELS;
+	const bool surroundPanActive = surroundBus
+		&& (panYBuf != nullptr || lfeBuf != nullptr || staticPanY != 0.f || staticLfe > 0.f);
+
+	// Locate front L/R and LFE indices once for surround stereo-source panning and LFE sends.
+	ch_cnt_t frontLeftCh = 0;
+	ch_cnt_t frontRightCh = channels > 1 ? 1 : 0;
+	ch_cnt_t lfeCh = MaxChannelsPerAudioBuffer;
+	for (ch_cnt_t ch = 0; ch < channels; ++ch)
+	{
+		if (m_channelLayout.role(ch) == SpeakerRole::FrontLeft) { frontLeftCh = ch; }
+		else if (m_channelLayout.role(ch) == SpeakerRole::FrontRight) { frontRightCh = ch; }
+		else if (m_channelLayout.role(ch) == SpeakerRole::Lfe) { lfeCh = ch; }
+	}
+
+	std::array<float, MaxChannelsPerAudioBuffer> panGains{};
+	const bool panGainsConstant = !panBuf && !panYBuf && !lfeBuf;
+	if (surroundPanActive && !hasNativeMultichannelInput && panGainsConstant)
+	{
+		computeSurroundPanGains(m_channelLayout, staticPan, staticPanY, staticLfe,
+			std::span<float>{panGains.data(), channels});
+	}
 
 	for (f_cnt_t frame = 0; frame < m_buffer->frames(); ++frame)
 	{
 		const auto volume = staticVolume * (volBuf ? volBuf->values()[frame] * 0.01f : 1.0f);
 		const auto pan = panBuf ? panBuf->values()[frame] * 0.01f : staticPan;
+		const auto panY = panYBuf ? panYBuf->values()[frame] * 0.01f : staticPanY;
+		const auto lfeSend = std::clamp(lfeBuf ? lfeBuf->values()[frame] * 0.01f : staticLfe, 0.f, 1.f);
+
+		if (surroundPanActive && !hasNativeMultichannelInput)
+		{
+			// Stereo/mono source playing on a surround bus: pan (FL, FR) across the 2D speaker field.
+			if (!panGainsConstant)
+			{
+				computeSurroundPanGains(m_channelLayout, pan, panY, lfeSend,
+					std::span<float>{panGains.data(), channels});
+			}
+			const float inL = logical.bufferPtr(frontLeftCh)[frame];
+			const float inR = logical.bufferPtr(frontRightCh)[frame];
+			const float inMono = 0.5f * (inL + inR);
+
+			for (ch_cnt_t ch = 0; ch < channels; ++ch)
+			{
+				const float g = panGains[ch] * volume;
+				const auto role = m_channelLayout.role(ch);
+				const auto pos = speakerPosition2D(role);
+				if (role == SpeakerRole::Lfe)
+				{
+					logical.bufferPtr(ch)[frame] = inMono * g;
+				}
+				else if (pos.spatial && pos.x < -0.1f)
+				{
+					logical.bufferPtr(ch)[frame] = inL * g;
+				}
+				else if (pos.spatial && pos.x > 0.1f)
+				{
+					logical.bufferPtr(ch)[frame] = inR * g;
+				}
+				else if (pos.spatial)
+				{
+					logical.bufferPtr(ch)[frame] = inMono * g;
+				}
+				else if (ch == frontLeftCh)
+				{
+					logical.bufferPtr(ch)[frame] = inL * g;
+				}
+				else if (ch == frontRightCh)
+				{
+					logical.bufferPtr(ch)[frame] = inR * g;
+				}
+				else
+				{
+					logical.bufferPtr(ch)[frame] *= volume;
+				}
+			}
+			continue;
+		}
+
 		const auto left = pan <= 0.f ? 1.f : 1.f - pan;
 		const auto right = pan >= 0.f ? 1.f : 1.f + pan;
+		const auto front = panY >= 0.f ? 1.f : 1.f + panY;
+		const auto back = panY <= 0.f ? 1.f : 1.f - panY;
+
+		float lfeContribution = 0.f;
+		if (surroundPanActive && lfeSend > 0.f && lfeCh < channels)
+		{
+			lfeContribution = 0.5f * (logical.bufferPtr(frontLeftCh)[frame]
+				+ logical.bufferPtr(frontRightCh)[frame]) * lfeSend * volume;
+		}
 
 		for (ch_cnt_t channel = 0; channel < channels; ++channel)
 		{
@@ -216,36 +308,29 @@ void AudioBusHandle::applyVolumeAndPan()
 			const auto role = m_channelLayout.role(channel);
 			if (m_channelLayout.channels() > 1)
 			{
-				// Panning is a left/right balance across the speaker field:
-				// left- and right-side roles follow their side, while centre,
-				// LFE and top-centre roles stay untouched.
-				switch (role)
+				const auto pos = speakerPosition2D(role);
+				if (pos.spatial)
 				{
-				case SpeakerRole::FrontLeft:
-				case SpeakerRole::BackLeft:
-				case SpeakerRole::SideLeft:
-				case SpeakerRole::FrontLeftOfCenter:
-				case SpeakerRole::TopFrontLeft:
-				case SpeakerRole::TopBackLeft:
-					gain *= left;
-					break;
-				case SpeakerRole::FrontRight:
-				case SpeakerRole::BackRight:
-				case SpeakerRole::SideRight:
-				case SpeakerRole::FrontRightOfCenter:
-				case SpeakerRole::TopFrontRight:
-				case SpeakerRole::TopBackRight:
-					gain *= right;
-					break;
-				case SpeakerRole::Unknown:
+					if (pos.x < -0.1f) { gain *= left; }
+					else if (pos.x > 0.1f) { gain *= right; }
+					if (surroundPanActive)
+					{
+						if (pos.y > 0.1f) { gain *= front; }
+						else if (pos.y < -0.1f) { gain *= back; }
+					}
+				}
+				else if (role == SpeakerRole::Unknown)
+				{
 					if (channel == 0) { gain *= left; }
 					else if (channel == 1) { gain *= right; }
-					break;
-				default:
-					break;
 				}
 			}
 			logical.bufferPtr(channel)[frame] *= gain;
+		}
+
+		if (lfeContribution != 0.f && lfeCh < channels)
+		{
+			logical.bufferPtr(lfeCh)[frame] += lfeContribution;
 		}
 	}
 }
@@ -285,6 +370,7 @@ void AudioBusHandle::doProcessing()
 
 	// Mix all play handles into this bus. Native multichannel play handles are
 	// converted by speaker role here; stereo play handles feed the front pair.
+	bool hasNativeMultichannelInput = false;
 	for (PlayHandle* ph : m_playHandles)
 	{
 		if (auto* multichannel = ph->multichannelBuffer())
@@ -292,6 +378,7 @@ void AudioBusHandle::doProcessing()
 			if (multichannel->hasAnySignal())
 			{
 				m_bufferUsage = true;
+				hasNativeMultichannelInput = true;
 				addPlanarConverted(
 					logicalBuffers(*multichannel, ph->multichannelLayout()),
 					ph->multichannelLayout(), logical, m_channelLayout);
@@ -348,7 +435,7 @@ void AudioBusHandle::doProcessing()
 
 	if (m_bufferUsage)
 	{
-		applyVolumeAndPan();
+		applyVolumeAndPan(hasNativeMultichannelInput);
 
 		const auto sanitized = Engine::audioEngine()->sanitizationEnabled()
 			? m_buffer->sanitizeAll() : false;

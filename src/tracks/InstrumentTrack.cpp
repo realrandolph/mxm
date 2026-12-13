@@ -62,8 +62,11 @@ InstrumentTrack::InstrumentTrack(TrackContainer* tc) :
 	m_hasAutoMidiDev(false),
 	m_volumeModel(DefaultVolume, MinVolume, MaxVolume, 0.1f, this, tr("Volume")),
 	m_panningModel(DefaultPanning, PanningLeft, PanningRight, 0.1f, this, tr("Panning")),
+	m_surroundFrontBackModel(0.0f, -100.0f, 100.0f, 0.1f, this, tr("Front/Back")),
+	m_lfeSendModel(0.0f, 0.0f, 100.0f, 0.1f, this, tr("LFE send")),
 	m_instrument(nullptr),
-	m_audioBusHandle(tr("unnamed_track"), true, &m_volumeModel, &m_panningModel, &m_mutedModel),
+	m_audioBusHandle(tr("unnamed_track"), true, &m_volumeModel, &m_panningModel, &m_mutedModel,
+		&m_surroundFrontBackModel, &m_lfeSendModel),
 	m_pitchModel(0, MinPitchDefault, MaxPitchDefault, 1, this, tr("Pitch")),
 	m_pitchRangeModel(1, 1, 60, this, tr("Pitch range")),
 	m_mixerChannelModel(0, 0, 0, this, tr("Mixer channel")),
@@ -80,6 +83,7 @@ InstrumentTrack::InstrumentTrack(TrackContainer* tc) :
 	m_pitchModel.setCenterValue( 0 );
 	m_pitchModel.setStrictStepSize(true);
 	m_panningModel.setCenterValue( DefaultPanning );
+	m_surroundFrontBackModel.setCenterValue(0.0f);
 	m_baseNoteModel.setInitValue( DefaultKey );
 	m_firstKeyModel.setInitValue(0);
 	m_lastKeyModel.setInitValue(NumKeys - 1);
@@ -908,6 +912,14 @@ void InstrumentTrack::saveTrackSpecificSettings(QDomDocument& doc, QDomElement& 
 {
 	m_volumeModel.saveSettings( doc, thisElement, "vol" );
 	m_panningModel.saveSettings( doc, thisElement, "pan" );
+	if (m_surroundFrontBackModel.value() != 0.f || m_surroundFrontBackModel.isAutomatedOrControlled())
+	{
+		m_surroundFrontBackModel.saveSettings(doc, thisElement, "pan_y");
+	}
+	if (m_lfeSendModel.value() != 0.f || m_lfeSendModel.isAutomatedOrControlled())
+	{
+		m_lfeSendModel.saveSettings(doc, thisElement, "lfe");
+	}
 	m_pitchModel.saveSettings( doc, thisElement, "pitch" );
 	m_pitchRangeModel.saveSettings( doc, thisElement, "pitchrange" );
 
@@ -979,6 +991,8 @@ void InstrumentTrack::loadTrackSpecificSettings( const QDomElement & thisElement
 
 	m_volumeModel.loadSettings( thisElement, "vol" );
 	m_panningModel.loadSettings( thisElement, "pan" );
+	m_surroundFrontBackModel.loadSettings(thisElement, "pan_y");
+	m_lfeSendModel.loadSettings(thisElement, "lfe");
 	m_pitchRangeModel.loadSettings( thisElement, "pitchrange" );
 	m_pitchModel.loadSettings( thisElement, "pitch" );
 	m_mixerChannelModel.setRange( 0, Engine::mixer()->numChannels()-1 );

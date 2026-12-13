@@ -60,7 +60,9 @@ class AudioBusHandle : public ThreadableJob
 public:
 	AudioBusHandle(const QString& name, bool hasEffectChain = true,
 		FloatModel* volumeModel = nullptr, FloatModel* panningModel = nullptr,
-		BoolModel* mutedModel = nullptr);
+		BoolModel* mutedModel = nullptr,
+		FloatModel* surroundFrontBackModel = nullptr,
+		FloatModel* lfeSendModel = nullptr);
 	virtual ~AudioBusHandle();
 
 	// indicate whether JACK & Co should provide output-buffer at ext. port
@@ -124,8 +126,8 @@ public:
 	bool isCorrupted() const { return m_corrupted.load(std::memory_order_relaxed); }
 
 private:
-	//! Applies this bus's volume and pan models to its logical channels.
-	void applyVolumeAndPan();
+	//! Applies this bus's volume and 2D surround pan / LFE models to its logical channels.
+	void applyVolumeAndPan(bool hasNativeMultichannelInput);
 
 	volatile bool m_bufferUsage;
 
@@ -145,6 +147,8 @@ private:
 	FloatModel* m_volumeModel;
 	FloatModel* m_panningModel;
 	BoolModel* m_mutedModel;
+	FloatModel* m_surroundFrontBackModel;
+	FloatModel* m_lfeSendModel;
 	
 	std::atomic<bool> m_corrupted = false;
 

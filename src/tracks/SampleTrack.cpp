@@ -60,14 +60,18 @@ SampleTrack::SampleTrack(TrackContainer* tc) :
 	Track(Track::Type::Sample, tc),
 	m_volumeModel(DefaultVolume, MinVolume, MaxVolume, 0.1f, this, tr("Volume")),
 	m_panningModel(DefaultPanning, PanningLeft, PanningRight, 0.1f, this, tr("Panning")),
+	m_surroundFrontBackModel(0.0f, -100.0f, 100.0f, 0.1f, this, tr("Front/Back")),
+	m_lfeSendModel(0.0f, 0.0f, 100.0f, 0.1f, this, tr("LFE send")),
 	m_mixerChannelModel(0, 0, 0, this, tr("Mixer channel")),
 	m_channelLayoutModel(this),
 	m_layoutChoices(),
-	m_audioBusHandle(tr("Sample track"), true, &m_volumeModel, &m_panningModel, &m_mutedModel),
+	m_audioBusHandle(tr("Sample track"), true, &m_volumeModel, &m_panningModel, &m_mutedModel,
+		&m_surroundFrontBackModel, &m_lfeSendModel),
 	m_isPlaying(false)
 {
 	setName(tr("Sample track"));
 	m_panningModel.setCenterValue(DefaultPanning);
+	m_surroundFrontBackModel.setCenterValue(0.0f);
 	m_mixerChannelModel.setRange(0, Engine::mixer()->numChannels()-1, 1);
 	populateChannelLayoutModel(m_channelLayoutModel, m_layoutChoices, m_audioBusHandle.channelLayout());
 
@@ -218,6 +222,14 @@ void SampleTrack::saveTrackSpecificSettings(QDomDocument& doc, QDomElement& this
 	m_audioBusHandle.effects()->saveState(doc, thisElem);
 	m_volumeModel.saveSettings(doc, thisElem, "vol");
 	m_panningModel.saveSettings(doc, thisElem, "pan");
+	if (m_surroundFrontBackModel.value() != 0.f || m_surroundFrontBackModel.isAutomatedOrControlled())
+	{
+		m_surroundFrontBackModel.saveSettings(doc, thisElem, "pan_y");
+	}
+	if (m_lfeSendModel.value() != 0.f || m_lfeSendModel.isAutomatedOrControlled())
+	{
+		m_lfeSendModel.saveSettings(doc, thisElem, "lfe");
+	}
 	m_mixerChannelModel.saveSettings(doc, thisElem, "mixch");
 	thisElem.setAttribute("input_source", m_inputSourceId);
 	thisElem.setAttribute("recordchannel", recordChannel());
@@ -244,6 +256,8 @@ void SampleTrack::loadTrackSpecificSettings(const QDomElement & thisElem)
 	}
 	m_volumeModel.loadSettings(thisElem, "vol");
 	m_panningModel.loadSettings(thisElem, "pan");
+	m_surroundFrontBackModel.loadSettings(thisElem, "pan_y");
+	m_lfeSendModel.loadSettings(thisElem, "lfe");
 	const auto layout = AudioChannelLayout::fromString(
 		thisElem.attribute("channel_layout"), DEFAULT_CHANNELS);
 	populateChannelLayoutModel(m_channelLayoutModel, m_layoutChoices, layout);

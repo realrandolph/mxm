@@ -109,6 +109,11 @@ public:
 	float inputPeak() const;
 	void updateRecordingClipLength();
 
+	FloatModel* volumeModel() { return &m_volumeModel; }
+	FloatModel* panningModel() { return &m_panningModel; }
+	FloatModel* surroundFrontBackModel() { return &m_surroundFrontBackModel; }
+	FloatModel* lfeSendModel() { return &m_lfeSendModel; }
+
 	inline IntModel * mixerChannelModel()
 	{
 		return &m_mixerChannelModel;
@@ -161,6 +166,8 @@ private:
 
 	FloatModel m_volumeModel;
 	FloatModel m_panningModel;
+	FloatModel m_surroundFrontBackModel;
+	FloatModel m_lfeSendModel;
 	IntModel m_mixerChannelModel;
 	ComboBoxModel m_channelLayoutModel;
 	std::vector<AudioChannelLayout> m_layoutChoices;
