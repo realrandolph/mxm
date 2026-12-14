@@ -169,8 +169,8 @@ jobs:
           dmgs=$(find release -maxdepth 1 -type f -name 'mxm-*.dmg' | wc -l)
           exes=$(find release -maxdepth 1 -type f -name 'mxm-*.exe' | wc -l)
 
-          if [[ "$appimages" -ne 2 || "$dmgs" -ne 2 || "$exes" -ne 2 ]]; then
-            echo "Expected 2 AppImages, 2 DMGs, and 2 canonical Windows installers." >&2
+          if [[ "$appimages" -ne 2 || "$exes" -ne 2 || ( "$dmgs" -ne 0 && "$dmgs" -ne 2 ) ]]; then
+            echo "Expected 2 AppImages, 2 Windows installers, and either 0 or 2 macOS DMGs." >&2
             echo "Found: AppImage=$appimages dmg=$dmgs exe=$exes" >&2
             find artifacts -type f -print >&2
             exit 1

@@ -29,7 +29,7 @@ Download the package for your computer from the [Releases page](https://github.c
 Alpha releases are marked as pre-releases.
 
 - **Windows:** Run the installer for your processor architecture and follow the prompts.
-- **macOS:** Open the appropriate disk image for Intel or Apple Silicon and drag MXM to Applications.
+- **macOS:** Packages are not currently available for alpha 3.
 - **Linux:** Download the AppImage for your architecture, make it executable, and open it.
 
 MXM is distributed under the [GNU General Public License](LICENSE.txt).
