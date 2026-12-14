@@ -134,6 +134,11 @@ void AudioEngineWorkerThread::JobQueue::run(bool isWorker)
 		}
 		else
 		{
+			// Workers with no ready work must not spin alongside a long-running
+			// plugin job: on SMT CPUs they steal execution resources from it.
+			// The render thread and workers still executing jobs drain any
+			// downstream jobs released by those jobs.
+			if (isWorker) { break; }
 			// Upstream task is still executing on another core and may release
 			// downstream DAG nodes into the ready ring.
 			if (!waiting && !isWorker)
