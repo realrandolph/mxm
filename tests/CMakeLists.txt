@@ -29,8 +29,9 @@ set(MXM_TESTS
 	src/core/SampleClipChannelTest.cpp
 	src/core/SampleTrackAssignmentTest.cpp
 	src/core/StereoEffectAdapterTest.cpp
+	src/core/StereoDelayTest.cpp
 	src/core/SurroundHrtfTest.cpp
-	src/core/TimelineTest.cpp
+	 src/core/TimelineTest.cpp
 	src/gui/ModernUiLayoutTest.cpp
 	src/tracks/AutomationTrackTest.cpp
 )
@@ -87,6 +88,9 @@ foreach(MXM_TEST_SRC IN LISTS MXM_TESTS)
 	target_compile_features(${MXM_TEST_NAME} PRIVATE cxx_std_20)
 	target_compile_definitions(${MXM_TEST_NAME} PRIVATE MXM_TESTING)
 endforeach()
+
+target_sources(StereoDelayTest PRIVATE ${CMAKE_SOURCE_DIR}/plugins/Delay/StereoDelay.cpp)
+target_include_directories(StereoDelayTest PRIVATE ${CMAKE_SOURCE_DIR}/plugins/Delay)
 
 if(MXM_HAVE_OGGVORBIS)
 	target_compile_definitions(SampleDecoderChannelTest PRIVATE
