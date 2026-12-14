@@ -296,6 +296,10 @@ private slots:
 		QVERIFY(!track.play(TimePos(0), 256, 0, -1));
 		track.setMuted(false);
 		QVERIFY(track.play(TimePos(0), 256, 0, -1));
+		// Move the newly queued note into the engine's active list before the
+		// stack-allocated track is destroyed, then release it while still valid.
+		Engine::audioEngine()->renderNextPeriod();
+		Engine::audioEngine()->removePlayHandlesOfTypes(&track, PlayHandle::Type::NotePlayHandle);
 	}
 
 private:
