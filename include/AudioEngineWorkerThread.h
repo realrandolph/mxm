@@ -132,6 +132,7 @@ private:
 	static JobQueue globalJobQueue;
 	static QList<AudioEngineWorkerThread*> workerThreads;
 
+	std::uint64_t m_initialWakeEpoch = 0;
 	std::atomic<bool> m_quit{false};
 };
 

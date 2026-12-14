@@ -194,6 +194,10 @@ auto AudioEngineWorkerThread::JobQueue::stats() const -> SchedulerStats
 AudioEngineWorkerThread::AudioEngineWorkerThread(AudioEngine* audioEngine)
 	: QThread(audioEngine)
 {
+	{
+		QMutexLocker lock(&s_wakeMutex);
+		m_initialWakeEpoch = s_wakeEpoch;
+	}
 	workerThreads << this;
 	resetJobQueue();
 }
@@ -225,11 +229,8 @@ void AudioEngineWorkerThread::run()
 	disableDenormals();
 	AudioEngine::setRenderingThread(true);
 
-	std::uint64_t lastEpoch = 0;
-	{
-		QMutexLocker lock(&s_wakeMutex);
-		lastEpoch = s_wakeEpoch;
-	}
+	// A render period may wake this worker before its thread first runs.
+	std::uint64_t lastEpoch = m_initialWakeEpoch;
 
 	while (!m_quit.load(std::memory_order_acquire))
 	{
