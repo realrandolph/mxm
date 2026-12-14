@@ -54,7 +54,14 @@ foreach(MXM_TEST_SRC IN LISTS MXM_TESTS)
 	get_filename_component(MXM_TEST_NAME ${MXM_TEST_SRC} NAME_WE)
 
 	add_executable(${MXM_TEST_NAME} ${MXM_TEST_SRC})
-	add_test(NAME ${MXM_TEST_NAME} COMMAND ${MXM_TEST_NAME})
+	if(WIN32 AND MXM_TEST_NAME STREQUAL "MulticoreSchedulerTest")
+		add_test(NAME ${MXM_TEST_NAME} COMMAND ${CMAKE_COMMAND}
+			-DTEST_EXECUTABLE=$<TARGET_FILE:${MXM_TEST_NAME}>
+			-DTEST_OUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${MXM_TEST_NAME}.txt
+			-P ${CMAKE_CURRENT_SOURCE_DIR}/RunQtTest.cmake)
+	else()
+		add_test(NAME ${MXM_TEST_NAME} COMMAND ${MXM_TEST_NAME})
+	endif()
 	set_tests_properties(${MXM_TEST_NAME} PROPERTIES LABELS "unit")
 	if(MXM_TEST_NAME STREQUAL "AudioSdlTrackInputTest")
 		set_tests_properties(${MXM_TEST_NAME} PROPERTIES LABELS "unit;audio;sdl" ENVIRONMENT "SDL_AUDIODRIVER=dummy")
