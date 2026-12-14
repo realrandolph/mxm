@@ -24,6 +24,7 @@
 
 #include "TrackContentWidget.h"
 
+#include <algorithm>
 #include <QApplication>
 #include <QContextMenuEvent>
 #include <QMenu>
@@ -298,14 +299,23 @@ void TrackContentWidget::changePosition( const TimePos & newPos )
 	const TimePos begin = newPos < 0 ? m_trackView->trackContainerView()->currentPosition() : newPos;
 	const float ppb = m_trackView->trackContainerView()->pixelsPerBar();
 
+	const tick_t viewStart = begin.getTicks();
+	const tick_t viewEnd = viewStart
+		+ static_cast<tick_t>(width() * TimePos::ticksPerBar() / std::max(ppb, 1.0f));
+	const tick_t margin = 2 * TimePos::ticksPerBar();
 	setUpdatesEnabled(false);
 	for (ClipView* clipView : m_clipViews)
 	{
 		Clip* clip = clipView->getClip();
 
+		if (clip->endPosition() < viewStart - margin || clip->startPosition() > viewEnd + margin)
+		{
+			if (!clipView->isHidden()) { clipView->hide(); }
+			continue;
+		}
 		const auto xPos = static_cast<int>((clip->startPosition() - begin) * ppb / TimePos::ticksPerBar());
-		clipView->move(xPos, clipView->y());
-		if (!clipView->isVisible())
+		if (clipView->x() != xPos) { clipView->move(xPos, clipView->y()); }
+		if (clipView->isHidden())
 		{
 			clipView->show();
 		}
@@ -313,7 +323,10 @@ void TrackContentWidget::changePosition( const TimePos & newPos )
 	setUpdatesEnabled(true);
 	updateNoteOverlay();
 
-	updateBackground();
+	// The background tile depends on zoom, snapping and height, not scroll
+	// position. paintEvent offsets it using the current position, so rebuilding
+	// it here stalled the GUI on every stepped auto-scroll.
+	update();
 }
 
 
