@@ -136,7 +136,7 @@ MixerView::MixerView(Mixer* mixer) :
 	channelArea->setWidget(m_channelAreaWidget);
 	channelArea->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 	channelArea->setFrameStyle(QFrame::NoFrame);
-	channelArea->setMinimumWidth(mixerChannelSize.width() * 6);
+	channelArea->setMinimumWidth(mixerChannelSize.width() * 3);
 	channelArea->setWidgetResizable(true);
 
 	int const scrollBarExtent = style()->pixelMetric(QStyle::PM_ScrollBarExtent);
@@ -172,7 +172,6 @@ MixerView::MixerView(Mixer* mixer) :
 	mainWindow->addWindowedWidget(this);
 
 	parentWidget()->setAttribute(Qt::WA_DeleteOnClose, false);
-	parentWidget()->move(5, 310);
 
 	// we want to receive dataChanged-signals in order to update
 	setModel(mixer);

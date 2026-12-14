@@ -27,9 +27,6 @@
 #include <QActionGroup>
 #include <QCheckBox>
 #include <QFont>
-#include <QGraphicsProxyWidget>
-#include <QGraphicsScene>
-#include <QGraphicsView>
 #include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
@@ -57,6 +54,7 @@
 #include "PluginBusRoutingView.h"
 #include "SendButtonIndicator.h"
 #include "Song.h"
+#include "UiTheme.h"
 
 namespace mxm::gui {
 
@@ -106,22 +104,15 @@ MixerChannelView::MixerChannelView(QWidget* parent, MixerView* mixerView, int ch
 	connect(&mixerChannel->m_channelLayoutModel, &ComboBoxModel::dataChanged,
 		this, &MixerChannelView::updateChannelLayoutUi);
 
-	m_renameLineEdit = new QLineEdit{mixerName, nullptr};
-	m_renameLineEdit->setFixedWidth(65);
-	m_renameLineEdit->setFont(adjustedToPixelSize(font(), LARGE_FONT_SIZE));
+	m_renameLineEdit = new QLineEdit{mixerName, this};
+	m_renameLineEdit->setAlignment(Qt::AlignCenter);
+	m_renameLineEdit->setFont(adjustedToPixelSize(font(), SMALL_FONT_SIZE));
+	m_renameLineEdit->setMinimumWidth(44);
+	m_renameLineEdit->setMaximumWidth(96);
+	m_renameLineEdit->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
 	m_renameLineEdit->setReadOnly(true);
+	m_renameLineEdit->setAttribute(Qt::WA_TransparentForMouseEvents, true);
 	m_renameLineEdit->installEventFilter(this);
-
-	auto renameLineEditScene = new QGraphicsScene{};
-	m_renameLineEditView = new QGraphicsView{};
-	m_renameLineEditView->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-	m_renameLineEditView->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-	m_renameLineEditView->setAttribute(Qt::WA_TransparentForMouseEvents, true);
-	m_renameLineEditView->setScene(renameLineEditScene);
-
-	auto renameLineEditProxy = renameLineEditScene->addWidget(m_renameLineEdit);
-	renameLineEditProxy->setRotation(-90);
-	m_renameLineEditView->setFixedSize(m_renameLineEdit->height() + 5, m_renameLineEdit->width() + 5);
 
 	m_muteButton = new AutomatableButton(this, tr("Mute"));
 	m_muteButton->setObjectName("btn-mute");
@@ -185,7 +176,7 @@ MixerChannelView::MixerChannelView(QWidget* parent, MixerView* mixerView, int ch
 	mainLayout->addWidget(m_sendKnob, 0, Qt::AlignHCenter);
 	mainLayout->addWidget(m_sendArrow, 0, Qt::AlignHCenter);
 	mainLayout->addWidget(m_channelNumberLcd, 0, Qt::AlignHCenter);
-	mainLayout->addWidget(m_renameLineEditView, 0, Qt::AlignHCenter);
+	mainLayout->addWidget(m_renameLineEdit, 0, Qt::AlignHCenter);
 	mainLayout->addLayout(soloMuteLayout);
 	mainLayout->addWidget(m_layoutBadge, 0, Qt::AlignHCenter);
 	if (m_hrtfButton) { mainLayout->addWidget(m_hrtfButton, 0, Qt::AlignHCenter); }
@@ -380,6 +371,12 @@ void MixerChannelView::paintEvent(QPaintEvent*)
 	// outer border
 	painter.setPen(isActive ? strokeOuterActive() : strokeOuterInactive());
 	painter.drawRect(0, 0, width - outerBorderSize, height - outerBorderSize);
+
+	// Glowing neon top bar on active channel strip
+	if (isActive)
+	{
+		theme::drawNeonLine(painter, QLineF(2, 1.5, width - 3, 1.5), theme::neonCyan(), 2.0, 0.9);
+	}
 }
 
 void MixerChannelView::mousePressEvent(QMouseEvent*)
@@ -418,13 +415,9 @@ void MixerChannelView::renameChannel()
 {
 	m_inRename = true;
 	setToolTip("");
+	m_renameLineEdit->setAttribute(Qt::WA_TransparentForMouseEvents, false);
 	m_renameLineEdit->setReadOnly(false);
-
-	m_channelNumberLcd->hide();
-	m_renameLineEdit->setFixedWidth(m_renameLineEdit->width());
 	m_renameLineEdit->setText(mixerChannel()->m_name);
-
-	m_renameLineEditView->setFocus();
 	m_renameLineEdit->selectAll();
 	m_renameLineEdit->setFocus();
 }
@@ -435,8 +428,7 @@ void MixerChannelView::renameFinished()
 
 	m_renameLineEdit->deselect();
 	m_renameLineEdit->setReadOnly(true);
-	m_renameLineEdit->setFixedWidth(m_renameLineEdit->width());
-	m_channelNumberLcd->show();
+	m_renameLineEdit->setAttribute(Qt::WA_TransparentForMouseEvents, true);
 
 	auto newName = m_renameLineEdit->text();
 	setFocus();
@@ -445,9 +437,9 @@ void MixerChannelView::renameFinished()
 	if (!newName.isEmpty() && mc->m_name != newName)
 	{
 		mc->m_name = newName;
-		m_renameLineEdit->setText(elideName(newName));
 		Engine::getSong()->setModified();
 	}
+	m_renameLineEdit->setText(elideName(mc->m_name));
 
 	updateToolTip();
 }
@@ -551,10 +543,9 @@ void MixerChannelView::moveChannelRight()
 
 QString MixerChannelView::elideName(const QString& name)
 {
-	const auto maxTextHeight = m_renameLineEdit->width();
+	const int maxTextWidth = std::max(40, m_renameLineEdit->width() - 6);
 	const auto metrics = QFontMetrics{m_renameLineEdit->font()};
-	const auto elidedName = metrics.elidedText(name, Qt::ElideRight, maxTextHeight);
-	return elidedName;
+	return metrics.elidedText(name, Qt::ElideRight, maxTextWidth);
 }
 
 void MixerChannelView::updateToolTip()

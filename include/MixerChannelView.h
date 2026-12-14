@@ -27,7 +27,6 @@
 
 #include <QWidget>
 
-class QGraphicsView;
 class QLabel;
 class QLineEdit;
 class QMenu;
@@ -121,7 +120,6 @@ private:
 	Knob* m_sendKnob;
 	LcdWidget* m_channelNumberLcd;
 	QLineEdit* m_renameLineEdit;
-	QGraphicsView* m_renameLineEditView;
 	QLabel* m_sendArrow;
 	AutomatableButton* m_muteButton;
 	AutomatableButton* m_soloButton;

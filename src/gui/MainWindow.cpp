@@ -131,9 +131,22 @@ MainWindow::MainWindow() :
 	bool sideBarOnRight = confMgr->value("ui", "sidebaronright").toInt();
 
 	auto sideBar = new SideBar(Qt::Vertical, w, sideBarOnRight);
+	m_sideBar = sideBar;
 
 	auto splitter = new QSplitter(Qt::Horizontal, w);
 	splitter->setChildrenCollapsible(false);
+	connect(sideBar, &SideBar::panelVisibilityChanged, this, [this](bool) {
+		if (m_autoTileWorkspace)
+		{
+			QTimer::singleShot(0, this, &MainWindow::applyDefaultWorkspaceLayout);
+		}
+	});
+	connect(splitter, &QSplitter::splitterMoved, this, [this](int, int) {
+		if (m_autoTileWorkspace)
+		{
+			QTimer::singleShot(0, this, &MainWindow::applyDefaultWorkspaceLayout);
+		}
+	});
 
 	emit initProgress(tr("Preparing plugin browser"));
 	m_pluginBrowser = new PluginBrowser(splitter);
@@ -217,16 +230,16 @@ MainWindow::MainWindow() :
 		hbox->insertWidget(0, splitter);
 	}
 
-	// create global-toolbar at the top of our window
-	m_toolBar = new QWidget( main_widget );
-	m_toolBar->setObjectName( "mainToolbar" );
-	m_toolBar->setFixedHeight( 64 );
-	m_toolBar->move( 0, 0 );
+	// create global-toolbar (Neo-Machina top master console deck)
+	m_toolBar = new QWidget(main_widget);
+	m_toolBar->setObjectName("mainToolbar");
+	m_toolBar->setMinimumHeight(64);
+	m_toolBar->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 
-	// add layout for organizing quite complex toolbar-layouting
-	m_toolBarLayout = new QGridLayout( m_toolBar/*, 2, 1*/ );
-	m_toolBarLayout->setContentsMargins(0, 0, 0, 0);
-	m_toolBarLayout->setSpacing( 0 );
+	m_toolBarLayout = new QGridLayout(m_toolBar);
+	m_toolBarLayout->setContentsMargins(8, 5, 8, 5);
+	m_toolBarLayout->setHorizontalSpacing(4);
+	m_toolBarLayout->setVerticalSpacing(3);
 
 	vbox->addWidget( m_toolBar );
 	vbox->addWidget( w );
@@ -519,19 +532,25 @@ void MainWindow::finalize()
 		ConfigManager::inst()->setValue("audioengine", "audiodev", Engine::audioEngine()->audioDevName());
 	}
 
-	// Add editor subwindows
+	// Add editor subwindows; concrete positions are computed proportionally
+	// once the workspace is shown via applyDefaultWorkspaceLayout().
 	addWindowedWidget(getGUI()->automationEditor());
 	addWindowedWidget(getGUI()->patternEditor());
 	addWindowedWidget(getGUI()->pianoRoll());
 	addWindowedWidget(getGUI()->songEditor());
 
 	getGUI()->automationEditor()->parentWidget()->hide();
-	getGUI()->patternEditor()->parentWidget()->move(610, 5);
-	getGUI()->patternEditor()->parentWidget()->hide();
-	getGUI()->pianoRoll()->parentWidget()->move(5, 5);
 	getGUI()->pianoRoll()->parentWidget()->hide();
-	getGUI()->songEditor()->parentWidget()->move(5, 5);
+	getGUI()->getControllerRackView()->parentWidget()->hide();
+	getGUI()->getProjectNotes()->parentWidget()->hide();
 	getGUI()->songEditor()->parentWidget()->show();
+	getGUI()->mixerView()->parentWidget()->show();
+
+	// Sensible default launch geometry when no saved window state overrides it
+	if (width() < 960 || height() < 640)
+	{
+		resize(1360, 840);
+	}
 
 	// reset window title every time we change the state of a subwindow to show the correct title
 	for( const QMdiSubWindow * subWindow : workspace()->subWindowList() )
@@ -608,7 +627,109 @@ SubWindow* MainWindow::addWindowedWidget(QWidget *w, Qt::WindowFlags windowFlags
 	}
 
 	m_workspace->addSubWindow(win);
+	connect(win, &SubWindow::userGeometryChanged, this, [this]() {
+		if (!m_applyingDefaultLayout) { m_autoTileWorkspace = false; }
+	});
 	return win;
+}
+
+void MainWindow::applyDefaultWorkspaceLayout()
+{
+	if (!m_workspace || !m_workspace->viewport()) { return; }
+	const QSize vp = m_workspace->viewport()->size();
+	if (vp.width() < 320 || vp.height() < 240) { return; }
+
+	auto* gui = getGUI();
+	if (!gui) { return; }
+
+	auto subWinFor = [](QWidget* w) -> SubWindow* {
+		return w ? qobject_cast<SubWindow*>(w->parentWidget()) : nullptr;
+	};
+
+	SubWindow* songWin = subWinFor(gui->songEditor());
+	SubWindow* patternWin = subWinFor(gui->patternEditor());
+	SubWindow* mixerWin = subWinFor(gui->mixerView());
+	SubWindow* pianoWin = subWinFor(gui->pianoRoll());
+	SubWindow* autoWin = subWinFor(gui->automationEditor());
+	SubWindow* ctrlWin = subWinFor(gui->getControllerRackView());
+	SubWindow* notesWin = subWinFor(gui->getProjectNotes());
+
+	if (!songWin || !mixerWin) { return; }
+
+	m_applyingDefaultLayout = true;
+
+	// Hide secondary windows on launch/reset so primary workspaces fill 100% cleanly
+	for (SubWindow* secondary : {pianoWin, autoWin, ctrlWin, notesWin})
+	{
+		if (secondary && !secondary->isDetached()) { secondary->hide(); }
+	}
+
+	auto placeSubWindow = [](SubWindow* win, const QRect& target) {
+		if (!win || win->isDetached()) { return; }
+		win->setWindowState(win->windowState() & ~(Qt::WindowMaximized | Qt::WindowMinimized));
+		win->show();
+		win->setProgrammaticGeometry(target);
+	};
+
+	const int w = vp.width();
+	const int h = vp.height();
+	const int minMixerH = std::min(h / 2, std::max(240, mixerWin->minimumSizeHint().height()));
+	const int bottomH = std::clamp(static_cast<int>(h * 0.42), minMixerH, std::max(minMixerH, h - 220));
+	const int topH = std::max(180, h - bottomH);
+
+	// Wide workspace: Song Editor (66% top-left) + Pattern Editor (34% top-right) + Mixer (100% bottom)
+	// Narrow workspace: Song Editor (100% top) + Mixer (100% bottom)
+	constexpr int WideWorkspaceThreshold = 1050;
+	if (patternWin && w >= WideWorkspaceThreshold)
+	{
+		const int minPatternW = std::max(320, patternWin->minimumSizeHint().width());
+		const int minSongW = std::max(520, songWin->minimumSizeHint().width());
+		if (minSongW + minPatternW <= w)
+		{
+			const int songW = std::clamp(static_cast<int>(w * 0.66), minSongW, w - minPatternW);
+			placeSubWindow(songWin, QRect(0, 0, songW, topH));
+			placeSubWindow(patternWin, QRect(songW, 0, w - songW, topH));
+		}
+		else
+		{
+			placeSubWindow(songWin, QRect(0, 0, w, topH));
+			if (!patternWin->isDetached()) { patternWin->hide(); }
+		}
+	}
+	else
+	{
+		placeSubWindow(songWin, QRect(0, 0, w, topH));
+		if (patternWin && !patternWin->isDetached()) { patternWin->hide(); }
+	}
+
+	placeSubWindow(mixerWin, QRect(0, topH, w, h - topH));
+	m_workspace->setActiveSubWindow(songWin);
+
+	m_applyingDefaultLayout = false;
+}
+
+void MainWindow::resetDefaultWorkspaceLayout()
+{
+	m_autoTileWorkspace = true;
+	applyDefaultWorkspaceLayout();
+}
+
+void MainWindow::showEvent(QShowEvent* se)
+{
+	QMainWindow::showEvent(se);
+	if (m_autoTileWorkspace)
+	{
+		QTimer::singleShot(0, this, &MainWindow::applyDefaultWorkspaceLayout);
+	}
+}
+
+void MainWindow::resizeEvent(QResizeEvent* re)
+{
+	QMainWindow::resizeEvent(re);
+	if (m_autoTileWorkspace && isVisible())
+	{
+		QTimer::singleShot(0, this, &MainWindow::applyDefaultWorkspaceLayout);
+	}
 }
 
 
@@ -751,18 +872,45 @@ void MainWindow::restoreWidgetState(QWidget* w, const QDomElement& de)
 		if (!win) { return; }
 	}
 
-	const auto normalGeometry = QRect{
+	QRect normalGeometry{
 		de.attribute("x").toInt(),
 		de.attribute("y").toInt(),
 		de.attribute("width").toInt(),
 		de.attribute("height").toInt(),
 	};
 
+	// Clamp restored geometry inside the visible workspace so projects saved on
+	// different monitors/DPIs never strand subwindows off-screen.
+	if (QMdiArea* area = win->mdiArea(); area && area->viewport())
+	{
+		const QSize vp = area->viewport()->size();
+		if (vp.width() >= 200 && vp.height() >= 200)
+		{
+			if (normalGeometry.width() > 0)
+			{
+				normalGeometry.setWidth(std::min(normalGeometry.width(), vp.width()));
+			}
+			if (normalGeometry.height() > 0)
+			{
+				normalGeometry.setHeight(std::min(normalGeometry.height(), vp.height()));
+			}
+			const int maxX = std::max(0, vp.width() - std::max(120, normalGeometry.width()));
+			const int maxY = std::max(0, vp.height() - std::max(80, normalGeometry.height()));
+			normalGeometry.moveLeft(std::clamp(normalGeometry.x(), 0, maxX));
+			normalGeometry.moveTop(std::clamp(normalGeometry.y(), 0, maxY));
+		}
+	}
+
+	if (auto* mw = getGUI() ? getGUI()->mainWindow() : nullptr)
+	{
+		mw->m_autoTileWorkspace = false;
+	}
+
 	// First restore the window, as attempting to resize a maximized window can cause graphical glitches.
 	win->setWindowState(win->windowState() & ~(Qt::WindowMaximized | Qt::WindowMinimized));
 
 	// Then resize it. `QWidget::setGeometry` adjusts the size if it is invalid / under the minimum size.
-	win->setGeometry(normalGeometry);
+	win->setProgrammaticGeometry(normalGeometry);
 
 	// Set the window to its correct "maximized?" state.
 	auto winState = win->windowState();
@@ -786,6 +934,7 @@ void MainWindow::createNewProject()
 	if( mayChangeProject(true) )
 	{
 		Engine::getSong()->createNewProject();
+		resetDefaultWorkspaceLayout();
 	}
 }
 
@@ -1128,6 +1277,14 @@ void MainWindow::updateViewMenu()
 				tr( "Fullscreen" ) + "\tF11",
 				this, SLOT(toggleFullscreen())
 		);
+
+	m_viewMenu->addSeparator();
+
+	auto resetLayoutAction = m_viewMenu->addAction(embed::getIconPixmap("restore"),
+		tr("Reset default workspace layout"),
+		this, &MainWindow::resetDefaultWorkspaceLayout);
+	resetLayoutAction->setShortcut(QKeySequence{Qt::CTRL | Qt::SHIFT | Qt::Key_0});
+	resetLayoutAction->setShortcutContext(Qt::ApplicationShortcut);
 
 	m_viewMenu->addSeparator();
 

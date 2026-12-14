@@ -912,11 +912,13 @@ int main( int argc, char * * argv )
 				else
 				{
 					Engine::getSong()->createNewProject();
+					getGUI()->mainWindow()->resetDefaultWorkspaceLayout();
 				}
 			}
 			else
 			{
 				Engine::getSong()->createNewProject();
+				getGUI()->mainWindow()->resetDefaultWorkspaceLayout();
 			}
 
 			if (autoSaveEnabled) { getGUI()->mainWindow()->autoSaveTimerReset(); }

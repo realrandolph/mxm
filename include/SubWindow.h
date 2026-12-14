@@ -32,7 +32,6 @@
 
 #include "mxm_export.h"
 
-class QGraphicsDropShadowEffect;
 class QLabel;
 class QPushButton;
 class QWidget;
@@ -74,6 +73,7 @@ public:
 	// TODO Needed to update the title bar when replacing instruments.
 	// Update works automatically if QMdiSubWindows are used.
 	void updateTitleBar();
+	void setProgrammaticGeometry(const QRect& rect);
 
 public slots:
 	void detach();
@@ -121,6 +121,7 @@ protected:
 
 signals:
 	void focusLost();
+	void userGeometryChanged();
 
 private:
 	const QSize m_buttonSize;
@@ -135,9 +136,9 @@ private:
 	QPoint m_position;
 	QRect m_trackedNormalGeom;
 	QLabel * m_windowTitle;
-	QGraphicsDropShadowEffect * m_shadow;
 	bool m_hasFocus;
 	bool m_isDetachable;
+	bool m_programmaticGeometry = false;
 
 	//! @brief Stores the given text into the given label.
 	//!

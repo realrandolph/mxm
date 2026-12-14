@@ -232,7 +232,8 @@ ControllerConnectionDialog::ControllerConnectionDialog( QWidget * _parent,
 	btn_layout->addWidget( cancel_btn );
 	btn_layout->addSpacing( 10 );
 
-	setFixedSize( 256, 280 );
+	setMinimumSize(300, 320);
+	resize(320, 360);
 
 	// Crazy MIDI View stuff
 	

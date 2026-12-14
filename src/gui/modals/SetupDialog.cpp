@@ -186,7 +186,7 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 	// Tab bar for the main tabs.
 	m_tabBar = new TabBar(main_w, QBoxLayout::TopToBottom);
 	m_tabBar->setExclusive(true);
-	m_tabBar->setFixedWidth(72);
+	m_tabBar->setMinimumWidth(96);
 
 	// Settings widget.
 	auto settings_w = new QWidget(main_w);

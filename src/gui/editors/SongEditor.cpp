@@ -162,9 +162,10 @@ SongEditor::SongEditor( Song * song ) :
 	m_masterVolumeSlider->setModel( &m_song->m_masterVolumeModel );
 	m_masterVolumeSlider->setOrientation( Qt::Vertical );
 	m_masterVolumeSlider->setPageStep( 1 );
-	m_masterVolumeSlider->setTickPosition( QSlider::TicksLeft );
-	m_masterVolumeSlider->setFixedSize( 26, 60 );
-	m_masterVolumeSlider->setTickInterval( 50 );
+	m_masterVolumeSlider->setTickPosition(QSlider::TicksLeft);
+	m_masterVolumeSlider->setFixedWidth(26);
+	m_masterVolumeSlider->setMinimumHeight(48);
+	m_masterVolumeSlider->setTickInterval(50);
 	m_masterVolumeSlider->setToolTip(tr("Master volume"));
 
 	connect( m_masterVolumeSlider, SIGNAL(logicValueChanged(int)), this,
@@ -187,16 +188,16 @@ SongEditor::SongEditor( Song * song ) :
 	getGUI()->mainWindow()->addSpacingToToolBar( 10 );
 
 	auto master_pitch_lbl = new QLabel(tb);
-	master_pitch_lbl->setPixmap( embed::getIconPixmap( "master_pitch" ) );
-	master_pitch_lbl->setFixedHeight( 64 );
+	master_pitch_lbl->setPixmap(embed::getIconPixmap("master_pitch"));
 
-	m_masterPitchSlider = new AutomatableSlider( tb, tr( "Global transposition" ) );
-	m_masterPitchSlider->setModel( &m_song->m_masterPitchModel );
-	m_masterPitchSlider->setOrientation( Qt::Vertical );
-	m_masterPitchSlider->setPageStep( 1 );
-	m_masterPitchSlider->setTickPosition( QSlider::TicksLeft );
-	m_masterPitchSlider->setFixedSize( 26, 60 );
-	m_masterPitchSlider->setTickInterval( 12 );
+	m_masterPitchSlider = new AutomatableSlider(tb, tr("Global transposition"));
+	m_masterPitchSlider->setModel(&m_song->m_masterPitchModel);
+	m_masterPitchSlider->setOrientation(Qt::Vertical);
+	m_masterPitchSlider->setPageStep(1);
+	m_masterPitchSlider->setTickPosition(QSlider::TicksLeft);
+	m_masterPitchSlider->setFixedWidth(26);
+	m_masterPitchSlider->setMinimumHeight(48);
+	m_masterPitchSlider->setTickInterval(12);
 	m_masterPitchSlider->setToolTip(tr("Global transposition"));
 	connect( m_masterPitchSlider, SIGNAL(logicValueChanged(int)), this,
 			SLOT(setMasterPitch(int)));
@@ -216,19 +217,16 @@ SongEditor::SongEditor( Song * song ) :
 
 	getGUI()->mainWindow()->addSpacingToToolBar( 10 );
 
-	// create widget for oscilloscope- and cpu-load-widget
-	auto vc_w = new QWidget(tb);
-	auto vcw_layout = new QVBoxLayout(vc_w);
-	vcw_layout->setContentsMargins(0, 0, 0, 0);
-	vcw_layout->setSpacing( 0 );
+	// Side-by-side Neo-Machina telemetry bay for live Oscilloscope & DSP Load
+	auto telemetryBay = new QFrame(tb);
+	telemetryBay->setObjectName(QStringLiteral("consoleBay"));
+	auto telemetryLayout = new QHBoxLayout(telemetryBay);
+	telemetryLayout->setContentsMargins(6, 4, 6, 4);
+	telemetryLayout->setSpacing(6);
+	telemetryLayout->addWidget(new Oscilloscope(telemetryBay));
+	telemetryLayout->addWidget(new CPULoadWidget(telemetryBay));
 
-	vcw_layout->addStretch();
-	vcw_layout->addWidget( new Oscilloscope( vc_w ) );
-
-	vcw_layout->addWidget( new CPULoadWidget( vc_w ) );
-	vcw_layout->addStretch();
-
-	getGUI()->mainWindow()->addWidgetToToolBar( vc_w );
+	getGUI()->mainWindow()->addWidgetToToolBar(telemetryBay);
 
 	static_cast<QVBoxLayout *>( layout() )->insertWidget( 0, m_timeLine );
 

@@ -46,6 +46,7 @@ namespace gui
 
 class PluginView;
 class PluginBrowser;
+class SideBar;
 class SubWindow;
 class ToolButton;
 
@@ -145,6 +146,8 @@ public:
 	static void saveWidgetState( QWidget * _w, QDomElement & _de );
 	static void restoreWidgetState( QWidget * _w, const QDomElement & _de );
 	void setAllSubWindowsDetached(bool detached);
+	void applyDefaultWorkspaceLayout();
+	void resetDefaultWorkspaceLayout();
 
 	bool eventFilter(QObject* watched, QEvent* event) override;
 
@@ -189,6 +192,8 @@ protected:
 	void closeEvent( QCloseEvent * _ce ) override;
 	void keyPressEvent( QKeyEvent * _ke ) override;
 	void keyReleaseEvent( QKeyEvent * _ke ) override;
+	void resizeEvent( QResizeEvent * _re ) override;
+	void showEvent( QShowEvent * _se ) override;
 	void timerEvent( QTimerEvent * _ev ) override;
 
 
@@ -222,9 +227,12 @@ private:
 	};
 
 	MovableQMdiArea * m_workspace;
+	SideBar * m_sideBar = nullptr;
 
 	QWidget * m_toolBar;
 	QGridLayout * m_toolBarLayout;
+	bool m_autoTileWorkspace = true;
+	bool m_applyingDefaultLayout = false;
 
 	struct keyModifiers
 	{

@@ -847,11 +847,6 @@ mxm--gui--MixerChannelView {
 	qproperty-strokeInnerInactive: #0d1118;
 }
 
-mxm--gui--MixerChannelView QGraphicsView {
-	background: transparent;
-	border-style: none;
-}
-
 mxm--gui--PeakIndicator {
 	background-color: #0d1118;
 	border: 1px solid #242e3e;
