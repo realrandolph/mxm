@@ -1,0 +1,8 @@
+execute_process(COMMAND "${TEST_EXECUTABLE}" -o "${TEST_OUTPUT},txt" RESULT_VARIABLE result)
+if(EXISTS "${TEST_OUTPUT}")
+	file(READ "${TEST_OUTPUT}" output)
+	message("${output}")
+endif()
+if(NOT result EQUAL 0)
+	message(FATAL_ERROR "Test failed: ${result}")
+endif()
