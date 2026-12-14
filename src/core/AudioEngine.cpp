@@ -728,6 +728,7 @@ void AudioEngine::renderStageNoteSetup(InputClockTime blockStartTime)
 	for( LocklessListElement * e = m_newPlayHandles.popList(); e; )
 	{
 		m_playHandles += e->value;
+		if (auto* bus = e->value->audioBusHandle()) { bus->addPlayHandle(e->value); }
 		LocklessListElement * next = e->next;
 		m_newPlayHandles.free( e );
 		e = next;
@@ -1079,9 +1080,14 @@ bool AudioEngine::addPlayHandle( PlayHandle* handle )
 	if (handle->type() == PlayHandle::Type::InstrumentPlayHandle ||
 		handle->type() == PlayHandle::Type::SampleRecordPlayHandle || !criticalXRuns())
 	{
-		m_newPlayHandles.push( handle );
-		if (auto bus = handle->audioBusHandle()) { bus->addPlayHandle(handle); }
-		return true;
+		if (!isRenderingThread())
+		{
+			if (auto* bus = handle->audioBusHandle())
+			{
+				handle->prepareForBusLayout(bus->channelLayout(), framesPerPeriod());
+			}
+		}
+		if (m_newPlayHandles.push(handle)) { return true; }
 	}
 
 	if( handle->type() == PlayHandle::Type::NotePlayHandle )

@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <memory>
 #include <optional>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -39,6 +40,7 @@
 #include "Instrument.h"
 #include "InstrumentPlayHandle.h"
 #include "InstrumentTrack.h"
+#include "LocklessList.h"
 #include "Mixer.h"
 #include "MidiClip.h"
 #include "NotePlayHandle.h"
@@ -300,6 +302,45 @@ private slots:
 		// stack-allocated track is destroyed, then release it while still valid.
 		Engine::audioEngine()->renderNextPeriod();
 		Engine::audioEngine()->removePlayHandlesOfTypes(&track, PlayHandle::Type::NotePlayHandle);
+	}
+
+	void ConcurrentMidiInputAndRendering()
+	{
+		auto* track = new InstrumentTrack{Engine::getSong()};
+		track->loadInstrument(QStringLiteral("tripleoscillator"));
+		QVERIFY(track->instrument() != nullptr);
+		m_guard.reset();
+		std::thread render([]
+		{
+			for (int i = 0; i < 1000; ++i) { Engine::audioEngine()->renderNextPeriod(); }
+		});
+		for (int i = 0; i < 800; ++i)
+		{
+			const auto key = 48 + i % 24;
+			track->processInEvent(MidiEvent(MidiNoteOn, 0, key, 100));
+			track->processInEvent(MidiEvent(MidiNoteOff, 0, key, 0));
+		}
+		render.join();
+		m_guard.emplace(Engine::audioEngine()->requestChangesGuard());
+		Engine::audioEngine()->renderNextPeriod();
+		delete track;
+	}
+
+	void FullPlayHandleQueueRejectsNewEntries()
+	{
+		LocklessList<int> queue(1);
+		int inserted = 0;
+		while (queue.push(inserted)) { ++inserted; }
+		QVERIFY(inserted > 0);
+		auto* entry = queue.popList();
+		while (entry)
+		{
+			auto* next = entry->next;
+			queue.free(entry);
+			entry = next;
+		}
+		QVERIFY(queue.push(42));
+		queue.free(queue.popList());
 	}
 
 private:

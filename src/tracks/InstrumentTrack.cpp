@@ -328,6 +328,10 @@ void InstrumentTrack::processCCEvent(int controller)
 
 void InstrumentTrack::processInEvent( const MidiEvent& event, const TimePos& time, f_cnt_t offset )
 {
+	// Note handles and the track's active-note lists are also accessed by the
+	// render graph. External MIDI and keyboard events must not mutate them
+	// while a period is being processed.
+	const auto guard = Engine::audioEngine()->requestChangesGuard();
 	if (Engine::getSong()->isExporting() && event.source() == MidiEvent::Source::External)
 	{
 		return;
