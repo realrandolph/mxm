@@ -41,8 +41,6 @@ enum class KnobType
 } ;
 
 
-void convertPixmapToGrayScale(QPixmap &pixMap);
-
 class MXM_EXPORT Knob : public FloatModelEditorBase
 {
 	Q_OBJECT
@@ -208,15 +206,13 @@ private:
 	}
 
 	void updateFixedSize();
+	int knobDiameter() const;
 
 	QString m_label;
 	bool m_fixedFontSizeLabelRendering = false;
 
-	std::unique_ptr<QPixmap> m_knobPixmap;
-
 	float m_totalAngle;
 	int m_angle;
-	QImage m_cache;
 
 	// Styled knob stuff, could break out
 	QPointF m_centerPoint;

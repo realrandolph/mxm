@@ -28,8 +28,8 @@
 #include <QPainter>
 
 #include "DeprecationHelper.h"
-#include "embed.h"
 #include "FontHelper.h"
+#include "UiTheme.h"
 #include "mxm_math.h"
 
 #include <algorithm>
@@ -93,53 +93,39 @@ void Knob::initUi( const QString & _name )
 	case KnobType::Small17:
 	case KnobType::Bright26:
 	case KnobType::Dark28:
-		m_lineActiveColor = QApplication::palette().color(QPalette::Active, QPalette::WindowText);
-		m_arcActiveColor = QColor(QApplication::palette().color(
-									QPalette::Active, QPalette::WindowText));
-		m_arcActiveColor.setAlpha(70);
+		m_lineActiveColor = theme::neonCyan();
+		m_arcActiveColor = theme::neonCyan();
 		break;
 	case KnobType::Vintage32:
-		m_lineActiveColor = QApplication::palette().color(QPalette::Active, QPalette::Shadow);
-		m_arcActiveColor = QColor(QApplication::palette().color(
-									QPalette::Active, QPalette::Shadow));
-		m_arcActiveColor.setAlpha(70);
+		m_lineActiveColor = theme::bebopAmber();
+		m_arcActiveColor = theme::bebopAmber();
 		break;
 	default:
 		break;
 	}
+	m_lineInactiveColor = theme::textMuted();
+	m_arcInactiveColor = theme::withAlpha(theme::textMuted(), 90);
+	m_textColor = theme::textSecondary();
 }
 
+int Knob::knobDiameter() const
+{
+	switch (m_knobNum)
+	{
+		case KnobType::Small17:   return 18;
+		case KnobType::Bright26:  return 26;
+		case KnobType::Dark28:    return 28;
+		case KnobType::Vintage32: return 32;
+		case KnobType::Styled:
+		default:                  return 0;
+	}
+}
 
 void Knob::onKnobNumUpdated()
 {
-	if( m_knobNum != KnobType::Styled )
+	if (m_knobNum != KnobType::Styled)
 	{
-		QString knobFilename;
-		switch (m_knobNum)
-		{
-		case KnobType::Dark28:
-			knobFilename = "knob01";
-			break;
-		case KnobType::Bright26:
-			knobFilename = "knob02";
-			break;
-		case KnobType::Small17:
-			knobFilename = "knob03";
-			break;
-		case KnobType::Vintage32:
-			knobFilename = "knob05";
-			break;
-		case KnobType::Styled: // only here to stop the compiler from complaining
-			break;
-		}
-
-		// If knobFilename is still empty here we should get the fallback pixmap of size 1x1
-		m_knobPixmap = std::make_unique<QPixmap>(QPixmap(embed::getIconPixmap(knobFilename.toUtf8().constData())));
-		if (!this->isEnabled())
-		{
-			convertPixmapToGrayScale(*m_knobPixmap.get());
-		}
-		setFixedSize( m_knobPixmap->width(), m_knobPixmap->height() );
+		updateFixedSize();
 	}
 }
 
@@ -171,36 +157,24 @@ void Knob::setFixedFontSizeLabelRendering()
 
 void Knob::updateFixedSize()
 {
+	if (knobNum() == KnobType::Styled) { return; }
+
+	const int diameter = knobDiameter();
+	if (m_label.isEmpty())
+	{
+		setFixedSize(diameter, diameter);
+		return;
+	}
+
 	if (fixedFontSizeLabelRendering())
 	{
-		if (m_knobPixmap)
-		{
-			// In legacy mode only the width of the label is taken into account while the height is not
-			const int labelWidth = QFontMetrics(adjustedToPixelSize(font(), SMALL_FONT_SIZE)).horizontalAdvance(m_label);
-			const int width = std::max(m_knobPixmap->width(), labelWidth);
-
-			// Legacy mode assumes that the label will fit into 10 pixels plus some of the pixmap area
-			setFixedSize(width, m_knobPixmap->height() + 10);
-		}
+		const int labelWidth = QFontMetrics(adjustedToPixelSize(font(), SMALL_FONT_SIZE)).horizontalAdvance(m_label);
+		setFixedSize(std::max(diameter, labelWidth + 2), diameter + 11);
 	}
 	else
 	{
-		// Styled knobs do not use pixmaps and have no labels. Their size is set from the outside and
-		// they are painted within these limits. Hence we should not compute a new size from a pixmap
-		// and/or label the case of styled knobs.
-		if (knobNum() == KnobType::Styled)
-		{
-			return;
-		}
-
-		QSize pixmapSize = m_knobPixmap ? m_knobPixmap->size() : QSize(0, 0);
-
-		auto fm = QFontMetrics(font());
-
-		const int width = std::max(pixmapSize.width(), fm.horizontalAdvance(m_label));
-		const int height = pixmapSize.height() + fm.height();
-
-		setFixedSize(width, height);
+		const QFontMetrics fm(font());
+		setFixedSize(std::max(diameter, fm.horizontalAdvance(m_label) + 2), diameter + fm.height() + 1);
 	}
 }
 
@@ -377,110 +351,86 @@ bool Knob::updateAngle()
 
 
 
-void Knob::drawKnob( QPainter * _p )
+void Knob::drawKnob(QPainter* p)
 {
-	bool enabled = this->isEnabled();
-	QColor currentArcColor = enabled ? m_arcActiveColor : m_arcInactiveColor;
-	QColor currentLineColor = enabled ? m_lineActiveColor : m_lineInactiveColor;
+	updateAngle();
 
-	if( updateAngle() == false && !m_cache.isNull() )
+	p->save();
+	p->setRenderHint(QPainter::Antialiasing, true);
+
+	if (m_knobNum == KnobType::Styled)
 	{
-		_p->drawImage( 0, 0, m_cache );
+		if (m_outerColor.isValid())
+		{
+			QRadialGradient gradient(centerPoint(), outerRadius());
+			gradient.setColorAt(0.4, p->pen().brush().color());
+			gradient.setColorAt(1.0, m_outerColor);
+			p->setPen(QPen(gradient, lineWidth(), Qt::SolidLine, Qt::RoundCap));
+		}
+		else
+		{
+			QPen pen = p->pen();
+			pen.setWidthF(lineWidth());
+			pen.setCapStyle(Qt::RoundCap);
+			p->setPen(pen);
+		}
+		p->drawLine(calculateLine(centerPoint(), outerRadius(), innerRadius()));
+		p->restore();
 		return;
 	}
 
-	m_cache = QImage( size(), QImage::Format_ARGB32 );
-	m_cache.fill( qRgba( 0, 0, 0, 0 ) );
+	const bool enabled = isEnabled();
+	const QColor arcColor = enabled ? m_arcActiveColor : m_arcInactiveColor;
+	const QColor lineColor = enabled ? m_lineActiveColor : m_lineInactiveColor;
 
-	QPainter p( &m_cache );
+	const qreal diameter = static_cast<qreal>(knobDiameter());
+	const QPointF mid(width() * 0.5, diameter * 0.5);
+	const qreal arcWidth = m_knobNum == KnobType::Small17 ? 1.8 : 2.2;
+	const qreal arcRadius = diameter * 0.5 - arcWidth * 0.85 - 0.5;
+	const QRectF arcRect(mid.x() - arcRadius, mid.y() - arcRadius, arcRadius * 2.0, arcRadius * 2.0);
 
-	QPoint mid;
+	// Recessed outer dial track
+	p->setPen(QPen(theme::withAlpha(theme::hairlineBright(), enabled ? 140 : 70), arcWidth, Qt::SolidLine, Qt::RoundCap));
+	p->drawArc(arcRect, static_cast<int>((90.0f - m_totalAngle * 0.5f) * 16.0f),
+		static_cast<int>(m_totalAngle * 16.0f));
 
-	if( m_knobNum == KnobType::Styled )
+	// Machined dark obsidian knob cap
+	const qreal capRadius = std::max(3.5, arcRadius - arcWidth - 1.4);
+	QRadialGradient capGrad(mid - QPointF(capRadius * 0.25, capRadius * 0.3), capRadius * 1.4);
+	if (m_knobNum == KnobType::Bright26 || m_knobNum == KnobType::Vintage32)
 	{
-		p.setRenderHint( QPainter::Antialiasing );
+		capGrad.setColorAt(0.0, theme::hoverBg());
+		capGrad.setColorAt(0.65, theme::surfaceBg());
+		capGrad.setColorAt(1.0, theme::recessedBg());
+	}
+	else
+	{
+		capGrad.setColorAt(0.0, theme::elevatedBg());
+		capGrad.setColorAt(0.7, theme::chassisBg());
+		capGrad.setColorAt(1.0, theme::voidBg());
+	}
+	p->setBrush(capGrad);
+	p->setPen(QPen(enabled ? theme::hairlineBright() : theme::hairline(), 1.0));
+	p->drawEllipse(mid, capRadius, capRadius);
 
-		// Perhaps this can move to setOuterRadius()
-		if( m_outerColor.isValid() )
-		{
-			QRadialGradient gradient( centerPoint(), outerRadius() );
-			gradient.setColorAt( 0.4, _p->pen().brush().color() );
-			gradient.setColorAt( 1, m_outerColor );
-
-			p.setPen( QPen( gradient, lineWidth(),
-						Qt::SolidLine, Qt::RoundCap ) );
-		}
-		else {
-			QPen pen = p.pen();
-			pen.setWidth( (int) lineWidth() );
-			pen.setCapStyle( Qt::RoundCap );
-
-			p.setPen( pen );
-		}
-
-		p.drawLine( calculateLine( centerPoint(), outerRadius(),
-							innerRadius() ) );
-		p.end();
-		_p->drawImage( 0, 0, m_cache );
-		return;
+	// Glowing neon value arc from center value to current angle
+	if (model() && model()->maxValue() != model()->minValue())
+	{
+		const int centerAngle = angleFromValue(
+			model()->inverseScaledValue(model()->centerValue()),
+			model()->minValue(), model()->maxValue(), m_totalAngle);
+		const int span16 = -16 * (m_angle - centerAngle);
+		theme::drawNeonArc(*p, arcRect, (90 - centerAngle) * 16, span16, arcColor,
+			arcWidth, enabled ? 0.85 : 0.0);
 	}
 
+	// Glowing indicator needle on cap
+	const qreal needleInner = m_knobNum == KnobType::Small17 ? 1.5 : capRadius * 0.28;
+	const qreal needleOuter = std::max(needleInner + 2.0, capRadius - 1.5);
+	const QLineF needle = calculateLine(mid, static_cast<float>(needleOuter), static_cast<float>(needleInner));
+	theme::drawNeonLine(*p, needle, lineColor, m_knobNum == KnobType::Small17 ? 1.4 : 1.8, enabled ? 0.75 : 0.0);
 
-	// Old-skool knobs
-	const float radius = m_knobPixmap->width() / 2.0f - 1;
-	mid = QPoint( width() / 2, m_knobPixmap->height() / 2 );
-
-	p.drawPixmap( static_cast<int>(
-				width() / 2 - m_knobPixmap->width() / 2 ), 0,
-				*m_knobPixmap );
-
-	p.setRenderHint( QPainter::Antialiasing );
-
-	const int centerAngle = angleFromValue( model()->inverseScaledValue( model()->centerValue() ), model()->minValue(), model()->maxValue(), m_totalAngle );
-
-	const int arcLineWidth = 2;
-	const int arcRectSize = m_knobPixmap->width() - arcLineWidth;
-
-	p.setPen(QPen(currentArcColor, 2));
-	p.drawArc( mid.x() - arcRectSize/2, 1, arcRectSize, arcRectSize, 315*16, 16*m_totalAngle );
-
-	p.setPen(QPen(currentLineColor, 2));
-	switch( m_knobNum )
-	{
-		case KnobType::Small17:
-		{
-			p.drawLine( calculateLine( mid, radius-2 ) );
-			break;
-		}
-		case KnobType::Bright26:
-		{
-			p.drawLine( calculateLine( mid, radius-5 ) );
-			break;
-		}
-		case KnobType::Dark28:
-		{
-			const float rb = qMax<float>( ( radius - 10 ) / 3.0,
-									0.0 );
-			const float re = qMax<float>( ( radius - 4 ), 0.0 );
-			QLineF ln = calculateLine( mid, re, rb );
-			ln.translate( 1, 1 );
-			p.drawLine( ln );
-			break;
-		}
-		case KnobType::Vintage32:
-		{
-			p.drawLine( calculateLine( mid, radius-2, 2 ) );
-			break;
-		}
-		case KnobType::Styled:
-			break;
-	}
-
-	p.drawArc( mid.x() - arcRectSize/2, 1, arcRectSize, arcRectSize, (90-centerAngle)*16, -16*(m_angle-centerAngle) );
-
-	p.end();
-
-	_p->drawImage( 0, 0, m_cache );
+	p->restore();
 }
 
 void Knob::drawLabel(QPainter& p)
@@ -513,20 +463,11 @@ void Knob::changeEvent(QEvent * ev)
 {
 	if (ev->type() == QEvent::EnabledChange)
 	{
-		onKnobNumUpdated();
-		if (!m_label.isEmpty())
-		{
-			setLabel(m_label);
-		}
-		m_cache = QImage();
 		update();
 	}
 	else if (ev->type() == QEvent::FontChange)
 	{
-		// The size of the label might have changed so update
-		// the size of this widget.
 		updateFixedSize();
-
 		update();
 	}
 }
@@ -601,22 +542,5 @@ void VolumeKnob::enterValue()
 
 	model()->setValue(newVal);
 }
-
-void convertPixmapToGrayScale(QPixmap& pixMap)
-{
-	QImage temp = pixMap.toImage().convertToFormat(QImage::Format_ARGB32);
-	for (int i = 0; i < temp.height(); ++i)
-	{
-		for (int j = 0; j < temp.width(); ++j)
-		{
-			const auto pix = temp.pixelColor(i, j);
-			const auto gscale = 0.2126 * pix.redF() + 0.7152 * pix.greenF() + 0.0722 * pix.blueF();
-			const auto pixGray = QColor::fromRgbF(gscale, gscale, gscale, pix.alphaF());
-			temp.setPixelColor(i, j, pixGray);
-		}
-	}
-	pixMap.convertFromImage(temp);
-}
-
 
 } // namespace mxm::gui

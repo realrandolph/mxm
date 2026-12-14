@@ -26,6 +26,7 @@
 #include <QApplication>
 #include <QStyle>
 #include "MxmPalette.h"
+#include "UiTheme.h"
 
 
 namespace mxm::gui
@@ -34,18 +35,18 @@ namespace mxm::gui
 MxmPalette::MxmPalette( QWidget * parent, QStyle * stylearg ) : 
 	QWidget( parent ),
 	
-/*	sane defaults in case fetching from stylesheet fails*/	
+/*	Neo-Machina defaults if stylesheet properties are absent */
 	
-	m_background( 36, 33, 44 ),
-	m_windowText( 242, 242, 246 ),
-	m_base( 19, 17, 25 ),
-	m_text( 214, 212, 224 ),
-	m_button( 58, 56, 70 ),
-	m_shadow( 0,0,0 ),
-	m_buttonText( 214, 212, 224 ),
-	m_brightText( 255, 92, 160 ),
-	m_highlight( 123, 63, 191 ),
-	m_highlightedText( 255, 255, 255  )
+	m_background( theme::chassisBg() ),
+	m_windowText( theme::textPrimary() ),
+	m_base( theme::recessedBg() ),
+	m_text( theme::textPrimary() ),
+	m_button( theme::surfaceBg() ),
+	m_shadow( theme::voidBg() ),
+	m_buttonText( theme::textPrimary() ),
+	m_brightText( theme::neonCyan() ),
+	m_highlight( theme::synthViolet() ),
+	m_highlightedText( Qt::white )
 {
 	setStyle( stylearg );
 	stylearg->polish( this );

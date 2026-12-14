@@ -57,6 +57,7 @@
 #include "DeprecationHelper.h"
 #include "KeyboardShortcuts.h"
 #include "SimpleTextFloat.h"
+#include "UiTheme.h"
 
 namespace
 {
@@ -781,12 +782,24 @@ void Fader::paintLevels(QPaintEvent* /*ev*/, QPainter& painter, bool linear)
 				meterPath.addRoundedRect(levelRect, radius, radius);
 				painter.fillPath(meterPath, grad);
 			}
+			// Subtle luminous crest highlight at the active signal tip
+			const QColor crestColor = mappedPeak >= mappedClipStarts
+				? m_peakClip
+				: (mappedPeak >= mappedWarnStart ? m_peakWarn : (isLfe ? theme::bebopAmber() : m_peakOk));
+			painter.fillRect(QRect(levelRect.x(), levelRect.top(), levelRect.width(), 2),
+				theme::withAlpha(crestColor.lighter(150), 210));
 		}
 
 		if (mappedPersistent > mappedMinPeak)
 		{
 			const int peakY = static_cast<int>(valuesToWindowCoordinates.map(mappedPersistent));
-			painter.fillRect(QRect(meterRect.x(), peakY, meterRect.width(), multichannel ? 2 : 1), grad);
+			const QColor holdColor = mappedPersistent >= mappedClipStarts
+				? m_peakClip
+				: (mappedPersistent >= mappedWarnStart ? m_peakWarn : theme::neonCyan());
+			painter.fillRect(QRect(meterRect.x(), peakY - 1, meterRect.width(), 4),
+				theme::withAlpha(holdColor, 65));
+			painter.fillRect(QRect(meterRect.x(), peakY, meterRect.width(), multichannel ? 2 : 1),
+				holdColor.lighter(130));
 		}
 	}
 

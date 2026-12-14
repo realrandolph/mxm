@@ -1,8 +1,8 @@
 /*
- * CPULoadWidget.h - widget for displaying CPU-load (partly based on
- *                    Hydrogen's CPU-load-widget)
+ * CPULoadWidget.h - procedural segmented neon DSP load meter
  *
  * Copyright (c) 2005-2014 Tobias Doerffel <tobydox/at/users.sourceforge.net>
+ * Copyright (c) 2026 MXM contributors
  *
  * This file is part of MXM (Musica ex Machina), a fork of LMMS - https://lmms.io
  *
@@ -20,7 +20,6 @@
  * License along with this program (see COPYING); if not, write to the
  * Free Software Foundation, Inc., 51 Franklin Street, Fifth Floor,
  * Boston, MA 02110-1301 USA.
- *
  */
 
 #ifndef MXM_GUI_CPU_LOAD_WIDGET_H
@@ -28,50 +27,37 @@
 
 #include <algorithm>
 #include <QTimer>
-#include <QPixmap>
 #include <QWidget>
 
 #include "MxmTypes.h"
 
-
 namespace mxm::gui
 {
-
 
 class CPULoadWidget : public QWidget
 {
 	Q_OBJECT
 	Q_PROPERTY(int stepSize MEMBER m_stepSize)
 public:
-	CPULoadWidget( QWidget * _parent );
+	explicit CPULoadWidget(QWidget* parent);
 	~CPULoadWidget() override = default;
 
+	QSize sizeHint() const override { return {116, 36}; }
+	QSize minimumSizeHint() const override { return {96, 32}; }
 
 protected:
-	void paintEvent( QPaintEvent * _ev ) override;
-
+	void paintEvent(QPaintEvent* ev) override;
 
 protected slots:
 	void updateCpuLoad();
 
-
 private:
 	int stepSize() const { return std::max(1, m_stepSize); }
 
-	int m_currentLoad;
-
-	QPixmap m_temp;
-	QPixmap m_background;
-	QPixmap m_leds;
-
-	bool m_changed;
-
+	int m_currentLoad = 0;
 	QTimer m_updateTimer;
-
 	int m_stepSize = 1;
-
-} ;
-
+};
 
 } // namespace mxm::gui
 

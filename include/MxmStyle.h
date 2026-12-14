@@ -59,8 +59,6 @@ public:
 	static QPalette * s_palette;
 
 private:
-	QImage colorizeXpm( const char * const * xpm, const QBrush& fill ) const;
-	void hoverColors( bool sunken, bool hover, bool active, QColor& color, QColor& blend ) const;
 	QFileSystemWatcher m_styleReloader;
 };
 

@@ -1,7 +1,8 @@
 /*
- * LedCheckBox.h - class LedCheckBox, an improved QCheckBox
+ * LedCheckBox.h - procedural glowing neon LED toggle checkbox
  *
  * Copyright (c) 2005-2008 Tobias Doerffel <tobydox/at/users.sourceforge.net>
+ * Copyright (c) 2026 MXM contributors
  *
  * This file is part of MXM (Musica ex Machina), a fork of LMMS - https://lmms.io
  *
@@ -19,16 +20,13 @@
  * License along with this program (see COPYING); if not, write to the
  * Free Software Foundation, Inc., 51 Franklin Street, Fifth Floor,
  * Boston, MA 02110-1301 USA.
- *
  */
 
 #ifndef MXM_GUI_LED_CHECKBOX_H
 #define MXM_GUI_LED_CHECKBOX_H
 
+#include <QColor>
 #include "AutomatableButton.h"
-
-
-
 
 namespace mxm::gui
 {
@@ -42,46 +40,34 @@ public:
 		Yellow,
 		Green,
 		Red
-	} ;
+	};
 
-	LedCheckBox( const QString & _txt, QWidget * _parent,
-				const QString & _name = QString(),
-						LedColor _color = LedColor::Yellow,
-						bool legacyMode = true);
-	LedCheckBox( QWidget * _parent,
-				const QString & _name = QString(),
-						LedColor _color = LedColor::Yellow,
-						bool legacyMode = true);
+	LedCheckBox(const QString& txt, QWidget* parent,
+		const QString& name = QString(),
+		LedColor color = LedColor::Yellow,
+		bool legacyMode = true);
+	LedCheckBox(QWidget* parent,
+		const QString& name = QString(),
+		LedColor color = LedColor::Yellow,
+		bool legacyMode = true);
 
-	inline const QString & text()
-	{
-		return( m_text );
-	}
+	inline const QString& text() const { return m_text; }
 
-	void setText( const QString& s );
+	void setText(const QString& s);
 	void setLedColor(LedColor color);
 
-	Q_PROPERTY( QString text READ text WRITE setText )
+	Q_PROPERTY(QString text READ text WRITE setText)
 
 protected:
-	void paintEvent( QPaintEvent * _pe ) override;
-
+	void paintEvent(QPaintEvent* pe) override;
 
 private:
-	QPixmap m_ledOnPixmap;
-	QPixmap m_ledOffPixmap;
-
+	QColor m_ledColor;
 	QString m_text;
-
 	bool m_legacyMode;
-	
 
-	void onTextUpdated(); //!< to be called when you updated @a m_text
-	void paintLegacy(QPaintEvent * p);
-	void paintNonLegacy(QPaintEvent * p);
-
-} ;
-
+	void onTextUpdated();
+};
 
 } // namespace mxm::gui
 
