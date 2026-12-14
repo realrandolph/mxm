@@ -55,6 +55,14 @@ auto MXM_EXPORT getIconPixmap(
 	const char* const* xpm = nullptr
 ) -> QPixmap;
 
+//! Return a HiDPI-safe icon pixmap tinted with @p tint (preserving alpha).
+auto MXM_EXPORT getTintedIconPixmap(
+	std::string_view name,
+	const QColor& tint,
+	int width = -1,
+	int height = -1
+) -> QPixmap;
+
 auto MXM_EXPORT getText(std::string_view name) -> QString;
 
 //! Fill @a widget with @a pixmap. Replaces the repeated palette boilerplate in plugin views.

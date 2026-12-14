@@ -11,6 +11,7 @@ set(MXM_TESTS
 	src/core/AudioEngineClockCorrelationTest.cpp
 	src/core/AudioEngineTrackInputTest.cpp
 	src/core/AutomatableModelTest.cpp
+	src/core/HeadlessCoreInitTest.cpp
 	src/core/MathTest.cpp
 	src/core/InstrumentRoutingTest.cpp
 	src/core/LatencyCompensationTest.cpp

@@ -368,6 +368,13 @@ int main( int argc, char * * argv )
 	}
 #endif
 
+	if (!coreOnly)
+	{
+		// Preserve crisp fractional desktop scale factors (125%, 150%, 175%, 200%).
+		QGuiApplication::setHighDpiScaleFactorRoundingPolicy(
+			Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
+	}
+
 	QCoreApplication * app = coreOnly ?
 			new QCoreApplication( argc, argv ) :
 					new gui::MainApplication(argc, argv);

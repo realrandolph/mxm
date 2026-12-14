@@ -24,6 +24,10 @@
 
 #include "embed.h"
 
+#include <algorithm>
+#include <cmath>
+
+#include <QColor>
 #include <QDir>
 #include <QGuiApplication>
 #include <QImageReader>
@@ -39,8 +43,22 @@ namespace mxm::embed {
 
 namespace {
 
+auto maxScreenDevicePixelRatio() -> qreal
+{
+	qreal dpr = 1.0;
+	if (qGuiApp)
+	{
+		for (const QScreen* screen : QGuiApplication::screens())
+		{
+			if (screen) { dpr = std::max(dpr, screen->devicePixelRatio()); }
+		}
+		dpr = std::max(dpr, qGuiApp->devicePixelRatio());
+	}
+	return dpr;
+}
+
 // QPixmapCache and HiDPI compatible SVG-->QPixmap wrapper
-auto loadSvgPixmap(const QString& resourceName, int width, int height) -> QPixmap
+auto loadSvgPixmap(const QString& resourceName, int width, int height, qreal devicePixelRatio) -> QPixmap
 {
 	// QFile requires the file extension to be present, unlike QImageReader
 	QString fileName = resourceName;
@@ -66,13 +84,15 @@ auto loadSvgPixmap(const QString& resourceName, int width, int height) -> QPixma
 	// If width/height are provided, use them
 	if (width > 0 && height > 0) { svgSize.scale(width, height, Qt::IgnoreAspectRatio); }
 
-	// Scale the svg
-	qreal devicePixelRatio = QGuiApplication::primaryScreen()->devicePixelRatio();
-	svgSize *= devicePixelRatio;
+	const QSize pixelSize(
+		std::max(1, static_cast<int>(std::lround(svgSize.width() * devicePixelRatio))),
+		std::max(1, static_cast<int>(std::lround(svgSize.height() * devicePixelRatio))));
 
-	QImage image(svgSize, QImage::Format_ARGB32);
+	QImage image(pixelSize, QImage::Format_ARGB32_Premultiplied);
 	image.fill(Qt::transparent);
 	QPainter painter(&image);
+	painter.setRenderHint(QPainter::Antialiasing, true);
+	painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
 	renderer.render(&painter);
 	painter.end();
 
@@ -82,7 +102,7 @@ auto loadSvgPixmap(const QString& resourceName, int width, int height) -> QPixma
 	return pixmap;
 }
 
-auto loadPixmap(const QString& name, int width, int height, const char* const* xpm) -> QPixmap
+auto loadPixmap(const QString& name, int width, int height, const char* const* xpm, qreal devicePixelRatio) -> QPixmap
 {
 	if (xpm) { return QPixmap{xpm}; }
 
@@ -91,7 +111,7 @@ auto loadPixmap(const QString& name, int width, int height, const char* const* x
 
 	if (reader.format().toLower() == "svg")
 	{
-		return loadSvgPixmap(resourceName, width, height);
+		return loadSvgPixmap(resourceName, width, height, devicePixelRatio);
 	}
 
 	if (width > 0 && height > 0) { reader.setScaledSize(QSize{width, height}); }
@@ -110,18 +130,50 @@ auto getIconPixmap(std::string_view name, int width, int height, const char* con
 {
 	if (name.empty()) { return QPixmap{}; }
 
+	const qreal dpr = maxScreenDevicePixelRatio();
+	const int dprKey = static_cast<int>(std::lround(dpr * 100.0));
 	const auto pixmapName = QString::fromUtf8(name.data(), name.size());
 	const auto cacheName = (width > 0 && height > 0)
-		? QStringLiteral("%1_%2_%3").arg(pixmapName).arg(width).arg(height)
-		: pixmapName;
+		? QStringLiteral("%1_%2_%3@%4").arg(pixmapName).arg(width).arg(height).arg(dprKey)
+		: QStringLiteral("%1@%2").arg(pixmapName).arg(dprKey);
 
 	// Return cached pixmap if it exists
 	if (auto pixmap = QPixmap{}; QPixmapCache::find(cacheName, &pixmap)) { return pixmap; }
 
 	// Load the pixmap and cache it before returning
-	const auto pixmap = loadPixmap(pixmapName, width, height, xpm);
+	const auto pixmap = loadPixmap(pixmapName, width, height, xpm, dpr);
 	QPixmapCache::insert(cacheName, pixmap);
 	return pixmap;
+}
+
+auto getTintedIconPixmap(std::string_view name, const QColor& tint, int width, int height) -> QPixmap
+{
+	if (name.empty()) { return QPixmap{}; }
+
+	const qreal dpr = maxScreenDevicePixelRatio();
+	const int dprKey = static_cast<int>(std::lround(dpr * 100.0));
+	const auto pixmapName = QString::fromUtf8(name.data(), name.size());
+	const auto cacheName = QStringLiteral("%1_%2_%3@%4#%5")
+		.arg(pixmapName).arg(width).arg(height).arg(dprKey).arg(tint.rgba(), 8, 16, QLatin1Char('0'));
+
+	if (auto cached = QPixmap{}; QPixmapCache::find(cacheName, &cached)) { return cached; }
+
+	const QPixmap src = getIconPixmap(name, width, height);
+	if (src.isNull()) { return src; }
+
+	QImage img(src.size(), QImage::Format_ARGB32_Premultiplied);
+	img.setDevicePixelRatio(src.devicePixelRatio());
+	img.fill(Qt::transparent);
+	QPainter painter(&img);
+	painter.drawPixmap(0, 0, src);
+	painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
+	painter.fillRect(QRect(QPoint(0, 0), logicalSize(src)), tint);
+	painter.end();
+
+	QPixmap tinted = QPixmap::fromImage(img);
+	tinted.setDevicePixelRatio(src.devicePixelRatio());
+	QPixmapCache::insert(cacheName, tinted);
+	return tinted;
 }
 
 auto getText(std::string_view name) -> QString
