@@ -58,6 +58,69 @@
 
 namespace mxm::gui {
 
+namespace {
+
+//! Crisp procedural vector indicator for mixer send/receive routing arrows.
+class RouteArrowWidget final : public QWidget
+{
+public:
+	enum class Kind { ReceiveBadge, SendFlow };
+
+	explicit RouteArrowWidget(Kind kind, QWidget* parent = nullptr)
+		: QWidget(parent)
+		, m_kind(kind)
+	{
+		setFixedSize(kind == Kind::ReceiveBadge ? QSize(44, 18) : QSize(28, 10));
+	}
+
+protected:
+	void paintEvent(QPaintEvent*) override
+	{
+		QPainter p(this);
+		p.setRenderHint(QPainter::Antialiasing, true);
+
+		if (m_kind == Kind::ReceiveBadge)
+		{
+			const QRectF r = QRectF(rect()).adjusted(0.75, 0.75, -0.75, -0.75);
+			const QPainterPath pill = theme::chamferedRectPath(r, 3.0);
+			const QColor accent = theme::bebopAmber();
+			p.setBrush(theme::withAlpha(accent, 34));
+			p.setPen(QPen(theme::withAlpha(accent, 190), 1.0));
+			p.drawPath(pill);
+
+			p.setFont(theme::microLegendFont(font(), 8, true));
+			p.setPen(accent);
+			p.drawText(r.adjusted(4.0, 0.0, -11.0, 0.0), Qt::AlignCenter, tr("RECV"));
+
+			const qreal ax = r.right() - 6.5;
+			const qreal ay = r.center().y();
+			const QPointF chevron[3] = {
+				QPointF(ax - 2.5, ay - 1.5),
+				QPointF(ax, ay + 1.8),
+				QPointF(ax + 2.5, ay - 1.5)
+			};
+			p.setPen(QPen(accent, 1.3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+			p.drawPolyline(chevron, 3);
+		}
+		else
+		{
+			const qreal cx = width() * 0.5;
+			const qreal cy = height() * 0.5;
+			const QPointF chevron[3] = {
+				QPointF(cx - 5.0, cy - 2.2),
+				QPointF(cx, cy + 2.6),
+				QPointF(cx + 5.0, cy - 2.2)
+			};
+			theme::drawNeonPolyline(p, chevron, 3, theme::neonCyan(), 1.4, 0.75);
+		}
+	}
+
+private:
+	Kind m_kind;
+};
+
+} // namespace
+
 MixerChannelView::MixerChannelView(QWidget* parent, MixerView* mixerView, int channelIndex)
 	: QWidget(parent)
 	, m_mixerView(mixerView)
@@ -71,8 +134,7 @@ MixerChannelView::MixerChannelView(QWidget* parent, MixerView* mixerView, int ch
 
 	auto receiveArrowContainer = new QWidget{};
 	auto receiveArrowLayout = new QVBoxLayout{receiveArrowContainer};
-	m_receiveArrow = new QLabel{};
-	m_receiveArrow->setPixmap(embed::getIconPixmap("receive_bg_arrow"));
+	m_receiveArrow = new RouteArrowWidget{RouteArrowWidget::Kind::ReceiveBadge, receiveArrowContainer};
 	receiveArrowLayout->setContentsMargins(0, 0, 0, 0);
 	receiveArrowLayout->setSpacing(0);
 	receiveArrowLayout->addWidget(m_receiveArrow, 0, Qt::AlignHCenter);
@@ -91,8 +153,7 @@ MixerChannelView::MixerChannelView(QWidget* parent, MixerView* mixerView, int ch
 	m_sendKnob = new Knob{KnobType::Bright26, this, tr("Channel send amount")};
 	retainSizeWhenHidden(m_sendKnob);
 
-	m_sendArrow = new QLabel{};
-	m_sendArrow->setPixmap(embed::getIconPixmap("send_bg_arrow"));
+	m_sendArrow = new RouteArrowWidget{RouteArrowWidget::Kind::SendFlow, this};
 	retainSizeWhenHidden(m_sendArrow);
 
 	m_channelNumberLcd = new LcdWidget{2, this};
@@ -593,9 +654,9 @@ void MixerChannelView::updateChannelLayoutUi()
 	else
 	{
 		m_layoutBadge->setStyleSheet(QStringLiteral(
-			"QToolButton { background: #1b1f25; color: #8a95a5; border: 1px solid #2b313a;"
-			" border-radius: 3px; font-size: 8px; padding: 0px 4px; }"
-			"QToolButton:hover { background: #252b33; color: #d1d8e4; }"));
+			"QToolButton { background: #1c2330; color: #b7c6db; border: 1px solid #334157;"
+			" border-radius: 3px; font-size: 8px; font-weight: bold; padding: 0px 4px; }"
+			"QToolButton:hover { background: #263143; color: #e2eaf5; border-color: #2ee6d6; }"));
 	}
 
 	updateHrtfUi();
@@ -627,9 +688,9 @@ void MixerChannelView::updateHrtfUi()
 	else
 	{
 		m_hrtfButton->setStyleSheet(QStringLiteral(
-			"QToolButton { background: #1b1f25; color: #8a95a5; border: 1px solid #2b313a;"
-			" border-radius: 3px; font-size: 8px; padding: 0px 3px; }"
-			"QToolButton:hover { background: #252b33; color: #d1d8e4; }"));
+			"QToolButton { background: #1c2330; color: #b7c6db; border: 1px solid #334157;"
+			" border-radius: 3px; font-size: 8px; font-weight: bold; padding: 0px 3px; }"
+			"QToolButton:hover { background: #263143; color: #e2eaf5; border-color: #2ee6d6; }"));
 		m_hrtfButton->setToolTip(tr("HRTF Binaural Monitoring: OFF\n"
 			"Enable for headphone-accurate surround spatialization during playback."));
 	}

@@ -76,11 +76,11 @@ AutomationTrackView::AutomationTrackView( AutomationTrack * _at, TrackContainerV
 		m_targetHint = new QLabel(tr("Drop a\nparameter"), getTrackSettingsWidget());
 		m_targetHint->setAlignment(Qt::AlignCenter);
 		m_targetHint->setAcceptDrops(false);
-		m_targetHint->setStyleSheet("QLabel { color: palette(mid); font-size: 8px; }");
+		m_targetHint->setStyleSheet("QLabel { color: #9baac0; font-size: 9px; background: transparent; }");
 		m_targetHint->setAccessibleName(tr("Automation target assignment hint"));
 		m_targetHint->setToolTip(tr("Hold %1 and drag an automatable parameter from any track or plugin onto this automation track to assign it.").arg(UI_COPY_KEY));
-		m_targetHint->setGeometry(targetX, 3,
-			qMax(0, getTrackSettingsWidget()->width() - targetX - 4), 24);
+		m_targetHint->setGeometry(targetX, 2,
+			qMax(0, getTrackSettingsWidget()->width() - targetX - 4), 26);
 		m_targetHint->show();
 
 		setModel(_at);

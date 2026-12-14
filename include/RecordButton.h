@@ -85,10 +85,11 @@ inline QToolButton* createRecordButton(Track* track, QWidget* parent,
 	button->setAccessibleName(accessibleName);
 	button->setProperty("armToolTip", armToolTip);
 	button->setStyleSheet(
-		"QToolButton { border: 1px solid palette(mid); border-radius: 3px; padding: 0; font-size: 8px; }"
-		"QToolButton:disabled { background-color: transparent; color: palette(mid); border: 1px solid palette(dark); }"
-		"QToolButton[armed=\"true\"] { background-color: rgba(211, 47, 47, 22%); border: 1px solid rgba(211, 47, 47, 55%); }"
-		"QToolButton[recording=\"true\"] { background-color: #9e3a3a; color: white; border: 1px solid #c96a6a; }");
+		"QToolButton { background-color: #171d28; color: #b7c6db; border: 1px solid #35455e; border-radius: 3px; padding: 0; font-size: 9px; font-weight: 600; }"
+		"QToolButton:hover { background-color: #222c3d; color: #ffffff; border-color: #4d6488; }"
+		"QToolButton:disabled { background-color: #131822; color: #67778f; border: 1px solid #263042; }"
+		"QToolButton[armed=\"true\"] { background-color: rgba(255, 51, 85, 58); color: #ff6b81; border: 1px solid #ff3355; }"
+		"QToolButton[recording=\"true\"] { background-color: #ff3355; color: #ffffff; border: 1px solid #ff758f; }");
 	QObject::connect(button, &QToolButton::clicked, button,
 		[track, onToggled = std::move(onToggled)] {
 			auto& recording = Engine::getSong()->recording();

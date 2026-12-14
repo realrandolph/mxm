@@ -164,9 +164,9 @@ void LcdWidget::paintEvent(QPaintEvent*)
 
 	const QRectF textRect(bayX + marginX1, 1.0, m_cellWidth * m_numDigits, m_cellHeight);
 
-	// Subtle unlit ghost segments ("888...") for authentic cockpit VFD depth
+	// Very subtle unlit ghost segments ("888...") so active digits stay unmistakably crisp
 	const QString ghost(m_numDigits, QLatin1Char('8'));
-	p.setPen(theme::withAlpha(glowColor, isEnabled() ? 18 : 10));
+	p.setPen(theme::withAlpha(glowColor, isEnabled() ? 9 : 6));
 	p.drawText(textRect, Qt::AlignRight | Qt::AlignVCenter, ghost);
 
 	// Soft neon phosphor bloom + sharp core numerals

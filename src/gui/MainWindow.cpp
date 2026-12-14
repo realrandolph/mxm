@@ -540,6 +540,7 @@ void MainWindow::finalize()
 	addWindowedWidget(getGUI()->songEditor());
 
 	getGUI()->automationEditor()->parentWidget()->hide();
+	getGUI()->patternEditor()->parentWidget()->hide();
 	getGUI()->pianoRoll()->parentWidget()->hide();
 	getGUI()->getControllerRackView()->parentWidget()->hide();
 	getGUI()->getProjectNotes()->parentWidget()->hide();
@@ -658,8 +659,8 @@ void MainWindow::applyDefaultWorkspaceLayout()
 
 	m_applyingDefaultLayout = true;
 
-	// Hide secondary windows on launch/reset so primary workspaces fill 100% cleanly
-	for (SubWindow* secondary : {pianoWin, autoWin, ctrlWin, notesWin})
+	// Hide secondary windows on launch/reset so Song Editor & Mixer fill 100% cleanly
+	for (SubWindow* secondary : {patternWin, pianoWin, autoWin, ctrlWin, notesWin})
 	{
 		if (secondary && !secondary->isDetached()) { secondary->hide(); }
 	}
@@ -677,31 +678,8 @@ void MainWindow::applyDefaultWorkspaceLayout()
 	const int bottomH = std::clamp(static_cast<int>(h * 0.42), minMixerH, std::max(minMixerH, h - 220));
 	const int topH = std::max(180, h - bottomH);
 
-	// Wide workspace: Song Editor (66% top-left) + Pattern Editor (34% top-right) + Mixer (100% bottom)
-	// Narrow workspace: Song Editor (100% top) + Mixer (100% bottom)
-	constexpr int WideWorkspaceThreshold = 1050;
-	if (patternWin && w >= WideWorkspaceThreshold)
-	{
-		const int minPatternW = std::max(320, patternWin->minimumSizeHint().width());
-		const int minSongW = std::max(520, songWin->minimumSizeHint().width());
-		if (minSongW + minPatternW <= w)
-		{
-			const int songW = std::clamp(static_cast<int>(w * 0.66), minSongW, w - minPatternW);
-			placeSubWindow(songWin, QRect(0, 0, songW, topH));
-			placeSubWindow(patternWin, QRect(songW, 0, w - songW, topH));
-		}
-		else
-		{
-			placeSubWindow(songWin, QRect(0, 0, w, topH));
-			if (!patternWin->isDetached()) { patternWin->hide(); }
-		}
-	}
-	else
-	{
-		placeSubWindow(songWin, QRect(0, 0, w, topH));
-		if (patternWin && !patternWin->isDetached()) { patternWin->hide(); }
-	}
-
+	// Full-width stacked studio layout: Song Editor (58% top) + Mixer (42% bottom)
+	placeSubWindow(songWin, QRect(0, 0, w, topH));
 	placeSubWindow(mixerWin, QRect(0, topH, w, h - topH));
 	m_workspace->setActiveSubWindow(songWin);
 

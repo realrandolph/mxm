@@ -370,9 +370,11 @@ int main( int argc, char * * argv )
 
 	if (!coreOnly)
 	{
-		// Preserve crisp fractional desktop scale factors (125%, 150%, 175%, 200%).
+		// Round fractional scale factors (e.g. 125%) to crisp integer steps so 1x legacy
+		// plugin backgrounds (TripleOscillator, Kicker, etc.) never shimmer or alias,
+		// while 2x HiDPI monitors still render at full native 2x resolution.
 		QGuiApplication::setHighDpiScaleFactorRoundingPolicy(
-			Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
+			Qt::HighDpiScaleFactorRoundingPolicy::RoundPreferFloor);
 	}
 
 	QCoreApplication * app = coreOnly ?

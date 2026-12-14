@@ -27,7 +27,6 @@
 
 #include <QWidget>
 
-class QLabel;
 class QLineEdit;
 class QMenu;
 class QStackedWidget;
@@ -112,7 +111,7 @@ private:
 
 private:
 	SendButtonIndicator* m_sendButton;
-	QLabel* m_receiveArrow;
+	QWidget* m_receiveArrow;
 	QStackedWidget* m_receiveArrowOrSendButton;
 	int m_receiveArrowStackedIndex = -1;
 	int m_sendButtonStackedIndex = -1;
@@ -120,7 +119,7 @@ private:
 	Knob* m_sendKnob;
 	LcdWidget* m_channelNumberLcd;
 	QLineEdit* m_renameLineEdit;
-	QLabel* m_sendArrow;
+	QWidget* m_sendArrow;
 	AutomatableButton* m_muteButton;
 	AutomatableButton* m_soloButton;
 	QToolButton* m_layoutBadge = nullptr;

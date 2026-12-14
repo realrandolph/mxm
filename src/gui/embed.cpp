@@ -198,8 +198,18 @@ auto getText(std::string_view name) -> QString
 void setBackgroundPixmap(::QWidget* widget, const QPixmap& pixmap)
 {
 	widget->setAutoFillBackground(true);
+	QPixmap effective = pixmap;
+	const qreal dpr = maxScreenDevicePixelRatio();
+	if (!effective.isNull() && dpr > 1.0 && effective.devicePixelRatio() <= 1.0)
+	{
+		const QSize targetSize(
+			std::max(1, static_cast<int>(std::lround(effective.width() * dpr))),
+			std::max(1, static_cast<int>(std::lround(effective.height() * dpr))));
+		effective = effective.scaled(targetSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+		effective.setDevicePixelRatio(dpr);
+	}
 	QPalette palette;
-	palette.setBrush(widget->backgroundRole(), pixmap);
+	palette.setBrush(widget->backgroundRole(), effective);
 	widget->setPalette(palette);
 }
 

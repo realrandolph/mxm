@@ -86,6 +86,15 @@ QPalette MxmPalette::palette() const
 	pal.setColor( QPalette::Shadow, 			shadow() );	
 	pal.setColor( QPalette::Highlight, 			highlight() );	
 	pal.setColor( QPalette::HighlightedText, 	highlightedText() );
+	// Ensure Fusion-derived mid/border/placeholder roles stay crisp and readable on dark surfaces
+	pal.setColor( QPalette::Light,				theme::hairlineBright() );
+	pal.setColor( QPalette::Midlight,			theme::elevatedBg() );
+	pal.setColor( QPalette::Mid,				theme::textSecondary() );
+	pal.setColor( QPalette::Dark,				theme::hairline() );
+	pal.setColor( QPalette::PlaceholderText,	theme::textSecondary() );
+	pal.setColor( QPalette::Disabled, QPalette::Text, theme::textMuted() );
+	pal.setColor( QPalette::Disabled, QPalette::WindowText, theme::textMuted() );
+	pal.setColor( QPalette::Disabled, QPalette::ButtonText, theme::textMuted() );
 	return pal;
 }
 

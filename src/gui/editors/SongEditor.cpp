@@ -132,27 +132,45 @@ SongEditor::SongEditor( Song * song ) :
 		[this]() { m_timeLine->setSnapSize(getSnapSize()); });
 
 
-	// add some essential widgets to global tool-bar
-	QWidget * tb = getGUI()->mainWindow()->toolBar();
+	// Unified Neo-Machina Transport Clock & Meter Bay (TEMPO | TIME | TIME SIG side-by-side)
+	QWidget* tb = getGUI()->mainWindow()->toolBar();
 
-	getGUI()->mainWindow()->addSpacingToToolBar( 40 );
+	getGUI()->mainWindow()->addSpacingToToolBar(12);
 
-	m_tempoSpinBox = new LcdSpinBox( 3, tb, tr( "Tempo" ) );
-	m_tempoSpinBox->setModel( &m_song->m_tempoModel );
-	m_tempoSpinBox->setLabel( tr( "TEMPO" ) );
+	auto* clockBay = new QFrame(tb);
+	clockBay->setObjectName(QStringLiteral("consoleBay"));
+	auto* clockLayout = new QHBoxLayout(clockBay);
+	clockLayout->setContentsMargins(8, 4, 8, 4);
+	clockLayout->setSpacing(10);
+
+	auto makeDivider = [clockBay]() {
+		auto* sep = new QFrame(clockBay);
+		sep->setFrameShape(QFrame::VLine);
+		sep->setStyleSheet(QStringLiteral("color: #263144;"));
+		return sep;
+	};
+
+	m_tempoSpinBox = new LcdSpinBox(3, clockBay, tr("Tempo"));
+	m_tempoSpinBox->setModel(&m_song->m_tempoModel);
+	m_tempoSpinBox->setLabel(tr("TEMPO"));
 	m_tempoSpinBox->setToolTip(tr("Tempo in BPM"));
+	clockLayout->addWidget(m_tempoSpinBox, 0, Qt::AlignVCenter);
 
-	int tempoSpinBoxCol = getGUI()->mainWindow()->addWidgetToToolBar( m_tempoSpinBox, 0 );
+	clockLayout->addWidget(makeDivider());
 
-	getGUI()->mainWindow()->addWidgetToToolBar( new TimeDisplayWidget, 1, tempoSpinBoxCol );
+	auto* timeDisplay = new TimeDisplayWidget();
+	timeDisplay->setParent(clockBay);
+	clockLayout->addWidget(timeDisplay, 0, Qt::AlignVCenter);
 
-	getGUI()->mainWindow()->addSpacingToToolBar( 10 );
+	clockLayout->addWidget(makeDivider());
 
-	m_timeSigDisplay = new MeterDialog( this, true );
-	m_timeSigDisplay->setModel( &m_song->m_timeSigModel );
-	getGUI()->mainWindow()->addWidgetToToolBar( m_timeSigDisplay );
+	m_timeSigDisplay = new MeterDialog(clockBay, true);
+	m_timeSigDisplay->setModel(&m_song->m_timeSigModel);
+	clockLayout->addWidget(m_timeSigDisplay, 0, Qt::AlignVCenter);
 
-	getGUI()->mainWindow()->addSpacingToToolBar( 10 );
+	getGUI()->mainWindow()->addWidgetToToolBar(clockBay);
+
+	getGUI()->mainWindow()->addSpacingToToolBar(10);
 
 	auto master_vol_lbl = new QLabel(tb);
 	master_vol_lbl->setPixmap( embed::getIconPixmap( "master_volume" ) );
