@@ -84,39 +84,52 @@ SampleTrackView::SampleTrackView( SampleTrack * _t, TrackContainerView* tcv ) :
 	m_activityIndicator->setFixedSize(8, 28);
 	m_activityIndicator->show();
 
-	auto recordControls = new QWidget(getTrackSettingsWidget());
-	auto recordControlsLayout = new QVBoxLayout(recordControls);
-	recordControlsLayout->setContentsMargins(0, 0, 0, 0);
-	recordControlsLayout->setSpacing(1);
+	const bool compact = ConfigManager::inst()->value("ui", "compacttrackbuttons").toInt() == 1;
+	const int gap = compact ? TRACK_CONTROL_GAP_COMPACT : TRACK_CONTROL_GAP;
 
-	m_recordButton = createRecordButton(_t, recordControls, tr("Record audio"),
+	m_recordButton = createRecordButton(_t, getTrackSettingsWidget(), tr("Record audio"),
 		tr("Arm this sample track for recording."),
 		[this] { updateRecordingControls(); });
-	recordControlsLayout->addWidget(m_recordButton);
+	m_recordButton->setFixedSize(compact ? TRACK_RECORD_BUTTON_WIDTH_COMPACT : TRACK_RECORD_BUTTON_WIDTH, 18);
 
-	m_inputLevelMeter = new QProgressBar(recordControls);
+	// Place input level meter in the shared aux column right of ARM so ARM,
+	// activity indicator, VOL, and PAN align vertically with Instrument tracks.
+	auto* meterSlot = new QWidget(getTrackSettingsWidget());
+	meterSlot->setFixedWidth(TRACK_AUX_SLOT_WIDTH);
+	auto* meterSlotLayout = new QHBoxLayout(meterSlot);
+	meterSlotLayout->setContentsMargins(1, 0, 1, 0);
+	meterSlotLayout->setSpacing(0);
+
+	m_inputLevelMeter = new QProgressBar(meterSlot);
 	m_inputLevelMeter->setObjectName("inputLevelMeter");
 	m_inputLevelMeter->setRange(0, 100);
 	m_inputLevelMeter->setValue(0);
 	m_inputLevelMeter->setTextVisible(false);
-	m_inputLevelMeter->setFixedSize(m_recordButton->width(), 7);
+	m_inputLevelMeter->setFixedSize(TRACK_AUX_SLOT_WIDTH - 2, 8);
 	m_inputLevelMeter->setToolTip(tr("Audio input level"));
 	m_inputLevelMeter->setAccessibleName(tr("Audio input level"));
 	m_inputLevelMeter->setStyleSheet(
-		"QProgressBar { border: 1px solid palette(mid); border-radius: 2px; background: palette(base); }"
-		"QProgressBar::chunk { background-color: #55b86a; }");
-	recordControlsLayout->addWidget(m_inputLevelMeter);
+		"QProgressBar { border: 1px solid #283344; border-radius: 2px; background: #0d1118; }"
+		"QProgressBar::chunk { background-color: #1ee68c; border-radius: 1px; }");
+	meterSlotLayout->addWidget(m_inputLevelMeter, 0, Qt::AlignCenter);
 
 	auto masterLayout = new QVBoxLayout(getTrackSettingsWidget());
-	masterLayout->setContentsMargins(0, 1, 0, 0);
+	masterLayout->setContentsMargins(TRACK_SETTINGS_LEFT_MARGIN, 1, TRACK_SETTINGS_LEFT_MARGIN, 0);
+	masterLayout->setSpacing(0);
 	auto layout = new QHBoxLayout();
 	layout->setContentsMargins(0, 0, 0, 0);
 	layout->setSpacing(0);
-	layout->addWidget(m_tlb);
-	layout->addWidget(recordControls, 0, Qt::AlignVCenter);
-	layout->addWidget(m_activityIndicator);
-	layout->addWidget(m_volumeKnob);
-	layout->addWidget(m_panningKnob);
+	layout->addWidget(m_tlb, 0, Qt::AlignVCenter);
+	layout->addSpacing(gap);
+	layout->addWidget(m_recordButton, 0, Qt::AlignVCenter);
+	layout->addSpacing(gap);
+	layout->addWidget(meterSlot, 0, Qt::AlignVCenter);
+	if (!compact) { layout->addSpacing(2); }
+	layout->addWidget(m_activityIndicator, 0, Qt::AlignVCenter);
+	if (!compact) { layout->addSpacing(2); }
+	layout->addWidget(m_volumeKnob, 0, Qt::AlignVCenter);
+	layout->addWidget(m_panningKnob, 0, Qt::AlignVCenter);
+	layout->addStretch(1);
 	masterLayout->addLayout(layout);
 	masterLayout->addSpacerItem(new QSpacerItem(0, 0, QSizePolicy::Minimum, QSizePolicy::Expanding));
 

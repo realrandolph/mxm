@@ -25,13 +25,16 @@
 #define MXM_GUI_UI_THEME_H
 
 #include <algorithm>
+#include <cmath>
 
 #include <QColor>
 #include <QFont>
 #include <QFontDatabase>
+#include <QFontMetrics>
 #include <QLineF>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPixmap>
 #include <QPointF>
 #include <QRadialGradient>
 #include <QRectF>
@@ -222,6 +225,80 @@ inline QFont microLegendFont(const QFont& base, int pixelSize = 9, bool bold = t
 	f.setCapitalization(QFont::AllUppercase);
 	f.setLetterSpacing(QFont::PercentageSpacing, 112.0);
 	return f;
+}
+
+//! Shared Neo-Machina dropdown renderer used by both mxm::gui::ComboBox and styled QComboBox controls.
+inline void paintNeoComboBox(QPainter& p, const QRect& rect, const QString& text,
+	const QFont& font, bool hovered, bool active, bool enabled = true,
+	const QPixmap& icon = {}, int arrowZoneWidth = 18)
+{
+	p.save();
+	p.setRenderHint(QPainter::Antialiasing, true);
+	p.setRenderHint(QPainter::TextAntialiasing, true);
+
+	const QRectF bounds = QRectF(rect).adjusted(0.5, 0.5, -0.5, -0.5);
+	const bool isHot = enabled && active;
+	const bool isHover = enabled && hovered;
+
+	if (isHot)
+	{
+		p.setPen(QPen(withAlpha(neonCyan(), 55), 2.2));
+		p.setBrush(Qt::NoBrush);
+		p.drawRoundedRect(bounds, 3.0, 3.0);
+	}
+
+	p.setBrush(!enabled ? chassisBg() : (isHover ? chassisBg() : recessedBg()));
+	p.setPen(QPen(isHot ? neonCyan()
+		: (isHover ? hairlineBright() : hairline()), 1.0));
+	p.drawRoundedRect(bounds, 3.0, 3.0);
+
+	// Divider separating text region from dropdown chevron zone
+	const qreal sepX = rect.right() + 1.0 - arrowZoneWidth - 0.5;
+	p.setPen(QPen(hairline(), 1.0));
+	p.drawLine(QLineF(sepX, rect.top() + 3.0, sepX, rect.bottom() - 2.0));
+
+	// Centered vector downward chevron
+	const qreal ax = rect.right() + 1.0 - arrowZoneWidth * 0.5;
+	const qreal ay = rect.center().y() + 0.5;
+	const QPointF chevron[3] = {
+		QPointF(ax - 3.2, ay - 1.5),
+		QPointF(ax, ay + 2.0),
+		QPointF(ax + 3.2, ay - 1.5)
+	};
+	const QColor arrowColor = !enabled ? textMuted()
+		: (isHot ? neonCyan() : (isHover ? textPrimary() : textSecondary()));
+	p.setPen(QPen(arrowColor, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+	p.drawPolyline(chevron, 3);
+
+	p.setFont(font);
+	int tx = rect.left() + 6;
+	const int maxRight = rect.right() + 1 - arrowZoneWidth - 4;
+	if (!icon.isNull())
+	{
+		QPixmap pm = icon;
+		const qreal dpr = pm.devicePixelRatio() > 0.0 ? pm.devicePixelRatio() : 1.0;
+		const int logicalH = static_cast<int>(std::lround(pm.height() / dpr));
+		const int targetH = std::min(16, std::max(1, rect.height() - 6));
+		if (logicalH > targetH)
+		{
+			pm = pm.scaledToHeight(
+				static_cast<int>(std::lround(targetH * dpr)),
+				Qt::SmoothTransformation);
+		}
+		const int drawW = static_cast<int>(std::lround(pm.width() / dpr));
+		const int drawH = static_cast<int>(std::lround(pm.height() / dpr));
+		p.drawPixmap(tx, rect.top() + (rect.height() - drawH) / 2, pm);
+		tx += drawW + 4;
+	}
+
+	if (!text.isEmpty() && maxRight > tx)
+	{
+		const QRect textRect(tx, rect.top(), maxRight - tx, rect.height());
+		const QString elided = p.fontMetrics().elidedText(text, Qt::ElideRight, textRect.width());
+		p.setPen(enabled ? textPrimary() : textMuted());
+		p.drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter, elided);
+	}
+	p.restore();
 }
 
 } // namespace mxm::gui::theme

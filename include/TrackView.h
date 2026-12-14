@@ -48,12 +48,23 @@ class FadeButton;
 class TrackContainerView;
 
 
-const int DEFAULT_SETTINGS_WIDGET_WIDTH = 260;
+const int DEFAULT_SETTINGS_WIDGET_WIDTH = 272;
 const int TRACK_OP_WIDTH = 78;
-// This shaves 150-ish pixels off track buttons,
+// This shaves ~124 pixels off track buttons,
 // ruled from config: ui.compacttrackbuttons
-const int DEFAULT_SETTINGS_WIDGET_WIDTH_COMPACT = 136;
+const int DEFAULT_SETTINGS_WIDGET_WIDTH_COMPACT = 148;
 const int TRACK_OP_WIDTH_COMPACT = TRACK_OP_WIDTH;
+
+// Shared horizontal column geometry inside m_trackSettingsWidget so all track
+// types align their track name button, ARM button, and right-hand controls.
+constexpr int TRACK_SETTINGS_LEFT_MARGIN = 2;
+constexpr int TRACK_LABEL_WIDTH = 128;
+constexpr int TRACK_LABEL_WIDTH_COMPACT = 26;
+constexpr int TRACK_RECORD_BUTTON_WIDTH = 42;
+constexpr int TRACK_RECORD_BUTTON_WIDTH_COMPACT = 30;
+constexpr int TRACK_CONTROL_GAP = 4;
+constexpr int TRACK_CONTROL_GAP_COMPACT = 2;
+constexpr int TRACK_AUX_SLOT_WIDTH = 34;
 
 
 class TrackView : public QWidget, public ModelView, public JournallingObject

@@ -176,6 +176,34 @@ QComboBox QAbstractItemView {
 	outline: none;
 }
 
+QCheckBox {
+	spacing: 6px;
+}
+
+QCheckBox::indicator {
+	width: 14px;
+	height: 14px;
+	border: 1px solid #35455e;
+	border-radius: 3px;
+	background-color: #10141c;
+}
+
+QCheckBox::indicator:hover {
+	border-color: #2ee6d6;
+	background-color: #171f2d;
+}
+
+QCheckBox::indicator:checked {
+	border-color: #2ee6d6;
+	background-color: rgba(46, 230, 214, 64);
+	image: url("resources:apply.png");
+}
+
+QCheckBox::indicator:disabled {
+	border-color: #242d3c;
+	background-color: #131822;
+}
+
 QPushButton {
 	background-color: #1d2430;
 	color: #dce4f0;

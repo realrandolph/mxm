@@ -24,6 +24,10 @@
  
 #include "PatternTrackView.h"
 
+#include <QHBoxLayout>
+#include <QSpacerItem>
+#include <QVBoxLayout>
+
 #include "Engine.h"
 #include "GuiApplication.h"
 #include "MainWindow.h"
@@ -45,10 +49,21 @@ PatternTrackView::PatternTrackView(PatternTrack* pt, TrackContainerView* tcv) :
 
 	m_trackLabel = new TrackLabelButton( this, getTrackSettingsWidget() );
 	m_trackLabel->setIcon( embed::getIconPixmap("pattern_track"));
-	m_trackLabel->move( 3, 1 );
 	m_trackLabel->show();
 	connect( m_trackLabel, SIGNAL(clicked(bool)),
 			this, SLOT(clickedTrackLabel()));
+
+	auto* masterLayout = new QVBoxLayout(getTrackSettingsWidget());
+	masterLayout->setContentsMargins(TRACK_SETTINGS_LEFT_MARGIN, 1, TRACK_SETTINGS_LEFT_MARGIN, 0);
+	masterLayout->setSpacing(0);
+	auto* rowLayout = new QHBoxLayout();
+	rowLayout->setContentsMargins(0, 0, 0, 0);
+	rowLayout->setSpacing(0);
+	rowLayout->addWidget(m_trackLabel, 0, Qt::AlignVCenter);
+	rowLayout->addStretch(1);
+	masterLayout->addLayout(rowLayout);
+	masterLayout->addSpacerItem(new QSpacerItem(0, 0, QSizePolicy::Minimum, QSizePolicy::Expanding));
+
 	setModel(pt);
 }
 

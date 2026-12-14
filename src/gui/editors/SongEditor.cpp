@@ -1049,12 +1049,16 @@ SongEditorWindow::SongEditorWindow(Song* song) :
 	connect(m_insertBarAction, SIGNAL(triggered()), song, SLOT(insertBar()));
 	connect(m_removeBarAction, SIGNAL(triggered()), song, SLOT(removeBar()));
 
+	const int toolbarButtonHeight = (m_toolBar && m_playAction && m_toolBar->widgetForAction(m_playAction))
+		? m_toolBar->widgetForAction(m_playAction)->sizeHint().height()
+		: 36;
+
 	DropToolBar *zoomToolBar = addDropToolBarToTop(tr("Zoom controls"));
 
 	auto zoom_lbl = new QLabel(m_toolBar);
 	zoom_lbl->setPixmap( embed::getIconPixmap( "zoom" ) );
 	zoom_lbl->setAlignment(Qt::AlignCenter);
-	zoom_lbl->setFixedHeight(28);
+	zoom_lbl->setFixedHeight(toolbarButtonHeight);
 	zoom_lbl->setContentsMargins(2, 0, 2, 0);
 
 	// Set slider zoom
@@ -1075,7 +1079,7 @@ SongEditorWindow::SongEditorWindow(Song* song) :
 	auto snap_lbl = new QLabel(m_toolBar);
 	snap_lbl->setPixmap( embed::getIconPixmap( "quantize" ) );
 	snap_lbl->setAlignment(Qt::AlignCenter);
-	snap_lbl->setFixedHeight(28);
+	snap_lbl->setFixedHeight(toolbarButtonHeight);
 	snap_lbl->setContentsMargins(2, 0, 2, 0);
 
 	//Set up quantization/snapping selector
