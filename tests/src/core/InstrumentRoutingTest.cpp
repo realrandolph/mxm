@@ -40,6 +40,8 @@
 #include "InstrumentPlayHandle.h"
 #include "InstrumentTrack.h"
 #include "Mixer.h"
+#include "MidiClip.h"
+#include "NotePlayHandle.h"
 #include "MxmBridge.h"
 #include "MxmPluginBridge.h"
 #include "PluginBusRouting.h"
@@ -192,12 +194,13 @@ class InstrumentRoutingTest : public QObject
 private slots:
 	void initTestCase()
 	{
+		NotePlayHandleManager::init();
 		Engine::init(true);
 		QVERIFY(Engine::mixer() != nullptr);
 		QVERIFY(Engine::audioEngine() != nullptr);
 	}
 
-	void cleanupTestCase() { Engine::destroy(); }
+	void cleanupTestCase() { Engine::destroy(); NotePlayHandleManager::free(); }
 	void init() { m_guard.emplace(Engine::audioEngine()->requestChangesGuard()); }
 	void cleanup() { m_guard.reset(); }
 
@@ -280,6 +283,19 @@ private slots:
 
 		bus->removePlayHandle(handle);
 		delete handle;
+	}
+
+	void MutedTrackDoesNotScheduleNotes()
+	{
+		InstrumentTrack track{Engine::getSong()};
+		track.loadInstrument(QStringLiteral("tripleoscillator"));
+		QVERIFY(track.instrument() != nullptr);
+		auto* clip = static_cast<MidiClip*>(track.createClip(TimePos(0)));
+		clip->addNote(Note(TimePos(192), TimePos(0), 60, 100), false);
+		track.setMuted(true);
+		QVERIFY(!track.play(TimePos(0), 256, 0, -1));
+		track.setMuted(false);
+		QVERIFY(track.play(TimePos(0), 256, 0, -1));
 	}
 
 private:

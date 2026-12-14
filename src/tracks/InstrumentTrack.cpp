@@ -808,7 +808,9 @@ bool InstrumentTrack::play( const TimePos & _start, const f_cnt_t _frames,
 			_start, m_pitchModel.value(), gui::getGUI() && gui::getGUI()->pianoRoll()->isRecording());
 	}
 
-	if ( clips.size() == 0 )
+	// Do not send new MIDI notes to a muted instrument. Muting only its audio
+	// output still leaves single-stream plugins synthesizing every scheduled note.
+	if (isMuted() || clips.empty())
 	{
 		unlock();
 		return false;
