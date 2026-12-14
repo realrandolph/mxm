@@ -1,0 +1,190 @@
+/*
+ * ModernUiLayoutTest.cpp - verify stable SideBar navigation, SideBarWidget
+ * header actions, and procedural Neo-Machina widgets under Qt 6
+ *
+ * Copyright (c) 2026 MXM contributors
+ *
+ * This file is part of MXM (Musica ex Machina), a fork of LMMS - https://lmms.io
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public
+ * License along with this program (see COPYING); if not, write to the
+ * Free Software Foundation, Inc., 51 Franklin Street, Fifth Floor,
+ * Boston, MA 02110-1301 USA.
+ */
+
+#include <QHBoxLayout>
+#include <QImage>
+#include <QLabel>
+#include <QPushButton>
+#include <QSplitter>
+#include <QTest>
+#include <QToolButton>
+#include <QWidget>
+
+#include "AutomatableModel.h"
+#include "Engine.h"
+#include "Knob.h"
+#include "LcdWidget.h"
+#include "LedCheckBox.h"
+#include "SideBar.h"
+#include "SideBarWidget.h"
+
+using namespace mxm;
+using namespace mxm::gui;
+
+namespace
+{
+
+QPixmap makeTestIcon()
+{
+	QImage img(16, 16, QImage::Format_ARGB32_Premultiplied);
+	img.fill(QColor(0x2e, 0xe6, 0xd6));
+	return QPixmap::fromImage(img);
+}
+
+} // namespace
+
+class ModernUiLayoutTest : public QObject
+{
+	Q_OBJECT
+
+private slots:
+	void initTestCase()
+	{
+		Engine::init(true);
+	}
+
+	void cleanupTestCase()
+	{
+		Engine::destroy();
+	}
+
+	void sideBarNavigationStaysFixedAndPersistentlyLabeled()
+	{
+		QWidget host;
+		auto* layout = new QHBoxLayout(&host);
+		layout->setContentsMargins(0, 0, 0, 0);
+		layout->setSpacing(0);
+
+		auto* sideBar = new SideBar(Qt::Vertical, &host, false);
+		auto* splitter = new QSplitter(Qt::Horizontal, &host);
+
+		const QStringList titles = {
+			QStringLiteral("Instrument Plugins"),
+			QStringLiteral("Favorites"),
+			QStringLiteral("Projects"),
+			QStringLiteral("Samples"),
+			QStringLiteral("Presets"),
+		};
+
+		QList<SideBarWidget*> panels;
+		for (const QString& title : titles)
+		{
+			auto* panel = new SideBarWidget(title, makeTestIcon(), splitter);
+			// Verify #31 header action slot accepts custom panel actions cleanly
+			auto* addFolderBtn = new QPushButton(QStringLiteral("+"), panel);
+			panel->addHeaderActionWidget(addFolderBtn);
+			sideBar->appendTab(panel);
+			panels.append(panel);
+		}
+
+		auto* workspacePlaceholder = new QWidget(splitter);
+		workspacePlaceholder->setMinimumSize(400, 300);
+
+		layout->addWidget(sideBar);
+		layout->addWidget(splitter, 1);
+		host.resize(1200, 760);
+		host.show();
+		QVERIFY(QTest::qWaitForWindowExposed(&host));
+		QCoreApplication::processEvents();
+
+		const auto& buttons = sideBar->tabButtons();
+		QCOMPARE(buttons.size(), titles.size());
+
+		// Every destination must display its title persistently before any selection
+		QList<QRect> initialRects;
+		for (int i = 0; i < buttons.size(); ++i)
+		{
+			QVERIFY(buttons[i]->isVisible());
+			QCOMPARE(buttons[i]->text(), titles[i]);
+			QCOMPARE(buttons[i]->toolButtonStyle(), Qt::ToolButtonTextBesideIcon);
+			QVERIFY(buttons[i]->width() >= 100);
+			QVERIFY(buttons[i]->height() >= 30);
+			initialRects.append(buttons[i]->geometry());
+			QVERIFY(!panels[i]->isVisible());
+		}
+
+		// Selecting each browser must switch panel visibility WITHOUT moving/reflowing any button
+		for (int activeIdx = 0; activeIdx < buttons.size(); ++activeIdx)
+		{
+			buttons[activeIdx]->click();
+			QCoreApplication::processEvents();
+
+			QCOMPARE(sideBar->activeWidget(), panels[activeIdx]);
+			for (int i = 0; i < buttons.size(); ++i)
+			{
+				QCOMPARE(buttons[i]->geometry(), initialRects[i]);
+				QCOMPARE(buttons[i]->toolButtonStyle(), Qt::ToolButtonTextBesideIcon);
+				QCOMPARE(buttons[i]->isChecked(), i == activeIdx);
+				QCOMPARE(panels[i]->isVisible(), i == activeIdx);
+			}
+		}
+
+		// Clicking the active tab again collapses the panel while keeping rail geometry invariant
+		buttons.last()->click();
+		QCoreApplication::processEvents();
+		QCOMPARE(sideBar->activeWidget(), nullptr);
+		for (int i = 0; i < buttons.size(); ++i)
+		{
+			QCOMPARE(buttons[i]->geometry(), initialRects[i]);
+			QVERIFY(!panels[i]->isVisible());
+		}
+	}
+
+	void proceduralNeonWidgetsRenderCleanly()
+	{
+		QWidget host;
+		auto* layout = new QHBoxLayout(&host);
+
+		auto* lcd = new LcdWidget(3, QStringLiteral("19amber"), &host, QStringLiteral("Tempo"));
+		lcd->setLabel(QStringLiteral("TEMPO"));
+		lcd->setValue(128);
+		layout->addWidget(lcd);
+
+		FloatModel knobModel(0.65f, 0.0f, 1.0f, 0.01f, nullptr, QStringLiteral("Cutoff"));
+		auto* knob = new Knob(KnobType::Bright26, QStringLiteral("CUTOFF"), &host);
+		knob->setModel(&knobModel);
+		layout->addWidget(knob);
+
+		BoolModel ledModel(true, nullptr, QStringLiteral("Active"));
+		auto* led = new LedCheckBox(QStringLiteral("ACTIVE"), &host, QStringLiteral("Active"), LedCheckBox::LedColor::Green, false);
+		led->setModel(&ledModel);
+		layout->addWidget(led);
+
+		host.show();
+		QVERIFY(QTest::qWaitForWindowExposed(&host));
+		QCoreApplication::processEvents();
+
+		for (QWidget* w : {static_cast<QWidget*>(lcd), static_cast<QWidget*>(knob), static_cast<QWidget*>(led)})
+		{
+			QVERIFY(w->width() > 10);
+			QVERIFY(w->height() > 10);
+			const QPixmap shot = w->grab();
+			QVERIFY(!shot.isNull());
+			QVERIFY(shot.width() > 0 && shot.height() > 0);
+		}
+	}
+};
+
+QTEST_MAIN(ModernUiLayoutTest)
+#include "ModernUiLayoutTest.moc"

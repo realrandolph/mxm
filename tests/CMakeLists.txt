@@ -31,6 +31,7 @@ set(MXM_TESTS
 	src/core/StereoEffectAdapterTest.cpp
 	src/core/SurroundHrtfTest.cpp
 	src/core/TimelineTest.cpp
+	src/gui/ModernUiLayoutTest.cpp
 	src/tracks/AutomationTrackTest.cpp
 )
 
@@ -69,6 +70,9 @@ foreach(MXM_TEST_SRC IN LISTS MXM_TESTS)
 	endif()
 	if(MXM_TEST_NAME STREQUAL "AudioPortAudioTrackInputTest")
 		set_tests_properties(${MXM_TEST_NAME} PROPERTIES LABELS "unit;audio;portaudio" TIMEOUT 60)
+	endif()
+	if(MXM_TEST_NAME STREQUAL "ModernUiLayoutTest" AND MXM_BUILD_LINUX)
+		set_tests_properties(${MXM_TEST_NAME} PROPERTIES LABELS "unit;gui" ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 	endif()
 
 	# TODO CMake 3.12: Propagate usage requirements by linking to mxmobjs
