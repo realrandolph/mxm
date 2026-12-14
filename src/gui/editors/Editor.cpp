@@ -64,6 +64,7 @@ DropToolBar * Editor::addDropToolBar(QWidget * parent, Qt::ToolBarArea whereToAd
 	toolBar->setFloatable(false);
 	toolBar->setContextMenuPolicy(Qt::PreventContextMenu);
 	toolBar->setWindowTitle(windowTitle);
+	toolBar->setMinimumHeight(34);
 
 	return toolBar;
 }

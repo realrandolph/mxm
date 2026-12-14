@@ -27,6 +27,7 @@
 #include <QActionGroup>
 #include <QCheckBox>
 #include <QFont>
+#include <QHBoxLayout>
 #include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
@@ -43,7 +44,6 @@
 #include "ConfigManager.h"
 #include "EffectRackView.h"
 #include "Fader.h"
-#include "FontHelper.h"
 #include "GuiApplication.h"
 #include "Knob.h"
 #include "LcdWidget.h"
@@ -70,7 +70,7 @@ public:
 		: QWidget(parent)
 		, m_kind(kind)
 	{
-		setFixedSize(kind == Kind::ReceiveBadge ? QSize(44, 18) : QSize(28, 10));
+		setFixedSize(kind == Kind::ReceiveBadge ? QSize(56, 20) : QSize(28, 10));
 	}
 
 protected:
@@ -88,16 +88,16 @@ protected:
 			p.setPen(QPen(theme::withAlpha(accent, 190), 1.0));
 			p.drawPath(pill);
 
-			p.setFont(theme::microLegendFont(font(), 8, true));
+			p.setFont(theme::microLegendFont(font(), 9, true));
 			p.setPen(accent);
-			p.drawText(r.adjusted(4.0, 0.0, -11.0, 0.0), Qt::AlignCenter, tr("RECV"));
+			p.drawText(r.adjusted(4.0, 0.0, -13.0, 0.0), Qt::AlignCenter, tr("RECV"));
 
-			const qreal ax = r.right() - 6.5;
+			const qreal ax = r.right() - 7.5;
 			const qreal ay = r.center().y();
 			const QPointF chevron[3] = {
-				QPointF(ax - 2.5, ay - 1.5),
-				QPointF(ax, ay + 1.8),
-				QPointF(ax + 2.5, ay - 1.5)
+				QPointF(ax - 2.8, ay - 1.6),
+				QPointF(ax, ay + 2.0),
+				QPointF(ax + 2.8, ay - 1.6)
 			};
 			p.setPen(QPen(accent, 1.3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
 			p.drawPolyline(chevron, 3);
@@ -126,12 +126,6 @@ MixerChannelView::MixerChannelView(QWidget* parent, MixerView* mixerView, int ch
 	, m_mixerView(mixerView)
 	, m_channelIndex(channelIndex)
 {
-	auto retainSizeWhenHidden = [](QWidget* widget) {
-		auto sizePolicy = widget->sizePolicy();
-		sizePolicy.setRetainSizeWhenHidden(true);
-		widget->setSizePolicy(sizePolicy);
-	};
-
 	auto receiveArrowContainer = new QWidget{};
 	auto receiveArrowLayout = new QVBoxLayout{receiveArrowContainer};
 	m_receiveArrow = new RouteArrowWidget{RouteArrowWidget::Kind::ReceiveBadge, receiveArrowContainer};
@@ -147,18 +141,18 @@ MixerChannelView::MixerChannelView(QWidget* parent, MixerView* mixerView, int ch
 	sendButtonLayout->addWidget(m_sendButton, 0, Qt::AlignHCenter);
 
 	m_receiveArrowOrSendButton = new QStackedWidget{this};
+	m_receiveArrowOrSendButton->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
 	m_receiveArrowStackedIndex = m_receiveArrowOrSendButton->addWidget(receiveArrowContainer);
 	m_sendButtonStackedIndex = m_receiveArrowOrSendButton->addWidget(sendButtonContainer);
 
 	m_sendKnob = new Knob{KnobType::Bright26, this, tr("Channel send amount")};
-	retainSizeWhenHidden(m_sendKnob);
+	m_sendKnob->hide();
 
 	m_sendArrow = new RouteArrowWidget{RouteArrowWidget::Kind::SendFlow, this};
-	retainSizeWhenHidden(m_sendArrow);
+	m_sendArrow->hide();
 
 	m_channelNumberLcd = new LcdWidget{2, this};
 	m_channelNumberLcd->setValue(channelIndex);
-	retainSizeWhenHidden(m_channelNumberLcd);
 
 	const auto mixerChannel = Engine::mixer()->mixerChannel(channelIndex);
 	const auto mixerName = mixerChannel->m_name;
@@ -167,10 +161,13 @@ MixerChannelView::MixerChannelView(QWidget* parent, MixerView* mixerView, int ch
 
 	m_renameLineEdit = new QLineEdit{mixerName, this};
 	m_renameLineEdit->setAlignment(Qt::AlignCenter);
-	m_renameLineEdit->setFont(adjustedToPixelSize(font(), SMALL_FONT_SIZE));
-	m_renameLineEdit->setMinimumWidth(44);
-	m_renameLineEdit->setMaximumWidth(96);
-	m_renameLineEdit->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+	QFont nameFont = font();
+	nameFont.setPixelSize(12);
+	nameFont.setWeight(QFont::DemiBold);
+	m_renameLineEdit->setFont(nameFont);
+	m_renameLineEdit->setFixedWidth(68);
+	m_renameLineEdit->setFixedHeight(20);
+	m_renameLineEdit->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
 	m_renameLineEdit->setReadOnly(true);
 	m_renameLineEdit->setAttribute(Qt::WA_TransparentForMouseEvents, true);
 	m_renameLineEdit->installEventFilter(this);
@@ -187,16 +184,18 @@ MixerChannelView::MixerChannelView(QWidget* parent, MixerView* mixerView, int ch
 	m_soloButton->setCheckable(true);
 	m_soloButton->setModel(&mixerChannel->m_soloModel);
 
-	auto soloMuteLayout = new QVBoxLayout();
-	soloMuteLayout->setContentsMargins(0, 2, 0, 2);
-	soloMuteLayout->setSpacing(2);
-	soloMuteLayout->addWidget(m_soloButton, 0, Qt::AlignHCenter);
-	soloMuteLayout->addWidget(m_muteButton, 0, Qt::AlignHCenter);
+	auto soloMuteLayout = new QHBoxLayout();
+	soloMuteLayout->setContentsMargins(0, 1, 0, 1);
+	soloMuteLayout->setSpacing(6);
+	soloMuteLayout->addStretch();
+	soloMuteLayout->addWidget(m_soloButton);
+	soloMuteLayout->addWidget(m_muteButton);
+	soloMuteLayout->addStretch();
 
 	m_layoutBadge = new QToolButton(this);
 	m_layoutBadge->setCursor(Qt::PointingHandCursor);
 	m_layoutBadge->setAutoRaise(false);
-	m_layoutBadge->setFixedHeight(15);
+	m_layoutBadge->setFixedHeight(18);
 	m_layoutBadge->setFocusPolicy(Qt::NoFocus);
 	connect(m_layoutBadge, &QToolButton::clicked, this, &MixerChannelView::openChannelLayoutMenu);
 
@@ -207,9 +206,9 @@ MixerChannelView::MixerChannelView(QWidget* parent, MixerView* mixerView, int ch
 		m_hrtfButton->setCursor(Qt::PointingHandCursor);
 		m_hrtfButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
 		m_hrtfButton->setIcon(embed::getIconPixmap("headphones"));
-		m_hrtfButton->setIconSize(QSize(10, 10));
+		m_hrtfButton->setIconSize(QSize(11, 11));
 		m_hrtfButton->setText(tr("HRTF"));
-		m_hrtfButton->setFixedHeight(16);
+		m_hrtfButton->setFixedHeight(18);
 		m_hrtfButton->setFocusPolicy(Qt::NoFocus);
 		if (auto* engine = Engine::audioEngine())
 		{
@@ -230,8 +229,8 @@ MixerChannelView::MixerChannelView(QWidget* parent, MixerView* mixerView, int ch
 	m_effectRackView->setFixedWidth(EffectRackView::DEFAULT_WIDTH);
 
 	auto mainLayout = new QVBoxLayout{this};
-	mainLayout->setContentsMargins(4, 4, 4, 4);
-	mainLayout->setSpacing(2);
+	mainLayout->setContentsMargins(5, 6, 5, 6);
+	mainLayout->setSpacing(4);
 
 	mainLayout->addWidget(m_receiveArrowOrSendButton, 0, Qt::AlignHCenter);
 	mainLayout->addWidget(m_sendKnob, 0, Qt::AlignHCenter);
@@ -641,21 +640,21 @@ void MixerChannelView::updateChannelLayoutUi()
 	{
 		m_layoutBadge->setStyleSheet(QStringLiteral(
 			"QToolButton { background: #14281f; color: #3be88c; border: 1px solid #0ad45c;"
-			" border-radius: 3px; font-size: 8px; font-weight: bold; padding: 0px 4px; }"
+			" border-radius: 3px; font-size: 10px; font-weight: bold; padding: 0px 6px; }"
 			"QToolButton:hover { background: #1b382a; }"));
 	}
 	else if (mono)
 	{
 		m_layoutBadge->setStyleSheet(QStringLiteral(
 			"QToolButton { background: #1c2430; color: #8ab4f8; border: 1px solid #446491;"
-			" border-radius: 3px; font-size: 8px; font-weight: bold; padding: 0px 4px; }"
+			" border-radius: 3px; font-size: 10px; font-weight: bold; padding: 0px 6px; }"
 			"QToolButton:hover { background: #253040; }"));
 	}
 	else
 	{
 		m_layoutBadge->setStyleSheet(QStringLiteral(
-			"QToolButton { background: #1c2330; color: #b7c6db; border: 1px solid #334157;"
-			" border-radius: 3px; font-size: 8px; font-weight: bold; padding: 0px 4px; }"
+			"QToolButton { background: #1c2330; color: #c4d2e5; border: 1px solid #35455e;"
+			" border-radius: 3px; font-size: 10px; font-weight: bold; padding: 0px 6px; }"
 			"QToolButton:hover { background: #263143; color: #e2eaf5; border-color: #2ee6d6; }"));
 	}
 
@@ -678,7 +677,7 @@ void MixerChannelView::updateHrtfUi()
 	{
 		m_hrtfButton->setStyleSheet(QStringLiteral(
 			"QToolButton { background: #132836; color: #56ccf2; border: 1px solid #38bdf8;"
-			" border-radius: 3px; font-size: 8px; font-weight: bold; padding: 0px 3px; }"
+			" border-radius: 3px; font-size: 9px; font-weight: bold; padding: 0px 5px; }"
 			"QToolButton:hover { background: #1a374a; }"));
 		m_hrtfButton->setToolTip(tr("HRTF Binaural Monitoring: ON\n"
 			"Spatializing %1 surround output for stereo headphones.\n"
@@ -688,8 +687,8 @@ void MixerChannelView::updateHrtfUi()
 	else
 	{
 		m_hrtfButton->setStyleSheet(QStringLiteral(
-			"QToolButton { background: #1c2330; color: #b7c6db; border: 1px solid #334157;"
-			" border-radius: 3px; font-size: 8px; font-weight: bold; padding: 0px 3px; }"
+			"QToolButton { background: #1c2330; color: #c4d2e5; border: 1px solid #35455e;"
+			" border-radius: 3px; font-size: 9px; font-weight: bold; padding: 0px 5px; }"
 			"QToolButton:hover { background: #263143; color: #e2eaf5; border-color: #2ee6d6; }"));
 		m_hrtfButton->setToolTip(tr("HRTF Binaural Monitoring: OFF\n"
 			"Enable for headphone-accurate surround spatialization during playback."));

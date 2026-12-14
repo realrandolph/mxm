@@ -745,6 +745,24 @@ QToolButton::menu-button {
 	border-bottom-left-radius: 0;
 }
 
+/* Toolbar overflow expansion buttons (uniform height + crisp chevron) */
+QToolButton#qt_toolbar_ext_button {
+	padding: 0px;
+	margin: 1px 0px;
+	min-width: 16px;
+	max-width: 18px;
+	min-height: 28px;
+	background-color: #18202d;
+	border: 1px solid #2f3e56;
+	border-radius: 3px;
+	qproperty-iconSize: 12px 12px;
+}
+
+QToolButton#qt_toolbar_ext_button:hover {
+	background-color: #243146;
+	border-color: #2ee6d6;
+}
+
 /* Track label buttons */
 mxm--gui--TrackLabelButton {
 	background-color: #1b2230;
@@ -792,9 +810,16 @@ QWidget#sideBarHeader {
 
 QLabel#sideBarTitle {
 	color: #e2eaf5;
-	font-size: 12px;
+	font-size: 13px;
 	font-weight: bold;
 	letter-spacing: 0.5px;
+}
+
+mxm--gui--SideBarWidget QTreeView,
+mxm--gui--SideBarWidget QListView,
+mxm--gui--SideBarWidget QLabel,
+mxm--gui--PluginDescWidget {
+	font-size: 12px;
 }
 
 QPushButton#sideBarHeaderBtn {
@@ -847,11 +872,23 @@ mxm--gui--MixerChannelView {
 	qproperty-strokeInnerInactive: #0d1118;
 }
 
+mxm--gui--MixerChannelView QPushButton#btn-mute,
+mxm--gui--MixerChannelView QPushButton#btn-solo {
+	min-width: 22px;
+	max-width: 24px;
+	min-height: 18px;
+	max-height: 20px;
+	padding: 2px;
+}
+
 mxm--gui--PeakIndicator {
 	background-color: #0d1118;
 	border: 1px solid #242e3e;
 	border-radius: 2px;
-	font-size: 8pt;
+	padding: 2px 4px;
+	min-height: 18px;
+	font-size: 11px;
+	font-weight: 600;
 }
 
 mxm--gui--Fader {

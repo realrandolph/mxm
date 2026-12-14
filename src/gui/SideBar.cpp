@@ -51,7 +51,10 @@ public:
 	{
 		setText(label);
 		setIcon(QIcon(icon));
-		setIconSize(QSize(16, 16));
+		setIconSize(QSize(18, 18));
+		QFont f = font();
+		f.setPixelSize(13);
+		setFont(f);
 		setCheckable(true);
 		setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
 		setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
@@ -62,8 +65,8 @@ public:
 	QSize sizeHint() const override
 	{
 		const QFontMetrics fm(font());
-		const int h = std::max(34, fm.height() + 14);
-		const int w = 14 + iconSize().width() + 8 + fm.horizontalAdvance(text()) + 14;
+		const int h = std::max(36, fm.height() + 14);
+		const int w = 14 + iconSize().width() + 9 + fm.horizontalAdvance(text()) + 16;
 		return QSize(w, h);
 	}
 
@@ -142,8 +145,8 @@ SideBar::SideBar(Qt::Orientation /*orientation*/, QWidget* parent, bool onRight)
 	m_layout->setSpacing(2);
 
 	auto* headerLabel = new QLabel(tr("LIBRARY"), this);
-	headerLabel->setFont(theme::microLegendFont(font(), 9, true));
-	headerLabel->setStyleSheet(QStringLiteral("color: #6b7b94; padding: 2px 12px 6px 12px;"));
+	headerLabel->setFont(theme::microLegendFont(font(), 11, true));
+	headerLabel->setStyleSheet(QStringLiteral("color: #8798b4; padding: 2px 12px 6px 12px;"));
 	m_layout->addWidget(headerLabel);
 
 	m_layout->addStretch(1);
@@ -174,12 +177,12 @@ void SideBar::appendTab(SideBarWidget* widget)
 
 void SideBar::updateRailWidth()
 {
-	int maxW = 132;
+	int maxW = 158;
 	for (QToolButton* btn : m_buttons)
 	{
 		maxW = std::max(maxW, btn->sizeHint().width() + 8);
 	}
-	setFixedWidth(std::clamp(maxW, 132, 220));
+	setFixedWidth(std::clamp(maxW, 158, 244));
 }
 
 void SideBar::toggleButton(QAbstractButton* button)

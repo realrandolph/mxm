@@ -21,7 +21,7 @@ SendButtonIndicator::SendButtonIndicator(QWidget* parent, MixerChannelView* owne
 	setFocusPolicy(Qt::StrongFocus);
 	setCursor(Qt::PointingHandCursor);
 	setAttribute(Qt::WA_Hover, true);
-	setFixedSize(44, 18);
+	setFixedSize(56, 20);
 	connect(this, &QAbstractButton::clicked, this, &SendButtonIndicator::toggleSend);
 }
 
@@ -83,17 +83,17 @@ void SendButtonIndicator::paintEvent(QPaintEvent*)
 		: (enabled ? (hovered ? theme::textPrimary() : theme::textSecondary())
 			: theme::textMuted());
 
-	p.setFont(theme::microLegendFont(font(), 8, true));
+	p.setFont(theme::microLegendFont(font(), 9, true));
 	p.setPen(ink);
-	const QRectF textRect = r.adjusted(4.0, 0.0, -11.0, 0.0);
+	const QRectF textRect = r.adjusted(4.0, 0.0, -13.0, 0.0);
 	p.drawText(textRect, Qt::AlignCenter, tr("SEND"));
 
-	const qreal ax = r.right() - 6.5;
+	const qreal ax = r.right() - 7.5;
 	const qreal ay = r.center().y();
 	const QPointF chevron[3] = {
-		QPointF(ax - 2.6, ay + 1.5),
-		QPointF(ax, ay - 1.8),
-		QPointF(ax + 2.6, ay + 1.5)
+		QPointF(ax - 2.8, ay + 1.6),
+		QPointF(ax, ay - 2.0),
+		QPointF(ax + 2.8, ay + 1.6)
 	};
 	p.setPen(QPen(ink, 1.3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
 	p.drawPolyline(chevron, 3);

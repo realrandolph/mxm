@@ -494,15 +494,24 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 	labelWidget(audio_w,
 			tr("Audio"));
 
+	auto audioScroll = new QScrollArea(audio_w);
+	audioScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+	audioScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+
+	auto audioControls = new QWidget(audio_w);
+	auto audioControlsLayout = new QVBoxLayout(audioControls);
+	audioControlsLayout->setSpacing(10);
+	audioControlsLayout->setContentsMargins(0, 0, 4, 0);
+
 	// Audio interface group
-	QGroupBox * audioInterfaceBox = new QGroupBox(tr("Audio interface"), audio_w);
+	QGroupBox * audioInterfaceBox = new QGroupBox(tr("Audio interface"), audioControls);
 	QVBoxLayout * audioInterfaceLayout = new QVBoxLayout(audioInterfaceBox);
 
 	m_audioInterfaces = new QComboBox(audioInterfaceBox);
 	audioInterfaceLayout->addWidget(m_audioInterfaces);
 
 	// Ifaces-settings-widget.
-	auto as_w = new QWidget(audio_w);
+	auto as_w = new QWidget(audioControls);
 	m_audioSetupWidgetContainer = as_w;
 
 	auto as_w_layout = new QHBoxLayout(as_w);
@@ -573,7 +582,7 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 
 	connect(m_audioInterfaces, &QComboBox::textActivated, this, &SetupDialog::audioInterfaceChanged);
 
-	auto sampleRateBox = new QGroupBox{tr("Sample rate"), audio_w};
+	auto sampleRateBox = new QGroupBox{tr("Sample rate"), audioControls};
 
 	m_sampleRateSlider = new QSlider{Qt::Horizontal};
 	m_sampleRateSlider->setTickPosition(QSlider::TicksBelow);
@@ -630,8 +639,10 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 	});
 
 	// Buffer size group
-	QGroupBox * bufferSizeBox = new QGroupBox(tr("Buffer size"), audio_w);
+	QGroupBox * bufferSizeBox = new QGroupBox(tr("Buffer size"), audioControls);
 	QVBoxLayout * bufferSizeLayout = new QVBoxLayout(bufferSizeBox);
+	bufferSizeLayout->setSpacing(6);
+	bufferSizeLayout->setContentsMargins(10, 12, 10, 10);
 	QHBoxLayout * bufferSizeSubLayout = new QHBoxLayout();
 
 	m_bufferSizeSlider = new QSlider(Qt::Horizontal, bufferSizeBox);
@@ -658,15 +669,18 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 	bufferSizeLayout->addLayout(bufferSizeSubLayout);
 
 	m_bufferSizeLbl = new QLabel(bufferSizeBox);
+	m_bufferSizeLbl->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
 	bufferSizeLayout->addWidget(m_bufferSizeLbl);
 
 	m_bufferSizeWarnLbl = new QLabel(bufferSizeBox);
 	m_bufferSizeWarnLbl->setWordWrap(true);
+	m_bufferSizeWarnLbl->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
+	m_bufferSizeWarnLbl->hide();
 	bufferSizeLayout->addWidget(m_bufferSizeWarnLbl);
 
 	setBufferSize(m_bufferSizeSlider->value());
 
-	const auto otherBox = new QGroupBox(tr("Other"), audio_w);
+	const auto otherBox = new QGroupBox(tr("Other"), audioControls);
 	const auto otherBoxLayout = new QVBoxLayout{otherBox};
 
 	const auto enableMixSanitizationCheckbox = addCheckBox(tr("Enable mix sanitization"), otherBox, otherBoxLayout,
@@ -675,12 +689,16 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 												 "corrupted audio, but may negatively impact performance."));
 
 	// Audio layout ordering.
-	audio_layout->addWidget(audioInterfaceBox);
-	audio_layout->addWidget(as_w);
-	audio_layout->addWidget(sampleRateBox);
-	audio_layout->addWidget(bufferSizeBox);
-	audio_layout->addWidget(otherBox);
-	audio_layout->addStretch();
+	audioControlsLayout->addWidget(audioInterfaceBox);
+	audioControlsLayout->addWidget(as_w);
+	audioControlsLayout->addWidget(sampleRateBox);
+	audioControlsLayout->addWidget(bufferSizeBox);
+	audioControlsLayout->addWidget(otherBox);
+	audioControlsLayout->addStretch();
+
+	audioScroll->setWidget(audioControls);
+	audioScroll->setWidgetResizable(true);
+	audio_layout->addWidget(audioScroll, 1);
 
 
 
@@ -1278,23 +1296,31 @@ void SetupDialog::audioInterfaceChanged(const QString & iface)
 
 void SetupDialog::updateBufferSizeWarning(int value)
 {
-	QString text = "<ul>";
+	QStringList warnings;
 	// 'value' is not a power of 2 (for value > 0) and under 256. On buffer sizes larger than 256
 	// mxm works with chunks of size 256 and only the final mix will use the actual buffer size.
 	// Plugins don't see a larger buffer size than 256 so anything larger than this is functionally
 	// a 'power of 2' value.
 	if(((value & (value - 1)) != 0) && value < 256)
 	{
-		text += "<li>" + tr("The currently selected value is not a power of 2 "
-					"(32, 64, 128, 256). Some plugins may not be available.") + "</li>";
+		warnings << tr("The currently selected value is not a power of 2 "
+					"(32, 64, 128, 256). Some plugins may not be available.");
 	}
 	if(value <= 32)
 	{
-		text += "<li>" + tr("The currently selected value is less than or equal to 32. "
-					"Some plugins may not be available.") + "</li>";
+		warnings << tr("The currently selected value is less than or equal to 32. "
+					"Some plugins may not be available.");
 	}
-	text += "</ul>";
-	m_bufferSizeWarnLbl->setText(text);
+	if (warnings.isEmpty())
+	{
+		m_bufferSizeWarnLbl->clear();
+		m_bufferSizeWarnLbl->hide();
+	}
+	else
+	{
+		m_bufferSizeWarnLbl->setText(QStringLiteral("<ul><li>") + warnings.join(QStringLiteral("</li><li>")) + QStringLiteral("</li></ul>"));
+		m_bufferSizeWarnLbl->show();
+	}
 }
 
 

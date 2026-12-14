@@ -25,7 +25,10 @@
 #include <QApplication>
 #include <QFile>
 #include <QFileInfo>
+#include <QIcon>
+#include <QImage>
 #include <QPainter>
+#include <QPixmap>
 #include <QStyleFactory>
 #include <QStyleOption>
 
@@ -173,6 +176,65 @@ int MxmStyle::pixelMetric(PixelMetric metric, const QStyleOption* option, const 
 		default:
 			return QProxyStyle::pixelMetric(metric, option, widget);
 	}
+}
+
+QIcon MxmStyle::standardIcon(StandardPixmap standardIcon,
+	const QStyleOption* option,
+	const QWidget* widget) const
+{
+	if (standardIcon == QStyle::SP_ToolBarHorizontalExtensionButton ||
+		standardIcon == QStyle::SP_ToolBarVerticalExtensionButton)
+	{
+		const bool horizontal = (standardIcon == QStyle::SP_ToolBarHorizontalExtensionButton);
+		auto renderChevron = [horizontal](const QColor& color) {
+			constexpr int logical = 14;
+			constexpr qreal dpr = 2.0;
+			QImage img(logical * 2, logical * 2, QImage::Format_ARGB32_Premultiplied);
+			img.setDevicePixelRatio(dpr);
+			img.fill(Qt::transparent);
+
+			QPainter p(&img);
+			p.setRenderHint(QPainter::Antialiasing, true);
+			p.setPen(QPen(color, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+
+			if (horizontal)
+			{
+				for (const qreal xOff : {3.2, 7.2})
+				{
+					const QPointF pts[3] = {
+						QPointF(xOff, 3.4),
+						QPointF(xOff + 3.2, 7.0),
+						QPointF(xOff, 10.6)
+					};
+					p.drawPolyline(pts, 3);
+				}
+			}
+			else
+			{
+				for (const qreal yOff : {3.2, 7.2})
+				{
+					const QPointF pts[3] = {
+						QPointF(3.4, yOff),
+						QPointF(7.0, yOff + 3.2),
+						QPointF(10.6, yOff)
+					};
+					p.drawPolyline(pts, 3);
+				}
+			}
+			p.end();
+			QPixmap pm = QPixmap::fromImage(img);
+			pm.setDevicePixelRatio(dpr);
+			return pm;
+		};
+
+		QIcon icon;
+		icon.addPixmap(renderChevron(theme::textPrimary()), QIcon::Normal, QIcon::Off);
+		icon.addPixmap(renderChevron(theme::neonCyan()), QIcon::Active, QIcon::Off);
+		icon.addPixmap(renderChevron(theme::neonCyan()), QIcon::Selected, QIcon::Off);
+		icon.addPixmap(renderChevron(theme::textMuted()), QIcon::Disabled, QIcon::Off);
+		return icon;
+	}
+	return QProxyStyle::standardIcon(standardIcon, option, widget);
 }
 
 } // namespace mxm::gui
