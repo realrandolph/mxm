@@ -47,17 +47,16 @@ namespace mxm::gui
 
 PluginBrowser::PluginBrowser( QWidget * _parent ) :
 	SideBarWidget( tr( "Instrument Plugins" ),
-				embed::getIconPixmap( "plugins" ).transformed( QTransform().rotate( 90 ) ), _parent )
+				embed::getIconPixmap( "plugins" ), _parent )
 {
 	setWindowTitle( tr( "Instrument browser" ) );
 	m_view = new QWidget( contentParent() );
-	//m_view->setFrameShape( QFrame::NoFrame );
 
 	addContentWidget( m_view );
 
 	auto view_layout = new QVBoxLayout(m_view);
-	view_layout->setContentsMargins(5, 5, 5, 5);
-	view_layout->setSpacing( 5 );
+	view_layout->setContentsMargins(0, 0, 0, 0);
+	view_layout->setSpacing( 6 );
 
 
 	auto hint = new QLabel( tr( "Drag an instrument "
@@ -212,7 +211,7 @@ PluginDescWidget::PluginDescWidget(const PluginKey &_pk,
 	m_logo( _pk.logo()->pixmap() ),
 	m_mouseOver( false )
 {
-	setFixedHeight( DEFAULT_HEIGHT );
+	setMinimumHeight(std::max(28, fontMetrics().height() + 10));
 	setMouseTracking( true );
 	setCursor( Qt::PointingHandCursor );
 	setToolTip(_pk.desc->subPluginFeatures
@@ -241,22 +240,20 @@ void PluginDescWidget::paintEvent( QPaintEvent * )
 	o.initFrom( this );
 	style()->drawPrimitive( QStyle::PE_Widget, &o, &p, this );
 
-	// Draw the rest
-	const int s = 16 + ( 32 * ( qBound( 24, height(), 60 ) - 24 ) ) /
-								( 60 - 24 );
-	const QSize logo_size( s, s );
-	QPixmap logo = m_logo.scaled( logo_size, Qt::KeepAspectRatio,
-						Qt::SmoothTransformation );
-	p.drawPixmap( 4, 4, logo );
+	const int iconDim = std::clamp(height() - 10, 16, 28);
+	const QSize logoSize(iconDim, iconDim);
+	const QPixmap logo = m_logo.scaled(logoSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+	const int logoY = (height() - logo.height()) / 2;
+	p.drawPixmap(6, logoY, logo);
 
 	QFont f = p.font();
-	if ( m_mouseOver )
-	{
-		f.setBold( true );
-	}
+	if (m_mouseOver) { f.setBold(true); }
+	p.setFont(f);
 
-	p.setFont( f );
-	p.drawText( 10 + logo_size.width(), 15, m_pluginKey.displayName());
+	const int textX = 12 + logoSize.width();
+	const QRect textRect(textX, 0, width() - textX - 6, height());
+	p.drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter,
+		p.fontMetrics().elidedText(m_pluginKey.displayName(), Qt::ElideRight, textRect.width()));
 }
 
 

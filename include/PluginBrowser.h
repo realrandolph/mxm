@@ -73,8 +73,6 @@ protected:
 	void contextMenuEvent(QContextMenuEvent* e) override;
 
 private:
-	constexpr static int DEFAULT_HEIGHT{24};
-
 	PluginKey m_pluginKey;
 	QPixmap m_logo;
 

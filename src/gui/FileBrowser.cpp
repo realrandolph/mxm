@@ -96,11 +96,10 @@ FileBrowser::FileBrowser(Type type, const QString& directories, const QString& f
 	addContentCheckBox();
 
 	auto searchWidget = new QWidget(contentParent());
-	searchWidget->setFixedHeight( 24 );
 
 	auto searchWidgetLayout = new QHBoxLayout(searchWidget);
 	searchWidgetLayout->setContentsMargins(0, 0, 0, 0);
-	searchWidgetLayout->setSpacing( 0 );
+	searchWidgetLayout->setSpacing(4);
 
 	m_filterEdit = new QLineEdit(searchWidget);
 	m_filterEdit->setPlaceholderText(tr("Search"));
@@ -112,15 +111,18 @@ FileBrowser::FileBrowser(Type type, const QString& directories, const QString& f
 	connect(&m_searchJob, &FileSearchJob::finished, this, &FileBrowser::onSearchFinished, Qt::QueuedConnection);
 	connect(&m_searchJob, &FileSearchJob::foundMatch, this, &FileBrowser::onSearchMatch, Qt::QueuedConnection);
 
-	auto reload_btn = new QPushButton(embed::getIconPixmap("reload"), QString(), searchWidget);
-	reload_btn->setToolTip( tr( "Refresh list" ) );
-	connect( reload_btn, SIGNAL(clicked()), this, SLOT(reloadTree()));
+	auto reload_btn = new QPushButton(embed::getIconPixmap("reload"), QString(), this);
+	reload_btn->setObjectName(QStringLiteral("sideBarHeaderBtn"));
+	reload_btn->setIconSize(QSize(14, 14));
+	reload_btn->setFixedSize(22, 22);
+	reload_btn->setCursor(Qt::PointingHandCursor);
+	reload_btn->setToolTip(tr("Refresh list"));
+	connect(reload_btn, &QPushButton::clicked, this, &FileBrowser::reloadTree);
+	addHeaderActionWidget(reload_btn);
 
-	searchWidgetLayout->addWidget( m_filterEdit );
-	searchWidgetLayout->addSpacing( 5 );
-	searchWidgetLayout->addWidget( reload_btn );
+	searchWidgetLayout->addWidget(m_filterEdit);
 
-	addContentWidget( searchWidget );
+	addContentWidget(searchWidget);
 
 	m_fileBrowserTreeWidget = new FileBrowserTreeWidget( contentParent() );
 	addContentWidget( m_fileBrowserTreeWidget );
