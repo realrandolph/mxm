@@ -269,7 +269,8 @@ void MxmPluginBridge::onParameterModelChanged(int index)
 		return;
 	}
 
-	m_pending[static_cast<std::size_t>(index)].store(true, std::memory_order_relaxed);
+	m_pending[static_cast<std::size_t>(index)].store(true, std::memory_order_release);
+	m_hasPendingParameters.store(true, std::memory_order_release);
 
 	// Deliver the change immediately while the transport is stopped so the
 	// plugin reflects it without a process() call. Automation only runs while
@@ -319,6 +320,7 @@ void MxmPluginBridge::syncLatencyOnModelThread()
 
 void MxmPluginBridge::queueAllPendingParameters()
 {
+	if (!m_hasPendingParameters.exchange(false, std::memory_order_acq_rel)) { return; }
 	const int frames = Engine::audioEngine()->framesPerPeriod();
 	for (std::size_t i = 0; i < m_parameters.size(); ++i)
 	{

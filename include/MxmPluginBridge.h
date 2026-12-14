@@ -218,6 +218,7 @@ private:
 	std::vector<Parameter> m_parameters;
 
 	std::deque<std::atomic<bool>> m_pending;
+	std::atomic<bool> m_hasPendingParameters{false};
 
 	std::vector<float> m_inputBuffers;   //!< deinterleaved input (inputChannels * blockSize)
 	std::vector<float> m_outputBuffers;  //!< deinterleaved output (outputChannels * blockSize)
