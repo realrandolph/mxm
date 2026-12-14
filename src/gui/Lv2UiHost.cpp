@@ -41,7 +41,6 @@
 #include <QShowEvent>
 #include <QTimer>
 #include <QWidget>
-#include <QX11Info>
 
 #include <X11/Xlib.h>
 
@@ -65,6 +64,12 @@ namespace mxm::gui
 
 namespace
 {
+
+Display* x11Display()
+{
+	auto* x11 = qGuiApp ? qGuiApp->nativeInterface<QNativeInterface::QX11Application>() : nullptr;
+	return x11 ? x11->display() : nullptr;
+}
 
 void warnUi(const char* message)
 {
@@ -264,9 +269,9 @@ public:
 				m_uiResize->ui_resize(suil_instance_get_handle(m_instance),
 					size.width(), size.height());
 			}
-			else
+			else if (Display* display = x11Display())
 			{
-				XResizeWindow(QX11Info::display(), m_childWindow, size.width(), size.height());
+				XResizeWindow(display, m_childWindow, size.width(), size.height());
 			}
 		});
 		m_window->show();
@@ -278,8 +283,14 @@ public:
 			warnUi("Qt parent window has a zero X11 id");
 			return;
 		}
-		XMapRaised(QX11Info::display(), m_parentWindow);
-		XSync(QX11Info::display(), False);
+		Display* display = x11Display();
+		if (!display)
+		{
+			warnUi("Qt X11 native interface is unavailable");
+			return;
+		}
+		XMapRaised(display, m_parentWindow);
+		XSync(display, False);
 
 		m_resize.handle = this;
 		m_resize.ui_resize = resize;
@@ -331,9 +342,12 @@ public:
 		m_window->activateWindow();
 		if (m_parentWindow)
 		{
-			XMapRaised(QX11Info::display(), m_parentWindow);
-			if (m_childWindow) { XMapRaised(QX11Info::display(), m_childWindow); }
-			XFlush(QX11Info::display());
+			if (Display* display = x11Display())
+			{
+				XMapRaised(display, m_parentWindow);
+				if (m_childWindow) { XMapRaised(display, m_childWindow); }
+				XFlush(display);
+			}
 		}
 	}
 
@@ -404,25 +418,28 @@ private:
 			warnUi("Suil returned a null X11 widget");
 			return false;
 		}
-		if (m_childWindow != m_parentWindow)
+		if (Display* display = x11Display())
 		{
-			XMapRaised(QX11Info::display(), m_childWindow);
-			Window root = 0;
-			int x = 0;
-			int y = 0;
-			unsigned width = 0;
-			unsigned height = 0;
-			unsigned border = 0;
-			unsigned depth = 0;
-			if (XGetGeometry(QX11Info::display(), m_childWindow, &root, &x, &y,
-				&width, &height, &border, &depth) && width > 1 && height > 1)
+			if (m_childWindow != m_parentWindow)
 			{
-				m_resizingFromUi = true;
-				m_window->resize(static_cast<int>(width), static_cast<int>(height));
-				m_resizingFromUi = false;
+				XMapRaised(display, m_childWindow);
+				Window root = 0;
+				int x = 0;
+				int y = 0;
+				unsigned width = 0;
+				unsigned height = 0;
+				unsigned border = 0;
+				unsigned depth = 0;
+				if (XGetGeometry(display, m_childWindow, &root, &x, &y,
+					&width, &height, &border, &depth) && width > 1 && height > 1)
+				{
+					m_resizingFromUi = true;
+					m_window->resize(static_cast<int>(width), static_cast<int>(height));
+					m_resizingFromUi = false;
+				}
 			}
+			XFlush(display);
 		}
-		XFlush(QX11Info::display());
 		return true;
 	}
 
@@ -488,7 +505,10 @@ private:
 		if (self->m_noUserResize) { self->m_window->setFixedSize(width, height); }
 		if (self->m_childWindow && self->m_childWindow != self->m_parentWindow)
 		{
-			XResizeWindow(QX11Info::display(), self->m_childWindow, width, height);
+			if (Display* display = x11Display())
+			{
+				XResizeWindow(display, self->m_childWindow, width, height);
+			}
 		}
 		self->m_resizingFromUi = false;
 		return 0;

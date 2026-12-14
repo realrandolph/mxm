@@ -65,11 +65,7 @@ void MXM_EXPORT setBackgroundPixmap(::QWidget* widget, const QPixmap& pixmap);
 //! @return The device-independent size of the pixmap.
 inline auto logicalSize(const QPixmap& pixmap) noexcept
 {
-#if QT_VERSION >= QT_VERSION_CHECK(6, 2, 0)
 	return pixmap.deviceIndependentSize().toSize();
-#else
-	return pixmap.isNull() ? QSize(0, 0) : pixmap.size() / pixmap.devicePixelRatio();
-#endif
 }
 
 } // namespace embed

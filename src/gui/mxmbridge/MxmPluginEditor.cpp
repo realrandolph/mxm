@@ -40,11 +40,6 @@
 #ifdef MXM_HAVE_PLUGIN_EDITOR_X11
 #include <QGuiApplication>
 #include <X11/Xlib.h>
-#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
-#include <QNativeInterface>
-#else
-#include <QtX11Extras/QX11Info>
-#endif // QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
 #endif // MXM_HAVE_PLUGIN_EDITOR_X11
 
 namespace mxm
@@ -55,16 +50,10 @@ namespace gui
 #ifdef MXM_HAVE_PLUGIN_EDITOR_X11
 namespace
 {
-// Qt5 exposes the X display through Qt5X11Extras, Qt6 through the X11 native
-// interface. This keeps the editor host working on both.
 Display* x11Display()
 {
-#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
 	auto* x11 = qGuiApp ? qGuiApp->nativeInterface<QNativeInterface::QX11Application>() : nullptr;
 	return x11 ? x11->display() : nullptr;
-#else
-	return QX11Info::display();
-#endif // QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
 }
 
 // The plugin creates its editor window as a child of the mapped native host

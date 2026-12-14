@@ -35,9 +35,8 @@
 #include <QTemporaryFile>
 #include <QTimerEvent>
 
-#if defined(MXM_BUILD_LINUX) && (QT_VERSION < QT_VERSION_CHECK(6,0,0))
-#	include <QX11Info>
-#	include <X11EmbedContainer.h>
+#ifdef MXM_BUILD_LINUX
+#	include <QGuiApplication>
 #endif
 
 #include <QWindow>
@@ -416,10 +415,14 @@ bool VstPlugin::processMessage( const message & _m )
 					(LONG_PTR) gui::getGUI()->mainWindow()->winId() );
 #endif
 
-#if defined(MXM_BUILD_LINUX) && (QT_VERSION < QT_VERSION_CHECK(6,0,0))
-			XSetTransientForHint( QX11Info::display(),
+#ifdef MXM_BUILD_LINUX
+			if (auto* x11 = qGuiApp ? qGuiApp->nativeInterface<QNativeInterface::QX11Application>() : nullptr;
+				x11 && x11->display())
+			{
+				XSetTransientForHint(x11->display(),
 					m_pluginWindowID,
-					gui::getGUI()->mainWindow()->winId() );
+					gui::getGUI()->mainWindow()->winId());
+			}
 #endif
 		}
 		break;
@@ -778,19 +781,6 @@ void VstPlugin::createUI( QWidget * parent )
 	} else
 #endif
 
-#if defined(MXM_BUILD_LINUX) && (QT_VERSION < QT_VERSION_CHECK(6,0,0))
-	if (m_embedMethod == "xembed" )
-	{
-		if (parent)
-		{
-			parent->setAttribute(Qt::WA_NativeWindow);
-		}
-		auto embedContainer = new QX11EmbedContainer(parent);
-		connect(embedContainer, SIGNAL(clientIsEmbedded()), this, SLOT(handleClientEmbed()));
-		embedContainer->embedClient( m_pluginWindowID );
-		container = embedContainer;
-	} else
-#endif
 	{
 		qCritical() << "Unknown embed method" << m_embedMethod;
 		return;

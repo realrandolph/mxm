@@ -1133,14 +1133,13 @@ void MainWindow::updateViewMenu()
 
 	auto detachAllAction = m_viewMenu->addAction(embed::getIconPixmap("detach"),
 		tr("Detach all subwindows"),
-		this, [this](){ setAllSubWindowsDetached(true); },
-		QKeySequence{Qt::CTRL | Qt::SHIFT | Qt::Key_D}
-	);
+		this, [this]() { setAllSubWindowsDetached(true); });
+	detachAllAction->setShortcut(QKeySequence{Qt::CTRL | Qt::SHIFT | Qt::Key_D});
+
 	auto attachAllAction = m_viewMenu->addAction(embed::getIconPixmap("detach"),
 		tr("Attach all subwindows"),
-		this, [this](){ setAllSubWindowsDetached(false); },
-		QKeySequence{Qt::CTRL | Qt::ALT | Qt::SHIFT | Qt::Key_D}
-	);
+		this, [this]() { setAllSubWindowsDetached(false); });
+	attachAllAction->setShortcut(QKeySequence{Qt::CTRL | Qt::ALT | Qt::SHIFT | Qt::Key_D});
 
 	detachAllAction->setShortcutContext(Qt::ApplicationShortcut);
 	attachAllAction->setShortcutContext(Qt::ApplicationShortcut);
