@@ -31,6 +31,7 @@
 #include <QStringList>
 
 #include <algorithm>
+#include <cstddef>
 #include <functional>
 #include <vector>
 
@@ -55,6 +56,9 @@ namespace mxm
 */
 namespace bridge
 {
+
+//! Maximum note events delivered by the bridge to a plugin in one block.
+inline constexpr std::size_t MaxNoteEventsPerBlock = 1024;
 
 //! Description of a single parameter.
 struct ParameterInfo

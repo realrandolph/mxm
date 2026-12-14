@@ -234,7 +234,7 @@ private:
 
 	// Lock-free bounded note/event handoff (multi-producer safe from GUI/MIDI/worker
 	// threads, drained and stably sample-offset ordered on the audio thread in run()).
-	static constexpr std::size_t EventQueueCapacity = 1024;
+	static constexpr std::size_t EventQueueCapacity = bridge::MaxNoteEventsPerBlock;
 	LockFreeRing<bridge::NoteEvent, EventQueueCapacity> m_pendingEvents;
 	std::array<bridge::NoteEvent, EventQueueCapacity> m_eventScratch{};
 	std::atomic<std::uint64_t> m_droppedMidiEvents{0};

@@ -358,7 +358,7 @@ FIDString platformType()
 
 Vst3Plugin::Vst3Plugin(const std::string& modulePath, const std::string& cid)
 	: m_factory(nullptr)
-	, m_eventList(50)
+	, m_eventList(static_cast<int32>(bridge::MaxNoteEventsPerBlock))
 	, m_inputParameterChanges(0)
 	, m_outputParameterChanges(0)
 	, m_outputEventList(50)
