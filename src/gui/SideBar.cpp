@@ -88,15 +88,26 @@ protected:
 
 		if (checked)
 		{
-			p.setPen(QPen(theme::withAlpha(theme::neonCyan(), 110), 1.0));
-			p.setBrush(theme::elevatedBg());
+			// Luminous cyan ambient wash spilling from the active rail bar
+			QLinearGradient activeBg(
+				m_accentOnRight ? r.topRight() : r.topLeft(),
+				m_accentOnRight ? r.topLeft() : r.topRight());
+			activeBg.setColorAt(0.0, theme::withAlpha(theme::neonCyan(), 64));
+			activeBg.setColorAt(0.4, theme::withAlpha(theme::neonCyan(), 20));
+			activeBg.setColorAt(1.0, theme::elevatedBg());
+			p.setPen(Qt::NoPen);
+			p.setBrush(activeBg);
 			p.drawRoundedRect(r, 4.0, 4.0);
+
+			QPainterPath framePath;
+			framePath.addRoundedRect(r, 4.0, 4.0);
+			theme::drawNeonPath(p, framePath, theme::neonCyan(), 1.0, 0.85);
 
 			// Glowing vertical neon indicator strip anchored to outer rail edge
 			const qreal edgeX = m_accentOnRight ? (rect().right() - 2.0) : 2.0;
 			theme::drawNeonLine(p,
-				QLineF(edgeX, r.top() + 5.0, edgeX, r.bottom() - 5.0),
-				theme::neonCyan(), 2.4, 1.0);
+				QLineF(edgeX, r.top() + 4.0, edgeX, r.bottom() - 4.0),
+				theme::neonCyan(), 2.6, 1.35);
 		}
 		else if (hovered)
 		{

@@ -194,8 +194,9 @@ QCheckBox::indicator:hover {
 }
 
 QCheckBox::indicator:checked {
-	border-color: #2ee6d6;
-	background-color: rgba(46, 230, 214, 64);
+	border-color: #5ffbf0;
+	background: qradialgradient(cx:0.5, cy:0.5, radius:0.75, fx:0.5, fy:0.5,
+		stop:0 rgba(95, 251, 240, 175), stop:0.6 rgba(46, 230, 214, 115), stop:1 rgba(20, 140, 138, 85));
 	image: url("resources:apply.png");
 }
 
@@ -225,9 +226,10 @@ QPushButton:pressed {
 }
 
 QPushButton:checked {
-	background-color: rgba(46, 230, 214, 34);
-	border-color: #2ee6d6;
-	color: #2ee6d6;
+	background: qradialgradient(cx:0.5, cy:0.5, radius:0.85, fx:0.5, fy:0.5,
+		stop:0 rgba(46, 230, 214, 92), stop:0.65 rgba(46, 230, 214, 46), stop:1 rgba(20, 115, 118, 32));
+	border-color: #4df7e8;
+	color: #5ffbf0;
 }
 
 QProgressBar {
@@ -499,9 +501,10 @@ QPushButton#btn:hover {
 
 QPushButton#btn:pressed,
 QPushButton#btn:checked {
-	color: #ff2d78;
-	border-color: #ff2d78;
-	background-color: rgba(255, 45, 120, 32);
+	color: #ff669d;
+	border-color: #ff4d8d;
+	background: qradialgradient(cx:0.5, cy:0.5, radius:0.85, fx:0.5, fy:0.5,
+		stop:0 rgba(255, 45, 120, 115), stop:0.65 rgba(255, 45, 120, 52), stop:1 rgba(160, 20, 75, 34));
 }
 
 /* Track lane canvas grid */
@@ -607,13 +610,15 @@ mxm--gui--TrackOperationsWidget QPushButton:pressed {
 QPushButton#btn-mute-inv,
 QPushButton#btn-mute:checked {
 	image: url("resources:speaker_slash.svg");
-	border: 1px solid #ff3355;
-	background-color: rgba(255, 51, 85, 195);
+	border: 1px solid #ff708b;
+	background: qradialgradient(cx:0.5, cy:0.5, radius:0.85, fx:0.5, fy:0.5,
+		stop:0 rgba(255, 78, 112, 240), stop:0.65 rgba(255, 45, 85, 205), stop:1 rgba(185, 22, 56, 185));
 }
 
 QPushButton#btn-solo:checked {
-	border: 1px solid #2ee6d6;
-	background-color: rgba(46, 230, 214, 185);
+	border: 1px solid #72fcf2;
+	background: qradialgradient(cx:0.5, cy:0.5, radius:0.85, fx:0.5, fy:0.5,
+		stop:0 rgba(95, 251, 240, 235), stop:0.65 rgba(46, 230, 214, 195), stop:1 rgba(18, 155, 148, 175));
 }
 
 mxm--gui--Sf2InstrumentView > QLabel {
@@ -749,14 +754,16 @@ QToolButton:pressed {
 }
 
 QToolButton:checked {
-	border: 1px solid #2ee6d6;
-	background-color: rgba(46, 230, 214, 34);
-	color: #2ee6d6;
+	border: 1px solid #4df7e8;
+	background: qradialgradient(cx:0.5, cy:0.5, radius:0.85, fx:0.5, fy:0.5,
+		stop:0 rgba(46, 230, 214, 108), stop:0.65 rgba(46, 230, 214, 48), stop:1 rgba(18, 110, 115, 32));
+	color: #6efbf0;
 }
 
 QToolButton:hover:checked {
-	border: 1px solid #5ffbf0;
-	background-color: rgba(46, 230, 214, 52);
+	border: 1px solid #7ffdf4;
+	background: qradialgradient(cx:0.5, cy:0.5, radius:0.85, fx:0.5, fy:0.5,
+		stop:0 rgba(78, 246, 232, 138), stop:0.65 rgba(46, 230, 214, 68), stop:1 rgba(24, 130, 135, 42));
 }
 
 QToolButton[popupMode="1"] {
@@ -814,8 +821,9 @@ mxm--gui--TrackLabelButton:pressed {
 }
 
 mxm--gui--TrackLabelButton:checked {
-	border: 1px solid #ff2d78;
-	background-color: rgba(255, 45, 120, 28);
+	border: 1px solid #ff4d8d;
+	background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+		stop:0 rgba(255, 45, 120, 95), stop:0.55 rgba(255, 45, 120, 42), stop:1 rgba(155, 92, 255, 36));
 	color: #ffffff;
 }
 

@@ -67,10 +67,13 @@ void CPULoadWidget::paintEvent(QPaintEvent*)
 	p.drawText(headerRect, Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("DSP"));
 
 	p.setFont(theme::tabularMonoFont(10, true));
-	p.setPen(theme::withAlpha(statusColor, 70));
+	p.setPen(theme::withAlpha(statusColor, 55));
+	p.drawText(headerRect.translated(-1.0, 0.0), Qt::AlignRight | Qt::AlignVCenter, QStringLiteral("%1%").arg(load));
+	p.drawText(headerRect.translated(1.0, 0.0), Qt::AlignRight | Qt::AlignVCenter, QStringLiteral("%1%").arg(load));
+	p.setPen(theme::withAlpha(statusColor, 110));
 	p.drawText(headerRect.translated(0, 0.6), Qt::AlignRight | Qt::AlignVCenter,
 		QStringLiteral("%1%").arg(load));
-	p.setPen(statusColor.lighter(110));
+	p.setPen(statusColor.lighter(128));
 	p.drawText(headerRect, Qt::AlignRight | Qt::AlignVCenter, QStringLiteral("%1%").arg(load));
 
 	// Segmented glowing neon LED bar
@@ -97,9 +100,11 @@ void CPULoadWidget::paintEvent(QPaintEvent*)
 		if (lit)
 		{
 			p.setPen(Qt::NoPen);
-			p.setBrush(theme::withAlpha(segColor, 55));
-			p.drawRoundedRect(segRect.adjusted(-1.2, -1.2, 1.2, 1.2), 1.5, 1.5);
-			p.setBrush(segColor);
+			p.setBrush(theme::withAlpha(segColor, 48));
+			p.drawRoundedRect(segRect.adjusted(-2.2, -2.2, 2.2, 2.2), 2.2, 2.2);
+			p.setBrush(theme::withAlpha(segColor, 110));
+			p.drawRoundedRect(segRect.adjusted(-1.0, -1.0, 1.0, 1.0), 1.5, 1.5);
+			p.setBrush(segColor.lighter(118));
 			p.drawRoundedRect(segRect, 1.0, 1.0);
 		}
 		else

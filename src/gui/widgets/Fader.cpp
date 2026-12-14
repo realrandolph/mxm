@@ -636,8 +636,20 @@ void Fader::paintEvent(QPaintEvent* ev)
 		paintFaderTicks(painter);
 	}
 
-	// Draw the knob
-	painter.drawPixmap((width() - m_knobSize.width()) / 2, calculateKnobPosYFromModel() - m_knobSize.height(), m_knob);
+	// Draw the knob with a glowing neon cyan center cap bar
+	const int knobX = (width() - m_knobSize.width()) / 2;
+	const int knobY = calculateKnobPosYFromModel() - m_knobSize.height();
+	painter.drawPixmap(knobX, knobY, m_knob);
+	if (isEnabled())
+	{
+		painter.save();
+		painter.setRenderHint(QPainter::Antialiasing, true);
+		const qreal cy = knobY + m_knobSize.height() * 0.5;
+		theme::drawNeonLine(painter,
+			QLineF(knobX + 3.0, cy, knobX + m_knobSize.width() - 3.0, cy),
+			theme::neonCyan(), 1.4, 1.15);
+		painter.restore();
+	}
 }
 
 void Fader::paintLevels(QPaintEvent* /*ev*/, QPainter& painter, bool linear)
@@ -782,12 +794,14 @@ void Fader::paintLevels(QPaintEvent* /*ev*/, QPainter& painter, bool linear)
 				meterPath.addRoundedRect(levelRect, radius, radius);
 				painter.fillPath(meterPath, grad);
 			}
-			// Subtle luminous crest highlight at the active signal tip
+			// Luminous neon crest bloom at the active signal tip
 			const QColor crestColor = mappedPeak >= mappedClipStarts
 				? m_peakClip
 				: (mappedPeak >= mappedWarnStart ? m_peakWarn : (isLfe ? theme::bebopAmber() : m_peakOk));
+			painter.fillRect(QRect(levelRect.x(), levelRect.top() - 3, levelRect.width(), 7),
+				theme::withAlpha(crestColor, 85));
 			painter.fillRect(QRect(levelRect.x(), levelRect.top(), levelRect.width(), 2),
-				theme::withAlpha(crestColor.lighter(150), 210));
+				theme::withAlpha(crestColor.lighter(165), 245));
 		}
 
 		if (mappedPersistent > mappedMinPeak)
@@ -796,10 +810,12 @@ void Fader::paintLevels(QPaintEvent* /*ev*/, QPainter& painter, bool linear)
 			const QColor holdColor = mappedPersistent >= mappedClipStarts
 				? m_peakClip
 				: (mappedPersistent >= mappedWarnStart ? m_peakWarn : theme::neonCyan());
+			painter.fillRect(QRect(meterRect.x(), peakY - 3, meterRect.width(), 8),
+				theme::withAlpha(holdColor, 55));
 			painter.fillRect(QRect(meterRect.x(), peakY - 1, meterRect.width(), 4),
-				theme::withAlpha(holdColor, 65));
+				theme::withAlpha(holdColor, 125));
 			painter.fillRect(QRect(meterRect.x(), peakY, meterRect.width(), multichannel ? 2 : 1),
-				holdColor.lighter(130));
+				holdColor.lighter(155));
 		}
 	}
 

@@ -121,20 +121,23 @@ inline QPainterPath chamferedRectPath(const QRectF& rect, qreal chamfer, bool al
 	return path;
 }
 
-//! 60fps-safe multi-pass neon glow line (soft outer bloom + crisp core).
+//! 60fps-safe multi-pass neon glow line (wide atmospheric bloom + crisp hot core).
 inline void drawNeonLine(QPainter& p, const QLineF& line, const QColor& color,
 	qreal coreWidth = 1.5, qreal glowStrength = 1.0)
 {
 	if (glowStrength > 0.01)
 	{
-		const int outerAlpha = std::clamp(static_cast<int>(38 * glowStrength), 0, 255);
-		const int midAlpha = std::clamp(static_cast<int>(92 * glowStrength), 0, 255);
-		p.setPen(QPen(withAlpha(color, outerAlpha), coreWidth * 3.8, Qt::SolidLine, Qt::RoundCap));
+		const int outerAlpha = std::clamp(static_cast<int>(46 * glowStrength), 0, 255);
+		const int midAlpha = std::clamp(static_cast<int>(108 * glowStrength), 0, 255);
+		const int innerAlpha = std::clamp(static_cast<int>(175 * glowStrength), 0, 255);
+		p.setPen(QPen(withAlpha(color, outerAlpha), coreWidth * 5.2, Qt::SolidLine, Qt::RoundCap));
 		p.drawLine(line);
-		p.setPen(QPen(withAlpha(color, midAlpha), coreWidth * 2.1, Qt::SolidLine, Qt::RoundCap));
+		p.setPen(QPen(withAlpha(color, midAlpha), coreWidth * 2.9, Qt::SolidLine, Qt::RoundCap));
+		p.drawLine(line);
+		p.setPen(QPen(withAlpha(color, innerAlpha), coreWidth * 1.65, Qt::SolidLine, Qt::RoundCap));
 		p.drawLine(line);
 	}
-	p.setPen(QPen(color, coreWidth, Qt::SolidLine, Qt::RoundCap));
+	p.setPen(QPen(color.lighter(118), coreWidth, Qt::SolidLine, Qt::RoundCap));
 	p.drawLine(line);
 }
 
@@ -145,14 +148,17 @@ inline void drawNeonArc(QPainter& p, const QRectF& rect, int startAngle16, int s
 	if (spanAngle16 == 0) { return; }
 	if (glowStrength > 0.01)
 	{
-		const int outerAlpha = std::clamp(static_cast<int>(36 * glowStrength), 0, 255);
-		const int midAlpha = std::clamp(static_cast<int>(86 * glowStrength), 0, 255);
-		p.setPen(QPen(withAlpha(color, outerAlpha), coreWidth * 3.4, Qt::SolidLine, Qt::RoundCap));
+		const int outerAlpha = std::clamp(static_cast<int>(44 * glowStrength), 0, 255);
+		const int midAlpha = std::clamp(static_cast<int>(104 * glowStrength), 0, 255);
+		const int innerAlpha = std::clamp(static_cast<int>(170 * glowStrength), 0, 255);
+		p.setPen(QPen(withAlpha(color, outerAlpha), coreWidth * 4.6, Qt::SolidLine, Qt::RoundCap));
 		p.drawArc(rect, startAngle16, spanAngle16);
-		p.setPen(QPen(withAlpha(color, midAlpha), coreWidth * 1.9, Qt::SolidLine, Qt::RoundCap));
+		p.setPen(QPen(withAlpha(color, midAlpha), coreWidth * 2.6, Qt::SolidLine, Qt::RoundCap));
+		p.drawArc(rect, startAngle16, spanAngle16);
+		p.setPen(QPen(withAlpha(color, innerAlpha), coreWidth * 1.55, Qt::SolidLine, Qt::RoundCap));
 		p.drawArc(rect, startAngle16, spanAngle16);
 	}
-	p.setPen(QPen(color, coreWidth, Qt::SolidLine, Qt::RoundCap));
+	p.setPen(QPen(color.lighter(118), coreWidth, Qt::SolidLine, Qt::RoundCap));
 	p.drawArc(rect, startAngle16, spanAngle16);
 }
 
@@ -163,38 +169,62 @@ inline void drawNeonPolyline(QPainter& p, const QPointF* points, int count,
 	if (!points || count < 2) { return; }
 	if (glowStrength > 0.01)
 	{
-		const int outerAlpha = std::clamp(static_cast<int>(34 * glowStrength), 0, 255);
-		const int midAlpha = std::clamp(static_cast<int>(84 * glowStrength), 0, 255);
-		p.setPen(QPen(withAlpha(color, outerAlpha), coreWidth * 4.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+		const int outerAlpha = std::clamp(static_cast<int>(42 * glowStrength), 0, 255);
+		const int midAlpha = std::clamp(static_cast<int>(102 * glowStrength), 0, 255);
+		const int innerAlpha = std::clamp(static_cast<int>(168 * glowStrength), 0, 255);
+		p.setPen(QPen(withAlpha(color, outerAlpha), coreWidth * 5.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
 		p.drawPolyline(points, count);
-		p.setPen(QPen(withAlpha(color, midAlpha), coreWidth * 2.1, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+		p.setPen(QPen(withAlpha(color, midAlpha), coreWidth * 3.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+		p.drawPolyline(points, count);
+		p.setPen(QPen(withAlpha(color, innerAlpha), coreWidth * 1.7, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
 		p.drawPolyline(points, count);
 	}
-	p.setPen(QPen(color, coreWidth, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+	p.setPen(QPen(color.lighter(122), coreWidth, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
 	p.drawPolyline(points, count);
 }
 
-//! Glowing status LED / diode with radial bloom when lit.
+//! 60fps-safe multi-pass neon outline bloom for active pills, badges, and frames.
+inline void drawNeonPath(QPainter& p, const QPainterPath& path, const QColor& color,
+	qreal coreWidth = 1.1, qreal glowStrength = 1.0)
+{
+	p.save();
+	p.setBrush(Qt::NoBrush);
+	if (glowStrength > 0.01)
+	{
+		const int outerAlpha = std::clamp(static_cast<int>(44 * glowStrength), 0, 255);
+		const int midAlpha = std::clamp(static_cast<int>(102 * glowStrength), 0, 255);
+		p.setPen(QPen(withAlpha(color, outerAlpha), coreWidth * 4.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+		p.drawPath(path);
+		p.setPen(QPen(withAlpha(color, midAlpha), coreWidth * 2.3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+		p.drawPath(path);
+	}
+	p.setPen(QPen(color.lighter(120), coreWidth, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+	p.drawPath(path);
+	p.restore();
+}
+
+//! Glowing status LED / diode with lush radial bloom when lit.
 inline void drawNeonDot(QPainter& p, const QPointF& center, qreal radius, const QColor& color, bool lit)
 {
 	p.save();
 	p.setRenderHint(QPainter::Antialiasing, true);
 	if (lit)
 	{
-		QRadialGradient halo(center, radius * 2.5);
-		halo.setColorAt(0.0, withAlpha(color, 150));
-		halo.setColorAt(0.45, withAlpha(color, 65));
+		QRadialGradient halo(center, radius * 3.2);
+		halo.setColorAt(0.0, withAlpha(color.lighter(125), 205));
+		halo.setColorAt(0.35, withAlpha(color, 115));
+		halo.setColorAt(0.68, withAlpha(color, 42));
 		halo.setColorAt(1.0, Qt::transparent);
 		p.setPen(Qt::NoPen);
 		p.setBrush(halo);
-		p.drawEllipse(center, radius * 2.5, radius * 2.5);
+		p.drawEllipse(center, radius * 3.2, radius * 3.2);
 
-		QRadialGradient core(center - QPointF(radius * 0.25, radius * 0.25), radius * 1.15);
-		core.setColorAt(0.0, color.lighter(165));
-		core.setColorAt(0.65, color);
-		core.setColorAt(1.0, color.darker(135));
+		QRadialGradient core(center - QPointF(radius * 0.22, radius * 0.22), radius * 1.15);
+		core.setColorAt(0.0, color.lighter(185));
+		core.setColorAt(0.55, color.lighter(115));
+		core.setColorAt(1.0, color.darker(120));
 		p.setBrush(core);
-		p.setPen(QPen(withAlpha(color.lighter(140), 210), 0.75));
+		p.setPen(QPen(withAlpha(color.lighter(155), 235), 0.8));
 		p.drawEllipse(center, radius, radius);
 	}
 	else

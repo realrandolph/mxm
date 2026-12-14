@@ -117,20 +117,26 @@ void SubWindow::paintEvent(QPaintEvent*)
 		wash.setColorAt(0.6, Qt::transparent);
 		p.fillRect(titleRect, wash);
 
-		// Glowing cyber-neon top edge strip (Cyan -> Magenta accent gradient)
+		// Glowing cyber-neon top edge strip (Cyan -> Violet -> Magenta) + downward light spill
 		QLinearGradient edgeGrad(0, 0, width(), 0);
-		edgeGrad.setColorAt(0.0, theme::neonCyan());
-		edgeGrad.setColorAt(0.75, theme::synthViolet());
-		edgeGrad.setColorAt(1.0, theme::neonMagenta());
+		edgeGrad.setColorAt(0.0, theme::neonCyan().lighter(120));
+		edgeGrad.setColorAt(0.7, theme::synthViolet().lighter(115));
+		edgeGrad.setColorAt(1.0, theme::neonMagenta().lighter(115));
 		p.fillRect(QRectF(0, 0, width(), 2.0), edgeGrad);
+
+		QLinearGradient spillGrad(0, 2, 0, 12);
+		spillGrad.setColorAt(0.0, theme::withAlpha(theme::neonCyan(), 58));
+		spillGrad.setColorAt(0.5, theme::withAlpha(theme::neonCyan(), 18));
+		spillGrad.setColorAt(1.0, Qt::transparent);
+		p.fillRect(QRectF(1, 2, width() - 2, 10), spillGrad);
 	}
 
 	// Bottom separator below titlebar
-	p.setPen(isActive ? theme::hairlineBright() : theme::hairline());
+	p.setPen(isActive ? theme::withAlpha(theme::neonCyan(), 110) : theme::hairline());
 	p.drawLine(0, m_titleBarHeight - 1, width() - 1, m_titleBarHeight - 1);
 
-	// Outer crisp hairline frame
-	p.setPen(isActive ? theme::withAlpha(theme::neonCyan(), 110) : borderColor());
+	// Outer crisp hairline frame with luminous active cyan edge
+	p.setPen(isActive ? theme::withAlpha(theme::neonCyan(), 175) : borderColor());
 	p.drawLine(0, height() - 1, width() - 1, height() - 1);
 	p.drawLine(0, isActive ? 2 : 0, 0, height() - 1);
 	p.drawLine(width() - 1, isActive ? 2 : 0, width() - 1, height() - 1);

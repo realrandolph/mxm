@@ -54,7 +54,7 @@ Oscilloscope::Oscilloscope(QWidget* parent)
 	m_buffer = new SampleFrame[frames];
 	zeroSampleFrames(m_buffer, frames);
 
-	setActive(ConfigManager::inst()->value("ui", "displaywaveform").toInt());
+	setActive(ConfigManager::inst()->value("ui", "displaywaveform", "1").toInt() != 0);
 	setToolTip(tr("Master Oscilloscope (click to toggle)"));
 }
 
@@ -119,6 +119,14 @@ void Oscilloscope::paintEvent(QPaintEvent*)
 
 	if (m_active && !Engine::getSong()->isExporting())
 	{
+		// Ambient CRT phosphor chamber glow when active
+		QLinearGradient chamberGlow(frameRect.topLeft(), frameRect.bottomLeft());
+		chamberGlow.setColorAt(0.0, theme::withAlpha(leftChannelColor(), 26));
+		chamberGlow.setColorAt(0.28, Qt::transparent);
+		chamberGlow.setColorAt(0.72, Qt::transparent);
+		chamberGlow.setColorAt(1.0, theme::withAlpha(rightChannelColor(), 18));
+		p.fillRect(frameRect, chamberGlow);
+
 		AudioEngine const* audioEngine = Engine::audioEngine();
 		const float masterOutput = audioEngine->masterGain();
 		const f_cnt_t frames = audioEngine->framesPerPeriod();
@@ -147,7 +155,7 @@ void Oscilloscope::paintEvent(QPaintEvent*)
 					xBase + static_cast<qreal>(frame) * xd,
 					midY + static_cast<qreal>(clippedSample) * halfH);
 			}
-			theme::drawNeonPolyline(p, m_points, static_cast<int>(frames), color, 1.15, 0.9);
+			theme::drawNeonPolyline(p, m_points, static_cast<int>(frames), color, 1.25, 1.35);
 		}
 	}
 	else
@@ -159,10 +167,20 @@ void Oscilloscope::paintEvent(QPaintEvent*)
 
 	p.restore();
 
-	// Crisp hairline border with subtle active cyan top sheen
+	// Crisp hairline border with illuminated cyan glow when active
 	p.setBrush(Qt::NoBrush);
-	p.setPen(QPen(m_active ? theme::hairlineBright() : theme::hairline(), 1.0));
-	p.drawPath(bay);
+	if (m_active)
+	{
+		p.setPen(QPen(theme::withAlpha(leftChannelColor(), 45), 2.8));
+		p.drawPath(bay);
+		p.setPen(QPen(theme::withAlpha(leftChannelColor(), 135), 1.0));
+		p.drawPath(bay);
+	}
+	else
+	{
+		p.setPen(QPen(theme::hairline(), 1.0));
+		p.drawPath(bay);
+	}
 }
 
 void Oscilloscope::mousePressEvent(QMouseEvent* me)

@@ -421,14 +421,14 @@ void Knob::drawKnob(QPainter* p)
 			model()->minValue(), model()->maxValue(), m_totalAngle);
 		const int span16 = -16 * (m_angle - centerAngle);
 		theme::drawNeonArc(*p, arcRect, (90 - centerAngle) * 16, span16, arcColor,
-			arcWidth, enabled ? 0.85 : 0.0);
+			arcWidth, enabled ? 1.35 : 0.0);
 	}
 
 	// Glowing indicator needle on cap
 	const qreal needleInner = m_knobNum == KnobType::Small17 ? 1.5 : capRadius * 0.28;
 	const qreal needleOuter = std::max(needleInner + 2.0, capRadius - 1.5);
 	const QLineF needle = calculateLine(mid, static_cast<float>(needleOuter), static_cast<float>(needleInner));
-	theme::drawNeonLine(*p, needle, lineColor, m_knobNum == KnobType::Small17 ? 1.4 : 1.8, enabled ? 0.75 : 0.0);
+	theme::drawNeonLine(*p, needle, lineColor, m_knobNum == KnobType::Small17 ? 1.45 : 1.85, enabled ? 1.2 : 0.0);
 
 	p->restore();
 }

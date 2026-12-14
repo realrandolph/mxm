@@ -93,7 +93,7 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 	m_tooltips(!ConfigManager::inst()->value(
 			"tooltips", "disabled").toInt()),
 	m_displayWaveform(ConfigManager::inst()->value(
-			"ui", "displaywaveform").toInt()),
+			"ui", "displaywaveform", "1").toInt() != 0),
 	m_printNoteLabels(ConfigManager::inst()->value(
 			"ui", "printnotelabels").toInt()),
 	m_showFaderTicks(ConfigManager::inst()->value(

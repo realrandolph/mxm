@@ -142,19 +142,19 @@ void LcdWidget::paintEvent(QPaintEvent*)
 		p.drawRect(bayRect);
 	}
 
-	// Subtle phosphor inner wash at top edge
+	// Luminous phosphor inner ambient wash when powered on
 	const QColor glowColor = isEnabled() ? m_phosphorColor : theme::textMuted();
 	QLinearGradient wash(bayRect.topLeft(), bayRect.bottomLeft());
-	wash.setColorAt(0.0, theme::withAlpha(glowColor, isEnabled() ? 22 : 6));
-	wash.setColorAt(0.45, Qt::transparent);
+	wash.setColorAt(0.0, theme::withAlpha(glowColor, isEnabled() ? 38 : 6));
+	wash.setColorAt(0.55, theme::withAlpha(glowColor, isEnabled() ? 14 : 0));
 	wash.setColorAt(1.0, Qt::transparent);
 	p.fillRect(bayRect.adjusted(1, 1, -1, -1), wash);
 
-	// Recessed hairline border (omitted in seamless mode where parent draws the unified frame)
+	// Recessed hairline border with subtle illuminated phosphor tint when active
 	if (!m_seamlessLeft && !m_seamlessRight)
 	{
 		p.setBrush(Qt::NoBrush);
-		p.setPen(QPen(isEnabled() ? theme::hairline() : theme::withAlpha(theme::hairline(), 110), 1.0));
+		p.setPen(QPen(isEnabled() ? theme::withAlpha(glowColor, 95) : theme::withAlpha(theme::hairline(), 110), 1.0));
 		p.drawRoundedRect(bayRect, 3.0, 3.0);
 	}
 
@@ -166,19 +166,25 @@ void LcdWidget::paintEvent(QPaintEvent*)
 
 	// Very subtle unlit ghost segments ("888...") so active digits stay unmistakably crisp
 	const QString ghost(m_numDigits, QLatin1Char('8'));
-	p.setPen(theme::withAlpha(glowColor, isEnabled() ? 9 : 6));
+	p.setPen(theme::withAlpha(glowColor, isEnabled() ? 10 : 6));
 	p.drawText(textRect, Qt::AlignRight | Qt::AlignVCenter, ghost);
 
-	// Soft neon phosphor bloom + sharp core numerals
+	// Lush CRT/VFD neon phosphor bloom + sharp hot core numerals
 	if (!m_display.isEmpty())
 	{
 		if (isEnabled())
 		{
-			p.setPen(theme::withAlpha(glowColor, 58));
-			p.drawText(textRect.translated(0.0, 0.8), Qt::AlignRight | Qt::AlignVCenter, m_display);
+			p.setPen(theme::withAlpha(glowColor, 46));
+			p.drawText(textRect.translated(-1.2, 0.0), Qt::AlignRight | Qt::AlignVCenter, m_display);
+			p.drawText(textRect.translated(1.2, 0.0), Qt::AlignRight | Qt::AlignVCenter, m_display);
+			p.drawText(textRect.translated(0.0, -1.2), Qt::AlignRight | Qt::AlignVCenter, m_display);
+			p.drawText(textRect.translated(0.0, 1.2), Qt::AlignRight | Qt::AlignVCenter, m_display);
+
+			p.setPen(theme::withAlpha(glowColor, 96));
+			p.drawText(textRect.translated(0.0, 0.6), Qt::AlignRight | Qt::AlignVCenter, m_display);
 			p.drawText(textRect.translated(0.0, -0.6), Qt::AlignRight | Qt::AlignVCenter, m_display);
 		}
-		p.setPen(isEnabled() ? glowColor.lighter(115) : theme::textMuted());
+		p.setPen(isEnabled() ? glowColor.lighter(128) : theme::textMuted());
 		p.drawText(textRect, Qt::AlignRight | Qt::AlignVCenter, m_display);
 	}
 

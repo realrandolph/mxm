@@ -55,14 +55,11 @@ void SendButtonIndicator::paintEvent(QPaintEvent*)
 
 	if (m_sendActive)
 	{
-		// Soft outer cyan bloom
-		p.setPen(QPen(theme::withAlpha(theme::neonCyan(), 55), 2.5));
-		p.setBrush(Qt::NoBrush);
+		// Rich neon cyan pill glow when send route is active
+		p.setPen(Qt::NoPen);
+		p.setBrush(theme::withAlpha(theme::neonCyan(), hovered ? 70 : 50));
 		p.drawPath(pill);
-
-		p.setBrush(theme::withAlpha(theme::neonCyan(), hovered ? 52 : 36));
-		p.setPen(QPen(theme::neonCyan(), 1.0));
-		p.drawPath(pill);
+		theme::drawNeonPath(p, pill, theme::neonCyan(), 1.1, 1.25);
 	}
 	else if (enabled)
 	{

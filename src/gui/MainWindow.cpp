@@ -648,22 +648,21 @@ void MainWindow::applyDefaultWorkspaceLayout()
 	};
 
 	SubWindow* songWin = subWinFor(gui->songEditor());
-	SubWindow* patternWin = subWinFor(gui->patternEditor());
 	SubWindow* mixerWin = subWinFor(gui->mixerView());
-	SubWindow* pianoWin = subWinFor(gui->pianoRoll());
-	SubWindow* autoWin = subWinFor(gui->automationEditor());
-	SubWindow* ctrlWin = subWinFor(gui->getControllerRackView());
-	SubWindow* notesWin = subWinFor(gui->getProjectNotes());
-
 	if (!songWin || !mixerWin) { return; }
 
-	m_applyingDefaultLayout = true;
-
-	// Hide secondary windows on launch/reset so Song Editor & Mixer fill 100% cleanly
-	for (SubWindow* secondary : {patternWin, pianoWin, autoWin, ctrlWin, notesWin})
+	// Preserve any non-default open windows (e.g., Piano Roll, Pattern Editor,
+	// instruments, effects) in their current z-order so they stay on top after tiling.
+	QMdiSubWindow* previousActive = m_workspace->activeSubWindow();
+	QList<QMdiSubWindow*> openOtherWindows;
+	for (QMdiSubWindow* win : m_workspace->subWindowList(QMdiArea::StackingOrder))
 	{
-		if (secondary && !secondary->isDetached()) { secondary->hide(); }
+		if (!win || win == songWin || win == mixerWin || !win->isVisible()) { continue; }
+		if (auto* sub = qobject_cast<SubWindow*>(win); sub && sub->isDetached()) { continue; }
+		openOtherWindows.append(win);
 	}
+
+	m_applyingDefaultLayout = true;
 
 	auto placeSubWindow = [](SubWindow* win, const QRect& target) {
 		if (!win || win->isDetached()) { return; }
@@ -681,7 +680,22 @@ void MainWindow::applyDefaultWorkspaceLayout()
 	// Full-width stacked studio layout: Song Editor (58% top) + Mixer (42% bottom)
 	placeSubWindow(songWin, QRect(0, 0, w, topH));
 	placeSubWindow(mixerWin, QRect(0, topH, w, h - topH));
-	m_workspace->setActiveSubWindow(songWin);
+
+	if (openOtherWindows.isEmpty())
+	{
+		m_workspace->setActiveSubWindow(songWin);
+	}
+	else
+	{
+		for (QMdiSubWindow* win : openOtherWindows)
+		{
+			win->raise();
+		}
+		QMdiSubWindow* topOther = openOtherWindows.contains(previousActive)
+			? previousActive
+			: openOtherWindows.last();
+		m_workspace->setActiveSubWindow(topOther);
+	}
 
 	m_applyingDefaultLayout = false;
 }

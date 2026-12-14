@@ -234,14 +234,16 @@ void TimeLineWidget::paintEvent( QPaintEvent * )
 		        << QPointF(cx, bottom)
 		        << QPointF(cx - markerHalfW, shoulder);
 
-		// Soft outer neon bloom
-		p.setPen(QPen(theme::withAlpha(accent, 48), 3.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+		// Multi-pass outer neon bloom
+		p.setPen(QPen(theme::withAlpha(accent, 42), 6.2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
 		p.setBrush(Qt::NoBrush);
 		p.drawPolygon(chevron);
+		p.setPen(QPen(theme::withAlpha(accent, 96), 3.2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+		p.drawPolygon(chevron);
 
-		// Solid crisp core
-		p.setPen(QPen(accent.lighter(135), 1.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-		p.setBrush(theme::withAlpha(accent, 232));
+		// Solid crisp luminous core
+		p.setPen(QPen(accent.lighter(150), 1.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+		p.setBrush(theme::withAlpha(accent.lighter(115), 245));
 		p.drawPolygon(chevron);
 
 		// Bright top edge highlight

@@ -28,9 +28,13 @@
 #include <cmath>
 
 #include <QAction>
+#include <QIcon>
+#include <QImage>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QMdiArea>
+#include <QPainter>
+#include <QPixmap>
 #include <QScrollBar>
 #include <QSlider>
 #include <QStyle>
@@ -59,6 +63,7 @@
 #include "TimeDisplayWidget.h"
 #include "TimeLineWidget.h"
 #include "TrackView.h"
+#include "UiTheme.h"
 
 namespace mxm::gui
 {
@@ -245,6 +250,56 @@ SongEditor::SongEditor( Song * song ) :
 	telemetryLayout->addWidget(new CPULoadWidget(telemetryBay));
 
 	getGUI()->mainWindow()->addWidgetToToolBar(telemetryBay);
+
+	getGUI()->mainWindow()->addSpacingToToolBar(8);
+
+	// Procedural 2x HiDPI icon for restoring the tiled Song Editor + Mixer workspace layout
+	auto makeLayoutIcon = [](const QColor& frameColor, const QColor& accentColor) {
+		constexpr int w = 22;
+		constexpr int h = 18;
+		constexpr qreal dpr = 2.0;
+		QImage img(w * 2, h * 2, QImage::Format_ARGB32_Premultiplied);
+		img.setDevicePixelRatio(dpr);
+		img.fill(Qt::transparent);
+		QPainter p(&img);
+		p.setRenderHint(QPainter::Antialiasing, true);
+		p.setPen(QPen(frameColor, 1.3));
+		p.setBrush(theme::withAlpha(accentColor, 32));
+		p.drawRoundedRect(QRectF(1.5, 1.5, w - 3.0, 8.5), 1.8, 1.8);
+		p.setBrush(theme::withAlpha(frameColor, 26));
+		p.drawRoundedRect(QRectF(1.5, 11.5, w - 3.0, 5.0), 1.5, 1.5);
+		p.setPen(QPen(accentColor, 1.4));
+		p.drawLine(QLineF(2.5, 2.0, w - 2.5, 2.0));
+		p.end();
+		QPixmap pm = QPixmap::fromImage(img);
+		pm.setDevicePixelRatio(dpr);
+		return pm;
+	};
+
+	QIcon layoutIcon;
+	layoutIcon.addPixmap(makeLayoutIcon(theme::textSecondary(), theme::neonCyan()), QIcon::Normal, QIcon::Off);
+	layoutIcon.addPixmap(makeLayoutIcon(theme::textPrimary(), theme::neonCyan()), QIcon::Active, QIcon::Off);
+
+	auto* resetLayoutBtn = new QToolButton(tb);
+	resetLayoutBtn->setObjectName(QStringLiteral("resetWorkspaceLayoutButton"));
+	resetLayoutBtn->setIcon(layoutIcon);
+	resetLayoutBtn->setIconSize(QSize(22, 18));
+	resetLayoutBtn->setText(tr("LAYOUT"));
+	resetLayoutBtn->setFont(theme::microLegendFont(resetLayoutBtn->font(), 9, true));
+	resetLayoutBtn->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+	resetLayoutBtn->setCursor(Qt::PointingHandCursor);
+	resetLayoutBtn->setFixedSize(56, 48);
+	resetLayoutBtn->setToolTip(tr("Restore default workspace layout (Ctrl+Shift+0)\n"
+		"Tiles Song Editor and Mixer while keeping other open windows on top."));
+	resetLayoutBtn->setStyleSheet(QStringLiteral(
+		"QToolButton { background-color: #131822; color: #9baac0; border: 1px solid #253044;"
+		" border-radius: 4px; padding: 5px 4px 3px 4px; }"
+		"QToolButton:hover { background-color: #1d2636; color: #e2eaf5; border-color: #2ee6d6; }"
+		"QToolButton:pressed { background-color: #101520; color: #2ee6d6; border-color: #2ee6d6; }"));
+	connect(resetLayoutBtn, &QToolButton::clicked,
+		getGUI()->mainWindow(), &MainWindow::resetDefaultWorkspaceLayout);
+
+	getGUI()->mainWindow()->addWidgetToToolBar(resetLayoutBtn);
 
 	static_cast<QVBoxLayout *>( layout() )->insertWidget( 0, m_timeLine );
 

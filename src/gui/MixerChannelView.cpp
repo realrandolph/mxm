@@ -84,12 +84,13 @@ protected:
 			const QRectF r = QRectF(rect()).adjusted(0.75, 0.75, -0.75, -0.75);
 			const QPainterPath pill = theme::chamferedRectPath(r, 3.0);
 			const QColor accent = theme::bebopAmber();
-			p.setBrush(theme::withAlpha(accent, 34));
-			p.setPen(QPen(theme::withAlpha(accent, 190), 1.0));
+			p.setBrush(theme::withAlpha(accent, 48));
+			p.setPen(Qt::NoPen);
 			p.drawPath(pill);
+			theme::drawNeonPath(p, pill, accent, 1.0, 1.15);
 
 			p.setFont(theme::microLegendFont(font(), 9, true));
-			p.setPen(accent);
+			p.setPen(accent.lighter(120));
 			p.drawText(r.adjusted(4.0, 0.0, -13.0, 0.0), Qt::AlignCenter, tr("RECV"));
 
 			const qreal ax = r.right() - 7.5;
@@ -99,7 +100,7 @@ protected:
 				QPointF(ax, ay + 2.0),
 				QPointF(ax + 2.8, ay - 1.6)
 			};
-			p.setPen(QPen(accent, 1.3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+			p.setPen(QPen(accent.lighter(120), 1.3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
 			p.drawPolyline(chevron, 3);
 		}
 		else
@@ -111,7 +112,7 @@ protected:
 				QPointF(cx, cy + 2.6),
 				QPointF(cx + 5.0, cy - 2.2)
 			};
-			theme::drawNeonPolyline(p, chevron, 3, theme::neonCyan(), 1.4, 0.75);
+			theme::drawNeonPolyline(p, chevron, 3, theme::neonCyan(), 1.4, 1.25);
 		}
 	}
 
@@ -432,10 +433,15 @@ void MixerChannelView::paintEvent(QPaintEvent*)
 	painter.setPen(isActive ? strokeOuterActive() : strokeOuterInactive());
 	painter.drawRect(0, 0, width - outerBorderSize, height - outerBorderSize);
 
-	// Glowing neon top bar on active channel strip
+	// Glowing neon top bar + ambient downward light spill on active channel strip
 	if (isActive)
 	{
-		theme::drawNeonLine(painter, QLineF(2, 1.5, width - 3, 1.5), theme::neonCyan(), 2.0, 0.9);
+		QLinearGradient spill(0, 2, 0, 22);
+		spill.setColorAt(0.0, theme::withAlpha(theme::neonCyan(), 58));
+		spill.setColorAt(0.45, theme::withAlpha(theme::neonCyan(), 18));
+		spill.setColorAt(1.0, Qt::transparent);
+		painter.fillRect(QRectF(2, 2, width - 4, 20), spill);
+		theme::drawNeonLine(painter, QLineF(2, 1.5, width - 3, 1.5), theme::neonCyan(), 2.2, 1.35);
 	}
 }
 
