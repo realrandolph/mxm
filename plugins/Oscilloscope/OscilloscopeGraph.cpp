@@ -164,13 +164,14 @@ void OscilloscopeGraph::wheelEvent(QWheelEvent* we)
 	m_controls->m_phaseModel.setValue(std::clamp(newPhase, newWindowSizeMilliseconds / m_controls->m_lengthModel.maxValue(), 1.0f));
 }
 
-void OscilloscopeGraph::mousePressEvent(QMouseEvent* me) { m_mousePos = me->x(); }
+void OscilloscopeGraph::mousePressEvent(QMouseEvent* me) { m_mousePos = static_cast<int>(me->position().x()); }
 
 void OscilloscopeGraph::mouseMoveEvent(QMouseEvent* me)
 {
-	float newPhase = m_controls->m_phaseModel.value() + static_cast<float>(m_mousePos - me->x()) / width() * (m_controls->m_lengthModel.value() / m_controls->m_lengthModel.maxValue());
+	const auto x = static_cast<int>(me->position().x());
+	float newPhase = m_controls->m_phaseModel.value() + static_cast<float>(m_mousePos - x) / width() * (m_controls->m_lengthModel.value() / m_controls->m_lengthModel.maxValue());
 	m_controls->m_phaseModel.setValue(newPhase - std::floor(newPhase));
-	m_mousePos = me->x();
+	m_mousePos = x;
 }
 
 } // namespace mxm::gui
