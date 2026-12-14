@@ -23,6 +23,8 @@
  */
 
 
+#include <thread>
+
 #include <QtTest>
 #include "Timeline.h"
 
@@ -111,6 +113,25 @@ private slots:
 		secondsPerTick = 60.0f / Engine::getSong()->getTempo() * 4 / DefaultTicksPerBar;
 		timeline.setTicks(25);
 		QCOMPARE(static_cast<int>(timeline.getElapsedSeconds() * 1000), static_cast<int>(25 * secondsPerTick * 1000));
+	}
+
+	void PlaybackUpdatesAreCoalescedForGui()
+	{
+		using namespace mxm;
+		Timeline timeline;
+		QSignalSpy changed(&timeline, &Timeline::positionChanged);
+		std::thread render([&timeline]
+		{
+			for (int i = 0; i < 480; ++i) { timeline.incrementTicks(1); }
+		});
+		render.join();
+		QTRY_VERIFY(changed.count() >= 1);
+		QVERIFY(changed.count() < 30);
+		QCOMPARE(timeline.ticks(), 480);
+		// A manual jump is immediate even after a throttled increment.
+		const int beforeJump = changed.count();
+		timeline.setTicks(0);
+		QCOMPARE(changed.count(), beforeJump + 1);
 	}
 
 };

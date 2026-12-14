@@ -24,7 +24,10 @@
 #ifndef MXM_TIMELINE_H
 #define MXM_TIMELINE_H
 
+#include <chrono>
+
 #include <QObject>
+#include <QThread>
 
 #include "AudioEngine.h"
 #include "Engine.h"
@@ -56,6 +59,7 @@ public:
 		m_pos.setTicks(ticks);
 		m_frameOffset = 0;
 		m_elapsedSeconds = ticks * Engine::framesPerTick() / Engine::audioEngine()->outputSampleRate();
+		m_lastIncrementSignal = {};
 		if (jumped) { emit positionJumped(); }
 		emit positionChanged();
 	}
@@ -65,6 +69,19 @@ public:
 	{
 		m_pos.setTicks(ticks() + increment);
 		m_elapsedSeconds += increment * Engine::framesPerTick() / Engine::audioEngine()->outputSampleRate();
+		if (QThread::currentThread() != thread())
+		{
+			// Playback advances at hundreds of ticks per second on the audio
+			// thread. Queueing one GUI update per tick floods the event loop
+			// and periodically freezes the interface; at most 60 Hz is needed.
+			const auto now = std::chrono::steady_clock::now();
+			if (m_lastIncrementSignal.time_since_epoch().count() != 0
+				&& now - m_lastIncrementSignal < std::chrono::milliseconds(16))
+			{
+				return;
+			}
+			m_lastIncrementSignal = now;
+		}
 		emit positionChanged();
 	}
 
@@ -109,6 +126,7 @@ private:
 	float m_frameOffset = 0;
 
 	double m_elapsedSeconds = 0;
+	std::chrono::steady_clock::time_point m_lastIncrementSignal{};
 
 	StopBehaviour m_stopBehaviour = StopBehaviour::BackToStart;
 	TimePos m_playStartPosition = TimePos{-1};

@@ -825,7 +825,8 @@ void SongEditor::updatePositionLine()
 		m_positionLine->hide();
 	}
 
-	m_positionLine->setFixedHeight(totalHeightOfTracks());
+	const int trackHeight = totalHeightOfTracks();
+	if (m_positionLine->height() != trackHeight) { m_positionLine->setFixedHeight(trackHeight); }
 }
 
 
