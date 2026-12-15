@@ -259,24 +259,44 @@ QSize ControlLayout::minimumSize() const
 	return size;
 }
 
-QLabel* ControlLayout::ensureGroupHeader(const QString& key, const QString& title) const
+QLabel* ControlLayout::ensureGroupHeader(const QString& key, const QString& title, int depth) const
 {
 	QPointer<QLabel>& slot = m_groupHeaders[key];
-	if (slot)
-	{
-		if (slot->text() != title) { slot->setText(title); }
-		return slot.data();
-	}
 	QWidget* pw = parentWidget();
 	if (!pw) { return nullptr; }
-	auto* label = new QLabel(title, pw);
-	label->setFont(theme::microLegendFont(pw->font(), 9, true));
-	label->setStyleSheet(QStringLiteral(
-		"color: #2ee6d6; background: transparent; "
-		"border: none; border-bottom: 1px solid #242e3e; "
-		"padding: 2px 2px 2px 2px;"));
-	label->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-	slot = label;
+	const bool created = !slot;
+	if (!slot)
+	{
+		auto* label = new QLabel(pw);
+		label->setObjectName(QStringLiteral("controlGroupHeader:%1").arg(key));
+		slot = label;
+	}
+	QLabel* label = slot.data();
+	if (label->text() != title)
+	{
+		label->setText(title);
+	}
+	if (created || !label->property("groupDepth").isValid()
+		|| label->property("groupDepth").toInt() != depth)
+	{
+		label->setProperty("groupDepth", depth);
+		label->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+		if (depth == 0)
+		{
+			label->setFont(theme::microLegendFont(pw->font(), 9, true));
+			label->setStyleSheet(QStringLiteral(
+				"color: #2ee6d6; background: transparent; "
+				"border: none; border-bottom: 1px solid #242e3e; "
+				"padding: 2px 2px 2px 2px;"));
+		}
+		else
+		{
+			label->setFont(theme::microLegendFont(pw->font(), 9, false));
+			label->setStyleSheet(QStringLiteral(
+				"color: #8f9db2; background: transparent; "
+				"border: none; padding: 1px 2px 1px 2px;"));
+		}
+	}
 	return label;
 }
 
@@ -313,6 +333,7 @@ int ControlLayout::doLayout(const QRect &rect, bool testOnly) const
 	int y = effectiveRect.y();
 	int col = 0;
 	int rowHeight = 0;
+	bool rowIsTall = false;
 
 	auto flushRow = [&]()
 	{
@@ -335,13 +356,20 @@ int ControlLayout::doLayout(const QRect &rect, bool testOnly) const
 		currentRow.clear();
 		col = 0;
 		rowHeight = 0;
+		rowIsTall = false;
 	};
 
 	auto layoutItems = [&](const std::vector<QLayoutItem*>& items)
 	{
+		constexpr int TallControlThreshold = 80;
 		for (QLayoutItem* item : items)
 		{
 			const QSize hint = item->sizeHint();
+			const bool isTall = hint.height() >= TallControlThreshold;
+			if (!currentRow.empty() && isTall != rowIsTall)
+			{
+				flushRow();
+			}
 			int span = 1;
 			if (hint.width() > cellW && cols > 1)
 			{
@@ -356,6 +384,7 @@ int ControlLayout::doLayout(const QRect &rect, bool testOnly) const
 			currentRow.push_back(RowEntry{item, col, span, hint});
 			col += span;
 			rowHeight = std::max(rowHeight, hint.height());
+			rowIsTall = isTall;
 			if (col >= cols)
 			{
 				flushRow();
@@ -408,7 +437,10 @@ int ControlLayout::doLayout(const QRect &rect, bool testOnly) const
 
 			const QString itemGroup = m_itemGroups.value(wid);
 			const bool groupMatches = groupFilter.isEmpty()
-				|| (groupFilter == QLatin1String("__general__") ? itemGroup.isEmpty() : itemGroup == groupFilter);
+				|| (groupFilter == QLatin1String("__general__")
+					? itemGroup.isEmpty()
+					: (itemGroup == groupFilter
+						|| itemGroup.startsWith(groupFilter + QStringLiteral(" / "))));
 			const bool textMatches = needle.isEmpty()
 				|| itr.key().contains(needle, Qt::CaseInsensitive)
 				|| itemGroup.contains(needle, Qt::CaseInsensitive);
@@ -428,32 +460,80 @@ int ControlLayout::doLayout(const QRect &rect, bool testOnly) const
 			orderedKeys.prepend(QString());
 		}
 
-		const QFont headerFont = parentWidget()
-			? theme::microLegendFont(parentWidget()->font(), 9, true)
-			: QFont();
-		const int headerH = std::max(18, QFontMetrics(headerFont).height() + 6);
+		const auto headerHeightFor = [&](int depth)
+		{
+			const QFont headerFont = parentWidget()
+				? theme::microLegendFont(parentWidget()->font(), 9, depth == 0)
+				: QFont();
+			return std::max(depth == 0 ? 18 : 16, QFontMetrics(headerFont).height() + (depth == 0 ? 6 : 4));
+		};
 
 		QSet<QString> shownHeaderKeys;
-		int renderedSections = 0;
+		bool renderedAny = false;
 		for (const QString& key : orderedKeys)
 		{
 			const auto it = buckets.constFind(key);
 			if (it == buckets.cend() || it.value().empty()) { continue; }
 
-			if (renderedSections > 0) { y += 4; }
-			const QString displayTitle = key.isEmpty() ? tr("General") : key;
-			shownHeaderKeys.insert(key);
-			if (!testOnly)
+			QStringList segments;
+			if (key.isEmpty())
 			{
-				if (QLabel* hdr = ensureGroupHeader(key, displayTitle))
+				segments.append(QString());
+			}
+			else
+			{
+				for (QString segment : key.split(QStringLiteral(" / "), Qt::SkipEmptyParts))
 				{
-					hdr->setGeometry(QRect(effectiveRect.x(), y, availW, headerH));
-					hdr->show();
+					segment = segment.trimmed();
+					if (!segment.isEmpty())
+					{
+						segments.append(segment);
+					}
+				}
+				if (segments.isEmpty())
+				{
+					segments.append(QString());
 				}
 			}
-			y += headerH + 4;
+
+			for (int depth = 0; depth < segments.size(); ++depth)
+			{
+				QString headerPath;
+				if (segments[depth].isEmpty())
+				{
+					headerPath = QString();
+				}
+				else
+				{
+					headerPath = segments.mid(0, depth + 1).join(QStringLiteral(" / "));
+				}
+				if (shownHeaderKeys.contains(headerPath))
+				{
+					continue;
+				}
+				shownHeaderKeys.insert(headerPath);
+				const QString displayTitle = segments[depth].isEmpty()
+					? tr("General")
+					: segments[depth];
+				const int headerH = headerHeightFor(depth);
+				if (renderedAny)
+				{
+					y += depth == 0 ? 8 : 2;
+				}
+				const int indent = depth * 8;
+				if (!testOnly)
+				{
+					if (QLabel* hdr = ensureGroupHeader(headerPath, displayTitle, depth))
+					{
+						hdr->setGeometry(QRect(effectiveRect.x() + indent, y,
+							std::max(1, availW - indent), headerH));
+						hdr->show();
+					}
+				}
+				y += headerH + 4;
+				renderedAny = true;
+			}
 			layoutItems(it.value());
-			++renderedSections;
 		}
 
 		if (!testOnly)

@@ -25,6 +25,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
+#include <vector>
 
 #include <QAction>
 #include <QComboBox>
@@ -58,6 +60,146 @@ namespace mxm::gui
 namespace
 {
 constexpr int MaxLabelWidthPx = 80;
+
+QString normalizeGroupPath(const QString& raw)
+{
+	QStringList cleaned;
+	const QStringList segments = raw.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+	for (QString segment : segments)
+	{
+		segment = segment.trimmed();
+		if (segment.isEmpty())
+		{
+			continue;
+		}
+		if (cleaned.isEmpty() && segment.compare(QStringLiteral("Root"), Qt::CaseInsensitive) == 0)
+		{
+			continue;
+		}
+		if (!cleaned.isEmpty() && cleaned.last().compare(segment, Qt::CaseInsensitive) == 0)
+		{
+			continue;
+		}
+		cleaned.append(segment);
+	}
+	return cleaned.join(QStringLiteral(" / "));
+}
+
+bool isGenericGroupName(const QString& group)
+{
+	if (group.isEmpty())
+	{
+		return true;
+	}
+	static const QStringList genericNames = {
+		QStringLiteral("general"),
+		QStringLiteral("parameters"),
+		QStringLiteral("params"),
+		QStringLiteral("controls"),
+		QStringLiteral("control"),
+		QStringLiteral("main"),
+		QStringLiteral("misc"),
+		QStringLiteral("root")
+	};
+	return genericNames.contains(group.trimmed().toLower());
+}
+
+QStringList lowercaseWords(const QString& text)
+{
+	QStringList words;
+	QString current;
+	for (const QChar ch : text)
+	{
+		if (ch.isLetterOrNumber())
+		{
+			current.append(ch.toLower());
+		}
+		else if (!current.isEmpty())
+		{
+			words.append(current);
+			current.clear();
+		}
+	}
+	if (!current.isEmpty())
+	{
+		words.append(current);
+	}
+	return words;
+}
+
+QString semanticCategoryFor(const QString& name, const QString& unit)
+{
+	const QStringList words = lowercaseWords(name + QLatin1Char(' ') + unit);
+	const auto hasAny = [&words](std::initializer_list<const char*> candidates)
+	{
+		for (const char* candidate : candidates)
+		{
+			if (words.contains(QString::fromLatin1(candidate)))
+			{
+				return true;
+			}
+		}
+		return false;
+	};
+
+	if (hasAny({"midi", "cc", "program", "bank"}))
+	{
+		return QStringLiteral("MIDI & Mapping");
+	}
+	if (hasAny({"bypass", "global", "master", "polyphony", "scene", "split", "character"}))
+	{
+		return QStringLiteral("Global & Controls");
+	}
+	if (hasAny({"attack", "decay", "sustain", "release", "envelope", "adsr", "eg"}))
+	{
+		return QStringLiteral("Envelope");
+	}
+	if (hasAny({"filter", "cutoff", "resonance", "resonant", "lpf", "hpf", "bpf",
+		"lowpass", "highpass", "bandpass", "notch"}))
+	{
+		return QStringLiteral("Filter");
+	}
+	if (hasAny({"osc", "oscillator", "pitch", "octave", "tune", "detune", "wave",
+		"waveform", "wavetable", "fm", "sync", "noise", "unison", "sub"}))
+	{
+		return QStringLiteral("Oscillator");
+	}
+	if (hasAny({"volume", "gain", "level", "pan", "balance", "width", "mix", "send",
+		"return", "mute", "solo", "route", "routing"}))
+	{
+		return QStringLiteral("Mixer & Levels");
+	}
+	if (hasAny({"lfo", "modulation", "modulator", "tremolo", "vibrato", "rate",
+		"phase", "trigger", "unipolar"}))
+	{
+		return QStringLiteral("Modulation & LFO");
+	}
+	if (hasAny({"fx", "effect", "reverb", "delay", "chorus", "flanger", "phaser",
+		"distortion", "drive", "compressor", "threshold", "ratio", "eq", "band",
+		"wet", "dry"}))
+	{
+		return QStringLiteral("Effects");
+	}
+	return QStringLiteral("General");
+}
+
+int semanticCategoryRank(const QString& category)
+{
+	static const QStringList order = {
+		QStringLiteral("Global & Controls"),
+		QStringLiteral("Oscillator"),
+		QStringLiteral("Mixer & Levels"),
+		QStringLiteral("Filter"),
+		QStringLiteral("Envelope"),
+		QStringLiteral("Modulation & LFO"),
+		QStringLiteral("Effects"),
+		QStringLiteral("MIDI & Mapping"),
+		QStringLiteral("General")
+	};
+	const int index = order.indexOf(category);
+	return index >= 0 ? index : order.size();
+}
+
 }
 
 PluginParameterPanel::PluginParameterPanel(QWidget* parent)
@@ -234,26 +376,248 @@ void PluginParameterPanel::setBridge(MxmPluginBridge* bridge, const QString& emp
 	if (m_bridge)
 	{
 		const int count = m_bridge->parameterModelCount();
-		m_entries.reserve(static_cast<std::size_t>(count));
+		std::vector<Entry> rawEntries;
+		rawEntries.reserve(static_cast<std::size_t>(count));
+		QStringList pluginGroupOrder;
+		QStringList inferredGroupOrder;
+
 		for (int i = 0; i < count; ++i)
 		{
 			if (!m_bridge->parameterModel(i)) { continue; }
 			const QString name = m_bridge->parameterName(i);
 			const QString unit = m_bridge->parameterUnit(i);
-			const QString group = m_bridge->parameterGroup(i).trimmed();
-			if (!group.isEmpty() && !m_groupOrder.contains(group))
+			const QString normalized = normalizeGroupPath(m_bridge->parameterGroup(i));
+			const bool inferred = isGenericGroupName(normalized);
+			const QString topGroup = inferred
+				? semanticCategoryFor(name, unit)
+				: normalized;
+			if (inferred)
 			{
-				m_groupOrder.append(group);
+				if (!inferredGroupOrder.contains(topGroup))
+				{
+					inferredGroupOrder.append(topGroup);
+				}
 			}
-			m_entries.push_back(Entry{
-				i,
-				name,
-				unit,
-				group,
-				(name + QLatin1Char(' ') + unit + QLatin1Char(' ') + group).toLower(),
-				QStringLiteral("%1").arg(i, 6, 10, QLatin1Char('0')),
-				nullptr
+			else if (!pluginGroupOrder.contains(topGroup))
+			{
+				pluginGroupOrder.append(topGroup);
+			}
+			Entry entry;
+			entry.paramIndex = i;
+			entry.name = name;
+			entry.unit = unit;
+			entry.topGroup = topGroup;
+			entry.group = topGroup;
+			entry.searchKey = (name + QLatin1Char(' ') + unit + QLatin1Char(' ') + topGroup).toLower();
+			entry.verticalSlider = m_bridge->parameterControlStyle(i)
+				== MxmPluginBridge::ParameterControlStyle::VerticalSlider;
+			rawEntries.push_back(std::move(entry));
+		}
+
+		std::stable_sort(inferredGroupOrder.begin(), inferredGroupOrder.end(),
+			[](const QString& a, const QString& b)
+			{
+				const int rankA = semanticCategoryRank(a);
+				const int rankB = semanticCategoryRank(b);
+				if (rankA != rankB) { return rankA < rankB; }
+				return a < b;
 			});
+		QStringList topGroupOrder = pluginGroupOrder;
+		for (const QString& group : inferredGroupOrder)
+		{
+			if (!topGroupOrder.contains(group))
+			{
+				topGroupOrder.append(group);
+			}
+		}
+
+		QHash<QString, std::vector<int>> entriesByTopGroup;
+		for (int i = 0; i < static_cast<int>(rawEntries.size()); ++i)
+		{
+			entriesByTopGroup[rawEntries[static_cast<std::size_t>(i)].topGroup].push_back(i);
+		}
+
+		const auto appendBucket = [&](const std::vector<int>& bucket, const QString& groupPath)
+		{
+			std::vector<int> ordered = bucket;
+			bool hasVertical = false;
+			for (const int index : ordered)
+			{
+				if (rawEntries[static_cast<std::size_t>(index)].verticalSlider)
+				{
+					hasVertical = true;
+					break;
+				}
+			}
+			if (hasVertical)
+			{
+				std::vector<int> reordered;
+				reordered.reserve(ordered.size());
+				bool inserted = false;
+				for (const int index : ordered)
+				{
+					if (rawEntries[static_cast<std::size_t>(index)].verticalSlider)
+					{
+						if (!inserted)
+						{
+							for (const int verticalIndex : ordered)
+							{
+								if (rawEntries[static_cast<std::size_t>(verticalIndex)].verticalSlider)
+								{
+									reordered.push_back(verticalIndex);
+								}
+							}
+							inserted = true;
+						}
+						continue;
+					}
+					reordered.push_back(index);
+				}
+				ordered = std::move(reordered);
+			}
+			for (const int index : ordered)
+			{
+				Entry entry = rawEntries[static_cast<std::size_t>(index)];
+				entry.group = groupPath;
+				m_entries.push_back(std::move(entry));
+			}
+		};
+
+		for (const QString& topGroup : topGroupOrder)
+		{
+			const auto groupIt = entriesByTopGroup.constFind(topGroup);
+			if (groupIt == entriesByTopGroup.cend() || groupIt.value().empty())
+			{
+				continue;
+			}
+			const std::vector<int>& groupEntries = groupIt.value();
+			const int groupSize = static_cast<int>(groupEntries.size());
+
+			QHash<QString, QString> prefixDisplay;
+			QHash<QString, int> prefixCounts;
+			QHash<int, QStringList> entryPrefixes;
+			for (const int index : groupEntries)
+			{
+				const QStringList tokens = lowercaseWords(rawEntries[static_cast<std::size_t>(index)].name);
+				const int maxPrefixTokens = std::min(5, static_cast<int>(tokens.size()) - 1);
+				for (int length = 2; length <= maxPrefixTokens; ++length)
+				{
+					const QString key = tokens.mid(0, length).join(QLatin1Char(' '));
+					++prefixCounts[key];
+					if (!prefixDisplay.contains(key))
+					{
+						prefixDisplay.insert(key,
+							rawEntries[static_cast<std::size_t>(index)].name
+								.split(QLatin1Char(' '), Qt::SkipEmptyParts)
+								.mid(0, length).join(QLatin1Char(' ')));
+					}
+					entryPrefixes[index].append(key);
+				}
+			}
+
+			const int maxFamilySize = groupSize <= 12 ? groupSize : groupSize / 2;
+			QHash<QString, std::vector<int>> families;
+			QHash<QString, int> familyFirstIndex;
+			std::vector<int> leftovers;
+			int familyEntryCount = 0;
+			for (int position = 0; position < groupSize; ++position)
+			{
+				const int index = groupEntries[static_cast<std::size_t>(position)];
+				QString bestPrefix;
+				int bestScore = -1;
+				for (const QString& prefix : entryPrefixes.value(index))
+				{
+					const int count = prefixCounts.value(prefix);
+					if (count < 2 || count >= maxFamilySize)
+					{
+						continue;
+					}
+					const int score = count * 100
+						+ static_cast<int>(prefix.count(QLatin1Char(' '))) + 1;
+					if (score > bestScore)
+					{
+						bestScore = score;
+						bestPrefix = prefix;
+					}
+				}
+				if (bestPrefix.isEmpty())
+				{
+					leftovers.push_back(index);
+				}
+				else
+				{
+					if (!families.contains(bestPrefix))
+					{
+						familyFirstIndex.insert(bestPrefix, position);
+					}
+					families[bestPrefix].push_back(index);
+					++familyEntryCount;
+				}
+			}
+
+			const double coverage = groupSize > 0
+				? static_cast<double>(familyEntryCount) / groupSize
+				: 0.0;
+			const bool split = families.size() >= 2 && coverage >= 0.6;
+
+			if (split)
+			{
+				struct Bucket
+				{
+					QString label;
+					std::vector<int> indices;
+					int firstIndex = 0;
+				};
+				std::vector<Bucket> buckets;
+				for (auto familyIt = families.begin(); familyIt != families.end(); ++familyIt)
+				{
+					Bucket bucket;
+					bucket.label = prefixDisplay.value(familyIt.key(), familyIt.key());
+					bucket.indices = familyIt.value();
+					bucket.firstIndex = familyFirstIndex.value(familyIt.key(), groupSize);
+					buckets.push_back(std::move(bucket));
+				}
+				if (!leftovers.empty())
+				{
+					Bucket bucket;
+					bucket.label = topGroup.contains(QStringLiteral("global"), Qt::CaseInsensitive)
+						? QStringLiteral("Global")
+						: QStringLiteral("General");
+					bucket.indices = leftovers;
+					bucket.firstIndex = groupSize;
+					for (int position = 0; position < groupSize; ++position)
+					{
+						const int index = groupEntries[static_cast<std::size_t>(position)];
+						if (std::find(leftovers.begin(), leftovers.end(), index) != leftovers.end())
+						{
+							bucket.firstIndex = position;
+							break;
+						}
+					}
+					buckets.push_back(std::move(bucket));
+				}
+				std::stable_sort(buckets.begin(), buckets.end(),
+					[](const Bucket& a, const Bucket& b)
+					{
+						return a.firstIndex < b.firstIndex;
+					});
+				for (const Bucket& bucket : buckets)
+				{
+					appendBucket(bucket.indices,
+						topGroup + QStringLiteral(" / ") + bucket.label);
+				}
+			}
+			else
+			{
+				appendBucket(groupEntries, topGroup);
+			}
+			m_groupOrder.append(topGroup);
+		}
+
+		for (int i = 0; i < static_cast<int>(m_entries.size()); ++i)
+		{
+			m_entries[static_cast<std::size_t>(i)].sortKey =
+				QStringLiteral("%1").arg(i, 6, 10, QLatin1Char('0'));
 		}
 	}
 
@@ -305,8 +669,8 @@ void PluginParameterPanel::rebuildGroupCombo()
 	int ungroupedCount = 0;
 	for (const auto& entry : m_entries)
 	{
-		if (entry.group.isEmpty()) { ++ungroupedCount; }
-		else { ++counts[entry.group]; }
+		if (entry.topGroup.isEmpty()) { ++ungroupedCount; }
+		else { ++counts[entry.topGroup]; }
 	}
 
 	m_groupCombo->addItem(tr("All groups (%1)").arg(m_entries.size()), QString());
@@ -527,8 +891,8 @@ void PluginParameterPanel::rebuildVisibleControls()
 	{
 		const bool groupMatch = m_activeGroupFilter.isEmpty()
 			|| (m_activeGroupFilter == QLatin1String("__general__")
-				? entry.group.isEmpty()
-				: entry.group == m_activeGroupFilter);
+				? entry.topGroup.isEmpty()
+				: entry.topGroup == m_activeGroupFilter);
 		const bool textMatch = needle.isEmpty() || entry.searchKey.contains(needle);
 		if (!groupMatch || !textMatch) { continue; }
 		++m_matchedCount;

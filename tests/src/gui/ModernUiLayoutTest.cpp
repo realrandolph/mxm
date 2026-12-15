@@ -34,6 +34,7 @@
 #include <QLineEdit>
 #include <QPushButton>
 #include <QScrollBar>
+#include <QSet>
 #include <QSplitter>
 #include <QTest>
 #include <QToolButton>
@@ -434,6 +435,210 @@ private slots:
 			QCOMPARE(panel.matchedParameterCount(), 1);
 			QCOMPARE(panel.renderedParameterCount(), 1);
 			QCOMPARE(panel.scrollArea()->verticalScrollBar()->maximum(), 0);
+		}
+	}
+
+	void semanticGroupsAndSpatialArrangement()
+	{
+		struct SemanticMockPlugin : bridge::IPlugin
+		{
+			std::vector<bridge::ParameterInfo> params;
+
+			bool isValid() const override { return true; }
+			QString name() const override { return QStringLiteral("SemanticSynth"); }
+			bool initialize(double, int32_t) override { return true; }
+			int32_t audioBusCount(bridge::BusDirection dir) const override
+			{
+				return dir == bridge::BusDirection::Output ? 1 : 0;
+			}
+			bool audioBusInfo(bridge::BusDirection dir, int32_t index,
+				bridge::AudioBusInfo& out) const override
+			{
+				if (dir != bridge::BusDirection::Output || index != 0) { return false; }
+				out = {0, QStringLiteral("Main"), 2, true,
+					QStringLiteral("output.main"), AudioChannelLayout::stereo()};
+				return true;
+			}
+			int audioInputCount() const override { return 0; }
+			int audioOutputCount() const override { return 2; }
+			void process(float* const*, float* const*, int32_t,
+				const bridge::ProcessContext&) override {}
+			int32_t parameterCount() const override
+			{
+				return static_cast<int32_t>(params.size());
+			}
+			bool parameterInfo(int32_t index, bridge::ParameterInfo& out) const override
+			{
+				if (index < 0 || index >= static_cast<int32_t>(params.size())) { return false; }
+				out = params[static_cast<std::size_t>(index)];
+				return true;
+			}
+			QString formatParameterValue(uint32_t id, float norm) const override
+			{
+				if (id == 100 || id == 101 || id == 102 || id == 103 ||
+					id == 104 || id == 105)
+				{
+					return QStringLiteral("%1 %").arg(norm * 100.0f, 0, 'f', 1);
+				}
+				if (id == 106 || id == 107)
+				{
+					return QStringLiteral("%1 ms").arg(norm * 1000.0f, 0, 'f', 1);
+				}
+				if (id == 108 || id == 110)
+				{
+					static const char* shapes[] = {"Linear", "Convex", "Concave"};
+					return QString::fromLatin1(shapes[std::clamp(
+						static_cast<int>(std::lround(norm * 2.0f)), 0, 2)]);
+				}
+				if (id == 120 || id == 121 || id == 122 || id == 123 ||
+					id == 124 || id == 125)
+				{
+					return QStringLiteral("%1 dB").arg(-48.0f + norm * 48.0f, 0, 'f', 1);
+				}
+				if (id == 126 || id == 127 || id == 128)
+				{
+					return norm < 0.5f ? QStringLiteral("Off") : QStringLiteral("Reverb");
+				}
+				return {};
+			}
+		};
+
+		// Ungrouped plugin: semantic categories, repeated name-family sections,
+		// and contiguous vertical sliders within a family.
+		{
+			auto mock = std::make_unique<SemanticMockPlugin>();
+			auto addParam = [&mock](uint32_t id, const QString& name, const QString& group)
+			{
+				bridge::ParameterInfo info;
+				info.id = id;
+				info.name = name;
+				info.group = group;
+				info.flags = bridge::ParameterInfo::CanAutomate;
+				mock->params.push_back(info);
+			};
+			addParam(90, QStringLiteral("Bypass"), {});
+			addParam(100, QStringLiteral("Osc 1 Pitch"), {});
+			addParam(101, QStringLiteral("Osc 1 Shape"), {});
+			addParam(102, QStringLiteral("Osc 2 Pitch"), {});
+			addParam(103, QStringLiteral("Osc 2 Shape"), {});
+			addParam(104, QStringLiteral("Filter Cutoff"), {});
+			addParam(105, QStringLiteral("Filter Resonance"), {});
+			addParam(106, QStringLiteral("Amp EG Attack"), {});
+			addParam(108, QStringLiteral("Amp EG Attack Shape"), {});
+			addParam(107, QStringLiteral("Amp EG Decay"), {});
+			addParam(110, QStringLiteral("Amp EG Decay Shape"), {});
+			addParam(91, QStringLiteral("MIDI CC 1"), {});
+
+			Model owner(nullptr);
+			MxmPluginBridge bridge(&owner, std::move(mock));
+			bridge.init();
+
+			PluginParameterPanel panel(&bridge);
+			QCOMPARE(panel.groups(), QStringList({
+				QStringLiteral("Global & Controls"),
+				QStringLiteral("Oscillator"),
+				QStringLiteral("Filter"),
+				QStringLiteral("Envelope"),
+				QStringLiteral("MIDI & Mapping")
+			}));
+
+			panel.resize(520, 700);
+			panel.show();
+			QVERIFY(QTest::qWaitForWindowExposed(&panel));
+			QCoreApplication::processEvents();
+
+			QSet<QString> headerTexts;
+			for (auto* label : panel.findChildren<QLabel*>())
+			{
+				if (label->objectName().startsWith(QStringLiteral("controlGroupHeader:")))
+				{
+					headerTexts.insert(label->text());
+				}
+			}
+			QVERIFY(headerTexts.contains(QStringLiteral("Oscillator")));
+			QVERIFY(headerTexts.contains(QStringLiteral("Osc 1")));
+			QVERIFY(headerTexts.contains(QStringLiteral("Osc 2")));
+			QVERIFY(headerTexts.contains(QStringLiteral("Filter")));
+			QVERIFY(headerTexts.contains(QStringLiteral("Envelope")));
+
+			NeoSlider* attack = nullptr;
+			NeoSlider* decay = nullptr;
+			for (auto* slider : panel.findChildren<NeoSlider*>())
+			{
+				if (slider->accessibleName() == QStringLiteral("Amp EG Attack"))
+				{
+					attack = slider;
+				}
+				else if (slider->accessibleName() == QStringLiteral("Amp EG Decay"))
+				{
+					decay = slider;
+				}
+			}
+			QVERIFY(attack != nullptr);
+			QVERIFY(decay != nullptr);
+			const auto panelY = [&panel](QWidget* widget)
+			{
+				return widget->mapTo(&panel, QPoint(0, 0)).y();
+			};
+			QCOMPARE(panelY(attack), panelY(decay));
+
+			NeoMultiSwitch* shape = nullptr;
+			for (auto* control : panel.findChildren<NeoMultiSwitch*>())
+			{
+				if (control->accessibleName() == QStringLiteral("Amp EG Attack Shape"))
+				{
+					shape = control;
+				}
+			}
+			QVERIFY(shape != nullptr);
+			QVERIFY(panelY(shape) > panelY(attack));
+		}
+
+		// Plugin-declared group path is normalized, and repeated FX families are
+		// split into positioned sub-sections.
+		{
+			auto mock = std::make_unique<SemanticMockPlugin>();
+			auto addParam = [&mock](uint32_t id, const QString& name, const QString& group)
+			{
+				bridge::ParameterInfo info;
+				info.id = id;
+				info.name = name;
+				info.group = group;
+				info.flags = bridge::ParameterInfo::CanAutomate;
+				mock->params.push_back(info);
+			};
+			addParam(120, QStringLiteral("FX A1 FX Type"), QStringLiteral("Root / Global & FX"));
+			addParam(121, QStringLiteral("FX A1 Param 1"), QStringLiteral("Root / Global & FX"));
+			addParam(122, QStringLiteral("FX A1 Param 2"), QStringLiteral("Root / Global & FX"));
+			addParam(123, QStringLiteral("FX A2 FX Type"), QStringLiteral("Root / Global & FX"));
+			addParam(124, QStringLiteral("FX A2 Param 1"), QStringLiteral("Root / Global & FX"));
+			addParam(125, QStringLiteral("FX A2 Param 2"), QStringLiteral("Root / Global & FX"));
+			addParam(126, QStringLiteral("Global Volume"), QStringLiteral("Root / Global & FX"));
+			addParam(127, QStringLiteral("Character"), QStringLiteral("Root / Global & FX"));
+
+			Model owner(nullptr);
+			MxmPluginBridge bridge(&owner, std::move(mock));
+			bridge.init();
+
+			PluginParameterPanel panel(&bridge);
+			QCOMPARE(panel.groups(), QStringList({QStringLiteral("Global & FX")}));
+			panel.resize(480, 600);
+			panel.show();
+			QVERIFY(QTest::qWaitForWindowExposed(&panel));
+			QCoreApplication::processEvents();
+
+			QSet<QString> headerTexts;
+			for (auto* label : panel.findChildren<QLabel*>())
+			{
+				if (label->objectName().startsWith(QStringLiteral("controlGroupHeader:")))
+				{
+					headerTexts.insert(label->text());
+				}
+			}
+			QVERIFY(headerTexts.contains(QStringLiteral("Global & FX")));
+			QVERIFY(headerTexts.contains(QStringLiteral("FX A1")));
+			QVERIFY(headerTexts.contains(QStringLiteral("FX A2")));
+			QVERIFY(headerTexts.contains(QStringLiteral("Global")));
 		}
 	}
 

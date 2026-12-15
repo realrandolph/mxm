@@ -111,9 +111,11 @@ private:
 		int paramIndex = -1;
 		QString name;
 		QString unit;
+		QString topGroup;
 		QString group;
 		QString searchKey;
 		QString sortKey;
+		bool verticalSlider = false;
 		QWidget* cell = nullptr;
 	};
 

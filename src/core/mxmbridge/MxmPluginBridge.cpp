@@ -161,19 +161,25 @@ auto isVerticalSliderParameter(const QString& name, const QString& group) -> boo
 {
 	const QString lowerName = name.toLower();
 	const QString lowerGroup = group.toLower();
-	const bool isModulationStage = lowerGroup.contains(QStringLiteral("envelope"))
-		|| lowerGroup.contains(QStringLiteral("lfo"))
-		|| lowerGroup.contains(QStringLiteral("modulator"));
-	if (!isModulationStage)
-	{
-		return false;
-	}
-	return lowerName.contains(QStringLiteral("attack"))
+	const bool hasStageName = lowerName.contains(QStringLiteral("attack"))
 		|| lowerName.contains(QStringLiteral("decay"))
 		|| lowerName.contains(QStringLiteral("sustain"))
 		|| lowerName.contains(QStringLiteral("release"))
 		|| lowerName.contains(QStringLiteral("hold"))
 		|| lowerName.contains(QStringLiteral("delay"));
+	if (!hasStageName)
+	{
+		return false;
+	}
+	const bool hasModulationContext = lowerGroup.contains(QStringLiteral("envelope"))
+		|| lowerGroup.contains(QStringLiteral("lfo"))
+		|| lowerGroup.contains(QStringLiteral("modulator"))
+		|| lowerName.contains(QStringLiteral("envelope"))
+		|| lowerName.contains(QStringLiteral(" eg "))
+		|| lowerName.startsWith(QStringLiteral("eg "))
+		|| lowerName.contains(QStringLiteral("lfo"))
+		|| lowerName.contains(QStringLiteral("modulator"));
+	return hasModulationContext;
 }
 
 auto isSegmentedChoiceSet(const QStringList& choices) -> bool
