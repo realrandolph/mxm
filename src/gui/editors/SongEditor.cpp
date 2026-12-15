@@ -27,14 +27,12 @@
 #include <algorithm>
 #include <cmath>
 
+#include <QAbstractButton>
 #include <QAction>
-#include <QIcon>
-#include <QImage>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QMdiArea>
 #include <QPainter>
-#include <QPixmap>
 #include <QScrollBar>
 #include <QSlider>
 #include <QStyle>
@@ -67,6 +65,94 @@
 
 namespace mxm::gui
 {
+
+namespace
+{
+
+//! Crisp procedural Neo-Machina console button for restoring the tiled workspace layout.
+class WorkspaceLayoutButton final : public QAbstractButton
+{
+public:
+	explicit WorkspaceLayoutButton(QWidget* parent = nullptr)
+		: QAbstractButton(parent)
+	{
+		setObjectName(QStringLiteral("resetWorkspaceLayoutButton"));
+		setText(tr("LAYOUT"));
+		setCursor(Qt::PointingHandCursor);
+		setAttribute(Qt::WA_Hover, true);
+		setFixedSize(66, 48);
+		setToolTip(tr("Restore default workspace layout (Ctrl+Shift+0)\n"
+			"Tiles Song Editor and Mixer while keeping other open windows on top."));
+	}
+
+protected:
+	void paintEvent(QPaintEvent*) override
+	{
+		QPainter p(this);
+		p.setRenderHint(QPainter::Antialiasing, true);
+		p.setRenderHint(QPainter::TextAntialiasing, true);
+
+		const bool hovered = underMouse();
+		const bool pressed = isDown();
+		const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+
+		// Console bay background matching adjacent telemetry bay
+		p.setPen(Qt::NoPen);
+		p.setBrush(pressed ? theme::recessedBg() : (hovered ? theme::surfaceBg() : QColor(0x13, 0x18, 0x22)));
+		p.drawRoundedRect(r, 4.0, 4.0);
+
+		if (hovered || pressed)
+		{
+			QRadialGradient glow(r.center(), r.width() * 0.7);
+			glow.setColorAt(0.0, theme::withAlpha(theme::neonCyan(), pressed ? 72 : 42));
+			glow.setColorAt(1.0, Qt::transparent);
+			p.setBrush(glow);
+			p.drawRoundedRect(r, 4.0, 4.0);
+		}
+
+		// Crisp border (glowing cyan on hover/press)
+		p.setBrush(Qt::NoBrush);
+		p.setPen(QPen((hovered || pressed) ? theme::neonCyan() : QColor(0x25, 0x30, 0x44), 1.0));
+		p.drawRoundedRect(r, 4.0, 4.0);
+
+		// Crisp 2-pane studio layout wireframe icon (Song Editor top + Mixer bottom)
+		const qreal iw = 28.0;
+		const qreal ix = (width() - iw) * 0.5;
+		const qreal iy = 7.0;
+		const QColor frameCol = (hovered || pressed) ? theme::textPrimary() : theme::textSecondary();
+		const QColor accentCol = theme::neonCyan();
+
+		// Upper pane (Song Editor) with glowing cyan top bar
+		const QRectF topPane(ix, iy, iw, 10.0);
+		p.setPen(QPen(frameCol, 1.15));
+		p.setBrush(theme::withAlpha(accentCol, hovered ? 52 : 30));
+		p.drawRoundedRect(topPane, 1.8, 1.8);
+		p.setPen(QPen(accentCol.lighter(120), 1.4));
+		p.drawLine(QLineF(topPane.left() + 1.2, topPane.top() + 0.6, topPane.right() - 1.2, topPane.top() + 0.6));
+		p.setPen(QPen(theme::withAlpha(frameCol, 150), 1.0));
+		p.drawLine(QLineF(topPane.left() + 4.0, topPane.top() + 4.5, topPane.right() - 6.0, topPane.top() + 4.5));
+		p.drawLine(QLineF(topPane.left() + 4.0, topPane.top() + 7.2, topPane.right() - 10.0, topPane.top() + 7.2));
+
+		// Lower pane (Mixer) with mini channel ticks
+		const QRectF botPane(ix, iy + 12.0, iw, 7.0);
+		p.setPen(QPen(frameCol, 1.15));
+		p.setBrush(theme::withAlpha(frameCol, hovered ? 36 : 20));
+		p.drawRoundedRect(botPane, 1.6, 1.6);
+		p.setPen(QPen(theme::withAlpha(accentCol, hovered ? 210 : 145), 1.1));
+		for (int i = 0; i < 4; ++i)
+		{
+			const qreal fx = botPane.left() + 5.0 + i * 6.0;
+			p.drawLine(QLineF(fx, botPane.top() + 2.0, fx, botPane.bottom() - 1.8));
+		}
+
+		// Tracked cockpit micro-legend matching TIME SIG / DSP
+		p.setFont(theme::microLegendFont(font(), 9, true));
+		p.setPen(pressed ? theme::neonCyan() : (hovered ? theme::textPrimary() : theme::textSecondary()));
+		p.drawText(QRectF(2.0, 29.0, width() - 4.0, 15.0), Qt::AlignCenter, text());
+	}
+};
+
+} // namespace
 
 namespace
 {
@@ -253,50 +339,8 @@ SongEditor::SongEditor( Song * song ) :
 
 	getGUI()->mainWindow()->addSpacingToToolBar(8);
 
-	// Procedural 2x HiDPI icon for restoring the tiled Song Editor + Mixer workspace layout
-	auto makeLayoutIcon = [](const QColor& frameColor, const QColor& accentColor) {
-		constexpr int w = 22;
-		constexpr int h = 18;
-		constexpr qreal dpr = 2.0;
-		QImage img(w * 2, h * 2, QImage::Format_ARGB32_Premultiplied);
-		img.setDevicePixelRatio(dpr);
-		img.fill(Qt::transparent);
-		QPainter p(&img);
-		p.setRenderHint(QPainter::Antialiasing, true);
-		p.setPen(QPen(frameColor, 1.3));
-		p.setBrush(theme::withAlpha(accentColor, 32));
-		p.drawRoundedRect(QRectF(1.5, 1.5, w - 3.0, 8.5), 1.8, 1.8);
-		p.setBrush(theme::withAlpha(frameColor, 26));
-		p.drawRoundedRect(QRectF(1.5, 11.5, w - 3.0, 5.0), 1.5, 1.5);
-		p.setPen(QPen(accentColor, 1.4));
-		p.drawLine(QLineF(2.5, 2.0, w - 2.5, 2.0));
-		p.end();
-		QPixmap pm = QPixmap::fromImage(img);
-		pm.setDevicePixelRatio(dpr);
-		return pm;
-	};
-
-	QIcon layoutIcon;
-	layoutIcon.addPixmap(makeLayoutIcon(theme::textSecondary(), theme::neonCyan()), QIcon::Normal, QIcon::Off);
-	layoutIcon.addPixmap(makeLayoutIcon(theme::textPrimary(), theme::neonCyan()), QIcon::Active, QIcon::Off);
-
-	auto* resetLayoutBtn = new QToolButton(tb);
-	resetLayoutBtn->setObjectName(QStringLiteral("resetWorkspaceLayoutButton"));
-	resetLayoutBtn->setIcon(layoutIcon);
-	resetLayoutBtn->setIconSize(QSize(22, 18));
-	resetLayoutBtn->setText(tr("LAYOUT"));
-	resetLayoutBtn->setFont(theme::microLegendFont(resetLayoutBtn->font(), 9, true));
-	resetLayoutBtn->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
-	resetLayoutBtn->setCursor(Qt::PointingHandCursor);
-	resetLayoutBtn->setFixedSize(56, 48);
-	resetLayoutBtn->setToolTip(tr("Restore default workspace layout (Ctrl+Shift+0)\n"
-		"Tiles Song Editor and Mixer while keeping other open windows on top."));
-	resetLayoutBtn->setStyleSheet(QStringLiteral(
-		"QToolButton { background-color: #131822; color: #9baac0; border: 1px solid #253044;"
-		" border-radius: 4px; padding: 5px 4px 3px 4px; }"
-		"QToolButton:hover { background-color: #1d2636; color: #e2eaf5; border-color: #2ee6d6; }"
-		"QToolButton:pressed { background-color: #101520; color: #2ee6d6; border-color: #2ee6d6; }"));
-	connect(resetLayoutBtn, &QToolButton::clicked,
+	auto* resetLayoutBtn = new WorkspaceLayoutButton(tb);
+	connect(resetLayoutBtn, &QAbstractButton::clicked,
 		getGUI()->mainWindow(), &MainWindow::resetDefaultWorkspaceLayout);
 
 	getGUI()->mainWindow()->addWidgetToToolBar(resetLayoutBtn);
