@@ -446,6 +446,16 @@ void MxmPluginBridge::queueAllPendingParameters()
 					prev = v;
 				}
 			}
+			// ValueBuffer::interpolate stops at (n-1)/n; land on the exact model target
+			// for manual/UI parameter changes so endpoints like 0.0 or 1.0 are reached cleanly.
+			if (n > 0 && !p.model->controllerConnection())
+			{
+				const float target = normalizedValue(static_cast<int>(i));
+				if (target != prev)
+				{
+					m_plugin->queueParameterChange(p.id, target, n - 1);
+				}
+			}
 		}
 		else
 		{

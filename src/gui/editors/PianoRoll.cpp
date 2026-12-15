@@ -5700,12 +5700,16 @@ PianoRollWindow::PianoRollWindow() :
 	noteToolsButton->addAction(minLengthAction);
 	noteToolsButton->addAction(maxLengthAction);
 	noteToolsButton->addAction(reverseAction);
-	noteToolsButton->addSeparator();
+	auto* sep1 = new QAction(noteToolsButton);
+	sep1->setSeparator(true);
+	noteToolsButton->addAction(sep1);
 	noteToolsButton->addAction(humanizeAction);
 	noteToolsButton->addAction(legatoAction);
 	noteToolsButton->addAction(staccatoAction);
 	noteToolsButton->addAction(velTransformAction);
-	noteToolsButton->addSeparator();
+	auto* sep2 = new QAction(noteToolsButton);
+	sep2->setSeparator(true);
+	noteToolsButton->addAction(sep2);
 	noteToolsButton->addAction(snapScaleAction);
 	noteToolsButton->addAction(invertPitchAction);
 

@@ -69,7 +69,6 @@ private:
 	VstEffect * m_effect;
 	QPushButton * m_selPresetButton = nullptr;
 	int m_lastPosInMenu = 0;
-	bool m_vstGuiVisible = true;
 
 	friend class gui::VstEffectControlDialog;
 };

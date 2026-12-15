@@ -30,6 +30,8 @@
 #include "MxmBridge.h"
 #include "mxm_export.h"
 
+class QTimer;
+
 namespace mxm
 {
 
@@ -79,7 +81,7 @@ private:
 	bool m_attached = false;
 	bool m_resizingFromPlugin = false;
 	std::function<void()> m_idleSyncCallback;
-	class QTimer* m_syncTimer = nullptr;
+	QTimer* m_syncTimer = nullptr;
 };
 
 } // namespace gui

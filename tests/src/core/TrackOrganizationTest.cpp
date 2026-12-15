@@ -24,6 +24,7 @@
 #include <QDomDocument>
 #include <QtTest>
 
+#include "Engine.h"
 #include "Track.h"
 #include "TrackContainer.h"
 
@@ -65,6 +66,16 @@ class TrackOrganizationTest : public QObject
 	Q_OBJECT
 
 private slots:
+	void initTestCase()
+	{
+		Engine::init(true);
+	}
+
+	void cleanupTestCase()
+	{
+		Engine::destroy();
+	}
+
 	void nestedFoldersCollapseAndCyclePrevention()
 	{
 		DummyContainer tc;

@@ -46,6 +46,7 @@ class QLabel;
 class QPushButton;
 class QScrollBar;
 class QMenu;
+class QTimer;
 class QToolButton;
 
 namespace mxm
@@ -412,7 +413,7 @@ private:
 	void applyNoteTransform(const std::function<void(NoteVector&)>& transform);
 
 	TimePos m_currentPosition;
-	class QTimer* m_selectAutoScrollTimer = nullptr;
+	QTimer* m_selectAutoScrollTimer = nullptr;
 	int m_selectAutoScrollDelta = 0;
 	bool m_scaleLock = false;
 	bool m_propDragRampActive = false;

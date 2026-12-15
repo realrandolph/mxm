@@ -33,6 +33,7 @@
 #include <QSortFilterProxyModel>
 #include <QStandardItemModel>
 
+class QPushButton;
 class QScrollArea;
 class QTableView;
 class QLineEdit;
@@ -106,7 +107,7 @@ private:
 	QTableView* m_pluginList;
 	QScrollArea* m_scrollArea;
 	QLineEdit* m_filterEdit;
-	class QPushButton* m_diagButton = nullptr;
+	QPushButton* m_diagButton = nullptr;
 };
 
 } // namespace mxm::gui

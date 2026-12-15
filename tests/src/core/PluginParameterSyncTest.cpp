@@ -30,6 +30,7 @@
 #include <QtTest>
 
 #include "AutomatableModel.h"
+#include "Engine.h"
 #include "MxmBridge.h"
 #include "MxmPluginBridge.h"
 
@@ -155,6 +156,16 @@ class PluginParameterSyncTest : public QObject
 	Q_OBJECT
 
 private slots:
+	void initTestCase()
+	{
+		Engine::init(true);
+	}
+
+	void cleanupTestCase()
+	{
+		Engine::destroy();
+	}
+
 	void modelsMetadataAndBidirectionalSync()
 	{
 		Model owner(nullptr, QStringLiteral("owner"));

@@ -55,8 +55,6 @@ void VstEffectControls::loadSettings( const QDomElement & _this )
 	}
 
 	loadVst2BridgeSettings( m_effect->bridge().get(), m_effect->vst2Plugin(), _this );
-	const auto* vst2 = m_effect->vst2Plugin();
-	m_vstGuiVisible = vst2 != nullptr ? vst2->savedEditorVisible().value_or( true ) : true;
 }
 
 
@@ -84,9 +82,7 @@ int VstEffectControls::controlCount()
 
 gui::EffectControlDialog* VstEffectControls::createView()
 {
-	auto dialog = new gui::VstEffectControlDialog( this );
-	dialog->togglePluginUI( m_vstGuiVisible );
-	return dialog;
+	return new gui::VstEffectControlDialog( this );
 }
 
 

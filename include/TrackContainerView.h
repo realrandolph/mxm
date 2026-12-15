@@ -36,6 +36,7 @@
 #include "TimePos.h"
 
 
+class QHBoxLayout;
 class QVBoxLayout;
 
 namespace mxm
@@ -195,7 +196,7 @@ private:
 	scrollArea * m_scrollArea;
 	QVBoxLayout * m_scrollLayout;
 	QWidget* m_orgBar = nullptr;
-	class QHBoxLayout* m_orgBarLayout = nullptr;
+	QHBoxLayout* m_orgBarLayout = nullptr;
 
 	float m_ppb;
 

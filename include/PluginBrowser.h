@@ -30,6 +30,9 @@
 #include "SideBarWidget.h"
 #include "Plugin.h"
 
+class QLabel;
+class QLineEdit;
+class QPushButton;
 class QTreeWidget;
 
 namespace mxm::gui
@@ -62,9 +65,9 @@ private:
 
 	QWidget * m_view;
 	QTreeWidget * m_descTree;
-	class QLabel* m_statusLabel = nullptr;
-	class QLineEdit* m_searchBar = nullptr;
-	class QPushButton* m_diagButton = nullptr;
+	QLabel* m_statusLabel = nullptr;
+	QLineEdit* m_searchBar = nullptr;
+	QPushButton* m_diagButton = nullptr;
 };
 
 

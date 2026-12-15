@@ -466,7 +466,7 @@ QSize Vst2Plugin::editorSize() const
 	return m_vst ? m_vst->editorSize() : QSize{};
 }
 
-void Vst2Plugin::setEditorResizeCallback(EditorResizeCallback callback)
+void Vst2Plugin::setEditorResizeCallback(std::function<void(int32_t, int32_t)> callback)
 {
 	m_resizeCallback = std::move(callback);
 }
