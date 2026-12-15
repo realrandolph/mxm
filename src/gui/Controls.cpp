@@ -29,6 +29,7 @@
 #include <QVBoxLayout>
 
 #include "ComboBox.h"
+#include "FontHelper.h"
 #include "LcdSpinBox.h"
 #include "LedCheckBox.h"
 #include "Knob.h"
@@ -55,7 +56,7 @@ FloatModel *KnobControl::model() { return m_knob->model(); }
 AutomatableModelView* KnobControl::modelView() { return m_knob; }
 
 KnobControl::KnobControl(const QString& text, QWidget *parent) :
-	m_knob(new Knob(KnobType::Bright26, text, parent)) {}
+	m_knob(new Knob(KnobType::Bright26, text, SMALL_FONT_SIZE, parent)) {}
 
 
 void ComboControl::setText(const QString &text) { m_label->setText(text); }
@@ -71,13 +72,17 @@ AutomatableModelView* ComboControl::modelView() { return m_combo; }
 
 ComboControl::ComboControl(QWidget *parent) :
 	m_widget(new QWidget(parent)),
-	m_combo(new ComboBox(nullptr)),
+	m_combo(new ComboBox(m_widget)),
 	m_label(new QLabel(m_widget))
 {
-	m_combo->setFixedSize(64, ComboBox::DEFAULT_HEIGHT);
+	m_combo->setFixedSize(76, ComboBox::DEFAULT_HEIGHT);
+	m_label->setAlignment(Qt::AlignHCenter | Qt::AlignTop);
+	m_label->setFont(adjustedToPixelSize(m_label->font(), SMALL_FONT_SIZE));
 	auto vbox = new QVBoxLayout(m_widget);
-	vbox->addWidget(m_combo);
-	vbox->addWidget(m_label);
+	vbox->setContentsMargins(0, 0, 0, 0);
+	vbox->setSpacing(2);
+	vbox->addWidget(m_combo, 0, Qt::AlignHCenter);
+	vbox->addWidget(m_label, 0, Qt::AlignHCenter);
 	m_combo->repaint();
 }
 
@@ -98,12 +103,16 @@ AutomatableModelView* CheckControl::modelView() { return m_checkBox; }
 
 CheckControl::CheckControl(QWidget *parent) :
 	m_widget(new QWidget(parent)),
-	m_checkBox(new LedCheckBox(nullptr, QString(), LedCheckBox::LedColor::Green)),
+	m_checkBox(new LedCheckBox(m_widget, QString(), LedCheckBox::LedColor::Green, false)),
 	m_label(new QLabel(m_widget))
 {
+	m_label->setAlignment(Qt::AlignHCenter | Qt::AlignTop);
+	m_label->setFont(adjustedToPixelSize(m_label->font(), SMALL_FONT_SIZE));
 	auto vbox = new QVBoxLayout(m_widget);
-	vbox->addWidget(m_checkBox);
-	vbox->addWidget(m_label);
+	vbox->setContentsMargins(0, 0, 0, 0);
+	vbox->setSpacing(3);
+	vbox->addWidget(m_checkBox, 0, Qt::AlignHCenter);
+	vbox->addWidget(m_label, 0, Qt::AlignHCenter);
 }
 
 

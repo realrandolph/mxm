@@ -37,7 +37,9 @@
 
 
 class QHBoxLayout;
+class QLineEdit;
 class QPushButton;
+class QScrollArea;
 class QMdiSubWindow;
 namespace mxm
 {
@@ -107,18 +109,14 @@ protected:
 	void modelChanged(Lv2ControlBase* ctrlBase);
 
 private:
-	enum Rows
-	{
-		ButtonRow,
-		ProcRow
-	};
-
 	static AutoLilvNode uri(const char *uriStr);
 	LinkedModelGroupView* getGroupView() override { return m_procView; }
 	void onHelpWindowClosed();
 	void closeNativeUi();
 
-	Lv2ViewProc* m_procView;
+	Lv2ViewProc* m_procView = nullptr;
+	QScrollArea* m_scrollArea = nullptr;
+	QLineEdit* m_searchEdit = nullptr;
 	QWidget* m_pluginWidget = nullptr;
 	Lv2ControlBase* m_ctrlBase = nullptr;
 #ifdef MXM_HAVE_LV2_UI

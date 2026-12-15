@@ -586,8 +586,11 @@ void InstrumentTrackWindow::updateInstrumentView()
 		m_tabWidget->addTab( m_instrumentView, tr( "Plugin" ), "plugin_tab", 0 );
 		m_tabWidget->setActiveTab( 0 );
 
-		m_tabWidget->setMinimumSize(m_instrumentViewAspect.width() + 4,
-			m_instrumentViewAspect.height() + GRAPHIC_TAB_HEIGHT - 1);
+		const QSize minViewSize = m_instrumentView->isResizable()
+			? m_instrumentView->minimumSizeHint().expandedTo(m_instrumentView->minimumSize())
+			: m_instrumentViewAspect;
+		m_tabWidget->setMinimumSize(minViewSize.width() + 4,
+			minViewSize.height() + GRAPHIC_TAB_HEIGHT - 1);
 
 		m_ssView->setFunctionsHidden(m_track->m_instrument->isSingleStreamed());
 
@@ -831,7 +834,14 @@ void InstrumentTrackWindow::adjustTabSize(QWidget *w)
 		QSize pluginSize = m_instrumentViewAspect;
 		if (m_instrumentView->isResizable())
 		{
-			pluginSize.scale(available.boundedTo(m_instrumentView->maximumSize()), Qt::KeepAspectRatio);
+			if (m_instrumentView->preservesAspectRatio())
+			{
+				pluginSize.scale(available.boundedTo(m_instrumentView->maximumSize()), Qt::KeepAspectRatio);
+			}
+			else
+			{
+				pluginSize = available.boundedTo(m_instrumentView->maximumSize());
+			}
 			pluginSize = pluginSize.expandedTo(m_instrumentView->minimumSize());
 		}
 		w->resize(pluginSize);

@@ -72,6 +72,9 @@ public:
 	//! Reconnect models if model changed
 	void modelChanged(LinkedModelGroup* linkedModelGroup);
 
+	int controlCount() const;
+	void setFilterText(const QString& text);
+
 protected:
 	//! Add a control to this widget
 	//! @warning This widget will own this control, do not free it
@@ -79,8 +82,6 @@ protected:
 					const std::string& display, bool removable);
 
 	void removeControl(const QString &key);
-
-	void removeFocusFromSearchBar();
 
 private:
 	class LinkedModelGroup* m_model;

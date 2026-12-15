@@ -700,6 +700,12 @@ mxm--gui--SetupDialog QScrollArea {
 	border: 0px;
 }
 
+mxm--gui--ControlScrollArea,
+mxm--gui--ControlScrollArea > QWidget > QWidget {
+	background: transparent;
+	border: 0px;
+}
+
 mxm--gui--EffectControlDialog QGroupBox {
 	background: #161b24;
 	margin-top: 10px;

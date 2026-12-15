@@ -26,6 +26,7 @@
 #include <QImage>
 #include <QLabel>
 #include <QPushButton>
+#include <QScrollBar>
 #include <QSplitter>
 #include <QTest>
 #include <QToolButton>
@@ -33,6 +34,7 @@
 
 #include "AudioChannelLayout.h"
 #include "AutomatableModel.h"
+#include "ControlLayout.h"
 #include "Engine.h"
 #include "Knob.h"
 #include "LcdWidget.h"
@@ -233,6 +235,68 @@ private slots:
 			const QPixmap shot = panner.grab();
 			QVERIFY(!shot.isNull());
 			QCOMPARE(shot.size(), sz);
+		}
+	}
+
+	void controlGridAndBoundedScrollArea()
+	{
+		// 1. Small control set: single aligned row, compact sizeHint, no scrollbar needed.
+		{
+			ControlScrollArea scroll;
+			auto* container = new QWidget;
+			auto* grid = new ControlLayout(container);
+			QList<QWidget*> items;
+			for (int i = 0; i < 4; ++i)
+			{
+				auto* cell = new QLabel(QStringLiteral("P%1").arg(i), container);
+				cell->setObjectName(QStringLiteral("Param %1").arg(i));
+				cell->setFixedSize(64, 48);
+				grid->addWidget(cell);
+				items.push_back(cell);
+			}
+			scroll.setWidget(container);
+			const QSize hint = scroll.sizeHint();
+			QVERIFY(hint.height() < ControlScrollArea::DefaultMaxHeight);
+			scroll.resize(hint);
+			scroll.show();
+			QVERIFY(QTest::qWaitForWindowExposed(&scroll));
+			QCoreApplication::processEvents();
+			QCOMPARE(scroll.verticalScrollBar()->maximum(), 0);
+			// All 4 items fit on row 0 with aligned bottom baseline and ascending X positions.
+			for (int i = 1; i < items.size(); ++i)
+			{
+				QCOMPARE(items[i]->y(), items[0]->y());
+				QVERIFY(items[i]->x() > items[i - 1]->x());
+			}
+		}
+
+		// 2. Large control bank: bounded default height with vertical scrollbar, filterable.
+		{
+			ControlScrollArea scroll;
+			auto* container = new QWidget;
+			auto* grid = new ControlLayout(container);
+			for (int i = 0; i < 40; ++i)
+			{
+				auto* cell = new QLabel(QStringLiteral("C%1").arg(i), container);
+				cell->setObjectName(QStringLiteral("Detune %1").arg(i, 2, 10, QLatin1Char('0')));
+				cell->setFixedSize(68, 48);
+				grid->addWidget(cell);
+			}
+			scroll.setWidget(container);
+			const QSize hint = scroll.sizeHint();
+			QCOMPARE(hint.height(), ControlScrollArea::DefaultMaxHeight);
+			QCOMPARE(scroll.minimumSizeHint().height(), ControlScrollArea::MinViewportHeight);
+
+			scroll.resize(hint);
+			scroll.show();
+			QVERIFY(QTest::qWaitForWindowExposed(&scroll));
+			QCoreApplication::processEvents();
+			QVERIFY(scroll.verticalScrollBar()->maximum() > 0);
+
+			// Filtering down to a couple controls shrinks content so scrollbar disappears.
+			grid->setFilterText(QStringLiteral("Detune 01"));
+			QCoreApplication::processEvents();
+			QCOMPARE(scroll.verticalScrollBar()->maximum(), 0);
 		}
 	}
 };

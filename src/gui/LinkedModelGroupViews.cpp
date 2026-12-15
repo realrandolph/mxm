@@ -88,7 +88,9 @@ void LinkedModelGroupView::addControl(Control* ctrl, const std::string& id,
 	{
 		auto box = new QWidget(this);
 		auto boxLayout = new QHBoxLayout(box);
-		boxLayout->addWidget(ctrl->topWidget());
+		boxLayout->setContentsMargins(2, 2, 2, 2);
+		boxLayout->setSpacing(2);
+		boxLayout->addWidget(ctrl->topWidget(), 0, Qt::AlignCenter);
 
 		if (removable)
 		{
@@ -145,9 +147,14 @@ void LinkedModelGroupView::removeControl(const QString& key)
 
 
 
-void LinkedModelGroupView::removeFocusFromSearchBar()
+int LinkedModelGroupView::controlCount() const
 {
-	m_layout->removeFocusFromSearchBar();
+	return m_layout ? m_layout->count() : 0;
+}
+
+void LinkedModelGroupView::setFilterText(const QString& text)
+{
+	if (m_layout) { m_layout->setFilterText(text); }
 }
 
 

@@ -26,15 +26,18 @@
 
 #ifdef MXM_HAVE_LV2
 
-#include <QGridLayout>
-#include <QPushButton>
-#include <QSignalBlocker>
+#include <QAction>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QLineEdit>
+#include <QPushButton>
+#include <QSignalBlocker>
+#include <QVBoxLayout>
 #include <lilv/lilv.h>
 #include <lv2/port-props/port-props.h>
 
 #include "AudioEngine.h"
+#include "ControlLayout.h"
 #include "Controls.h"
 #include "Engine.h"
 #include "GuiApplication.h"
@@ -146,9 +149,45 @@ Lv2ViewBase::Lv2ViewBase(QWidget* meAsWidget, Lv2ControlBase *ctrlBase) :
 	m_ctrlBase(ctrlBase),
 	m_helpWindowEventFilter(this)
 {
-	auto grid = new QGridLayout(meAsWidget);
+	auto rootLayout = new QVBoxLayout(meAsWidget);
+	rootLayout->setContentsMargins(6, 6, 6, 4);
+	rootLayout->setSpacing(6);
 
 	auto btnBox = new QHBoxLayout();
+	btnBox->setContentsMargins(0, 0, 0, 0);
+	btnBox->setSpacing(6);
+
+	m_procView = new Lv2ViewProc(meAsWidget, ctrlBase->control(0), m_colNum);
+	m_scrollArea = new ControlScrollArea(meAsWidget);
+	m_scrollArea->setWidget(m_procView);
+
+	if (m_procView->controlCount() >= 6)
+	{
+		m_searchEdit = new QLineEdit(meAsWidget);
+		m_searchEdit->setPlaceholderText(QObject::tr("Filter controls..."));
+		m_searchEdit->setClearButtonEnabled(true);
+		m_searchEdit->addAction(embed::getIconPixmap("zoom"), QLineEdit::LeadingPosition);
+		m_searchEdit->setFont(adjustedToPixelSize(m_searchEdit->font(), SMALL_FONT_SIZE));
+		m_searchEdit->setMinimumWidth(110);
+		m_searchEdit->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+		m_searchEdit->setToolTip(QObject::tr("Filter visible plugin parameters by name"));
+		m_searchEdit->setAccessibleName(QObject::tr("Filter plugin controls"));
+		QObject::connect(m_searchEdit, &QLineEdit::textChanged, m_procView,
+			[this](const QString& text)
+			{
+				m_procView->setFilterText(text);
+				if (m_scrollArea)
+				{
+					m_scrollArea->updateGeometry();
+				}
+			});
+		btnBox->addWidget(m_searchEdit, 1);
+	}
+	else
+	{
+		btnBox->addStretch(1);
+	}
+
 	if (/* DISABLES CODE */ (false))
 	{
 		m_reloadPluginButton = new QPushButton(QObject::tr("Reload Plugin"),
@@ -167,10 +206,11 @@ Lv2ViewBase::Lv2ViewBase(QWidget* meAsWidget, Lv2ControlBase *ctrlBase) :
 		m_toggleUIButton->setChecked(false);
 		m_toggleUIButton->setIcon(embed::getIconPixmap("zoom"));
 		m_toggleUIButton->setFont(adjustedToPixelSize(m_toggleUIButton->font(), SMALL_FONT_SIZE));
+		m_toggleUIButton->setToolTip(QObject::tr("Open or close the plugin's native editor window"));
+		m_toggleUIButton->setAccessibleName(QObject::tr("Toggle native plugin GUI"));
 		btnBox->addWidget(m_toggleUIButton, 0);
 	}
 #endif
-	btnBox->addStretch(1);
 
 	meAsWidget->setAcceptDrops(true);
 
@@ -186,9 +226,12 @@ Lv2ViewBase::Lv2ViewBase(QWidget* meAsWidget, Lv2ControlBase *ctrlBase) :
 		infoLabel->setWordWrap(true);
 		infoLabel->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Expanding);
 
-		m_helpButton = new QPushButton(QObject::tr("Help"));
+		m_helpButton = new QPushButton(QObject::tr("Help"), meAsWidget);
 		m_helpButton->setCheckable(true);
-		btnBox->addWidget(m_helpButton);
+		m_helpButton->setFont(adjustedToPixelSize(m_helpButton->font(), SMALL_FONT_SIZE));
+		m_helpButton->setToolTip(QObject::tr("Show plugin documentation"));
+		m_helpButton->setAccessibleName(QObject::tr("Plugin help"));
+		btnBox->addWidget(m_helpButton, 0);
 
 		m_helpWindow = getGUI()->mainWindow()->addWindowedWidget(infoLabel);
 		m_helpWindow->setSizePolicy(QSizePolicy::Expanding,
@@ -201,10 +244,8 @@ Lv2ViewBase::Lv2ViewBase(QWidget* meAsWidget, Lv2ControlBase *ctrlBase) :
 	}
 
 	m_buttonLayout = btnBox;
-	grid->addLayout(btnBox, Rows::ButtonRow, 0, 1, m_colNum);
-
-	m_procView = new Lv2ViewProc(meAsWidget, ctrlBase->control(0), m_colNum);
-	grid->addWidget(m_procView, Rows::ProcRow, 0);
+	rootLayout->addLayout(btnBox, 0);
+	rootLayout->addWidget(m_scrollArea, 1);
 
 	ctrlBase->setUiCloseCallback([this]() { closeNativeUi(); });
 }

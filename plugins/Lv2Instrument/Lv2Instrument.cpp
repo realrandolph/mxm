@@ -31,6 +31,7 @@
 
 #include "AudioEngine.h"
 #include "Engine.h"
+#include "FontHelper.h"
 #include "InstrumentPlayHandle.h"
 #include "InstrumentTrack.h"
 #include "Lv2SubPluginFeatures.h"
@@ -257,12 +258,15 @@ Lv2InsView::Lv2InsView(Lv2Instrument *_instrument, QWidget *_parent) :
 	Lv2Instrument* instrument = castModel<Lv2Instrument>();
 	if (instrument->pluginBridge() && m_buttonLayout)
 	{
-		auto* routingButton = new QPushButton(tr("Plugin bus routing..."), this);
+		auto* routingButton = new QPushButton(tr("Routing..."), this);
+		routingButton->setFont(adjustedToPixelSize(routingButton->font(), SMALL_FONT_SIZE));
+		routingButton->setToolTip(tr("Configure plugin audio bus routing"));
+		routingButton->setAccessibleName(tr("Plugin bus routing"));
 		connect(routingButton, &QPushButton::clicked, this, [this, instrument]
 		{
 			showPluginBusRoutingDialog(this, instrument);
 		});
-		m_buttonLayout->addWidget(routingButton);
+		m_buttonLayout->addWidget(routingButton, 0);
 	}
 }
 
