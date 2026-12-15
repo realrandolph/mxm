@@ -635,7 +635,7 @@ void Song::updateLength()
 	m_tracksMutex.lockForRead();
 	for (auto track : tracks())
 	{
-		if (m_exporting && track->isMuted())
+		if (m_exporting && track->isEffectivelyMuted())
 		{
 			continue;
 		}

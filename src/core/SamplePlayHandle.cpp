@@ -171,8 +171,8 @@ void SamplePlayHandle::play( SampleFrame* buffer )
 		frames -= frameOffset;
 	}
 
-	const bool isMuted = (m_track && m_track->isMuted())
-		|| (m_patternTrack && m_patternTrack->isMuted());
+	const bool isMuted = (m_track && m_track->isEffectivelyMuted())
+		|| (m_patternTrack && m_patternTrack->isEffectivelyMuted());
 
 	if (m_useMultichannel)
 	{

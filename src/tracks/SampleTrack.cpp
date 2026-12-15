@@ -180,8 +180,12 @@ bool SampleTrack::play( const TimePos & _start, const f_cnt_t _frames,
 	for (const auto& clip : clips)
 	{
 		auto st = dynamic_cast<SampleClip*>(clip);
-		if (!st->isMuted())
+		if (!st->isMuted() && !isEffectivelyMuted())
 		{
+			if (muteGroup() > 0 && trackContainer())
+			{
+				trackContainer()->triggerMuteGroup(this);
+			}
 			auto handle = new SamplePlayHandle(st);
 			handle->setPatternTrack(pattern_track);
 			handle->setOffset( _offset );
@@ -192,6 +196,14 @@ bool SampleTrack::play( const TimePos & _start, const f_cnt_t _frames,
 	}
 
 	return played_a_note;
+}
+
+void SampleTrack::chokeForMuteGroup()
+{
+	if (auto* ae = Engine::audioEngine())
+	{
+		ae->removePlayHandlesOfTypes(this, PlayHandle::Type::SamplePlayHandle);
+	}
 }
 
 

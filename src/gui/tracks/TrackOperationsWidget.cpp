@@ -26,6 +26,8 @@
 
 #include <QCheckBox>
 #include <QHBoxLayout>
+#include <QInputDialog>
+#include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
 #include <QMouseEvent>
@@ -280,6 +282,92 @@ void TrackOperationsWidget::updateMenu()
 	colorMenu->addAction(tr("Pick random"), this, SLOT(randomizeTrackColor()));
 	colorMenu->addSeparator();
 	colorMenu->addAction(tr("Reset clip colors"), this, SLOT(resetClipColors()));
+
+	if (Track* track = m_trackView->getTrack(); track && track->trackContainer())
+	{
+		TrackContainer* tc = track->trackContainer();
+		QMenu* orgMenu = toMenu->addMenu(tr("Organize"));
+
+		// --- Folder submenu ---
+		QMenu* folderMenu = orgMenu->addMenu(tr("Folder"));
+		folderMenu->addAction(tr("New Folder..."), this, [this, tc, track]()
+		{
+			bool ok = false;
+			const QString name = QInputDialog::getText(
+				this, tr("New Track Folder"), tr("Folder name:"), QLineEdit::Normal, tr("Folder"), &ok);
+			if (ok && !name.trimmed().isEmpty())
+			{
+				const QString id = tc->createFolder(name.trimmed(), track->folderId());
+				track->setFolderId(id);
+			}
+		});
+		if (!track->folderId().isEmpty())
+		{
+			folderMenu->addAction(tr("Remove from Folder"), this, [track]() { track->setFolderId({}); });
+		}
+		if (!tc->folders().empty())
+		{
+			folderMenu->addSeparator();
+			for (const auto& folder : tc->folders())
+			{
+				const QString fid = folder.id;
+				QAction* act = folderMenu->addAction(folder.name, this, [track, fid]()
+				{
+					track->setFolderId(fid);
+				});
+				act->setCheckable(true);
+				act->setChecked(track->folderId() == fid);
+			}
+		}
+
+		// --- Track Group submenu ---
+		QMenu* groupMenu = orgMenu->addMenu(tr("Track Group"));
+		groupMenu->addAction(tr("New Group..."), this, [this, tc, track]()
+		{
+			bool ok = false;
+			const QString name = QInputDialog::getText(
+				this, tr("New Track Group"), tr("Group name:"), QLineEdit::Normal, tr("Group"), &ok);
+			if (ok && !name.trimmed().isEmpty())
+			{
+				const QString id = tc->createTrackGroup(name.trimmed());
+				track->setGroupId(id);
+			}
+		});
+		if (!track->groupId().isEmpty())
+		{
+			groupMenu->addAction(tr("Remove from Group"), this, [track]() { track->setGroupId({}); });
+		}
+		if (!tc->trackGroups().empty())
+		{
+			groupMenu->addSeparator();
+			for (const auto& group : tc->trackGroups())
+			{
+				const QString gid = group.id;
+				QAction* act = groupMenu->addAction(group.name, this, [track, gid]()
+				{
+					track->setGroupId(gid);
+				});
+				act->setCheckable(true);
+				act->setChecked(track->groupId() == gid);
+			}
+		}
+
+		// --- Mute Group submenu (1..16) ---
+		QMenu* muteGroupMenu = orgMenu->addMenu(tr("Mute Group (Choke)"));
+		QAction* noneAct = muteGroupMenu->addAction(tr("None"), this, [track]() { track->setMuteGroup(0); });
+		noneAct->setCheckable(true);
+		noneAct->setChecked(track->muteGroup() == 0);
+		muteGroupMenu->addSeparator();
+		for (int g = 1; g <= Track::MaxMuteGroups; ++g)
+		{
+			QAction* act = muteGroupMenu->addAction(tr("Mute Group %1").arg(g), this, [track, g]()
+			{
+				track->setMuteGroup(g);
+			});
+			act->setCheckable(true);
+			act->setChecked(track->muteGroup() == g);
+		}
+	}
 }
 
 

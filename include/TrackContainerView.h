@@ -153,6 +153,7 @@ public:
 
 public slots:
 	void realignTracks();
+	void refreshOrganizationBar();
 	mxm::gui::TrackView * createTrackView( mxm::Track * _t );
 	void deleteTrackView( mxm::gui::TrackView * _tv );
 
@@ -193,6 +194,8 @@ private:
 
 	scrollArea * m_scrollArea;
 	QVBoxLayout * m_scrollLayout;
+	QWidget* m_orgBar = nullptr;
+	class QHBoxLayout* m_orgBarLayout = nullptr;
 
 	float m_ppb;
 

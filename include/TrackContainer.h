@@ -49,6 +49,28 @@ class MXM_EXPORT TrackContainer : public Model, public JournallingObject
 {
 	Q_OBJECT
 public:
+	//! Collapsible organizational track folder (strictly independent of audio buses).
+	struct TrackFolder
+	{
+		QString id;
+		QString name;
+		QString parentFolderId;
+		bool collapsed = false;
+		bool muted = false;
+		bool solo = false;
+		std::optional<QColor> color;
+	};
+
+	//! Organizational track group with shared mute/solo controls (strictly independent of audio buses).
+	struct TrackGroup
+	{
+		QString id;
+		QString name;
+		bool muted = false;
+		bool solo = false;
+		std::optional<QColor> color;
+	};
+
 	using TrackList = std::vector<Track*>;
 	enum class Type
 	{
@@ -98,10 +120,44 @@ public:
 
 	virtual AutomatedValueMap automatedValuesAt(TimePos time, int clipNum = -1) const;
 
+	// --- Track folders, organizational groups & mute groups (#13) ---
+	QString createFolder(const QString& name, const QString& parentFolderId = {}, const QString& explicitId = {});
+	bool removeFolder(const QString& folderId);
+	const std::vector<TrackFolder>& folders() const { return m_folders; }
+	const TrackFolder* findFolder(const QString& folderId) const;
+	bool setFolderName(const QString& folderId, const QString& name);
+	bool setFolderParent(const QString& folderId, const QString& parentFolderId);
+	bool setFolderCollapsed(const QString& folderId, bool collapsed);
+	bool setFolderMuted(const QString& folderId, bool muted);
+	bool setFolderSolo(const QString& folderId, bool solo);
+	bool isTrackInFolder(const Track* track, const QString& folderId) const;
+	bool isTrackHiddenByCollapsedFolder(const Track* track) const;
+	int folderDepth(const Track* track) const;
+
+	QString createTrackGroup(const QString& name, const QString& explicitId = {});
+	bool removeTrackGroup(const QString& groupId);
+	const std::vector<TrackGroup>& trackGroups() const { return m_trackGroups; }
+	const TrackGroup* findTrackGroup(const QString& groupId) const;
+	bool setTrackGroupName(const QString& groupId, const QString& name);
+	bool setTrackGroupMuted(const QString& groupId, bool muted);
+	bool setTrackGroupSolo(const QString& groupId, bool solo);
+
+	//! Authoritative effective mute calculation combining track mute, ancestor
+	//! folder mute/solo, and track group mute/solo.
+	bool isTrackEffectivelyMuted(const Track* track) const;
+
+	//! Chokes all other tracks in the same mute group when @p sourceTrack triggers.
+	void triggerMuteGroup(Track* sourceTrack);
+	//! Mutes or unmutes every track assigned to @p muteGroup (1..16).
+	void setMuteGroupMuted(int muteGroup, bool muted);
+	//! Clears all organizational folders and track groups.
+	void clearOrganization();
+
 signals:
 	void trackAdded( mxm::Track * _track );
 	void trackRemoved();
 	void trackMoved();
+	void organizationChanged();
 
 protected:
 	static AutomatedValueMap automatedValuesFromTracks(const TrackList &tracks, TimePos timeStart, int clipNum = -1);
@@ -109,7 +165,15 @@ protected:
 	mutable QReadWriteLock m_tracksMutex;
 
 private:
+	TrackFolder* findFolderMutable(const QString& folderId);
+	TrackGroup* findTrackGroupMutable(const QString& groupId);
+	bool wouldCreateFolderCycle(const QString& folderId, const QString& candidateParentId) const;
+	QString allocateUniqueFolderId() const;
+	QString allocateUniqueGroupId() const;
+
 	TrackList m_tracks;
+	std::vector<TrackFolder> m_folders;
+	std::vector<TrackGroup> m_trackGroups;
 
 	Type m_TrackContainerType;
 

@@ -98,8 +98,8 @@ void RenderManager::renderTracks()
 	{
 		Track::Type type = tk->type();
 
-		// Don't render automation tracks
-		if ( tk->isMuted() == false &&
+		// Don't render automation tracks or effectively muted tracks
+		if ( tk->isEffectivelyMuted() == false &&
 				( type == Track::Type::Instrument || type == Track::Type::Sample ) )
 		{
 			m_unmuted.push_back(tk);
@@ -111,8 +111,8 @@ void RenderManager::renderTracks()
 	{
 		Track::Type type = tk->type();
 
-		// Don't render automation tracks
-		if ( tk->isMuted() == false &&
+		// Don't render automation tracks or effectively muted tracks
+		if ( tk->isEffectivelyMuted() == false &&
 				( type == Track::Type::Instrument || type == Track::Type::Sample ) )
 		{
 			m_unmuted.push_back(tk);

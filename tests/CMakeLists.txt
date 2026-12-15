@@ -34,6 +34,7 @@ set(MXM_TESTS
 	src/core/StereoDelayTest.cpp
 	src/core/SurroundHrtfTest.cpp
 	src/core/TimelineTest.cpp
+	src/core/TrackOrganizationTest.cpp
 	src/core/WorkstationPathsTest.cpp
 	src/gui/ModernUiLayoutTest.cpp
 	src/tracks/AutomationTrackTest.cpp

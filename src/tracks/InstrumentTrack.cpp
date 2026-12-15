@@ -233,8 +233,8 @@ InstrumentTrack::~InstrumentTrack()
 
 void InstrumentTrack::processAudioBuffer( SampleFrame* buf, const f_cnt_t frames, NotePlayHandle* n )
 {
-	// we must not play the sound if this InstrumentTrack is muted...
-	if( isMuted() || ( Engine::getSong()->playMode() != Song::PlayMode::MidiClip &&
+	// we must not play the sound if this InstrumentTrack is effectively muted...
+	if( isEffectivelyMuted() || ( Engine::getSong()->playMode() != Song::PlayMode::MidiClip &&
 				n && n->isPatternTrackMuted() ) || ! m_instrument )
 	{
 		return;
@@ -433,6 +433,10 @@ void InstrumentTrack::processInEvent( const MidiEvent& event, const TimePos& tim
 					if( ! Engine::audioEngine()->addPlayHandle( nph ) )
 					{
 						if (m_notes[event.key()] == nph) { m_notes[event.key()] = nullptr; }
+					}
+					else if (muteGroup() > 0 && trackContainer())
+					{
+						trackContainer()->triggerMuteGroup(this);
 					}
 				}
 				eventHandled = true;
@@ -845,9 +849,9 @@ bool InstrumentTrack::play( const TimePos & _start, const f_cnt_t _frames,
 			_start, m_pitchModel.value(), gui::getGUI() && gui::getGUI()->pianoRoll()->isRecording());
 	}
 
-	// Do not send new MIDI notes to a muted instrument. Muting only its audio
+	// Do not send new MIDI notes to an effectively muted instrument. Muting only its audio
 	// output still leaves single-stream plugins synthesizing every scheduled note.
-	if (isMuted() || clips.empty())
+	if (isEffectivelyMuted() || clips.empty())
 	{
 		unlock();
 		return false;
@@ -923,6 +927,10 @@ bool InstrumentTrack::play( const TimePos & _start, const f_cnt_t _frames,
 		}
 	}
 	unlock();
+	if (played_a_note && muteGroup() > 0 && trackContainer())
+	{
+		trackContainer()->triggerMuteGroup(this);
+	}
 	return played_a_note;
 }
 

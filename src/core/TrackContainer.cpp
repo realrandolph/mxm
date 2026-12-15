@@ -30,6 +30,7 @@
 #include <QDomElement>
 #include <QWriteLocker>
 
+#include <algorithm>
 #include <utility>
 
 #include "AutomationClip.h"
@@ -72,6 +73,52 @@ void TrackContainer::saveSettings( QDomDocument & _doc, QDomElement & _this )
 	_this.setTagName( classNodeName() );
 	_this.setAttribute( "type", nodeName() );
 
+	// Persist organizational folders and track groups (independent of audio buses).
+	if (!m_folders.empty())
+	{
+		QDomElement foldersEl = _doc.createElement("folders");
+		foldersEl.setAttribute("metadata", 1);
+		for (const auto& folder : m_folders)
+		{
+			QDomElement el = _doc.createElement("folder");
+			el.setAttribute("id", folder.id);
+			el.setAttribute("name", folder.name);
+			if (!folder.parentFolderId.isEmpty())
+			{
+				el.setAttribute("parent", folder.parentFolderId);
+			}
+			el.setAttribute("collapsed", folder.collapsed ? 1 : 0);
+			el.setAttribute("muted", folder.muted ? 1 : 0);
+			el.setAttribute("solo", folder.solo ? 1 : 0);
+			if (folder.color.has_value())
+			{
+				el.setAttribute("color", folder.color->name());
+			}
+			foldersEl.appendChild(el);
+		}
+		_this.appendChild(foldersEl);
+	}
+
+	if (!m_trackGroups.empty())
+	{
+		QDomElement groupsEl = _doc.createElement("groups");
+		groupsEl.setAttribute("metadata", 1);
+		for (const auto& group : m_trackGroups)
+		{
+			QDomElement el = _doc.createElement("group");
+			el.setAttribute("id", group.id);
+			el.setAttribute("name", group.name);
+			el.setAttribute("muted", group.muted ? 1 : 0);
+			el.setAttribute("solo", group.solo ? 1 : 0);
+			if (group.color.has_value())
+			{
+				el.setAttribute("color", group.color->name());
+			}
+			groupsEl.appendChild(el);
+		}
+		_this.appendChild(groupsEl);
+	}
+
 	// save settings of each track
 	m_tracksMutex.lockForRead();
 	for (const auto& track : m_tracks)
@@ -90,6 +137,55 @@ void TrackContainer::loadSettings( const QDomElement & _this )
 	if( journalRestore )
 	{
 		clearAllTracks();
+	}
+	else
+	{
+		m_folders.clear();
+		m_trackGroups.clear();
+	}
+
+	// First restore organizational metadata (<folders>, <groups>) so tracks
+	// referencing folderId/groupId resolve immediately on creation.
+	for (QDomNode metaNode = _this.firstChild(); !metaNode.isNull(); metaNode = metaNode.nextSibling())
+	{
+		if (!metaNode.isElement()) { continue; }
+		const QDomElement metaEl = metaNode.toElement();
+		if (metaEl.tagName() == QStringLiteral("folders"))
+		{
+			for (QDomNode fn = metaEl.firstChild(); !fn.isNull(); fn = fn.nextSibling())
+			{
+				if (!fn.isElement()) { continue; }
+				const QDomElement fe = fn.toElement();
+				if (fe.tagName() != QStringLiteral("folder")) { continue; }
+				TrackFolder folder;
+				folder.id = fe.attribute("id");
+				if (folder.id.isEmpty()) { folder.id = allocateUniqueFolderId(); }
+				folder.name = fe.attribute("name", tr("Folder"));
+				folder.parentFolderId = fe.attribute("parent");
+				folder.collapsed = fe.attribute("collapsed", "0").toInt() != 0;
+				folder.muted = fe.attribute("muted", "0").toInt() != 0;
+				folder.solo = fe.attribute("solo", "0").toInt() != 0;
+				if (fe.hasAttribute("color")) { folder.color = QColor(fe.attribute("color")); }
+				m_folders.push_back(std::move(folder));
+			}
+		}
+		else if (metaEl.tagName() == QStringLiteral("groups"))
+		{
+			for (QDomNode gn = metaEl.firstChild(); !gn.isNull(); gn = gn.nextSibling())
+			{
+				if (!gn.isElement()) { continue; }
+				const QDomElement ge = gn.toElement();
+				if (ge.tagName() != QStringLiteral("group")) { continue; }
+				TrackGroup group;
+				group.id = ge.attribute("id");
+				if (group.id.isEmpty()) { group.id = allocateUniqueGroupId(); }
+				group.name = ge.attribute("name", tr("Group"));
+				group.muted = ge.attribute("muted", "0").toInt() != 0;
+				group.solo = ge.attribute("solo", "0").toInt() != 0;
+				if (ge.hasAttribute("color")) { group.color = QColor(ge.attribute("color")); }
+				m_trackGroups.push_back(std::move(group));
+			}
+		}
 	}
 
 	static QProgressDialog * pd = nullptr;
@@ -243,6 +339,386 @@ void TrackContainer::clearAllTracks()
 		delete track;
 		emit trackRemoved();
 	}
+	clearOrganization();
+}
+
+void TrackContainer::clearOrganization()
+{
+	if (m_folders.empty() && m_trackGroups.empty()) { return; }
+	m_folders.clear();
+	m_trackGroups.clear();
+	emit organizationChanged();
+}
+
+QString TrackContainer::allocateUniqueFolderId() const
+{
+	int idx = 1;
+	while (true)
+	{
+		const QString candidate = QStringLiteral("folder-%1").arg(idx++);
+		if (!findFolder(candidate)) { return candidate; }
+	}
+}
+
+QString TrackContainer::allocateUniqueGroupId() const
+{
+	int idx = 1;
+	while (true)
+	{
+		const QString candidate = QStringLiteral("group-%1").arg(idx++);
+		if (!findTrackGroup(candidate)) { return candidate; }
+	}
+}
+
+TrackContainer::TrackFolder* TrackContainer::findFolderMutable(const QString& folderId)
+{
+	if (folderId.isEmpty()) { return nullptr; }
+	for (auto& f : m_folders)
+	{
+		if (f.id == folderId) { return &f; }
+	}
+	return nullptr;
+}
+
+const TrackContainer::TrackFolder* TrackContainer::findFolder(const QString& folderId) const
+{
+	if (folderId.isEmpty()) { return nullptr; }
+	for (const auto& f : m_folders)
+	{
+		if (f.id == folderId) { return &f; }
+	}
+	return nullptr;
+}
+
+TrackContainer::TrackGroup* TrackContainer::findTrackGroupMutable(const QString& groupId)
+{
+	if (groupId.isEmpty()) { return nullptr; }
+	for (auto& g : m_trackGroups)
+	{
+		if (g.id == groupId) { return &g; }
+	}
+	return nullptr;
+}
+
+const TrackContainer::TrackGroup* TrackContainer::findTrackGroup(const QString& groupId) const
+{
+	if (groupId.isEmpty()) { return nullptr; }
+	for (const auto& g : m_trackGroups)
+	{
+		if (g.id == groupId) { return &g; }
+	}
+	return nullptr;
+}
+
+bool TrackContainer::wouldCreateFolderCycle(const QString& folderId, const QString& candidateParentId) const
+{
+	QString cursor = candidateParentId;
+	int guard = 0;
+	while (!cursor.isEmpty() && guard++ < 64)
+	{
+		if (cursor == folderId) { return true; }
+		const TrackFolder* parent = findFolder(cursor);
+		if (!parent) { break; }
+		cursor = parent->parentFolderId;
+	}
+	return false;
+}
+
+QString TrackContainer::createFolder(const QString& name, const QString& parentFolderId, const QString& explicitId)
+{
+	QString id = (!explicitId.isEmpty() && !findFolder(explicitId)) ? explicitId : allocateUniqueFolderId();
+	TrackFolder folder;
+	folder.id = id;
+	folder.name = name.trimmed().isEmpty() ? tr("Folder") : name.trimmed();
+	if (!parentFolderId.isEmpty() && findFolder(parentFolderId))
+	{
+		folder.parentFolderId = parentFolderId;
+	}
+	m_folders.push_back(std::move(folder));
+	if (auto* song = Engine::getSong()) { song->setModified(); }
+	emit organizationChanged();
+	return id;
+}
+
+bool TrackContainer::removeFolder(const QString& folderId)
+{
+	const auto it = std::find_if(m_folders.begin(), m_folders.end(),
+		[&](const TrackFolder& f) { return f.id == folderId; });
+	if (it == m_folders.end()) { return false; }
+
+	const QString reparentTo = it->parentFolderId;
+	m_folders.erase(it);
+
+	for (auto& child : m_folders)
+	{
+		if (child.parentFolderId == folderId)
+		{
+			child.parentFolderId = reparentTo;
+		}
+	}
+	for (Track* track : m_tracks)
+	{
+		if (track && track->folderId() == folderId)
+		{
+			track->setFolderId(reparentTo);
+		}
+	}
+	if (auto* song = Engine::getSong()) { song->setModified(); }
+	emit organizationChanged();
+	return true;
+}
+
+bool TrackContainer::setFolderName(const QString& folderId, const QString& name)
+{
+	TrackFolder* folder = findFolderMutable(folderId);
+	if (!folder || name.trimmed().isEmpty()) { return false; }
+	folder->name = name.trimmed();
+	if (auto* song = Engine::getSong()) { song->setModified(); }
+	emit organizationChanged();
+	return true;
+}
+
+bool TrackContainer::setFolderParent(const QString& folderId, const QString& parentFolderId)
+{
+	TrackFolder* folder = findFolderMutable(folderId);
+	if (!folder) { return false; }
+	if (!parentFolderId.isEmpty() && (!findFolder(parentFolderId) || wouldCreateFolderCycle(folderId, parentFolderId)))
+	{
+		return false;
+	}
+	folder->parentFolderId = parentFolderId;
+	if (auto* song = Engine::getSong()) { song->setModified(); }
+	emit organizationChanged();
+	return true;
+}
+
+bool TrackContainer::setFolderCollapsed(const QString& folderId, bool collapsed)
+{
+	TrackFolder* folder = findFolderMutable(folderId);
+	if (!folder) { return false; }
+	if (folder->collapsed == collapsed) { return true; }
+	folder->collapsed = collapsed;
+	if (auto* song = Engine::getSong()) { song->setModified(); }
+	emit organizationChanged();
+	return true;
+}
+
+bool TrackContainer::setFolderMuted(const QString& folderId, bool muted)
+{
+	TrackFolder* folder = findFolderMutable(folderId);
+	if (!folder) { return false; }
+	if (folder->muted == muted) { return true; }
+	folder->muted = muted;
+	if (auto* song = Engine::getSong()) { song->setModified(); }
+	emit organizationChanged();
+	return true;
+}
+
+bool TrackContainer::setFolderSolo(const QString& folderId, bool solo)
+{
+	TrackFolder* folder = findFolderMutable(folderId);
+	if (!folder) { return false; }
+	if (folder->solo == solo) { return true; }
+	folder->solo = solo;
+	if (auto* song = Engine::getSong()) { song->setModified(); }
+	emit organizationChanged();
+	return true;
+}
+
+bool TrackContainer::isTrackInFolder(const Track* track, const QString& folderId) const
+{
+	if (!track || folderId.isEmpty()) { return false; }
+	QString cursor = track->folderId();
+	int guard = 0;
+	while (!cursor.isEmpty() && guard++ < 64)
+	{
+		if (cursor == folderId) { return true; }
+		const TrackFolder* f = findFolder(cursor);
+		if (!f) { break; }
+		cursor = f->parentFolderId;
+	}
+	return false;
+}
+
+bool TrackContainer::isTrackHiddenByCollapsedFolder(const Track* track) const
+{
+	if (!track) { return false; }
+	QString cursor = track->folderId();
+	int guard = 0;
+	while (!cursor.isEmpty() && guard++ < 64)
+	{
+		const TrackFolder* f = findFolder(cursor);
+		if (!f) { break; }
+		if (f->collapsed) { return true; }
+		cursor = f->parentFolderId;
+	}
+	return false;
+}
+
+int TrackContainer::folderDepth(const Track* track) const
+{
+	if (!track) { return 0; }
+	int depth = 0;
+	QString cursor = track->folderId();
+	while (!cursor.isEmpty() && depth < 16)
+	{
+		const TrackFolder* f = findFolder(cursor);
+		if (!f) { break; }
+		++depth;
+		cursor = f->parentFolderId;
+	}
+	return depth;
+}
+
+QString TrackContainer::createTrackGroup(const QString& name, const QString& explicitId)
+{
+	QString id = (!explicitId.isEmpty() && !findTrackGroup(explicitId)) ? explicitId : allocateUniqueGroupId();
+	TrackGroup group;
+	group.id = id;
+	group.name = name.trimmed().isEmpty() ? tr("Group") : name.trimmed();
+	m_trackGroups.push_back(std::move(group));
+	if (auto* song = Engine::getSong()) { song->setModified(); }
+	emit organizationChanged();
+	return id;
+}
+
+bool TrackContainer::removeTrackGroup(const QString& groupId)
+{
+	const auto it = std::find_if(m_trackGroups.begin(), m_trackGroups.end(),
+		[&](const TrackGroup& g) { return g.id == groupId; });
+	if (it == m_trackGroups.end()) { return false; }
+	m_trackGroups.erase(it);
+	for (Track* track : m_tracks)
+	{
+		if (track && track->groupId() == groupId)
+		{
+			track->setGroupId({});
+		}
+	}
+	if (auto* song = Engine::getSong()) { song->setModified(); }
+	emit organizationChanged();
+	return true;
+}
+
+bool TrackContainer::setTrackGroupName(const QString& groupId, const QString& name)
+{
+	TrackGroup* group = findTrackGroupMutable(groupId);
+	if (!group || name.trimmed().isEmpty()) { return false; }
+	group->name = name.trimmed();
+	if (auto* song = Engine::getSong()) { song->setModified(); }
+	emit organizationChanged();
+	return true;
+}
+
+bool TrackContainer::setTrackGroupMuted(const QString& groupId, bool muted)
+{
+	TrackGroup* group = findTrackGroupMutable(groupId);
+	if (!group) { return false; }
+	if (group->muted == muted) { return true; }
+	group->muted = muted;
+	if (auto* song = Engine::getSong()) { song->setModified(); }
+	emit organizationChanged();
+	return true;
+}
+
+bool TrackContainer::setTrackGroupSolo(const QString& groupId, bool solo)
+{
+	TrackGroup* group = findTrackGroupMutable(groupId);
+	if (!group) { return false; }
+	if (group->solo == solo) { return true; }
+	group->solo = solo;
+	if (auto* song = Engine::getSong()) { song->setModified(); }
+	emit organizationChanged();
+	return true;
+}
+
+bool TrackContainer::isTrackEffectivelyMuted(const Track* track) const
+{
+	if (!track) { return true; }
+	if (track->isMuted()) { return true; }
+
+	// Any muted ancestor folder mutes the track.
+	bool inSoloedFolder = false;
+	QString cursor = track->folderId();
+	int guard = 0;
+	while (!cursor.isEmpty() && guard++ < 64)
+	{
+		const TrackFolder* f = findFolder(cursor);
+		if (!f) { break; }
+		if (f->muted) { return true; }
+		if (f->solo) { inSoloedFolder = true; }
+		cursor = f->parentFolderId;
+	}
+
+	// Any muted organizational track group mutes the track.
+	bool inSoloedGroup = false;
+	if (const TrackGroup* g = findTrackGroup(track->groupId()))
+	{
+		if (g->muted) { return true; }
+		if (g->solo) { inSoloedGroup = true; }
+	}
+
+	// If any folder or organizational group is soloed, non-soloed tracks
+	// (other than automation tracks) are effectively muted.
+	bool anyOrgSolo = false;
+	for (const auto& f : m_folders)
+	{
+		if (f.solo) { anyOrgSolo = true; break; }
+	}
+	if (!anyOrgSolo)
+	{
+		for (const auto& g : m_trackGroups)
+		{
+			if (g.solo) { anyOrgSolo = true; break; }
+		}
+	}
+
+	if (anyOrgSolo && track->type() != Track::Type::Automation)
+	{
+		if (!inSoloedFolder && !inSoloedGroup && !track->isSolo())
+		{
+			return true;
+		}
+	}
+
+	return false;
+}
+
+void TrackContainer::triggerMuteGroup(Track* sourceTrack)
+{
+	if (!sourceTrack) { return; }
+	const int mg = sourceTrack->muteGroup();
+	if (mg <= 0) { return; }
+
+	m_tracksMutex.lockForRead();
+	for (Track* other : m_tracks)
+	{
+		if (other && other != sourceTrack && other->muteGroup() == mg)
+		{
+			other->chokeForMuteGroup();
+		}
+	}
+	m_tracksMutex.unlock();
+}
+
+void TrackContainer::setMuteGroupMuted(int muteGroup, bool muted)
+{
+	if (muteGroup <= 0 || muteGroup > Track::MaxMuteGroups) { return; }
+	m_tracksMutex.lockForRead();
+	std::vector<Track*> targets;
+	for (Track* track : m_tracks)
+	{
+		if (track && track->muteGroup() == muteGroup)
+		{
+			targets.push_back(track);
+		}
+	}
+	m_tracksMutex.unlock();
+
+	for (Track* track : targets)
+	{
+		track->setMuted(muted);
+	}
 }
 
 
@@ -274,7 +750,7 @@ AutomatedValueMap TrackContainer::automatedValuesFromTracks(const TrackList &tra
 
 	for (Track* track: tracks)
 	{
-		if (track->isMuted()) {
+		if (track->isEffectivelyMuted()) {
 			continue;
 		}
 

@@ -29,6 +29,8 @@
 
 #include "Track.h"
 
+#include <algorithm>
+
 #include <QDomElement>
 #include <QVariant>
 
@@ -169,6 +171,22 @@ void Track::saveTrack(QDomDocument& doc, QDomElement& element, bool presetMode)
 	{
 		element.setAttribute("color", m_color->name());
 	}
+
+	if (!presetMode)
+	{
+		if (!m_folderId.isEmpty())
+		{
+			element.setAttribute("folderId", m_folderId);
+		}
+		if (!m_groupId.isEmpty())
+		{
+			element.setAttribute("groupId", m_groupId);
+		}
+		if (m_muteGroup > 0)
+		{
+			element.setAttribute("muteGroup", m_muteGroup);
+		}
+	}
 	
 	QDomElement tsDe = doc.createElement( nodeName() );
 	// let actual track (InstrumentTrack, PatternTrack, SampleTrack etc.) save its settings
@@ -208,6 +226,13 @@ void Track::loadTrack(const QDomElement& element, bool presetMode)
 	if (element.hasAttribute("color"))
 	{
 		setColor(QColor{element.attribute("color")});
+	}
+
+	if (!presetMode)
+	{
+		m_folderId = element.attribute("folderId");
+		m_groupId = element.attribute("groupId");
+		m_muteGroup = std::clamp(element.attribute("muteGroup", "0").toInt(), 0, MaxMuteGroups);
 	}
 
 	if (presetMode)
@@ -519,6 +544,43 @@ void Track::setColor(const std::optional<QColor>& color)
 {
 	m_color = color;
 	emit colorChanged();
+}
+
+void Track::setFolderId(const QString& folderId)
+{
+	if (m_folderId == folderId) { return; }
+	m_folderId = folderId;
+	if (auto* song = Engine::getSong()) { song->setModified(); }
+	emit organizationChanged();
+	if (m_trackContainer) { emit m_trackContainer->organizationChanged(); }
+}
+
+void Track::setGroupId(const QString& groupId)
+{
+	if (m_groupId == groupId) { return; }
+	m_groupId = groupId;
+	if (auto* song = Engine::getSong()) { song->setModified(); }
+	emit organizationChanged();
+	if (m_trackContainer) { emit m_trackContainer->organizationChanged(); }
+}
+
+void Track::setMuteGroup(int group)
+{
+	const int clamped = std::clamp(group, 0, MaxMuteGroups);
+	if (m_muteGroup == clamped) { return; }
+	m_muteGroup = clamped;
+	if (auto* song = Engine::getSong()) { song->setModified(); }
+	emit organizationChanged();
+	if (m_trackContainer) { emit m_trackContainer->organizationChanged(); }
+}
+
+bool Track::isEffectivelyMuted() const
+{
+	if (m_trackContainer)
+	{
+		return m_trackContainer->isTrackEffectivelyMuted(this);
+	}
+	return isMuted();
 }
 
 BoolModel *Track::getMutedModel()

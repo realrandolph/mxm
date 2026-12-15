@@ -257,6 +257,28 @@ public:
 	auto color() const -> const std::optional<QColor>& { return m_color; }
 	void setColor(const std::optional<QColor>& color);
 
+	//! Organizational folder membership (independent of audio mixer routing).
+	const QString& folderId() const { return m_folderId; }
+	void setFolderId(const QString& folderId);
+
+	//! Organizational track group membership (independent of audio mixer routing).
+	const QString& groupId() const { return m_groupId; }
+	void setGroupId(const QString& groupId);
+
+	//! Performance / drum mute-group ID (0 = none, 1..16 = exclusive choke group).
+	static constexpr int MaxMuteGroups = 16;
+	int muteGroup() const { return m_muteGroup; }
+	void setMuteGroup(int group);
+
+	//! Authoritative effective mute state taking track mute, ancestor folder
+	//! mute/solo, and track group mute/solo into account consistently across
+	//! live playback, offline export, and headless rendering.
+	bool isEffectivelyMuted() const;
+
+	//! Stops active sounding voices/samples on this track when choked by
+	//! another track in the same mute group.
+	virtual void chokeForMuteGroup() {}
+
 	//! Marks this track as partially destroyed so route refreshes skip it.
 	void beginDestruction() { m_beingDestroyed = true; }
 	bool isBeingDestroyed() const { return m_beingDestroyed; }
@@ -325,6 +347,9 @@ private:
 	QMutex m_processingLock;
 	
 	std::optional<QColor> m_color;
+	QString m_folderId;
+	QString m_groupId;
+	int m_muteGroup = 0;
 	bool m_beingDestroyed = false;
 
 	friend class gui::TrackView;
@@ -335,6 +360,7 @@ signals:
 	void nameChanged();
 	void clipAdded( mxm::Clip * );
 	void colorChanged();
+	void organizationChanged();
 } ;
 
 

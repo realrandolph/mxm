@@ -77,6 +77,7 @@ public:
 	void processOutEvent( const MidiEvent& event, const TimePos& time = TimePos(), f_cnt_t offset = 0 ) override;
 	// silence all running notes played by this track
 	void silenceAllNotes( bool removeIPH = false );
+	void chokeForMuteGroup() override { silenceAllNotes(false); }
 
 	bool isSustainPedalPressed() const
 	{

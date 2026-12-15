@@ -25,7 +25,10 @@
 #include "TrackContainerView.h"
 
 
+#include <QHBoxLayout>
+#include <QLabel>
 #include <QLayout>
+#include <QPushButton>
 #include <QScrollBar>
 #include <QWheelEvent>
 
@@ -95,6 +98,15 @@ TrackContainerView::TrackContainerView( TrackContainer * _tc ) :
 	auto layout = new QVBoxLayout(this);
 	layout->setContentsMargins(0, 0, 0, 0);
 	layout->setSpacing( 0 );
+
+	// Dynamic bar for track folders and organizational groups (hidden when empty).
+	m_orgBar = new QWidget(this);
+	m_orgBar->setObjectName(QStringLiteral("trackOrganizationBar"));
+	m_orgBarLayout = new QHBoxLayout(m_orgBar);
+	m_orgBarLayout->setContentsMargins(6, 3, 6, 3);
+	m_orgBarLayout->setSpacing(6);
+	m_orgBar->hide();
+	layout->addWidget(m_orgBar);
 	layout->addWidget( m_scrollArea );
 
 	// The widget that will contain all TrackViews
@@ -118,6 +130,12 @@ TrackContainerView::TrackContainerView( TrackContainer * _tc ) :
 	connect( m_tc, SIGNAL(trackAdded(mxm::Track*)),
 			this, SLOT(createTrackView(mxm::Track*)),
 			Qt::QueuedConnection );
+	connect( m_tc, &TrackContainer::organizationChanged, this, [this]()
+	{
+		refreshOrganizationBar();
+		realignTracks();
+	});
+	refreshOrganizationBar();
 }
 
 
@@ -254,12 +272,143 @@ void TrackContainerView::scrollToTrackView( TrackView * _tv )
 
 
 
+void TrackContainerView::refreshOrganizationBar()
+{
+	if (!m_orgBar || !m_orgBarLayout || !m_tc) { return; }
+
+	while (QLayoutItem* item = m_orgBarLayout->takeAt(0))
+	{
+		delete item->widget();
+		delete item;
+	}
+
+	const auto& folders = m_tc->folders();
+	const auto& groups = m_tc->trackGroups();
+	if (folders.empty() && groups.empty())
+	{
+		m_orgBar->hide();
+		return;
+	}
+
+	for (const auto& folder : folders)
+	{
+		auto* pill = new QWidget(m_orgBar);
+		auto* row = new QHBoxLayout(pill);
+		row->setContentsMargins(4, 1, 4, 1);
+		row->setSpacing(2);
+
+		const QString fid = folder.id;
+		auto* toggleBtn = new QPushButton(
+			QStringLiteral("%1 %2").arg(folder.collapsed ? QStringLiteral("▸") : QStringLiteral("▾"), folder.name),
+			pill);
+		toggleBtn->setToolTip(folder.collapsed
+			? tr("Expand folder \"%1\"").arg(folder.name)
+			: tr("Collapse folder \"%1\"").arg(folder.name));
+		toggleBtn->setAccessibleName(tr("Toggle folder %1").arg(folder.name));
+		connect(toggleBtn, &QPushButton::clicked, this, [this, fid, collapsed = folder.collapsed]()
+		{
+			m_tc->setFolderCollapsed(fid, !collapsed);
+		});
+
+		auto* muteBtn = new QPushButton(QStringLiteral("M"), pill);
+		muteBtn->setCheckable(true);
+		muteBtn->setChecked(folder.muted);
+		muteBtn->setFixedWidth(22);
+		muteBtn->setToolTip(tr("Mute folder \"%1\"").arg(folder.name));
+		muteBtn->setAccessibleName(tr("Mute folder %1").arg(folder.name));
+		connect(muteBtn, &QPushButton::toggled, this, [this, fid](bool on)
+		{
+			m_tc->setFolderMuted(fid, on);
+		});
+
+		auto* soloBtn = new QPushButton(QStringLiteral("S"), pill);
+		soloBtn->setCheckable(true);
+		soloBtn->setChecked(folder.solo);
+		soloBtn->setFixedWidth(22);
+		soloBtn->setToolTip(tr("Solo folder \"%1\"").arg(folder.name));
+		soloBtn->setAccessibleName(tr("Solo folder %1").arg(folder.name));
+		connect(soloBtn, &QPushButton::toggled, this, [this, fid](bool on)
+		{
+			m_tc->setFolderSolo(fid, on);
+		});
+
+		row->addWidget(toggleBtn);
+		row->addWidget(muteBtn);
+		row->addWidget(soloBtn);
+		m_orgBarLayout->addWidget(pill);
+	}
+
+	for (const auto& group : groups)
+	{
+		auto* pill = new QWidget(m_orgBar);
+		auto* row = new QHBoxLayout(pill);
+		row->setContentsMargins(4, 1, 4, 1);
+		row->setSpacing(2);
+
+		const QString gid = group.id;
+		auto* lbl = new QLabel(QStringLiteral("◆ %1").arg(group.name), pill);
+		lbl->setToolTip(tr("Track Group \"%1\" (organizational only; audio routing unchanged)").arg(group.name));
+
+		auto* muteBtn = new QPushButton(QStringLiteral("M"), pill);
+		muteBtn->setCheckable(true);
+		muteBtn->setChecked(group.muted);
+		muteBtn->setFixedWidth(22);
+		muteBtn->setToolTip(tr("Mute group \"%1\"").arg(group.name));
+		muteBtn->setAccessibleName(tr("Mute group %1").arg(group.name));
+		connect(muteBtn, &QPushButton::toggled, this, [this, gid](bool on)
+		{
+			m_tc->setTrackGroupMuted(gid, on);
+		});
+
+		auto* soloBtn = new QPushButton(QStringLiteral("S"), pill);
+		soloBtn->setCheckable(true);
+		soloBtn->setChecked(group.solo);
+		soloBtn->setFixedWidth(22);
+		soloBtn->setToolTip(tr("Solo group \"%1\"").arg(group.name));
+		soloBtn->setAccessibleName(tr("Solo group %1").arg(group.name));
+		connect(soloBtn, &QPushButton::toggled, this, [this, gid](bool on)
+		{
+			m_tc->setTrackGroupSolo(gid, on);
+		});
+
+		row->addWidget(lbl);
+		row->addWidget(muteBtn);
+		row->addWidget(soloBtn);
+		m_orgBarLayout->addWidget(pill);
+	}
+
+	m_orgBarLayout->addStretch(1);
+	m_orgBar->show();
+}
+
 void TrackContainerView::realignTracks()
 {
 	for (const auto& trackView : m_trackViews)
 	{
-		trackView->show();
-		trackView->update();
+		const Track* track = trackView->getTrack();
+		const bool hidden = m_tc && track && m_tc->isTrackHiddenByCollapsedFolder(track);
+		trackView->setVisible(!hidden);
+		if (!hidden)
+		{
+			if (m_tc && track)
+			{
+				QStringList tags;
+				if (const auto* f = m_tc->findFolder(track->folderId()))
+				{
+					tags << tr("Folder: %1").arg(f->name);
+				}
+				if (const auto* g = m_tc->findTrackGroup(track->groupId()))
+				{
+					tags << tr("Group: %1").arg(g->name);
+				}
+				if (track->muteGroup() > 0)
+				{
+					tags << tr("Mute Group: %1").arg(track->muteGroup());
+				}
+				trackView->setToolTip(tags.join(QStringLiteral(" • ")));
+			}
+			trackView->update();
+		}
 	}
 
 	emit tracksRealigned();
@@ -310,6 +459,7 @@ const TrackView * TrackContainerView::trackViewAt( const int _y ) const
 
 	for (const auto& trackView : m_trackViews)
 	{
+		if (trackView->isHidden()) { continue; }
 		const int y_cnt1 = y_cnt;
 		y_cnt += trackView->height();
 		if (abs_y >= y_cnt1 && abs_y < y_cnt) { return trackView; }
@@ -485,6 +635,7 @@ unsigned int TrackContainerView::totalHeightOfTracks() const
 	unsigned int heightSum = 0;
 	for (auto & trackView : m_trackViews)
 	{
+		if (trackView->isHidden()) { continue; }
 		heightSum += trackView->getTrack()->getHeight();
 	}
 	return heightSum;
