@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <utility>
 #include <vector>
 
@@ -59,7 +60,7 @@ namespace mxm::gui
 
 namespace
 {
-constexpr int MaxLabelWidthPx = 80;
+constexpr int MaxLabelWidthPx = 92;
 
 QString normalizeGroupPath(const QString& raw)
 {
@@ -125,6 +126,77 @@ QStringList lowercaseWords(const QString& text)
 		words.append(current);
 	}
 	return words;
+}
+
+QStringList displayTokens(const QString& text)
+{
+	return text.simplified().split(QLatin1Char(' '), Qt::SkipEmptyParts);
+}
+
+bool stripLeadingTokens(QStringList& tokens, const QStringList& prefix)
+{
+	if (prefix.isEmpty() || prefix.size() >= tokens.size())
+	{
+		return false;
+	}
+	for (int i = 0; i < prefix.size(); ++i)
+	{
+		if (tokens[i].compare(prefix[i], Qt::CaseInsensitive) != 0)
+		{
+			return false;
+		}
+	}
+	tokens = tokens.mid(prefix.size());
+	return true;
+}
+
+QString shortDisplayLabel(const QString& name, const QString& familyPrefix,
+	const QString& groupPath, const QStringList& commonPrefix, const QString& topGroup)
+{
+	QStringList tokens = displayTokens(name);
+	if (tokens.isEmpty())
+	{
+		return name;
+	}
+
+	bool stripped = false;
+	if (!familyPrefix.isEmpty())
+	{
+		stripped = stripLeadingTokens(tokens, displayTokens(familyPrefix));
+	}
+	if (!stripped)
+	{
+		QStringList groupSegments = groupPath.split(QStringLiteral(" / "), Qt::SkipEmptyParts);
+		if (!groupSegments.isEmpty())
+		{
+			stripped = stripLeadingTokens(tokens, displayTokens(groupSegments.last()));
+		}
+	}
+	if (!stripped && !commonPrefix.isEmpty())
+	{
+		stripped = stripLeadingTokens(tokens, commonPrefix);
+	}
+	if (!stripped)
+	{
+		const QString topSegment = topGroup.split(QStringLiteral(" / "), Qt::SkipEmptyParts).value(0);
+		const QStringList topTokens = displayTokens(topSegment);
+		if (!topTokens.isEmpty() && topTokens.front().size() <= 2)
+		{
+			stripped = stripLeadingTokens(tokens, {topTokens.front()});
+		}
+	}
+
+	if (tokens.size() >= 2)
+	{
+		bool isNumber = false;
+		tokens.front().toInt(&isNumber);
+		if (isNumber)
+		{
+			tokens.append(tokens.takeFirst());
+		}
+	}
+	const QString label = tokens.join(QLatin1Char(' '));
+	return label.isEmpty() ? name : label;
 }
 
 QString semanticCategoryFor(const QString& name, const QString& unit)
@@ -405,6 +477,7 @@ void PluginParameterPanel::setBridge(MxmPluginBridge* bridge, const QString& emp
 			Entry entry;
 			entry.paramIndex = i;
 			entry.name = name;
+			entry.label = name;
 			entry.unit = unit;
 			entry.topGroup = topGroup;
 			entry.group = topGroup;
@@ -437,8 +510,40 @@ void PluginParameterPanel::setBridge(MxmPluginBridge* bridge, const QString& emp
 			entriesByTopGroup[rawEntries[static_cast<std::size_t>(i)].topGroup].push_back(i);
 		}
 
-		const auto appendBucket = [&](const std::vector<int>& bucket, const QString& groupPath)
+		const auto appendBucket = [&](const std::vector<int>& bucket,
+			const QString& groupPath, const QString& topGroup, const QString& familyPrefix)
 		{
+			QStringList commonPrefix;
+			int minTokenCount = std::numeric_limits<int>::max();
+			for (std::size_t i = 0; i < bucket.size(); ++i)
+			{
+				const QStringList tokens = displayTokens(
+					rawEntries[static_cast<std::size_t>(bucket[i])].name);
+				if (i == 0)
+				{
+					commonPrefix = tokens;
+				}
+				minTokenCount = std::min(minTokenCount, static_cast<int>(tokens.size()));
+				int matching = 0;
+				while (matching < commonPrefix.size() && matching < tokens.size()
+					&& commonPrefix[matching].compare(tokens[matching], Qt::CaseInsensitive) == 0)
+				{
+					++matching;
+				}
+				if (matching < commonPrefix.size())
+				{
+					commonPrefix = commonPrefix.mid(0, matching);
+				}
+			}
+			if (bucket.size() < 2 || minTokenCount <= 1)
+			{
+				commonPrefix.clear();
+			}
+			else if (commonPrefix.size() >= minTokenCount)
+			{
+				commonPrefix = commonPrefix.mid(0, minTokenCount - 1);
+			}
+
 			std::vector<int> ordered = bucket;
 			bool hasVertical = false;
 			for (const int index : ordered)
@@ -479,6 +584,10 @@ void PluginParameterPanel::setBridge(MxmPluginBridge* bridge, const QString& emp
 			{
 				Entry entry = rawEntries[static_cast<std::size_t>(index)];
 				entry.group = groupPath;
+				entry.label = shortDisplayLabel(entry.name, familyPrefix, groupPath,
+					commonPrefix, topGroup);
+				entry.searchKey = (entry.name + QLatin1Char(' ') + entry.unit
+					+ QLatin1Char(' ') + entry.group).toLower();
 				m_entries.push_back(std::move(entry));
 			}
 		};
@@ -515,7 +624,7 @@ void PluginParameterPanel::setBridge(MxmPluginBridge* bridge, const QString& emp
 				}
 			}
 
-			const int maxFamilySize = groupSize <= 12 ? groupSize : groupSize / 2;
+			const int maxFamilySize = std::max(2, groupSize <= 32 ? groupSize / 2 : groupSize / 3);
 			QHash<QString, std::vector<int>> families;
 			QHash<QString, int> familyFirstIndex;
 			std::vector<int> leftovers;
@@ -528,7 +637,7 @@ void PluginParameterPanel::setBridge(MxmPluginBridge* bridge, const QString& emp
 				for (const QString& prefix : entryPrefixes.value(index))
 				{
 					const int count = prefixCounts.value(prefix);
-					if (count < 2 || count >= maxFamilySize)
+					if (count < 2 || count > maxFamilySize)
 					{
 						continue;
 					}
@@ -565,6 +674,7 @@ void PluginParameterPanel::setBridge(MxmPluginBridge* bridge, const QString& emp
 				struct Bucket
 				{
 					QString label;
+					QString prefix;
 					std::vector<int> indices;
 					int firstIndex = 0;
 				};
@@ -573,6 +683,7 @@ void PluginParameterPanel::setBridge(MxmPluginBridge* bridge, const QString& emp
 				{
 					Bucket bucket;
 					bucket.label = prefixDisplay.value(familyIt.key(), familyIt.key());
+					bucket.prefix = bucket.label;
 					bucket.indices = familyIt.value();
 					bucket.firstIndex = familyFirstIndex.value(familyIt.key(), groupSize);
 					buckets.push_back(std::move(bucket));
@@ -604,12 +715,12 @@ void PluginParameterPanel::setBridge(MxmPluginBridge* bridge, const QString& emp
 				for (const Bucket& bucket : buckets)
 				{
 					appendBucket(bucket.indices,
-						topGroup + QStringLiteral(" / ") + bucket.label);
+						topGroup + QStringLiteral(" / ") + bucket.label, topGroup, bucket.prefix);
 				}
 			}
 			else
 			{
-				appendBucket(groupEntries, topGroup);
+				appendBucket(groupEntries, topGroup, topGroup, QString());
 			}
 			m_groupOrder.append(topGroup);
 		}
@@ -705,7 +816,8 @@ QWidget* PluginParameterPanel::createControlCell(Entry& entry)
 
 	const QFont labelFont = adjustedToPixelSize(font(), SMALL_FONT_SIZE);
 	const QFontMetrics fm(labelFont);
-	const QString shortLabel = fm.elidedText(entry.name, Qt::ElideRight, MaxLabelWidthPx);
+	const QString shortLabel = fm.elidedText(
+		entry.label.isEmpty() ? entry.name : entry.label, Qt::ElideRight, MaxLabelWidthPx);
 	const QString tooltip = entry.unit.isEmpty()
 		? entry.name
 		: QStringLiteral("%1 (%2)").arg(entry.name, entry.unit);

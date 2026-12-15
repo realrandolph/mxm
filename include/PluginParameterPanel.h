@@ -110,6 +110,7 @@ private:
 	{
 		int paramIndex = -1;
 		QString name;
+		QString label;
 		QString unit;
 		QString topGroup;
 		QString group;

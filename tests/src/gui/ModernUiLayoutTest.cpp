@@ -576,6 +576,18 @@ private slots:
 			}
 			QVERIFY(attack != nullptr);
 			QVERIFY(decay != nullptr);
+			QCOMPARE(attack->label(), QStringLiteral("Attack"));
+			QCOMPARE(decay->label(), QStringLiteral("Decay"));
+			NeoSlider* oscPitch = nullptr;
+			for (auto* slider : panel.findChildren<NeoSlider*>())
+			{
+				if (slider->accessibleName() == QStringLiteral("Osc 1 Pitch"))
+				{
+					oscPitch = slider;
+				}
+			}
+			QVERIFY(oscPitch != nullptr);
+			QCOMPARE(oscPitch->label(), QStringLiteral("Pitch"));
 			const auto panelY = [&panel](QWidget* widget)
 			{
 				return widget->mapTo(&panel, QPoint(0, 0)).y();
@@ -639,6 +651,17 @@ private slots:
 			QVERIFY(headerTexts.contains(QStringLiteral("FX A1")));
 			QVERIFY(headerTexts.contains(QStringLiteral("FX A2")));
 			QVERIFY(headerTexts.contains(QStringLiteral("Global")));
+
+			NeoSlider* fxParam = nullptr;
+			for (auto* slider : panel.findChildren<NeoSlider*>())
+			{
+				if (slider->accessibleName() == QStringLiteral("FX A1 Param 1"))
+				{
+					fxParam = slider;
+				}
+			}
+			QVERIFY(fxParam != nullptr);
+			QCOMPARE(fxParam->label(), QStringLiteral("Param 1"));
 		}
 	}
 
