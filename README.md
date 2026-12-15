@@ -8,6 +8,22 @@ MXM is a free, open-source music production workstation for composing, recording
 mixing, and sharing your music. An improved and modernized fork of [LMMS](https://lmms.io/),
 it brings familiar creative tools together with modern routing and native surround sound.
 
+## Screenshots
+
+<div align="center">
+  <img src="branding/screenshots/full-dashboard.png" alt="MXM workspace with Song-Editor and Mixer" width="800">
+  <br>
+  <em>The MXM workspace with Song-Editor, surround-capable Mixer, and effects chain.</em>
+</div>
+
+<br>
+
+<div align="center">
+  <img src="branding/screenshots/instrument-window.png" alt="MXM TripleOscillator instrument window" width="260">
+  <br>
+  <em>The redesigned instrument window with integrated spatial panning.</em>
+</div>
+
 ## Make music with MXM
 
 - **Compose and arrange:** Create melodies, beats, patterns, and automation with
