@@ -131,11 +131,20 @@ Vst2Plugin::Vst2Plugin(QSharedPointer<VstPlugin> plugin)
 			{
 				if (m_host) { m_host->latencyChanged(); }
 			});
+		m_geometryConnection = QObject::connect(m_vst.data(), &VstPlugin::editorGeometryChanged,
+			[this](const QSize& size)
+			{
+				if (m_resizeCallback && size.isValid())
+				{
+					m_resizeCallback(size.width(), size.height());
+				}
+			});
 	}
 }
 
 Vst2Plugin::~Vst2Plugin()
 {
+	QObject::disconnect(m_geometryConnection);
 	QObject::disconnect(m_latencyConnection);
 }
 
@@ -455,6 +464,11 @@ void Vst2Plugin::closeEditor()
 QSize Vst2Plugin::editorSize() const
 {
 	return m_vst ? m_vst->editorSize() : QSize{};
+}
+
+void Vst2Plugin::setEditorResizeCallback(EditorResizeCallback callback)
+{
+	m_resizeCallback = std::move(callback);
 }
 
 } // namespace mxm

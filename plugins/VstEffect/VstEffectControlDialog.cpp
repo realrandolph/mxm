@@ -44,8 +44,6 @@ namespace mxm::gui
 
 VstEffectControlDialog::VstEffectControlDialog( VstEffectControls * _ctl ) :
 	EffectControlDialog( _ctl ),
-	m_pluginWidget( nullptr ),
-
 	m_plugin( nullptr ),
 	tbLabel( nullptr )
 {
@@ -54,20 +52,10 @@ VstEffectControlDialog::VstEffectControlDialog( VstEffectControls * _ctl ) :
 	l->setVerticalSpacing( 2 );
 	l->setHorizontalSpacing( 2 );
 
-	bool embed_vst = false;
-
 	if( _ctl != nullptr && _ctl->effect() != nullptr &&
 					_ctl->effect()->vstPlugin() != nullptr )
 	{
 		m_plugin = _ctl->effect()->vstPlugin();
-		embed_vst = m_plugin->embedMethod() != "none";
-
-		if (embed_vst) {
-			if (m_plugin->hasEditor() && ! m_plugin->pluginWidget()) {
-				m_plugin->createUI(this);
-			}
-			m_pluginWidget = m_plugin->pluginWidget();
-		}
 	}
 
 	if (m_plugin)
@@ -75,16 +63,7 @@ VstEffectControlDialog::VstEffectControlDialog( VstEffectControls * _ctl ) :
 		setWindowTitle( m_plugin->name() );
 
 		auto btn = new QPushButton(tr("Show/hide"));
-
-		if (embed_vst) {
-			btn->setCheckable( true );
-			btn->setChecked( true );
-			connect( btn, SIGNAL( toggled( bool ) ),
-						SLOT( togglePluginUI( bool ) ) );
-		} else {
-			connect( btn, SIGNAL( clicked() ),
-						m_plugin, SLOT( toggleUI() ) );
-		}
+		connect( btn, SIGNAL( clicked() ), m_plugin, SLOT( toggleUI() ) );
 
 		btn->setMinimumWidth( 78 );
 		btn->setMaximumWidth( 78 );
@@ -166,12 +145,7 @@ VstEffectControlDialog::VstEffectControlDialog( VstEffectControls * _ctl ) :
 		m_savePresetButton->setMinimumHeight( 21 );
 		m_savePresetButton->setMaximumHeight( 21 );
 
-		int newSize = 0;
-
-		if (m_pluginWidget) {
-			newSize = m_pluginWidget->width() + 20;
-		}
-		newSize = std::max(newSize, 250);
+		const int newSize = 250;
 
 		auto resize = new QWidget(this);
 		resize->resize( newSize, 10 );
@@ -188,9 +162,6 @@ VstEffectControlDialog::VstEffectControlDialog( VstEffectControls * _ctl ) :
 		l->setColumnStretch( 1, 1 );
 
 		auto tb = new QToolBar(this);
-		if (m_pluginWidget) {
-			l->addWidget(m_pluginWidget, 3, 0, 1, 1, Qt::AlignCenter);
-		}
 
 		tb->resize( newSize , 32 );
 		tb->addWidget(space0);
@@ -248,33 +219,7 @@ void VstEffectControlDialog::showEvent(QShowEvent *_se)
 
 
 
-VstEffectControlDialog::~VstEffectControlDialog()
-{
-	if (m_pluginWidget && layout()) {
-		layout()->removeWidget(m_pluginWidget);
-		m_pluginWidget->setParent(nullptr);
-	}
-}
-
-
-
-
-void VstEffectControlDialog::togglePluginUI( bool checked )
-{
-	if( !m_plugin ) {
-		return;
-	}
-
-	if ( m_togglePluginButton->isChecked() != checked ) {
-		m_togglePluginButton->setChecked( checked );
-	}
-
-	if ( checked ) {
-		m_plugin->showUI();
-	} else {
-		m_plugin->hideUI();
-	}
-}
+VstEffectControlDialog::~VstEffectControlDialog() = default;
 
 
 } // namespace mxm::gui

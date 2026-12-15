@@ -123,9 +123,6 @@ using namespace std;
 
 static mxm::VstHostLanguage hlang = mxm::VstHostLanguage::English;
 
-static bool EMBED = false;
-static bool EMBED_X11 = false;
-static bool EMBED_WIN32 = false;
 static bool HEADLESS = false;
 
 namespace mxm
@@ -571,10 +568,8 @@ RemoteVstPlugin::~RemoteVstPlugin()
 
 bool RemoteVstPlugin::processMessage( const message & _m )
 {
-	if (! EMBED)
+	switch( _m.id )
 	{
-		switch( _m.id )
-		{
 		case IdShowUI:
 			showEditor();
 			return true;
@@ -600,6 +595,7 @@ bool RemoteVstPlugin::processMessage( const message & _m )
 			return true;
 
 		case IdIsUIVisible:
+		{
 #ifndef NATIVE_LINUX_VST
 			bool visible = m_window && IsWindowVisible( m_window );
 #else
@@ -609,14 +605,8 @@ bool RemoteVstPlugin::processMessage( const message & _m )
 						 .addInt( visible ? 1 : 0 ) );
 			return true;
 		}
-	}
-	else if (EMBED && _m.id == IdShowUI)
-	{
-#ifndef NATIVE_LINUX_VST
-		ShowWindow( m_window, SW_SHOWNORMAL );
-		UpdateWindow( m_window );
-#endif
-		return true;
+		default:
+			break;
 	}
 
 	switch( _m.id )
@@ -801,12 +791,7 @@ void RemoteVstPlugin::initEditor()
 	}
 
 
-	DWORD dwStyle;
-	if (EMBED) {
-		dwStyle = WS_POPUP | WS_SYSMENU | WS_BORDER;
-	} else {
-		dwStyle = WS_OVERLAPPEDWINDOW & ~WS_MAXIMIZEBOX;
-	}
+	const DWORD dwStyle = WS_OVERLAPPEDWINDOW & ~WS_MAXIMIZEBOX;
 
 	m_window = CreateWindowEx( WS_EX_APPWINDOW, "LVSL", pluginName(),
 		dwStyle,
@@ -898,17 +883,15 @@ void RemoteVstPlugin::initEditor()
 
 
 void RemoteVstPlugin::showEditor() {
-	if( !EMBED && !HEADLESS && m_window )
+	if( !HEADLESS && m_window )
 	{
 #ifndef NATIVE_LINUX_VST
 		ShowWindow( m_window, SW_SHOWNORMAL );
+		SetForegroundWindow( m_window );
 #else
-		if (!m_x11WindowVisible)
-		{
-			XMapWindow(m_display, m_window);
-			XFlush(m_display);
-			m_x11WindowVisible = true;
-		}
+		XMapRaised(m_display, m_window);
+		XFlush(m_display);
+		m_x11WindowVisible = true;
 #endif
 	}
 }
@@ -917,7 +900,7 @@ void RemoteVstPlugin::showEditor() {
 
 
 void RemoteVstPlugin::hideEditor() {
-	if( !EMBED && !HEADLESS && m_window )
+	if( !HEADLESS && m_window )
 	{
 #ifndef NATIVE_LINUX_VST
 		ShowWindow( m_window, SW_HIDE );
@@ -2408,7 +2391,7 @@ LRESULT CALLBACK RemoteVstPlugin::wndProc( HWND hwnd, UINT uMsg,
 				break;
 		}
 	}
-	else if( uMsg == WM_SYSCOMMAND && (wParam & 0xfff0) == SC_CLOSE )
+	else if( uMsg == WM_CLOSE || (uMsg == WM_SYSCOMMAND && (wParam & 0xfff0) == SC_CLOSE) )
 	{
 		__plugin->hideEditor();
 		return 0;
@@ -2490,50 +2473,13 @@ int main( int _argc, char * * _argv )
 #endif
 	{
 	#ifdef SYNC_WITH_SHM_FIFO
-		int embedMethodIndex = 3;
+		int uiModeIndex = 3;
 	#else
-		int embedMethodIndex = 2;
+		int uiModeIndex = 2;
 	#endif
-		std::string embedMethod = _argv[embedMethodIndex];
-
-		if ( embedMethod == "none" )
-		{
-			std::cerr << "Starting detached." << std::endl;
-			EMBED = EMBED_X11 = EMBED_WIN32 = HEADLESS = false;
-		}
-		else if ( embedMethod == "win32" )
-		{
-			std::cerr << "Starting using Win32-native embedding." << std::endl;
-			EMBED = EMBED_WIN32 = true; EMBED_X11 = HEADLESS = false;
-		}
-		else if ( embedMethod == "qt" )
-		{
-			std::cerr << "Starting using Qt-native embedding." << std::endl;
-			EMBED = true; EMBED_X11 = EMBED_WIN32 = HEADLESS = false;
-		}
-		else if ( embedMethod == "xembed" )
-		{
-			std::cerr << "Starting using X11Embed protocol." << std::endl;
-			EMBED = EMBED_X11 = true; EMBED_WIN32 = HEADLESS = false;
-		}
-		else if ( embedMethod == "headless" )
-		{
-			std::cerr << "Starting without UI." << std::endl;
-			HEADLESS = true; EMBED = EMBED_X11 = EMBED_WIN32 = false;
-		}
-		else
-		{
-			std::cerr << "Unknown embed method " << embedMethod << ". Starting detached instead." << std::endl;
-			EMBED = EMBED_X11 = EMBED_WIN32 = HEADLESS = false;
-		}
+		const std::string uiMode = _argv[uiModeIndex];
+		HEADLESS = (uiMode == "headless");
 	}
-
-#ifdef NATIVE_LINUX_VST
-	if (EMBED)
-	{
-		std::cerr << "Native linux VST works only without embedding." << std::endl;
-	}
-#endif
 	
 	// constructor automatically will process messages until it receives
 	// a IdVstLoadPlugin message and processes it

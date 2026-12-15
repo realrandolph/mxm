@@ -54,8 +54,6 @@ protected:
 	void showEvent( QShowEvent* _se ) override;
 
 private:
-	QWidget * m_pluginWidget;
-
 	QPushButton * m_togglePluginButton = nullptr;
 	PixmapButton * m_openPresetButton = nullptr;
 	QPushButton* m_rolLPresetButton = nullptr;
@@ -65,9 +63,6 @@ private:
 	VstPlugin * m_plugin = nullptr;
 
 	QLabel * tbLabel = nullptr;
-
-public slots:
-	void togglePluginUI( bool checked );
 } ;
 
 

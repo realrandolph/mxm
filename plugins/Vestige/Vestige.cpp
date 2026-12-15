@@ -99,63 +99,7 @@ namespace gui
 {
 
 
-class vstSubWin : public SubWindow
-{
-public:
-	vstSubWin( QWidget * _parent ) :
-		SubWindow( _parent )
-	{
-		setAttribute(Qt::WA_DeleteOnClose, false);
-		setWindowFlag(Qt::WindowMaximizeButtonHint, false);
-		setDetachable(false);
-	}
-
-	~vstSubWin() override = default;
-
-	void closeEvent( QCloseEvent * e ) override
-	{
-		// ignore close-events - for some reason otherwise the VST GUI
-		// remains hidden when re-opening
-		hide();
-		e->ignore();
-	}
-};
-
-
 } // namespace gui
-
-
-class VstInstrumentPlugin : public VstPlugin
-{
-public:
-	using VstPlugin::VstPlugin;
-
-	void createUI( QWidget *parent ) override
-	{
-		Q_UNUSED(parent);
-		if ( !hasEditor() ) {
-			return;
-		}
-		if ( embedMethod() != "none" ) {
-			m_pluginSubWindow.reset(new gui::vstSubWin( gui::getGUI()->mainWindow()->workspace() ));
-			VstPlugin::createUI( m_pluginSubWindow.get() );
-			m_pluginSubWindow->setWidget(pluginWidget());
-		} else {
-			VstPlugin::createUI( nullptr );
-		}
-	}
-
-	/// Overwrite editor() to return the sub window instead of the embed widget
-	/// itself. This makes toggleUI() and related functions toggle the
-	/// sub window's visibility.
-	QWidget* editor() override
-	{
-		return m_pluginSubWindow.get();
-	}
-private:
-	std::unique_ptr<QMdiSubWindow> m_pluginSubWindow;
-};
-
 
 
 VestigeInstrument::VestigeInstrument( InstrumentTrack * _instrument_track ) :
@@ -284,7 +228,7 @@ void VestigeInstrument::loadFile( const QString & _file )
 
 	{
 		QMutexLocker lock( &m_pluginMutex );
-		auto plugin = QSharedPointer<VstPlugin>( new VstInstrumentPlugin( m_pluginDLL ) );
+		auto plugin = QSharedPointer<VstPlugin>( new VstPlugin( m_pluginDLL ) );
 		if( plugin->failed() )
 		{
 			collectErrorForUI( VstPlugin::tr( "The VST plugin %1 could not be loaded." )
@@ -311,7 +255,6 @@ void VestigeInstrument::loadFile( const QString & _file )
 
 		if( !( instrumentTrack() != nullptr && instrumentTrack()->isPreviewMode() ) )
 		{
-			plugin->createUI( nullptr );
 			plugin->showUI();
 		}
 
@@ -606,13 +549,6 @@ void VestigeInstrumentView::openPlugin()
 
 		m_vi->loadFile( ofd.selectedFiles()[0] );
 		Engine::audioEngine()->doneChangeInModel();
-		if( VstPlugin* plugin = m_vi->vstPlugin() )
-		{
-			if( plugin->pluginWidget() )
-			{
-				plugin->pluginWidget()->setWindowIcon( PLUGIN_NAME::getIconPixmap( "logo" ) );
-			}
-		}
 	}
 }
 

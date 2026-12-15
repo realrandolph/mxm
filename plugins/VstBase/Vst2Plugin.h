@@ -129,6 +129,7 @@ public:
 	bool openEditor(void* parentWindowHandle) override;
 	void closeEditor() override;
 	QSize editorSize() const override;
+	void setEditorResizeCallback(EditorResizeCallback callback) override;
 
 private:
 	struct Parameter
@@ -170,6 +171,8 @@ private:
 	double m_sampleRate = 0.0;
 	std::optional<bool> m_savedEditorVisible;
 	QMetaObject::Connection m_latencyConnection;
+	QMetaObject::Connection m_geometryConnection;
+	EditorResizeCallback m_resizeCallback;
 };
 
 } // namespace mxm
