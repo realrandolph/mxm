@@ -38,6 +38,7 @@ namespace gui
 {
 
 class MxmPluginEditor;
+class PluginParameterDialog;
 
 class Vst3InstrumentView : public InstrumentView
 {
@@ -48,11 +49,14 @@ public:
 
 private:
 	void togglePluginUI();
+	void openParameters();
 
 	Vst3Instrument* m_instrument;
 	QPushButton* m_toggleGuiButton = nullptr;
+	QPushButton* m_parametersButton = nullptr;
 	QPushButton* m_routingButton = nullptr;
 	MxmPluginEditor* m_editor = nullptr;
+	PluginParameterDialog* m_parameterDialog = nullptr;
 };
 
 } // namespace gui

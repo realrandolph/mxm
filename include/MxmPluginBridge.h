@@ -90,7 +90,15 @@ public:
 	int parameterModelCount() const { return static_cast<int>(m_parameters.size()); }
 	AutomatableModel* parameterModel(int index) const;
 	QString parameterName(int index) const;
+	QString parameterUnit(int index) const;
+	int32_t parameterStepCount(int index) const;
+	int32_t parameterFlags(int index) const;
+	QString parameterDisplayText(int index) const;
 	uint32_t parameterId(int index) const;
+
+	//! Synchronizes host/automation changes to the plugin controller and drains
+	//! audio-thread output parameter changes back to host models. Call on the GUI thread.
+	void syncGuiThread();
 
 	// --- audio thread helpers ---
 	//! Setup processing and bus buffers. Must be called from the UI thread.
@@ -175,6 +183,7 @@ public:
 
 	// --- bridge::IHost (called from plugin UI, audio, or IPC thread) ---
 	void parameterEdited(uint32_t id, float valueNormalized) override;
+	void queueOutputParameterChange(uint32_t id, float valueNormalized) override;
 	void restartRequested(int32_t flags) override;
 	void latencyChanged() override;
 
@@ -210,7 +219,15 @@ private:
 	{
 		uint32_t id = 0;
 		int32_t stepCount = 0;
+		int32_t flags = 0;
+		QString unit;
 		AutomatableModel* model = nullptr;
+	};
+
+	struct OutputParamChange
+	{
+		uint32_t id = 0;
+		float valueNormalized = 0.0f;
 	};
 
 	Model* m_meAsModel;
@@ -219,6 +236,9 @@ private:
 
 	std::deque<std::atomic<bool>> m_pending;
 	std::atomic<bool> m_hasPendingParameters{false};
+	std::deque<std::atomic<bool>> m_controllerDirty;
+	std::atomic<bool> m_hasControllerDirty{false};
+	LockFreeRing<OutputParamChange, 256> m_outputParamChanges;
 
 	std::vector<float> m_inputBuffers;   //!< deinterleaved input (inputChannels * blockSize)
 	std::vector<float> m_outputBuffers;  //!< deinterleaved output (outputChannels * blockSize)

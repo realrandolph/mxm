@@ -29,6 +29,7 @@
 
 #include "MxmPluginBridge.h"
 #include "MxmPluginEditor.h"
+#include "PluginParameterDialog.h"
 #include "Vst3Effect.h"
 #include "Vst3EffectControls.h"
 
@@ -58,11 +59,23 @@ Vst3EffectControlDialog::Vst3EffectControlDialog(Vst3EffectControls* controls)
 		layout->addWidget(m_toggleGuiButton);
 	}
 
+	m_parametersButton = new QPushButton(
+		tr("Parameters (%1)...").arg(bridge->parameterModelCount()), this);
+	m_parametersButton->setToolTip(tr("Open generic parameter controls and automation bindings"));
+	connect(m_parametersButton, &QPushButton::clicked, this, &Vst3EffectControlDialog::openParameters);
+	layout->addWidget(m_parametersButton);
+
 	layout->addStretch();
 }
 
 Vst3EffectControlDialog::~Vst3EffectControlDialog()
 {
+	if (m_parameterDialog)
+	{
+		disconnect(m_parameterDialog, nullptr, this, nullptr);
+		m_parameterDialog->close();
+		m_parameterDialog->deleteLater();
+	}
 	if (m_editor)
 	{
 		// Remove the destroyed() connection before the child widgets are torn
@@ -70,9 +83,26 @@ Vst3EffectControlDialog::~Vst3EffectControlDialog()
 		// being destroyed and touches m_toggleGuiButton, which may already have
 		// been deleted by that point.
 		disconnect(m_editor, nullptr, this, nullptr);
+		m_editor->setIdleSyncCallback(nullptr);
 		m_editor->close();
 		m_editor->deleteLater();
 	}
+}
+
+void Vst3EffectControlDialog::openParameters()
+{
+	MxmPluginBridge* bridge = m_controls->vst3Effect()->bridge().get();
+	if (!bridge) { return; }
+
+	if (!m_parameterDialog)
+	{
+		const QString title = bridge->plugin() ? bridge->plugin()->name() : m_controls->vst3Effect()->displayName();
+		m_parameterDialog = new PluginParameterDialog(bridge, title, this);
+		connect(m_parameterDialog, &QObject::destroyed, this, [this]() { m_parameterDialog = nullptr; });
+	}
+	m_parameterDialog->show();
+	m_parameterDialog->raise();
+	m_parameterDialog->activateWindow();
 }
 
 void Vst3EffectControlDialog::togglePluginUI()
@@ -86,6 +116,7 @@ void Vst3EffectControlDialog::togglePluginUI()
 	if (!m_editor)
 	{
 		m_editor = new MxmPluginEditor(bridge->plugin(), this);
+		m_editor->setIdleSyncCallback([bridge]() { bridge->syncGuiThread(); });
 		connect(m_editor, &QWidget::destroyed, this, [this]()
 		{
 			m_editor = nullptr;

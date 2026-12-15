@@ -56,6 +56,7 @@
 #include "AudioEngine.h"
 #include "Engine.h"
 #include "Lv2Basics.h"
+#include "Lv2ControlBase.h"
 #include "Lv2Manager.h"
 #include "Lv2Proc.h"
 
@@ -245,10 +246,11 @@ bool withBestUi(const LilvPlugin* plugin, const Function& function, bool diagnos
 class Lv2UiHost::Impl
 {
 public:
-	Impl(QWidget* parent, const LilvPlugin* plugin, Lv2Proc* proc,
+	Impl(QWidget* parent, const LilvPlugin* plugin, Lv2ControlBase* ctrlBase,
 		std::function<void()> closed) :
 		m_plugin(plugin),
-		m_proc(proc),
+		m_ctrlBase(ctrlBase),
+		m_proc(ctrlBase ? ctrlBase->control(0) : nullptr),
 		m_closed(std::move(closed))
 	{
 		if (!m_proc || !m_proc->instanceHandle())
@@ -479,15 +481,24 @@ private:
 		if (protocol == 0 && size == sizeof(float) && buffer)
 		{
 			const float value = *static_cast<const float*>(buffer);
-			if (self->m_proc->setUiControlValue(port, value) && port < self->m_lastControlValues.size())
+			const bool updated = self->m_ctrlBase
+				? self->m_ctrlBase->setUiControlValueAll(port, value)
+				: self->m_proc->setUiControlValue(port, value);
+			if (updated && port < self->m_lastControlValues.size())
 			{
 				self->m_lastControlValues[port] = value;
 			}
 		}
-		else if (!self->m_proc->enqueueUiEvent(port, size, protocol, buffer))
+		else
 		{
-			qWarning() << "LV2 UI: dropped unsupported or oversized port event" << port
-				<< "protocol" << protocol << "size" << size;
+			const bool ok = self->m_ctrlBase
+				? self->m_ctrlBase->enqueueUiEventAll(port, size, protocol, buffer)
+				: self->m_proc->enqueueUiEvent(port, size, protocol, buffer);
+			if (!ok)
+			{
+				qWarning() << "LV2 UI: dropped unsupported or oversized port event" << port
+					<< "protocol" << protocol << "size" << size;
+			}
 		}
 	}
 
@@ -515,6 +526,7 @@ private:
 	}
 
 	const LilvPlugin* m_plugin = nullptr;
+	Lv2ControlBase* m_ctrlBase = nullptr;
 	Lv2Proc* m_proc = nullptr;
 	std::function<void()> m_closed;
 	Lv2UiWindow* m_window = nullptr;
@@ -545,9 +557,9 @@ bool Lv2UiHost::isAvailable(const LilvPlugin* plugin)
 }
 
 
-Lv2UiHost::Lv2UiHost(QWidget* parent, const LilvPlugin* plugin, Lv2Proc* proc,
+Lv2UiHost::Lv2UiHost(QWidget* parent, const LilvPlugin* plugin, Lv2ControlBase* ctrlBase,
 	std::function<void()> closed) :
-	m_impl(std::make_unique<Impl>(parent, plugin, proc, std::move(closed)))
+	m_impl(std::make_unique<Impl>(parent, plugin, ctrlBase, std::move(closed)))
 {
 }
 

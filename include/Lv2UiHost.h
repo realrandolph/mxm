@@ -38,6 +38,7 @@ class QWidget;
 namespace mxm
 {
 
+class Lv2ControlBase;
 class Lv2Proc;
 
 namespace gui
@@ -48,7 +49,7 @@ class Lv2UiHost
 public:
 	static bool isAvailable(const LilvPlugin* plugin);
 
-	Lv2UiHost(QWidget* parent, const LilvPlugin* plugin, Lv2Proc* proc,
+	Lv2UiHost(QWidget* parent, const LilvPlugin* plugin, Lv2ControlBase* ctrlBase,
 		std::function<void()> closed);
 	~Lv2UiHost();
 

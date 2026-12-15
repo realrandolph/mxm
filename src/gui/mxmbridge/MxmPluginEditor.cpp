@@ -233,6 +233,23 @@ MxmPluginEditor::MxmPluginEditor(bridge::IPlugin* plugin, QWidget* parent)
 			}, Qt::QueuedConnection);
 		});
 	}
+
+	m_syncTimer = new QTimer(this);
+	m_syncTimer->setInterval(30);
+	connect(m_syncTimer, &QTimer::timeout, this, [this]()
+	{
+		if (m_idleSyncCallback) { m_idleSyncCallback(); }
+	});
+}
+
+void MxmPluginEditor::setIdleSyncCallback(std::function<void()> callback)
+{
+	m_idleSyncCallback = std::move(callback);
+	if (m_syncTimer)
+	{
+		if (m_idleSyncCallback && isVisible()) { m_syncTimer->start(); }
+		else if (!m_idleSyncCallback) { m_syncTimer->stop(); }
+	}
 }
 
 MxmPluginEditor::~MxmPluginEditor()
@@ -409,6 +426,7 @@ void MxmPluginEditor::detach()
 void MxmPluginEditor::showEvent(QShowEvent* event)
 {
 	QWidget::showEvent(event);
+	if (m_syncTimer && m_idleSyncCallback) { m_syncTimer->start(); }
 #ifdef MXM_HAVE_PLUGIN_EDITOR_X11
 	mapEditorWindow(m_editorHost);
 #endif
@@ -416,6 +434,7 @@ void MxmPluginEditor::showEvent(QShowEvent* event)
 
 void MxmPluginEditor::closeEvent(QCloseEvent* event)
 {
+	if (m_syncTimer) { m_syncTimer->stop(); }
 	event->accept();
 	hide();
 

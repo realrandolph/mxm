@@ -136,6 +136,12 @@ public:
 		m_uiCloseCallback = std::move(callback);
 	}
 
+	//! Fan out a native-UI control write across every backing LV2 processor
+	//! instance (including duplicated-mono pairs) via the authoritative host models.
+	bool setUiControlValueAll(uint32_t port, float value);
+	//! Fan out a native-UI atom/patch event across every backing LV2 processor instance.
+	bool enqueueUiEventAll(uint32_t port, uint32_t size, uint32_t protocol, const void* buffer);
+
 protected:
 	/*
 		ctor/dtor

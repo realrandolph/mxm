@@ -877,6 +877,30 @@ void Vst3Plugin::process(float* const* inputs, float* const* outputs,
 
 	m_processor->process(m_processData);
 
+	// Forward processor-emitted output parameter changes to the host lock-free.
+	if (m_host)
+	{
+		const int32 outParamCount = m_outputParameterChanges.getParameterCount();
+		for (int32 i = 0; i < outParamCount; ++i)
+		{
+			if (auto* queue = m_outputParameterChanges.getParameterData(i))
+			{
+				const int32 ptCount = queue->getPointCount();
+				if (ptCount > 0)
+				{
+					int32 sampleOffset = 0;
+					ParamValue val = 0.0;
+					if (queue->getPoint(ptCount - 1, sampleOffset, val) == kResultOk)
+					{
+						m_host->queueOutputParameterChange(
+							static_cast<uint32_t>(queue->getParameterId()),
+							static_cast<float>(val));
+					}
+				}
+			}
+		}
+	}
+
 	// Reset the event and parameter queues for the next block.
 	m_eventList.clear();
 	m_outputEventList.clear();
@@ -974,6 +998,20 @@ void Vst3Plugin::setParameterValue(uint32_t id, float valueNormalized)
 	{
 		m_controller->setParamNormalized(id, valueNormalized);
 	}
+}
+
+QString Vst3Plugin::formatParameterValue(uint32_t id, float valueNormalized) const
+{
+	if (!m_controller)
+	{
+		return {};
+	}
+	String128 str{};
+	if (m_controller->getParamStringByValue(id, valueNormalized, str) == kResultOk)
+	{
+		return QString::fromStdString(Steinberg::Vst::StringConvert::convert(str));
+	}
+	return {};
 }
 
 //------------------------------------------------------------------------

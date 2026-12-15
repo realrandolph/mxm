@@ -110,6 +110,7 @@ public:
 	bool parameterInfo(int32_t index, bridge::ParameterInfo& out) const override;
 	float parameterValue(uint32_t id) const override;
 	void setParameterValue(uint32_t id, float valueNormalized) override;
+	QString formatParameterValue(uint32_t id, float valueNormalized) const override;
 
 	bool saveState(QByteArray& out) override;
 	bool loadState(const QByteArray& in) override;

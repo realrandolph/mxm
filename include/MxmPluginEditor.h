@@ -62,6 +62,8 @@ public:
 	//! Show the window and attach the plugin editor.
 	void open();
 	bool isAttached() const { return m_attached; }
+	//! Install a periodic GUI-thread synchronization callback (e.g. MxmPluginBridge::syncGuiThread).
+	void setIdleSyncCallback(std::function<void()> callback);
 
 protected:
 	void showEvent(QShowEvent* event) override;
@@ -76,6 +78,8 @@ private:
 	QWidget* m_editorHost = nullptr;
 	bool m_attached = false;
 	bool m_resizingFromPlugin = false;
+	std::function<void()> m_idleSyncCallback;
+	class QTimer* m_syncTimer = nullptr;
 };
 
 } // namespace gui

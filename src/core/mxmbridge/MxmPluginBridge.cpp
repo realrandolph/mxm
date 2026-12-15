@@ -205,8 +205,9 @@ void MxmPluginBridge::createParameterModels()
 		}
 
 		const int index = static_cast<int>(m_parameters.size());
-		m_parameters.push_back({info.id, info.stepCount, model});
+		m_parameters.push_back({info.id, info.stepCount, info.flags, info.unit, model});
 		m_pending.emplace_back(false);
+		m_controllerDirty.emplace_back(false);
 
 		QObject::connect(model, &AutomatableModel::dataChanged,
 			[this, index]() { onParameterModelChanged(index); });
@@ -221,6 +222,48 @@ AutomatableModel* MxmPluginBridge::parameterModel(int index) const
 QString MxmPluginBridge::parameterName(int index) const
 {
 	return m_parameters[static_cast<std::size_t>(index)].model->displayName();
+}
+
+QString MxmPluginBridge::parameterUnit(int index) const
+{
+	return m_parameters[static_cast<std::size_t>(index)].unit;
+}
+
+int32_t MxmPluginBridge::parameterStepCount(int index) const
+{
+	return m_parameters[static_cast<std::size_t>(index)].stepCount;
+}
+
+int32_t MxmPluginBridge::parameterFlags(int index) const
+{
+	return m_parameters[static_cast<std::size_t>(index)].flags;
+}
+
+QString MxmPluginBridge::parameterDisplayText(int index) const
+{
+	const auto& p = m_parameters[static_cast<std::size_t>(index)];
+	const float norm = normalizedValue(index);
+	if (m_plugin)
+	{
+		const QString formatted = m_plugin->formatParameterValue(p.id, norm);
+		if (!formatted.isEmpty())
+		{
+			return p.unit.isEmpty() || formatted.contains(p.unit)
+				? formatted
+				: formatted + QLatin1Char(' ') + p.unit;
+		}
+	}
+	if (p.stepCount == 1)
+	{
+		return norm >= 0.5f ? QStringLiteral("On") : QStringLiteral("Off");
+	}
+	if (p.stepCount > 1)
+	{
+		const QString base = QString::number(static_cast<int>(std::lround(norm * p.stepCount)));
+		return p.unit.isEmpty() ? base : base + QLatin1Char(' ') + p.unit;
+	}
+	const QString base = QString::number(static_cast<double>(norm), 'f', 3);
+	return p.unit.isEmpty() ? base : base + QLatin1Char(' ') + p.unit;
 }
 
 uint32_t MxmPluginBridge::parameterId(int index) const
@@ -269,17 +312,27 @@ void MxmPluginBridge::onParameterModelChanged(int index)
 		return;
 	}
 
-	m_pending[static_cast<std::size_t>(index)].store(true, std::memory_order_release);
+	const auto idx = static_cast<std::size_t>(index);
+	m_pending[idx].store(true, std::memory_order_release);
 	m_hasPendingParameters.store(true, std::memory_order_release);
 
 	// Deliver the change immediately while the transport is stopped so the
-	// plugin reflects it without a process() call. Automation only runs while
-	// playing or exporting, so this branch is only taken on the UI thread.
+	// plugin controller/editor reflects it without a process() call. While
+	// playing/automating, mark dirty so syncGuiThread() updates the native
+	// plugin editor safely on the GUI thread without touching widgets from audio.
 	Song* song = Engine::getSong();
 	if (!song || song->isStopped())
 	{
-		m_plugin->setParameterValue(m_parameters[static_cast<std::size_t>(index)].id,
-			normalizedValue(index));
+		m_controllerDirty[idx].store(false, std::memory_order_relaxed);
+		if (m_plugin)
+		{
+			m_plugin->setParameterValue(m_parameters[idx].id, normalizedValue(index));
+		}
+	}
+	else
+	{
+		m_controllerDirty[idx].store(true, std::memory_order_release);
+		m_hasControllerDirty.store(true, std::memory_order_release);
 	}
 }
 
@@ -292,7 +345,55 @@ void MxmPluginBridge::parameterEdited(uint32_t id, float valueNormalized)
 			m_syncingFromPlugin.store(true, std::memory_order_relaxed);
 			setModelFromNormalized(static_cast<int>(i), valueNormalized);
 			m_syncingFromPlugin.store(false, std::memory_order_relaxed);
+
+			// Forward native UI edits to the audio processor queue so dual-component
+			// plugins (separate IEditController / IAudioProcessor) always stay in sync.
+			m_pending[i].store(true, std::memory_order_release);
+			m_hasPendingParameters.store(true, std::memory_order_release);
+			m_controllerDirty[i].store(false, std::memory_order_relaxed);
 			return;
+		}
+	}
+}
+
+void MxmPluginBridge::queueOutputParameterChange(uint32_t id, float valueNormalized)
+{
+	(void)m_outputParamChanges.tryPush(OutputParamChange{id, valueNormalized});
+}
+
+void MxmPluginBridge::syncGuiThread()
+{
+	if (!m_plugin || !m_plugin->isValid())
+	{
+		return;
+	}
+
+	// 1) Drain audio-thread output parameter changes back to authoritative host models.
+	OutputParamChange change;
+	while (m_outputParamChanges.tryPop(change))
+	{
+		for (std::size_t i = 0; i < m_parameters.size(); ++i)
+		{
+			if (m_parameters[i].id == change.id)
+			{
+				m_syncingFromPlugin.store(true, std::memory_order_relaxed);
+				setModelFromNormalized(static_cast<int>(i), change.valueNormalized);
+				m_syncingFromPlugin.store(false, std::memory_order_relaxed);
+				m_controllerDirty[i].store(false, std::memory_order_relaxed);
+				break;
+			}
+		}
+	}
+
+	// 2) Push host/automation parameter updates to the plugin edit controller / native UI.
+	if (m_hasControllerDirty.exchange(false, std::memory_order_acq_rel))
+	{
+		for (std::size_t i = 0; i < m_parameters.size(); ++i)
+		{
+			if (m_controllerDirty[i].exchange(false, std::memory_order_relaxed))
+			{
+				m_plugin->setParameterValue(m_parameters[i].id, normalizedValue(static_cast<int>(i)));
+			}
 		}
 	}
 }
@@ -321,7 +422,9 @@ void MxmPluginBridge::syncLatencyOnModelThread()
 void MxmPluginBridge::queueAllPendingParameters()
 {
 	if (!m_hasPendingParameters.exchange(false, std::memory_order_acq_rel)) { return; }
-	const int frames = Engine::audioEngine()->framesPerPeriod();
+	const int frames = Engine::audioEngine()
+		? Engine::audioEngine()->framesPerPeriod()
+		: m_initializedBlockSize;
 	for (std::size_t i = 0; i < m_parameters.size(); ++i)
 	{
 		if (!m_pending[i].exchange(false, std::memory_order_relaxed))

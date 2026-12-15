@@ -38,6 +38,7 @@ namespace gui
 {
 
 class MxmPluginEditor;
+class PluginParameterDialog;
 
 class Vst3EffectControlDialog : public EffectControlDialog
 {
@@ -48,10 +49,13 @@ public:
 
 private:
 	void togglePluginUI();
+	void openParameters();
 
 	Vst3EffectControls* m_controls;
 	QPushButton* m_toggleGuiButton = nullptr;
+	QPushButton* m_parametersButton = nullptr;
 	MxmPluginEditor* m_editor = nullptr;
+	PluginParameterDialog* m_parameterDialog = nullptr;
 };
 
 } // namespace gui

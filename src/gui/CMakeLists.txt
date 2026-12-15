@@ -25,6 +25,7 @@ SET(MXM_SRCS
 	gui/Lv2UiHost.cpp
 	gui/Lv2ViewBase.cpp
 	gui/mxmbridge/MxmPluginEditor.cpp
+	gui/mxmbridge/PluginParameterDialog.cpp
 	gui/MainApplication.cpp
 	gui/MainWindow.cpp
 	gui/MicrotunerConfig.cpp

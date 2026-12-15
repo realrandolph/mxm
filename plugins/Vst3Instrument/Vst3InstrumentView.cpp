@@ -31,6 +31,7 @@
 #include "MxmPluginEditor.h"
 #include "PluginBusRouting.h"
 #include "PluginBusRoutingView.h"
+#include "PluginParameterDialog.h"
 #include "Vst3Instrument.h"
 
 namespace mxm
@@ -61,6 +62,12 @@ Vst3InstrumentView::Vst3InstrumentView(Vst3Instrument* instrument, QWidget* pare
 		layout->addWidget(m_toggleGuiButton);
 	}
 
+	m_parametersButton = new QPushButton(
+		tr("Parameters (%1)...").arg(bridge->parameterModelCount()), this);
+	m_parametersButton->setToolTip(tr("Open generic parameter controls and automation bindings"));
+	connect(m_parametersButton, &QPushButton::clicked, this, &Vst3InstrumentView::openParameters);
+	layout->addWidget(m_parametersButton);
+
 	m_routingButton = new QPushButton(tr("Plugin bus routing..."), this);
 	connect(m_routingButton, &QPushButton::clicked, this, [this]
 	{
@@ -73,6 +80,12 @@ Vst3InstrumentView::Vst3InstrumentView(Vst3Instrument* instrument, QWidget* pare
 
 Vst3InstrumentView::~Vst3InstrumentView()
 {
+	if (m_parameterDialog)
+	{
+		disconnect(m_parameterDialog, nullptr, this, nullptr);
+		m_parameterDialog->close();
+		m_parameterDialog->deleteLater();
+	}
 	if (m_editor)
 	{
 		// Remove the destroyed() connection before the child widgets are torn
@@ -80,9 +93,26 @@ Vst3InstrumentView::~Vst3InstrumentView()
 		// being destroyed and touches m_toggleGuiButton, which may already have
 		// been deleted by that point.
 		disconnect(m_editor, nullptr, this, nullptr);
+		m_editor->setIdleSyncCallback(nullptr);
 		m_editor->close();
 		m_editor->deleteLater();
 	}
+}
+
+void Vst3InstrumentView::openParameters()
+{
+	MxmPluginBridge* bridge = m_instrument->bridge().get();
+	if (!bridge) { return; }
+
+	if (!m_parameterDialog)
+	{
+		const QString title = bridge->plugin() ? bridge->plugin()->name() : m_instrument->displayName();
+		m_parameterDialog = new PluginParameterDialog(bridge, title, this);
+		connect(m_parameterDialog, &QObject::destroyed, this, [this]() { m_parameterDialog = nullptr; });
+	}
+	m_parameterDialog->show();
+	m_parameterDialog->raise();
+	m_parameterDialog->activateWindow();
 }
 
 void Vst3InstrumentView::togglePluginUI()
@@ -96,6 +126,7 @@ void Vst3InstrumentView::togglePluginUI()
 	if (!m_editor)
 	{
 		m_editor = new MxmPluginEditor(bridge->plugin(), this);
+		m_editor->setIdleSyncCallback([bridge]() { bridge->syncGuiThread(); });
 		connect(m_editor, &QWidget::destroyed, this, [this]()
 		{
 			m_editor = nullptr;

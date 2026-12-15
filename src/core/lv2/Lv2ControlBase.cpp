@@ -441,6 +441,35 @@ void Lv2ControlBase::copyModelsToLmms() const
 	for (const auto& proc : m_procs) { proc->copyModelsToCore(); }
 }
 
+bool Lv2ControlBase::setUiControlValueAll(uint32_t port, float value)
+{
+	bool anyUpdated = false;
+	// Writing to m_procs[0] updates its authoritative AutomatableModel, which
+	// LinkedModelGroups mirrors to all linked duplicated-mono processors.
+	// Writing to remaining procs ensures even unlinked/port-only controls stay coherent.
+	for (const auto& proc : m_procs)
+	{
+		if (proc && proc->setUiControlValue(port, value))
+		{
+			anyUpdated = true;
+		}
+	}
+	return anyUpdated;
+}
+
+bool Lv2ControlBase::enqueueUiEventAll(uint32_t port, uint32_t size, uint32_t protocol, const void* buffer)
+{
+	bool allEnqueued = !m_procs.empty();
+	for (const auto& proc : m_procs)
+	{
+		if (!proc || !proc->enqueueUiEvent(port, size, protocol, buffer))
+		{
+			allEnqueued = false;
+		}
+	}
+	return allEnqueued;
+}
+
 
 
 
