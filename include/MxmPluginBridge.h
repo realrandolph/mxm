@@ -91,6 +91,7 @@ public:
 	AutomatableModel* parameterModel(int index) const;
 	QString parameterName(int index) const;
 	QString parameterUnit(int index) const;
+	QString parameterGroup(int index) const;
 	int32_t parameterStepCount(int index) const;
 	int32_t parameterFlags(int index) const;
 	QString parameterDisplayText(int index) const;
@@ -221,6 +222,7 @@ private:
 		int32_t stepCount = 0;
 		int32_t flags = 0;
 		QString unit;
+		QString group;
 		AutomatableModel* model = nullptr;
 	};
 

@@ -205,7 +205,7 @@ void MxmPluginBridge::createParameterModels()
 		}
 
 		const int index = static_cast<int>(m_parameters.size());
-		m_parameters.push_back({info.id, info.stepCount, info.flags, info.unit, model});
+		m_parameters.push_back({info.id, info.stepCount, info.flags, info.unit, info.group, model});
 		m_pending.emplace_back(false);
 		m_controllerDirty.emplace_back(false);
 
@@ -227,6 +227,11 @@ QString MxmPluginBridge::parameterName(int index) const
 QString MxmPluginBridge::parameterUnit(int index) const
 {
 	return m_parameters[static_cast<std::size_t>(index)].unit;
+}
+
+QString MxmPluginBridge::parameterGroup(int index) const
+{
+	return m_parameters[static_cast<std::size_t>(index)].group;
 }
 
 int32_t MxmPluginBridge::parameterStepCount(int index) const

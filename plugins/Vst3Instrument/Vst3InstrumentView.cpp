@@ -24,6 +24,7 @@
 
 #include "Vst3InstrumentView.h"
 
+#include <QHBoxLayout>
 #include <QPushButton>
 #include <QVBoxLayout>
 
@@ -31,8 +32,9 @@
 #include "MxmPluginEditor.h"
 #include "PluginBusRouting.h"
 #include "PluginBusRoutingView.h"
-#include "PluginParameterDialog.h"
+#include "PluginParameterPanel.h"
 #include "Vst3Instrument.h"
+#include "embed.h"
 
 namespace mxm
 {
@@ -46,9 +48,13 @@ Vst3InstrumentView::Vst3InstrumentView(Vst3Instrument* instrument, QWidget* pare
 	setAutoFillBackground(true);
 
 	auto* layout = new QVBoxLayout(this);
-	layout->setContentsMargins(8, 8, 8, 8);
+	layout->setContentsMargins(0, 0, 0, 0);
+	layout->setSpacing(0);
 
 	MxmPluginBridge* bridge = m_instrument->bridge().get();
+	m_panel = new PluginParameterPanel(bridge, this);
+	layout->addWidget(m_panel, 1);
+
 	if (!bridge)
 	{
 		return;
@@ -56,36 +62,30 @@ Vst3InstrumentView::Vst3InstrumentView(Vst3Instrument* instrument, QWidget* pare
 
 	if (bridge->hasGui())
 	{
-		m_toggleGuiButton = new QPushButton(tr("Show GUI"), this);
+		m_toggleGuiButton = PluginParameterPanel::createHeaderButton(
+			tr("Show GUI"), this,
+			tr("Open or close the plugin's native editor window"),
+			tr("Toggle native plugin GUI"));
 		m_toggleGuiButton->setCheckable(true);
+		m_toggleGuiButton->setChecked(false);
+		m_toggleGuiButton->setIcon(embed::getIconPixmap("zoom"));
 		connect(m_toggleGuiButton, &QPushButton::clicked, this, &Vst3InstrumentView::togglePluginUI);
-		layout->addWidget(m_toggleGuiButton);
+		m_panel->headerLayout()->addWidget(m_toggleGuiButton, 0);
 	}
 
-	m_parametersButton = new QPushButton(
-		tr("Parameters (%1)...").arg(bridge->parameterModelCount()), this);
-	m_parametersButton->setToolTip(tr("Open generic parameter controls and automation bindings"));
-	connect(m_parametersButton, &QPushButton::clicked, this, &Vst3InstrumentView::openParameters);
-	layout->addWidget(m_parametersButton);
-
-	m_routingButton = new QPushButton(tr("Plugin bus routing..."), this);
+	m_routingButton = PluginParameterPanel::createHeaderButton(
+		tr("Routing..."), this,
+		tr("Configure plugin audio bus routing"),
+		tr("Plugin bus routing"));
 	connect(m_routingButton, &QPushButton::clicked, this, [this]
 	{
 		showPluginBusRoutingDialog(this, m_instrument);
 	});
-	layout->addWidget(m_routingButton);
-
-	layout->addStretch();
+	m_panel->headerLayout()->addWidget(m_routingButton, 0);
 }
 
 Vst3InstrumentView::~Vst3InstrumentView()
 {
-	if (m_parameterDialog)
-	{
-		disconnect(m_parameterDialog, nullptr, this, nullptr);
-		m_parameterDialog->close();
-		m_parameterDialog->deleteLater();
-	}
 	if (m_editor)
 	{
 		// Remove the destroyed() connection before the child widgets are torn
@@ -97,22 +97,6 @@ Vst3InstrumentView::~Vst3InstrumentView()
 		m_editor->close();
 		m_editor->deleteLater();
 	}
-}
-
-void Vst3InstrumentView::openParameters()
-{
-	MxmPluginBridge* bridge = m_instrument->bridge().get();
-	if (!bridge) { return; }
-
-	if (!m_parameterDialog)
-	{
-		const QString title = bridge->plugin() ? bridge->plugin()->name() : m_instrument->displayName();
-		m_parameterDialog = new PluginParameterDialog(bridge, title, this);
-		connect(m_parameterDialog, &QObject::destroyed, this, [this]() { m_parameterDialog = nullptr; });
-	}
-	m_parameterDialog->show();
-	m_parameterDialog->raise();
-	m_parameterDialog->activateWindow();
 }
 
 void Vst3InstrumentView::togglePluginUI()

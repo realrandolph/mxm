@@ -32,6 +32,7 @@
 #include "pluginterfaces/base/ipluginbase.h"
 #include "pluginterfaces/vst/ivstaudioprocessor.h"
 #include "pluginterfaces/vst/ivstprocesscontext.h"
+#include "pluginterfaces/vst/ivstunits.h"
 #include "pluginterfaces/vst/vstspeaker.h"
 
 #include <algorithm>
@@ -960,6 +961,73 @@ int32_t Vst3Plugin::parameterCount() const
 	return 0;
 }
 
+QString Vst3Plugin::unitPathFor(Steinberg::Vst::UnitID unitId) const
+{
+	if (unitId == kRootUnitId || unitId == kNoParentUnitId)
+	{
+		return {};
+	}
+
+	if (!m_unitPathsLoaded)
+	{
+		m_unitPathsLoaded = true;
+		m_unitPaths.clear();
+
+		FUnknownPtr<IUnitInfo> unitInfo(m_controller);
+		if (unitInfo)
+		{
+			const int32 unitCount = unitInfo->getUnitCount();
+			std::unordered_map<UnitID, UnitInfo> byId;
+			byId.reserve(static_cast<std::size_t>(std::max(0, unitCount)));
+			for (int32 i = 0; i < unitCount; ++i)
+			{
+				UnitInfo ui{};
+				if (unitInfo->getUnitInfo(i, ui) == kResultOk)
+				{
+					byId[ui.id] = ui;
+				}
+			}
+
+			for (const auto& [id, ui] : byId)
+			{
+				if (id == kRootUnitId || ui.parentUnitId == kNoParentUnitId)
+				{
+					continue;
+				}
+
+				QStringList parts;
+				UnitID cur = id;
+				for (int depth = 0; depth < 16; ++depth)
+				{
+					auto it = byId.find(cur);
+					if (it == byId.end()) { break; }
+					const UnitInfo& node = it->second;
+					if (node.id == kRootUnitId || node.parentUnitId == kNoParentUnitId)
+					{
+						break;
+					}
+					const QString seg = QString::fromStdString(
+						Steinberg::Vst::StringConvert::convert(node.name)).trimmed();
+					if (!seg.isEmpty())
+					{
+						parts.prepend(seg);
+					}
+					if (node.parentUnitId == cur) { break; }
+					cur = node.parentUnitId;
+				}
+
+				if (!parts.isEmpty())
+				{
+					m_unitPaths[id] = parts.join(QStringLiteral(" / "));
+				}
+			}
+		}
+	}
+
+	const auto it = m_unitPaths.find(unitId);
+	return (it != m_unitPaths.end()) ? it->second : QString();
+}
+
 bool Vst3Plugin::parameterInfo(int32_t index, bridge::ParameterInfo& out) const
 {
 	if (!m_controller)
@@ -977,6 +1045,7 @@ bool Vst3Plugin::parameterInfo(int32_t index, bridge::ParameterInfo& out) const
 	out.name = QString::fromStdString(Steinberg::Vst::StringConvert::convert(info.title));
 	out.shortName = QString::fromStdString(Steinberg::Vst::StringConvert::convert(info.shortTitle));
 	out.unit = QString::fromStdString(Steinberg::Vst::StringConvert::convert(info.units));
+	out.group = unitPathFor(info.unitId);
 	out.defaultNormalizedValue = info.defaultNormalizedValue;
 	out.stepCount = info.stepCount;
 	out.flags = info.flags;

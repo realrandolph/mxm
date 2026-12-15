@@ -70,6 +70,7 @@ struct ParameterInfo
 	float defaultNormalizedValue = 0.0f;
 	int32_t stepCount = 0;   //!< 0 = continuous, 1 = toggle, >1 = discrete
 	int32_t flags = 0;
+	QString group; //!< Optional hierarchical group/module name (e.g. VST3 IUnitInfo, LV2 pg:group)
 
 	static constexpr int32_t CanAutomate = 1 << 0;
 	static constexpr int32_t IsReadOnly = 1 << 1;

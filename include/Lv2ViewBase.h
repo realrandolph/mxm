@@ -36,6 +36,7 @@
 #include <memory>
 
 
+class QComboBox;
 class QHBoxLayout;
 class QLineEdit;
 class QPushButton;
@@ -117,6 +118,7 @@ private:
 	Lv2ViewProc* m_procView = nullptr;
 	QScrollArea* m_scrollArea = nullptr;
 	QLineEdit* m_searchEdit = nullptr;
+	QComboBox* m_groupCombo = nullptr;
 	QWidget* m_pluginWidget = nullptr;
 	Lv2ControlBase* m_ctrlBase = nullptr;
 #ifdef MXM_HAVE_LV2_UI

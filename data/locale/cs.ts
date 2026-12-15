@@ -9986,32 +9986,6 @@ Ověřte si prosím, zda máte povolen zápis do souboru a do složky, ve které
     </message>
 </context>
 <context>
-    <name>mxm::gui::LadspaControlDialog</name>
-    <message>
-        <location filename="../../plugins/LadspaEffect/LadspaControlDialog.cpp" line="61"/>
-        <source>Link Channels</source>
-        <translation>Propojit kanály</translation>
-    </message>
-    <message>
-        <location filename="../../plugins/LadspaEffect/LadspaControlDialog.cpp" line="92"/>
-        <source>Channel </source>
-        <translation>Kanál</translation>
-    </message>
-</context>
-<context>
-    <name>mxm::gui::LadspaControlView</name>
-    <message>
-        <location filename="../../src/gui/LadspaControlView.cpp" line="55"/>
-        <source>Link channels</source>
-        <translation>Propojit kanály</translation>
-    </message>
-    <message>
-        <location filename="../../src/gui/LadspaControlView.cpp" line="105"/>
-        <source>Value:</source>
-        <translation>Hodnota:</translation>
-    </message>
-</context>
-<context>
     <name>mxm::gui::LadspaDescription</name>
     <message>
         <location filename="../../plugins/LadspaBrowser/LadspaDescription.cpp" line="83"/>

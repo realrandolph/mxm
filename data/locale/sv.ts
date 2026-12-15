@@ -9988,32 +9988,6 @@ Se till att du har skrivbehörighet till filen och mappen som innehåller filen 
     </message>
 </context>
 <context>
-    <name>mxm::gui::LadspaControlDialog</name>
-    <message>
-        <location filename="../../plugins/LadspaEffect/LadspaControlDialog.cpp" line="61"/>
-        <source>Link Channels</source>
-        <translation>Länka Kanaler</translation>
-    </message>
-    <message>
-        <location filename="../../plugins/LadspaEffect/LadspaControlDialog.cpp" line="92"/>
-        <source>Channel </source>
-        <translation>Kanal</translation>
-    </message>
-</context>
-<context>
-    <name>mxm::gui::LadspaControlView</name>
-    <message>
-        <location filename="../../src/gui/LadspaControlView.cpp" line="55"/>
-        <source>Link channels</source>
-        <translation>Länka kanaler</translation>
-    </message>
-    <message>
-        <location filename="../../src/gui/LadspaControlView.cpp" line="105"/>
-        <source>Value:</source>
-        <translation>Värde:</translation>
-    </message>
-</context>
-<context>
     <name>mxm::gui::LadspaDescription</name>
     <message>
         <location filename="../../plugins/LadspaBrowser/LadspaDescription.cpp" line="83"/>

@@ -22,9 +22,14 @@
  * Boston, MA 02110-1301 USA.
  */
 
+#include <memory>
+#include <vector>
+
+#include <QComboBox>
 #include <QHBoxLayout>
 #include <QImage>
 #include <QLabel>
+#include <QLineEdit>
 #include <QPushButton>
 #include <QScrollBar>
 #include <QSplitter>
@@ -39,6 +44,9 @@
 #include "Knob.h"
 #include "LcdWidget.h"
 #include "LedCheckBox.h"
+#include "MxmBridge.h"
+#include "MxmPluginBridge.h"
+#include "PluginParameterPanel.h"
 #include "SideBar.h"
 #include "SideBarWidget.h"
 #include "SurroundPannerWidget.h"
@@ -297,6 +305,128 @@ private slots:
 			grid->setFilterText(QStringLiteral("Detune 01"));
 			QCoreApplication::processEvents();
 			QCOMPARE(scroll.verticalScrollBar()->maximum(), 0);
+		}
+	}
+
+	void pluginParameterPanelGroupedAndBatched()
+	{
+		struct MockBridgePlugin : bridge::IPlugin
+		{
+			std::vector<bridge::ParameterInfo> params;
+
+			bool isValid() const override { return true; }
+			QString name() const override { return QStringLiteral("MockSynth"); }
+			bool initialize(double, int32_t) override { return true; }
+			int32_t audioBusCount(bridge::BusDirection dir) const override
+			{
+				return dir == bridge::BusDirection::Output ? 1 : 0;
+			}
+			bool audioBusInfo(bridge::BusDirection dir, int32_t index, bridge::AudioBusInfo& out) const override
+			{
+				if (dir != bridge::BusDirection::Output || index != 0) { return false; }
+				out = {0, QStringLiteral("Main"), 2, true, QStringLiteral("output.main"), AudioChannelLayout::stereo()};
+				return true;
+			}
+			int audioInputCount() const override { return 0; }
+			int audioOutputCount() const override { return 2; }
+			void process(float* const*, float* const*, int32_t, const bridge::ProcessContext&) override {}
+			int32_t parameterCount() const override { return static_cast<int32_t>(params.size()); }
+			bool parameterInfo(int32_t index, bridge::ParameterInfo& out) const override
+			{
+				if (index < 0 || index >= static_cast<int32_t>(params.size())) { return false; }
+				out = params[static_cast<std::size_t>(index)];
+				return true;
+			}
+		};
+
+		// 1. Small flat bridge plugin (4 params): no search box, no group dropdown, no scrollbar.
+		{
+			auto mock = std::make_unique<MockBridgePlugin>();
+			for (int i = 0; i < 4; ++i)
+			{
+				bridge::ParameterInfo info;
+				info.id = static_cast<uint32_t>(i);
+				info.name = QStringLiteral("Gain %1").arg(i);
+				info.flags = bridge::ParameterInfo::CanAutomate;
+				mock->params.push_back(info);
+			}
+			Model owner(nullptr);
+			MxmPluginBridge bridge(&owner, std::move(mock));
+			bridge.init();
+
+			PluginParameterPanel panel(&bridge);
+			QVERIFY(!panel.searchEdit()->isVisibleTo(&panel));
+			QVERIFY(!panel.groupCombo()->isVisibleTo(&panel));
+			QCOMPARE(panel.totalParameterCount(), 4);
+			QCOMPARE(panel.renderedParameterCount(), 4);
+			QVERIFY(panel.scrollArea()->sizeHint().height() < ControlScrollArea::DefaultMaxHeight);
+
+			panel.resize(panel.sizeHint());
+			panel.show();
+			QVERIFY(QTest::qWaitForWindowExposed(&panel));
+			QCoreApplication::processEvents();
+			QCOMPARE(panel.scrollArea()->verticalScrollBar()->maximum(), 0);
+		}
+
+		// 2. Massive grouped VST3-style plugin (2500 params across 5 groups):
+		//    lazy batching caps initial widgets, preserves group order, bounds height,
+		//    and narrows cleanly by group or search text.
+		{
+			const QStringList groupNames = {
+				QStringLiteral("Oscillator 1"),
+				QStringLiteral("Filter"),
+				QStringLiteral("Envelope"),
+				QStringLiteral("LFO"),
+				QStringLiteral("Effects")
+			};
+			auto mock = std::make_unique<MockBridgePlugin>();
+			mock->params.reserve(2500);
+			for (int i = 0; i < 2500; ++i)
+			{
+				bridge::ParameterInfo info;
+				info.id = static_cast<uint32_t>(i);
+				info.group = groupNames[i / 500];
+				info.name = QStringLiteral("%1 Param %2").arg(info.group).arg(i % 500, 3, 10, QLatin1Char('0'));
+				info.flags = bridge::ParameterInfo::CanAutomate;
+				info.stepCount = (i % 17 == 0) ? 1 : ((i % 19 == 0) ? 8 : 0);
+				mock->params.push_back(info);
+			}
+			Model owner(nullptr);
+			MxmPluginBridge bridge(&owner, std::move(mock));
+			bridge.init();
+
+			PluginParameterPanel panel(&bridge);
+			QCOMPARE(panel.totalParameterCount(), 2500);
+			QCOMPARE(panel.matchedParameterCount(), 2500);
+			QCOMPARE(panel.renderedParameterCount(), PluginParameterPanel::DefaultBatchSize);
+			QCOMPARE(panel.groups(), groupNames);
+			QVERIFY(panel.searchEdit()->isVisibleTo(&panel));
+			QVERIFY(panel.groupCombo()->isVisibleTo(&panel));
+			QCOMPARE(panel.scrollArea()->sizeHint().height(), ControlScrollArea::DefaultMaxHeight);
+
+			panel.resize(panel.sizeHint());
+			panel.show();
+			QVERIFY(QTest::qWaitForWindowExposed(&panel));
+			QCoreApplication::processEvents();
+			QVERIFY(panel.scrollArea()->verticalScrollBar()->maximum() > 0);
+
+			// Selecting a specific group filters immediately to that group's 500 params.
+			panel.setGroupFilter(QStringLiteral("Filter"));
+			QCoreApplication::processEvents();
+			QCOMPARE(panel.matchedParameterCount(), 500);
+			QCOMPARE(panel.renderedParameterCount(), PluginParameterPanel::DefaultBatchSize);
+
+			// Expanding batch loads additional widgets on demand.
+			panel.showMore();
+			QCoreApplication::processEvents();
+			QCOMPARE(panel.renderedParameterCount(), PluginParameterPanel::DefaultBatchSize * 2);
+
+			// Narrowing via search text drops straight to 1 matching parameter with no scrollbar.
+			panel.setFilterText(QStringLiteral("Filter Param 042"));
+			QCoreApplication::processEvents();
+			QCOMPARE(panel.matchedParameterCount(), 1);
+			QCOMPARE(panel.renderedParameterCount(), 1);
+			QCOMPARE(panel.scrollArea()->verticalScrollBar()->maximum(), 0);
 		}
 	}
 };

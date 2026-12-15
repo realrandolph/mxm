@@ -77,11 +77,16 @@
 #include <utility>
 #include <vector>
 
+#include <QFontMetrics>
+#include <QLabel>
 #include <QLayoutItem>
 #include <QRect>
 #include <QScrollBar>
+#include <QSet>
 #include <QString>
 #include <QWidget>
+
+#include "UiTheme.h"
 
 
 namespace mxm::gui
@@ -96,6 +101,11 @@ ControlLayout::ControlLayout(QWidget *parent, int margin, int hSpacing, int vSpa
 ControlLayout::~ControlLayout()
 {
 	while (auto item = takeAt(0)) { delete item; }
+	for (auto& hdr : m_groupHeaders)
+	{
+		if (hdr) { delete hdr; }
+	}
+	m_groupHeaders.clear();
 }
 
 void ControlLayout::setFilterText(const QString& text)
@@ -108,6 +118,38 @@ void ControlLayout::setFilterText(const QString& text)
 	{
 		pw->updateGeometry();
 	}
+}
+
+void ControlLayout::setGroupFilter(const QString& group)
+{
+	if (m_groupFilter == group) { return; }
+	m_groupFilter = group;
+	invalidate();
+	update();
+	if (auto* pw = parentWidget())
+	{
+		pw->updateGeometry();
+	}
+}
+
+QStringList ControlLayout::groups() const
+{
+	return m_groupOrder;
+}
+
+void ControlLayout::addControlWidget(QWidget* widget, const QString& group)
+{
+	if (!widget) { return; }
+	const QString trimmedGroup = group.trimmed();
+	if (!trimmedGroup.isEmpty())
+	{
+		m_itemGroups.insert(widget, trimmedGroup);
+		if (!m_groupOrder.contains(trimmedGroup))
+		{
+			m_groupOrder.append(trimmedGroup);
+		}
+	}
+	addWidget(widget);
 }
 
 void ControlLayout::addItem(QLayoutItem *item)
@@ -160,7 +202,21 @@ QLayoutItem *ControlLayout::itemByString(const QString &key) const
 QLayoutItem *ControlLayout::takeAt(int index)
 {
 	auto itr = pairAt(index);
-	return (itr == m_itemMap.end()) ? nullptr : m_itemMap.take(itr.key());
+	if (itr == m_itemMap.end()) { return nullptr; }
+	QLayoutItem* item = m_itemMap.take(itr.key());
+	if (item && item->widget())
+	{
+		m_itemGroups.remove(item->widget());
+	}
+	if (m_itemMap.isEmpty())
+	{
+		m_groupOrder.clear();
+		for (auto& hdr : m_groupHeaders)
+		{
+			if (hdr) { hdr->hide(); }
+		}
+	}
+	return item;
 }
 
 Qt::Orientations ControlLayout::expandingDirections() const
@@ -203,6 +259,27 @@ QSize ControlLayout::minimumSize() const
 	return size;
 }
 
+QLabel* ControlLayout::ensureGroupHeader(const QString& key, const QString& title) const
+{
+	QPointer<QLabel>& slot = m_groupHeaders[key];
+	if (slot)
+	{
+		if (slot->text() != title) { slot->setText(title); }
+		return slot.data();
+	}
+	QWidget* pw = parentWidget();
+	if (!pw) { return nullptr; }
+	auto* label = new QLabel(title, pw);
+	label->setFont(theme::microLegendFont(pw->font(), 9, true));
+	label->setStyleSheet(QStringLiteral(
+		"color: #2ee6d6; background: transparent; "
+		"border: none; border-bottom: 1px solid #242e3e; "
+		"padding: 2px 2px 2px 2px;"));
+	label->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+	slot = label;
+	return label;
+}
+
 int ControlLayout::doLayout(const QRect &rect, bool testOnly) const
 {
 	int left = 0;
@@ -231,6 +308,7 @@ int ControlLayout::doLayout(const QRect &rect, bool testOnly) const
 	};
 
 	const QString needle = m_filterText.trimmed();
+	const QString groupFilter = m_groupFilter.trimmed();
 	std::vector<RowEntry> currentRow;
 	int y = effectiveRect.y();
 	int col = 0;
@@ -259,44 +337,135 @@ int ControlLayout::doLayout(const QRect &rect, bool testOnly) const
 		rowHeight = 0;
 	};
 
-	for (auto itr = m_itemMap.cbegin(); itr != m_itemMap.cend(); ++itr)
+	auto layoutItems = [&](const std::vector<QLayoutItem*>& items)
 	{
-		QLayoutItem* item = itr.value();
-		QWidget* wid = item ? item->widget() : nullptr;
-		if (!wid) { continue; }
-
-		const bool matches = needle.isEmpty() || itr.key().contains(needle, Qt::CaseInsensitive);
-		if (!matches)
+		for (QLayoutItem* item : items)
 		{
-			if (!testOnly) { wid->hide(); }
-			continue;
-		}
-		if (!testOnly) { wid->show(); }
+			const QSize hint = item->sizeHint();
+			int span = 1;
+			if (hint.width() > cellW && cols > 1)
+			{
+				span = std::min(cols, (hint.width() + cellW + spaceX - 1) / (cellW + spaceX));
+			}
 
-		const QSize hint = item->sizeHint();
-		int span = 1;
-		if (hint.width() > cellW && cols > 1)
-		{
-			span = std::min(cols, (hint.width() + cellW + spaceX - 1) / (cellW + spaceX));
-		}
+			if (col + span > cols && !currentRow.empty())
+			{
+				flushRow();
+			}
 
-		if (col + span > cols && !currentRow.empty())
-		{
-			flushRow();
+			currentRow.push_back(RowEntry{item, col, span, hint});
+			col += span;
+			rowHeight = std::max(rowHeight, hint.height());
+			if (col >= cols)
+			{
+				flushRow();
+			}
 		}
-
-		currentRow.push_back(RowEntry{item, col, span, hint});
-		col += span;
-		rowHeight = std::max(rowHeight, hint.height());
-		if (col >= cols)
+		if (!currentRow.empty())
 		{
 			flushRow();
 		}
+	};
+
+	const bool hasGroups = !m_groupOrder.isEmpty();
+	if (!hasGroups)
+	{
+		if (!testOnly)
+		{
+			for (auto& hdr : m_groupHeaders)
+			{
+				if (hdr) { hdr->hide(); }
+			}
+		}
+
+		std::vector<QLayoutItem*> visibleItems;
+		visibleItems.reserve(static_cast<std::size_t>(m_itemMap.size()));
+		for (auto itr = m_itemMap.cbegin(); itr != m_itemMap.cend(); ++itr)
+		{
+			QLayoutItem* item = itr.value();
+			QWidget* wid = item ? item->widget() : nullptr;
+			if (!wid) { continue; }
+
+			const bool matches = needle.isEmpty() || itr.key().contains(needle, Qt::CaseInsensitive);
+			if (!matches)
+			{
+				if (!testOnly) { wid->hide(); }
+				continue;
+			}
+			if (!testOnly) { wid->show(); }
+			visibleItems.push_back(item);
+		}
+		layoutItems(visibleItems);
 	}
-
-	if (!currentRow.empty())
+	else
 	{
-		flushRow();
+		QHash<QString, std::vector<QLayoutItem*>> buckets;
+		for (auto itr = m_itemMap.cbegin(); itr != m_itemMap.cend(); ++itr)
+		{
+			QLayoutItem* item = itr.value();
+			QWidget* wid = item ? item->widget() : nullptr;
+			if (!wid) { continue; }
+
+			const QString itemGroup = m_itemGroups.value(wid);
+			const bool groupMatches = groupFilter.isEmpty()
+				|| (groupFilter == QLatin1String("__general__") ? itemGroup.isEmpty() : itemGroup == groupFilter);
+			const bool textMatches = needle.isEmpty()
+				|| itr.key().contains(needle, Qt::CaseInsensitive)
+				|| itemGroup.contains(needle, Qt::CaseInsensitive);
+
+			if (!groupMatches || !textMatches)
+			{
+				if (!testOnly) { wid->hide(); }
+				continue;
+			}
+			if (!testOnly) { wid->show(); }
+			buckets[itemGroup].push_back(item);
+		}
+
+		QStringList orderedKeys = m_groupOrder;
+		if (buckets.contains(QString()) && !buckets[QString()].empty())
+		{
+			orderedKeys.prepend(QString());
+		}
+
+		const QFont headerFont = parentWidget()
+			? theme::microLegendFont(parentWidget()->font(), 9, true)
+			: QFont();
+		const int headerH = std::max(18, QFontMetrics(headerFont).height() + 6);
+
+		QSet<QString> shownHeaderKeys;
+		int renderedSections = 0;
+		for (const QString& key : orderedKeys)
+		{
+			const auto it = buckets.constFind(key);
+			if (it == buckets.cend() || it.value().empty()) { continue; }
+
+			if (renderedSections > 0) { y += 4; }
+			const QString displayTitle = key.isEmpty() ? tr("General") : key;
+			shownHeaderKeys.insert(key);
+			if (!testOnly)
+			{
+				if (QLabel* hdr = ensureGroupHeader(key, displayTitle))
+				{
+					hdr->setGeometry(QRect(effectiveRect.x(), y, availW, headerH));
+					hdr->show();
+				}
+			}
+			y += headerH + 4;
+			layoutItems(it.value());
+			++renderedSections;
+		}
+
+		if (!testOnly)
+		{
+			for (auto it = m_groupHeaders.begin(); it != m_groupHeaders.end(); ++it)
+			{
+				if (it.value() && !shownHeaderKeys.contains(it.key()))
+				{
+					it.value()->hide();
+				}
+			}
+		}
 	}
 
 	const int totalHeight = (y > effectiveRect.y()) ? (y - spaceY - rect.y() + bottom) : (top + bottom);

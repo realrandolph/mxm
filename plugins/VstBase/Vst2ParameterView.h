@@ -1,5 +1,5 @@
 /*
- * Vst2ParameterView.h - generic host controls for VST2 parameters
+ * Vst2ParameterView.h - VST2 program menu helper
  *
  * Copyright (c) 2026 Randolph Nimmer <dolf/at/dolfsdomain.com>
  *
@@ -27,8 +27,6 @@
 
 #include <functional>
 
-#include <QDialog>
-
 #include "vstbase_export.h"
 
 class QMenu;
@@ -37,24 +35,11 @@ class QObject;
 namespace mxm
 {
 
-class MxmPluginBridge;
 class VstPlugin;
 
 //! Rebuilds a VST2 program selector menu and invokes @p onSelect with the chosen index.
 VSTBASE_EXPORT void populateVst2ProgramMenu(QMenu* menu, VstPlugin* plugin,
 	int currentIndex, QObject* parent, std::function<void(int)> onSelect);
-
-/**
- * A compact host-side control surface for the bridge's VST2 parameters.
- *
- * The knobs edit the authoritative automatable models, so they participate in
- * MXM automation exactly like the pre-bridge VeSTige controls did.
- */
-class VSTBASE_EXPORT Vst2ParameterView : public QDialog
-{
-public:
-	explicit Vst2ParameterView(MxmPluginBridge* bridge, QWidget* parent = nullptr);
-};
 
 } // namespace mxm
 

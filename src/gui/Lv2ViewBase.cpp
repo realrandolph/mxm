@@ -27,6 +27,7 @@
 #ifdef MXM_HAVE_LV2
 
 #include <QAction>
+#include <QComboBox>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
@@ -34,6 +35,8 @@
 #include <QSignalBlocker>
 #include <QVBoxLayout>
 #include <lilv/lilv.h>
+#include <lv2/core/lv2.h>
+#include <lv2/port-groups/port-groups.h>
 #include <lv2/port-props/port-props.h>
 
 #include "AudioEngine.h"
@@ -110,8 +113,13 @@ Lv2ViewProc::Lv2ViewProc(QWidget* parent, Lv2Proc* proc, int colNum) :
 	};
 
 	AutoLilvNode commentUri = uri(LILV_NS_RDFS "comment");
+	AutoLilvNode pgGroupUri = uri(LV2_PORT_GROUPS__group);
+	AutoLilvNode lv2NameUri = uri(LV2_CORE__name);
+	AutoLilvNode rdfsLabelUri = uri(LILV_NS_RDFS "label");
+	LilvWorld* world = Engine::getLv2Manager()->world();
+
 	proc->foreach_port(
-		[this, &commentUri](const Lv2Ports::PortBase* port)
+		[this, &commentUri, &pgGroupUri, &lv2NameUri, &rdfsLabelUri, world](const Lv2Ports::PortBase* port)
 		{
 			if(!lilv_port_has_property(port->m_plugin, port->m_port,
 										uri(LV2_PORT_PROPS__notOnGUI).get()))
@@ -123,11 +131,27 @@ Lv2ViewProc::Lv2ViewProc(QWidget* parent, Lv2Proc* proc, int colNum) :
 
 				if (setup.m_control)
 				{
+					QString groupName;
+					AutoLilvNode groupNode(lilv_port_get(port->m_plugin, port->m_port, pgGroupUri.get()));
+					if (groupNode && world)
+					{
+						AutoLilvNode nameNode(lilv_world_get(world, groupNode.get(), lv2NameUri.get(), nullptr));
+						if (!nameNode)
+						{
+							nameNode.reset(lilv_world_get(world, groupNode.get(), rdfsLabelUri.get(), nullptr));
+						}
+						if (nameNode)
+						{
+							groupName = QString::fromUtf8(lilv_node_as_string(nameNode.get())).trimmed();
+						}
+					}
+
 					addControl(setup.m_control,
 						lilv_node_as_string(lilv_port_get_symbol(
 							port->m_plugin, port->m_port)),
 						port->name().toUtf8().data(),
-						false);
+						false,
+						groupName);
 				}
 			}
 		});
@@ -186,6 +210,34 @@ Lv2ViewBase::Lv2ViewBase(QWidget* meAsWidget, Lv2ControlBase *ctrlBase) :
 	else
 	{
 		btnBox->addStretch(1);
+	}
+
+	const QStringList portGroups = m_procView->groups();
+	if (portGroups.size() >= 2)
+	{
+		m_groupCombo = new QComboBox(meAsWidget);
+		m_groupCombo->setFont(adjustedToPixelSize(m_groupCombo->font(), SMALL_FONT_SIZE));
+		m_groupCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+		m_groupCombo->setMinimumContentsLength(10);
+		m_groupCombo->setMaximumWidth(145);
+		m_groupCombo->setToolTip(QObject::tr("Jump to or filter by plugin parameter group"));
+		m_groupCombo->setAccessibleName(QObject::tr("Parameter group filter"));
+		m_groupCombo->addItem(QObject::tr("All groups"), QString());
+		for (const QString& grp : portGroups)
+		{
+			m_groupCombo->addItem(grp, grp);
+		}
+		QObject::connect(m_groupCombo, qOverload<int>(&QComboBox::currentIndexChanged), m_procView,
+			[this](int idx)
+			{
+				const QString selected = (idx >= 0) ? m_groupCombo->itemData(idx).toString() : QString();
+				m_procView->setGroupFilter(selected);
+				if (m_scrollArea)
+				{
+					m_scrollArea->updateGeometry();
+				}
+			});
+		btnBox->addWidget(m_groupCombo, 0);
 	}
 
 	if (/* DISABLES CODE */ (false))

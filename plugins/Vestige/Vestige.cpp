@@ -30,11 +30,13 @@
 #include <QDomElement>
 #include <QDropEvent>
 #include <QFileInfo>
+#include <QHBoxLayout>
+#include <QLabel>
 #include <QMenu>
-#include <QPainter>
 #include <QPushButton>
 #include <QSharedPointer>
 #include <QStringList>
+#include <QVBoxLayout>
 #include <QVector>
 #include <QtGlobal>
 #include <memory>
@@ -53,9 +55,9 @@
 #include "MainWindow.h"
 #include "MxmPluginBridge.h"
 #include "PathUtil.h"
-#include "PixmapButton.h"
 #include "PluginBusRouting.h"
 #include "PluginBusRoutingView.h"
+#include "PluginParameterPanel.h"
 #include "Song.h"
 #include "StringPairDrag.h"
 #include "SubWindow.h"
@@ -370,112 +372,115 @@ namespace gui
 
 VestigeInstrumentView::VestigeInstrumentView( Instrument * _instrument,
 							QWidget * _parent ) :
-	InstrumentViewFixedSize( _instrument, _parent ),
+	InstrumentView( _instrument, _parent ),
 	m_vi( castModel<VestigeInstrument>() ),
 	lastPosInMenu( 0 )
 {
-	m_openPluginButton = new PixmapButton( this, "" );
-	m_openPluginButton->setCheckable( false );
-	m_openPluginButton->setCursor( Qt::PointingHandCursor );
-	m_openPluginButton->move( 216, 81 );
-	m_openPluginButton->setActiveGraphic( PLUGIN_NAME::getIconPixmap(
-							"select_file_active" ) );
-	m_openPluginButton->setInactiveGraphic( PLUGIN_NAME::getIconPixmap(
-							"select_file" ) );
-	connect( m_openPluginButton, SIGNAL( clicked() ), this,
-						SLOT( openPlugin() ) );
-	m_openPluginButton->setToolTip(tr("Open VST plugin"));
+	setAutoFillBackground( true );
 
-	m_openPresetButton = new PixmapButton( this, "" );
-	m_openPresetButton->setCheckable( false );
-	m_openPresetButton->setCursor( Qt::PointingHandCursor );
-	m_openPresetButton->move( 200, 224 );
-	m_openPresetButton->setActiveGraphic( embed::getIconPixmap(
-							"project_open", 20, 20 ) );
-	m_openPresetButton->setInactiveGraphic( embed::getIconPixmap(
-							"project_open", 20, 20 ) );
-	connect( m_openPresetButton, SIGNAL( clicked() ), this,
-						SLOT( openPreset() ) );
-	m_openPresetButton->setToolTip(tr("Open VST plugin preset"));
+	auto* rootLayout = new QVBoxLayout( this );
+	rootLayout->setContentsMargins( 0, 0, 0, 0 );
+	rootLayout->setSpacing( 0 );
 
+	m_panel = new PluginParameterPanel( this );
+	rootLayout->addWidget( m_panel, 1 );
 
-	m_rolLPresetButton = new QPushButton(this);
-	m_rolLPresetButton->setObjectName("btn-stepper-left");
-	m_rolLPresetButton->setCursor(Qt::PointingHandCursor);
-	m_rolLPresetButton->move( 190, 201 );
-	connect( m_rolLPresetButton, SIGNAL( clicked() ), this,
-						SLOT( previousProgram() ) );
-	m_rolLPresetButton->setToolTip(tr("Previous (-)"));
-
-	m_rolLPresetButton->setShortcut( Qt::Key_Minus );
-
-
-	m_savePresetButton = new PixmapButton( this, "" );
-	m_savePresetButton->setCheckable( false );
-	m_savePresetButton->setCursor( Qt::PointingHandCursor );
-	m_savePresetButton->move( 224, 224 );
-	m_savePresetButton->setActiveGraphic( embed::getIconPixmap(
-							"project_save", 20, 20  ) );
-	m_savePresetButton->setInactiveGraphic( embed::getIconPixmap(
-							"project_save", 20, 20  ) );
-	connect( m_savePresetButton, SIGNAL( clicked() ), this,
-						SLOT( savePreset() ) );
-	m_savePresetButton->setToolTip(tr("Save preset"));
-
-
-	m_rolRPresetButton = new QPushButton(this);
-	m_rolRPresetButton->setObjectName("btn-stepper-right");
-	m_rolRPresetButton->setCursor(Qt::PointingHandCursor);
-	m_rolRPresetButton->move( 209, 201 );
-	connect( m_rolRPresetButton, SIGNAL( clicked() ), this,
-						SLOT( nextProgram() ) );
-	m_rolRPresetButton->setToolTip(tr("Next (+)"));
-
-	m_rolRPresetButton->setShortcut( Qt::Key_Plus );
-
-
-	m_selPresetButton = new QPushButton(this);
-	m_selPresetButton->setObjectName("btn-stepper-down");
-	m_selPresetButton->setCursor(Qt::PointingHandCursor);
-	m_selPresetButton->move(228, 201);
-
-	auto menu = new QMenu;
-
-	connect( menu, SIGNAL( aboutToShow() ), this, SLOT( updateMenu() ) );
-
-	m_selPresetButton->setMenu(menu);
-
-	m_toggleGUIButton = new QPushButton( tr( "Show/hide GUI" ), this );
-	m_toggleGUIButton->setGeometry( 20, 130, 200, 24 );
+	m_toggleGUIButton = PluginParameterPanel::createHeaderButton(
+		tr( "Show GUI" ), this,
+		tr( "Open or close the plugin's native editor window" ),
+		tr( "Toggle native plugin GUI" ) );
 	m_toggleGUIButton->setIcon( embed::getIconPixmap( "zoom" ) );
-	m_toggleGUIButton->setFont(adjustedToPixelSize(m_toggleGUIButton->font(), LARGE_FONT_SIZE));
-	connect( m_toggleGUIButton, SIGNAL( clicked() ), this,
-							SLOT( toggleGUI() ) );
+	connect( m_toggleGUIButton, &QPushButton::clicked, this, &VestigeInstrumentView::toggleGUI );
+	m_panel->headerLayout()->addWidget( m_toggleGUIButton, 0 );
 
-	auto note_off_all_btn = new QPushButton(tr("Turn off all "
-											   "notes"),
-		this);
-	note_off_all_btn->setGeometry( 20, 160, 200, 24 );
-	note_off_all_btn->setIcon( embed::getIconPixmap( "stop" ) );
-	note_off_all_btn->setFont(adjustedToPixelSize(note_off_all_btn->font(), LARGE_FONT_SIZE));
-	connect( note_off_all_btn, SIGNAL( clicked() ), this,
-							SLOT( noteOffAll() ) );
+	m_routingButton = PluginParameterPanel::createHeaderButton(
+		tr( "Routing..." ), this,
+		tr( "Configure plugin audio bus routing" ),
+		tr( "Plugin bus routing" ) );
+	connect( m_routingButton, &QPushButton::clicked, this, &VestigeInstrumentView::showRouting );
+	m_panel->headerLayout()->addWidget( m_routingButton, 0 );
 
-	m_routingButton = new QPushButton( tr( "Plugin bus routing..." ), this );
-	m_routingButton->setGeometry( 20, 190, 200, 24 );
-	connect( m_routingButton, SIGNAL( clicked() ), this,
-							SLOT( showRouting() ) );
+	auto* metaBar = new QWidget( this );
+	auto* metaLayout = new QHBoxLayout( metaBar );
+	metaLayout->setContentsMargins( 0, 0, 0, 0 );
+	metaLayout->setSpacing( 4 );
 
-	auto* parameters = new QPushButton( tr( "Plugin parameters..." ), this );
-	parameters->setGeometry( 20, 220, 200, 24 );
-	connect( parameters, &QPushButton::clicked, this, [this]
+	m_openPluginButton = PluginParameterPanel::createHeaderButton(
+		tr( "Open..." ), metaBar,
+		tr( "Open VST2 plugin file" ),
+		tr( "Open VST2 plugin" ) );
+	m_openPluginButton->setIcon( embed::getIconPixmap( "project_open", 14, 14 ) );
+	connect( m_openPluginButton, &QPushButton::clicked, this, &VestigeInstrumentView::openPlugin );
+	metaLayout->addWidget( m_openPluginButton, 0 );
+
+	m_pluginLabel = new QLabel( metaBar );
+	m_pluginLabel->setFont( adjustedToPixelSize( m_pluginLabel->font(), SMALL_FONT_SIZE ) );
+	m_pluginLabel->setStyleSheet( QStringLiteral( "color: #9aa6b8;" ) );
+	m_pluginLabel->setSizePolicy( QSizePolicy::Expanding, QSizePolicy::Fixed );
+	metaLayout->addWidget( m_pluginLabel, 1 );
+
+	m_rolLPresetButton = new QPushButton( metaBar );
+	m_rolLPresetButton->setObjectName( "btn-stepper-left" );
+	m_rolLPresetButton->setCursor( Qt::PointingHandCursor );
+	m_rolLPresetButton->setToolTip( tr( "Previous preset (-)" ) );
+	m_rolLPresetButton->setAccessibleName( tr( "Previous preset" ) );
+	m_rolLPresetButton->setShortcut( Qt::Key_Minus );
+	connect( m_rolLPresetButton, &QPushButton::clicked, this, &VestigeInstrumentView::previousProgram );
+	metaLayout->addWidget( m_rolLPresetButton, 0 );
+
+	m_rolRPresetButton = new QPushButton( metaBar );
+	m_rolRPresetButton->setObjectName( "btn-stepper-right" );
+	m_rolRPresetButton->setCursor( Qt::PointingHandCursor );
+	m_rolRPresetButton->setToolTip( tr( "Next preset (+)" ) );
+	m_rolRPresetButton->setAccessibleName( tr( "Next preset" ) );
+	m_rolRPresetButton->setShortcut( Qt::Key_Plus );
+	connect( m_rolRPresetButton, &QPushButton::clicked, this, &VestigeInstrumentView::nextProgram );
+	metaLayout->addWidget( m_rolRPresetButton, 0 );
+
+	m_selPresetButton = new QPushButton( metaBar );
+	m_selPresetButton->setObjectName( "btn-stepper-down" );
+	m_selPresetButton->setCursor( Qt::PointingHandCursor );
+	m_selPresetButton->setToolTip( tr( "Select preset" ) );
+	m_selPresetButton->setAccessibleName( tr( "Select preset" ) );
+	auto* menu = new QMenu( m_selPresetButton );
+	connect( menu, &QMenu::aboutToShow, this, &VestigeInstrumentView::updateMenu );
+	m_selPresetButton->setMenu( menu );
+	metaLayout->addWidget( m_selPresetButton, 0 );
+
+	m_openPresetButton = PluginParameterPanel::createHeaderButton(
+		QString(), metaBar,
+		tr( "Load VST preset file" ),
+		tr( "Load VST preset" ) );
+	m_openPresetButton->setIcon( embed::getIconPixmap( "project_open", 14, 14 ) );
+	m_openPresetButton->setFixedSize( 24, 22 );
+	connect( m_openPresetButton, &QPushButton::clicked, this, &VestigeInstrumentView::openPreset );
+	metaLayout->addWidget( m_openPresetButton, 0 );
+
+	m_savePresetButton = PluginParameterPanel::createHeaderButton(
+		QString(), metaBar,
+		tr( "Save VST preset file" ),
+		tr( "Save VST preset" ) );
+	m_savePresetButton->setIcon( embed::getIconPixmap( "project_save", 14, 14 ) );
+	m_savePresetButton->setFixedSize( 24, 22 );
+	connect( m_savePresetButton, &QPushButton::clicked, this, &VestigeInstrumentView::savePreset );
+	metaLayout->addWidget( m_savePresetButton, 0 );
+
+	m_panicButton = PluginParameterPanel::createHeaderButton(
+		QString(), metaBar,
+		tr( "Turn off all notes" ),
+		tr( "All notes off" ) );
+	m_panicButton->setIcon( embed::getIconPixmap( "stop", 14, 14 ) );
+	m_panicButton->setFixedSize( 24, 22 );
+	connect( m_panicButton, &QPushButton::clicked, this, &VestigeInstrumentView::noteOffAll );
+	metaLayout->addWidget( m_panicButton, 0 );
+
+	m_panel->addSubHeaderWidget( metaBar );
+
+	if( m_vi != nullptr )
 	{
-		if( m_vi != nullptr && m_vi->bridge() )
-		{
-			(new Vst2ParameterView( m_vi->bridge().get(), this ))->show();
-		}
-	});
-
+		connect( m_vi, &Model::dataChanged, this, &VestigeInstrumentView::syncPluginView );
+	}
+	syncPluginView();
 	setAcceptDrops( true );
 }
 
@@ -500,13 +505,70 @@ void VestigeInstrumentView::updateMenu( void )
 		{
 			lastPosInMenu = index;
 			if( Vst2Plugin* vst2 = m_vi->vst2Plugin() ) { vst2->setProgram( index ); }
+			updatePluginMetadata();
 		} );
 }
 
 
 void VestigeInstrumentView::modelChanged()
 {
+	if( m_vi != nullptr )
+	{
+		disconnect( m_vi, &Model::dataChanged, this, &VestigeInstrumentView::syncPluginView );
+	}
 	m_vi = castModel<VestigeInstrument>();
+	if( m_vi != nullptr )
+	{
+		connect( m_vi, &Model::dataChanged, this, &VestigeInstrumentView::syncPluginView );
+	}
+	syncPluginView();
+}
+
+
+void VestigeInstrumentView::syncPluginView()
+{
+	MxmPluginBridge* bridge = ( m_vi != nullptr ) ? m_vi->bridge().get() : nullptr;
+	if( m_panel != nullptr )
+	{
+		m_panel->setBridge( bridge, tr( "Open or drop a VST2 plugin to access its controls." ) );
+	}
+	updatePluginMetadata();
+}
+
+
+void VestigeInstrumentView::updatePluginMetadata()
+{
+	VstPlugin* plugin = ( m_vi != nullptr ) ? m_vi->vstPlugin() : nullptr;
+	const bool loaded = ( plugin != nullptr );
+
+	if( m_toggleGUIButton ) { m_toggleGUIButton->setEnabled( loaded ); }
+	if( m_routingButton ) { m_routingButton->setEnabled( loaded ); }
+	if( m_rolLPresetButton ) { m_rolLPresetButton->setEnabled( loaded ); }
+	if( m_rolRPresetButton ) { m_rolRPresetButton->setEnabled( loaded ); }
+	if( m_selPresetButton ) { m_selPresetButton->setEnabled( loaded ); }
+	if( m_openPresetButton ) { m_openPresetButton->setEnabled( loaded ); }
+	if( m_savePresetButton ) { m_savePresetButton->setEnabled( loaded ); }
+	if( m_panicButton ) { m_panicButton->setEnabled( loaded ); }
+
+	if( m_pluginLabel )
+	{
+		if( !loaded )
+		{
+			m_pluginLabel->setText( tr( "No VST2 plugin loaded" ) );
+			m_pluginLabel->setToolTip( QString() );
+		}
+		else
+		{
+			const QString prog = plugin->currentProgramName().trimmed();
+			const QString summary = prog.isEmpty()
+				? plugin->name()
+				: QStringLiteral( "%1 — %2" ).arg( plugin->name(), prog );
+			m_pluginLabel->setText( summary );
+			m_pluginLabel->setToolTip( plugin->vendorString().isEmpty()
+				? summary
+				: QStringLiteral( "%1 (%2)" ).arg( summary, plugin->vendorString() ) );
+		}
+	}
 }
 
 
@@ -558,6 +620,7 @@ void VestigeInstrumentView::openPreset()
 	if( Vst2Plugin* vst2 = m_vi->vst2Plugin() )
 	{
 		vst2->openPreset();
+		updatePluginMetadata();
 	}
 }
 
@@ -576,6 +639,7 @@ void VestigeInstrumentView::nextProgram()
 	if( Vst2Plugin* vst2 = m_vi->vst2Plugin() )
 	{
 		vst2->rotateProgram( 1 );
+		updatePluginMetadata();
 	}
 }
 
@@ -585,6 +649,7 @@ void VestigeInstrumentView::previousProgram()
 	if( Vst2Plugin* vst2 = m_vi->vst2Plugin() )
 	{
 		vst2->rotateProgram( -1 );
+		updatePluginMetadata();
 	}
 }
 
@@ -648,37 +713,6 @@ void VestigeInstrumentView::dropEvent( QDropEvent * _de )
 		return;
 	}
 	_de->ignore();
-}
-
-
-void VestigeInstrumentView::paintEvent( QPaintEvent * )
-{
-	QPainter p( this );
-
-	static auto s_artwork = PLUGIN_NAME::getIconPixmap("artwork");
-	p.drawPixmap(0, 0, s_artwork);
-
-	VstPlugin* plugin = m_vi->vstPlugin();
-	QString plugin_name = ( plugin != nullptr ) ? plugin->name()
-				: tr( "No VST plugin loaded" );
-	QFont f = p.font();
-	f.setBold( true );
-	p.setFont(adjustedToPixelSize(f, DEFAULT_FONT_SIZE));
-	p.setPen( QColor( 255, 255, 255 ) );
-	p.drawText( 10, 100, plugin_name );
-
-	p.setPen( QColor( 50, 50, 50 ) );
-	p.drawText( 10, 211, tr( "Preset" ) );
-
-	if( plugin != nullptr )
-	{
-		p.setPen( QColor( 0, 0, 0 ) );
-		f.setBold( false );
-		p.setFont(adjustedToPixelSize(f, SMALL_FONT_SIZE));
-		p.drawText( 10, 114, tr( "by " ) + plugin->vendorString() );
-		p.setPen( QColor( 255, 255, 255 ) );
-		p.drawText( 10, 225, plugin->currentProgramName() );
-	}
 }
 
 

@@ -73,14 +73,18 @@
 #ifndef MXM_GUI_CONTROL_LAYOUT_H
 #define MXM_GUI_CONTROL_LAYOUT_H
 
+#include <QHash>
 #include <QLayout>
 #include <QMap>
+#include <QPointer>
 #include <QScrollArea>
 #include <QString>
+#include <QStringList>
 #include <QStyle>
 
 #include "mxm_export.h"
 
+class QLabel;
 class QLayoutItem;
 
 
@@ -107,6 +111,8 @@ public:
 	~ControlLayout() override;
 
 	void addItem(QLayoutItem *item) override;
+	//! Adds a control widget assigned to an optional plugin-declared group section.
+	void addControlWidget(QWidget* widget, const QString& group = {});
 	int horizontalSpacing() const;
 	int verticalSpacing() const;
 	Qt::Orientations expandingDirections() const override;
@@ -122,14 +128,22 @@ public:
 
 	void setFilterText(const QString& text);
 	const QString& filterText() const { return m_filterText; }
+	void setGroupFilter(const QString& group);
+	const QString& groupFilter() const { return m_groupFilter; }
+	QStringList groups() const;
 
 private:
 	int doLayout(const QRect &rect, bool testOnly) const;
 	int smartSpacing(QStyle::PixelMetric pm) const;
+	QLabel* ensureGroupHeader(const QString& key, const QString& title) const;
 	ControlLayoutMap::const_iterator pairAt(int index) const;
 
 	ControlLayoutMap m_itemMap;
+	QHash<QWidget*, QString> m_itemGroups;
+	QStringList m_groupOrder;
+	mutable QHash<QString, QPointer<QLabel>> m_groupHeaders;
 	QString m_filterText;
+	QString m_groupFilter;
 	int m_hSpace;
 	int m_vSpace;
 };

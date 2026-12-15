@@ -17,7 +17,6 @@ SET(MXM_SRCS
 	gui/FileRevealer.cpp
 	gui/FileSearchJob.cpp
 	gui/GuiApplication.cpp
-	gui/LadspaControlView.cpp
 	gui/LfoControllerDialog.cpp
 	gui/LinkedModelGroupViews.cpp
 	gui/MxmPalette.cpp
@@ -25,7 +24,7 @@ SET(MXM_SRCS
 	gui/Lv2UiHost.cpp
 	gui/Lv2ViewBase.cpp
 	gui/mxmbridge/MxmPluginEditor.cpp
-	gui/mxmbridge/PluginParameterDialog.cpp
+	gui/mxmbridge/PluginParameterPanel.cpp
 	gui/MainApplication.cpp
 	gui/MainWindow.cpp
 	gui/MicrotunerConfig.cpp

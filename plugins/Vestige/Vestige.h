@@ -35,6 +35,7 @@
 #include "Instrument.h"
 #include "InstrumentView.h"
 
+class QLabel;
 class QPushButton;
 
 namespace mxm
@@ -46,7 +47,7 @@ class VstPlugin;
 
 namespace gui
 {
-class PixmapButton;
+class PluginParameterPanel;
 class VestigeInstrumentView;
 } // namespace gui
 
@@ -93,12 +94,15 @@ private:
 namespace gui
 {
 
-class VestigeInstrumentView : public InstrumentViewFixedSize
+class VestigeInstrumentView : public InstrumentView
 {
 	Q_OBJECT
 public:
 	VestigeInstrumentView( Instrument * _instrument, QWidget * _parent );
 	~VestigeInstrumentView() override = default;
+
+	bool isResizable() const override { return true; }
+	bool preservesAspectRatio() const override { return false; }
 
 protected slots:
 	void updateMenu();
@@ -110,27 +114,31 @@ protected slots:
 	void previousProgram();
 	void toggleGUI();
 	void noteOffAll();
+	void syncPluginView();
 
 protected:
 	void dragEnterEvent( QDragEnterEvent * _dee ) override;
 	void dropEvent( QDropEvent * _de ) override;
-	void paintEvent( QPaintEvent * _pe ) override;
 
 private:
 	void modelChanged() override;
+	void updatePluginMetadata();
 
 	VestigeInstrument * m_vi;
 
 	int lastPosInMenu;
 
-	PixmapButton * m_openPluginButton;
-	PixmapButton * m_openPresetButton;
-	QPushButton* m_rolLPresetButton;
-	QPushButton* m_rolRPresetButton;
-	QPushButton * m_selPresetButton;
-	QPushButton * m_toggleGUIButton;
-	QPushButton * m_routingButton;
-	PixmapButton * m_savePresetButton;
+	PluginParameterPanel* m_panel = nullptr;
+	QLabel* m_pluginLabel = nullptr;
+	QPushButton* m_openPluginButton = nullptr;
+	QPushButton* m_openPresetButton = nullptr;
+	QPushButton* m_rolLPresetButton = nullptr;
+	QPushButton* m_rolRPresetButton = nullptr;
+	QPushButton* m_selPresetButton = nullptr;
+	QPushButton* m_toggleGUIButton = nullptr;
+	QPushButton* m_routingButton = nullptr;
+	QPushButton* m_savePresetButton = nullptr;
+	QPushButton* m_panicButton = nullptr;
 };
 
 

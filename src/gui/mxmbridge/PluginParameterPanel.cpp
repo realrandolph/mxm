@@ -1,0 +1,504 @@
+/*
+ * PluginParameterPanel.cpp - Unified embedded parameter grid for bridge plugins
+ *
+ * Copyright (c) 2026 MXM contributors
+ *
+ * This file is part of MXM (Musica ex Machina), a fork of LMMS - https://lmms.io
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public
+ * License along with this program (see COPYING); if not, write to the
+ * Free Software Foundation, Inc., 51 Franklin Street, Fifth Floor,
+ * Boston, MA 02110-1301 USA.
+ */
+
+#include "PluginParameterPanel.h"
+
+#include <algorithm>
+#include <cmath>
+
+#include <QAction>
+#include <QComboBox>
+#include <QFontMetrics>
+#include <QHash>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QLayoutItem>
+#include <QLineEdit>
+#include <QPushButton>
+#include <QSignalBlocker>
+#include <QTimer>
+#include <QVBoxLayout>
+
+#include "AutomatableModel.h"
+#include "ControlLayout.h"
+#include "FontHelper.h"
+#include "Knob.h"
+#include "LcdSpinBox.h"
+#include "LedCheckBox.h"
+#include "MxmPluginBridge.h"
+#include "embed.h"
+
+namespace mxm::gui
+{
+
+namespace
+{
+constexpr int MaxLabelWidthPx = 80;
+}
+
+PluginParameterPanel::PluginParameterPanel(QWidget* parent)
+	: QWidget(parent)
+{
+	setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+
+	auto* rootLayout = new QVBoxLayout(this);
+	rootLayout->setContentsMargins(6, 6, 6, 4);
+	rootLayout->setSpacing(6);
+
+	m_headerLayout = new QHBoxLayout();
+	m_headerLayout->setContentsMargins(0, 0, 0, 0);
+	m_headerLayout->setSpacing(6);
+
+	m_searchEdit = new QLineEdit(this);
+	m_searchEdit->setPlaceholderText(tr("Filter controls..."));
+	m_searchEdit->setClearButtonEnabled(true);
+	m_searchEdit->addAction(embed::getIconPixmap("zoom"), QLineEdit::LeadingPosition);
+	m_searchEdit->setFont(adjustedToPixelSize(m_searchEdit->font(), SMALL_FONT_SIZE));
+	m_searchEdit->setMinimumWidth(110);
+	m_searchEdit->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+	m_searchEdit->setToolTip(tr("Filter visible plugin parameters by name or unit"));
+	m_searchEdit->setAccessibleName(tr("Filter plugin controls"));
+	connect(m_searchEdit, &QLineEdit::textChanged, this, [this](const QString&)
+	{
+		m_displayLimit = DefaultBatchSize;
+		rebuildVisibleControls();
+	});
+
+	m_headerSpacer = new QWidget(this);
+	m_headerSpacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Ignored);
+	m_headerSpacer->setFixedHeight(0);
+
+	m_groupCombo = new QComboBox(this);
+	m_groupCombo->setFont(adjustedToPixelSize(m_groupCombo->font(), SMALL_FONT_SIZE));
+	m_groupCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+	m_groupCombo->setMinimumContentsLength(10);
+	m_groupCombo->setMaximumWidth(145);
+	m_groupCombo->setToolTip(tr("Jump to or filter by plugin parameter group"));
+	m_groupCombo->setAccessibleName(tr("Parameter group filter"));
+	m_groupCombo->hide();
+	connect(m_groupCombo, qOverload<int>(&QComboBox::currentIndexChanged), this,
+		[this](int idx)
+		{
+			m_activeGroupFilter = (idx >= 0) ? m_groupCombo->itemData(idx).toString() : QString();
+			m_displayLimit = DefaultBatchSize;
+			rebuildVisibleControls();
+		});
+
+	m_headerLayout->addWidget(m_searchEdit, 1);
+	m_headerLayout->addWidget(m_groupCombo, 0);
+	m_headerLayout->addWidget(m_headerSpacer, 1);
+	rootLayout->addLayout(m_headerLayout, 0);
+
+	m_subHeaderLayout = new QVBoxLayout();
+	m_subHeaderLayout->setContentsMargins(0, 0, 0, 0);
+	m_subHeaderLayout->setSpacing(4);
+	rootLayout->addLayout(m_subHeaderLayout, 0);
+
+	m_gridContainer = new QWidget(this);
+	m_gridContainer->setFocusPolicy(Qt::StrongFocus);
+	m_gridLayout = new ControlLayout(m_gridContainer);
+
+	m_scrollArea = new ControlScrollArea(this);
+	m_scrollArea->setWidget(m_gridContainer);
+	rootLayout->addWidget(m_scrollArea, 1);
+
+	m_emptyLabel = new QLabel(this);
+	m_emptyLabel->setAlignment(Qt::AlignCenter);
+	m_emptyLabel->setWordWrap(true);
+	m_emptyLabel->setFont(adjustedToPixelSize(m_emptyLabel->font(), SMALL_FONT_SIZE));
+	m_emptyLabel->setStyleSheet(QStringLiteral("color: #9aa6b8; padding: 14px 8px;"));
+	m_emptyLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+	m_emptyLabel->hide();
+	rootLayout->addWidget(m_emptyLabel, 1);
+
+	m_moreBar = new QWidget(this);
+	auto* moreLayout = new QHBoxLayout(m_moreBar);
+	moreLayout->setContentsMargins(2, 0, 2, 0);
+	moreLayout->setSpacing(6);
+
+	m_moreLabel = new QLabel(m_moreBar);
+	m_moreLabel->setFont(adjustedToPixelSize(m_moreLabel->font(), SMALL_FONT_SIZE));
+	m_moreLabel->setStyleSheet(QStringLiteral("color: #9aa6b8;"));
+
+	m_moreButton = createHeaderButton(tr("Show more"), m_moreBar,
+		tr("Display additional plugin parameters"), tr("Show more plugin controls"));
+	connect(m_moreButton, &QPushButton::clicked, this, &PluginParameterPanel::showMore);
+
+	moreLayout->addWidget(m_moreLabel, 1);
+	moreLayout->addWidget(m_moreButton, 0);
+	m_moreBar->hide();
+	rootLayout->addWidget(m_moreBar, 0);
+
+	m_syncTimer = new QTimer(this);
+	m_syncTimer->setInterval(50);
+	connect(m_syncTimer, &QTimer::timeout, this, &PluginParameterPanel::syncBridge);
+
+	updateHeaderSearchVisibility();
+}
+
+PluginParameterPanel::PluginParameterPanel(
+	MxmPluginBridge* bridge, QWidget* parent, const QString& emptyText)
+	: PluginParameterPanel(parent)
+{
+	setBridge(bridge, emptyText);
+}
+
+QPushButton* PluginParameterPanel::createHeaderButton(
+	const QString& text, QWidget* parent,
+	const QString& tooltip, const QString& accessibleName)
+{
+	auto* button = new QPushButton(text, parent);
+	button->setFont(adjustedToPixelSize(button->font(), SMALL_FONT_SIZE));
+	if (!tooltip.isEmpty()) { button->setToolTip(tooltip); }
+	button->setAccessibleName(accessibleName.isEmpty() ? text : accessibleName);
+	return button;
+}
+
+void PluginParameterPanel::addSubHeaderWidget(QWidget* widget)
+{
+	if (widget && m_subHeaderLayout)
+	{
+		m_subHeaderLayout->addWidget(widget);
+	}
+}
+
+void PluginParameterPanel::setFilterText(const QString& text)
+{
+	if (m_searchEdit)
+	{
+		m_searchEdit->setText(text);
+	}
+}
+
+QString PluginParameterPanel::filterText() const
+{
+	return m_searchEdit ? m_searchEdit->text() : QString();
+}
+
+void PluginParameterPanel::setGroupFilter(const QString& group)
+{
+	m_activeGroupFilter = group.trimmed();
+	if (m_groupCombo)
+	{
+		const QSignalBlocker blocker(m_groupCombo);
+		const int idx = m_groupCombo->findData(m_activeGroupFilter);
+		m_groupCombo->setCurrentIndex(idx >= 0 ? idx : 0);
+	}
+	m_displayLimit = DefaultBatchSize;
+	rebuildVisibleControls();
+}
+
+void PluginParameterPanel::showMore()
+{
+	m_displayLimit += DefaultBatchSize;
+	rebuildVisibleControls();
+}
+
+void PluginParameterPanel::setBridge(MxmPluginBridge* bridge, const QString& emptyText)
+{
+	clearEntries();
+	m_bridge = bridge;
+	m_emptyText = emptyText;
+	m_displayLimit = DefaultBatchSize;
+
+	if (m_searchEdit)
+	{
+		const QSignalBlocker blocker(m_searchEdit);
+		m_searchEdit->clear();
+	}
+
+	if (m_bridge)
+	{
+		const int count = m_bridge->parameterModelCount();
+		m_entries.reserve(static_cast<std::size_t>(count));
+		for (int i = 0; i < count; ++i)
+		{
+			if (!m_bridge->parameterModel(i)) { continue; }
+			const QString name = m_bridge->parameterName(i);
+			const QString unit = m_bridge->parameterUnit(i);
+			const QString group = m_bridge->parameterGroup(i).trimmed();
+			if (!group.isEmpty() && !m_groupOrder.contains(group))
+			{
+				m_groupOrder.append(group);
+			}
+			m_entries.push_back(Entry{
+				i,
+				name,
+				unit,
+				group,
+				(name + QLatin1Char(' ') + unit + QLatin1Char(' ') + group).toLower(),
+				QStringLiteral("%1").arg(i, 6, 10, QLatin1Char('0')),
+				nullptr
+			});
+		}
+	}
+
+	rebuildGroupCombo();
+	updateHeaderSearchVisibility();
+	rebuildVisibleControls();
+	if (m_syncTimer)
+	{
+		if (m_bridge && isVisible()) { m_syncTimer->start(); }
+		else { m_syncTimer->stop(); }
+	}
+	updateGeometry();
+}
+
+void PluginParameterPanel::clearEntries()
+{
+	if (m_gridLayout)
+	{
+		while (QLayoutItem* item = m_gridLayout->takeAt(0))
+		{
+			delete item;
+		}
+	}
+	for (auto& entry : m_entries)
+	{
+		delete entry.cell;
+		entry.cell = nullptr;
+	}
+	m_entries.clear();
+	m_groupOrder.clear();
+	m_activeGroupFilter.clear();
+	m_matchedCount = 0;
+	m_renderedCount = 0;
+}
+
+void PluginParameterPanel::rebuildGroupCombo()
+{
+	if (!m_groupCombo) { return; }
+	const QSignalBlocker blocker(m_groupCombo);
+	m_groupCombo->clear();
+
+	if (m_groupOrder.size() < 2)
+	{
+		m_groupCombo->hide();
+		return;
+	}
+
+	QHash<QString, int> counts;
+	int ungroupedCount = 0;
+	for (const auto& entry : m_entries)
+	{
+		if (entry.group.isEmpty()) { ++ungroupedCount; }
+		else { ++counts[entry.group]; }
+	}
+
+	m_groupCombo->addItem(tr("All groups (%1)").arg(m_entries.size()), QString());
+	if (ungroupedCount > 0)
+	{
+		m_groupCombo->addItem(tr("General (%1)").arg(ungroupedCount), QStringLiteral("__general__"));
+	}
+	for (const QString& group : m_groupOrder)
+	{
+		m_groupCombo->addItem(
+			QStringLiteral("%1 (%2)").arg(group).arg(counts.value(group)),
+			group);
+	}
+	m_groupCombo->setCurrentIndex(0);
+	m_groupCombo->show();
+}
+
+void PluginParameterPanel::updateHeaderSearchVisibility()
+{
+	const bool showSearch = static_cast<int>(m_entries.size()) >= SearchThreshold;
+	if (m_searchEdit) { m_searchEdit->setVisible(showSearch); }
+	if (m_headerSpacer) { m_headerSpacer->setVisible(!showSearch); }
+}
+
+QWidget* PluginParameterPanel::createControlCell(Entry& entry)
+{
+	if (entry.cell) { return entry.cell; }
+	if (!m_bridge) { return nullptr; }
+
+	AutomatableModel* model = m_bridge->parameterModel(entry.paramIndex);
+	if (!model) { return nullptr; }
+
+	const QFont labelFont = adjustedToPixelSize(font(), SMALL_FONT_SIZE);
+	const QFontMetrics fm(labelFont);
+	const QString shortLabel = fm.elidedText(entry.name, Qt::ElideRight, MaxLabelWidthPx);
+	const QString tooltip = entry.unit.isEmpty()
+		? entry.name
+		: QStringLiteral("%1 (%2)").arg(entry.name, entry.unit);
+
+	auto* box = new QWidget(m_gridContainer);
+	box->setObjectName(entry.sortKey);
+	box->setToolTip(tooltip);
+	auto* boxLayout = new QHBoxLayout(box);
+	boxLayout->setContentsMargins(2, 2, 2, 2);
+	boxLayout->setSpacing(2);
+
+	if (auto* boolModel = dynamic_cast<BoolModel*>(model))
+	{
+		auto* wrap = new QWidget(box);
+		auto* vbox = new QVBoxLayout(wrap);
+		vbox->setContentsMargins(0, 0, 0, 0);
+		vbox->setSpacing(3);
+
+		auto* toggle = new LedCheckBox(QString(), wrap, entry.name, LedCheckBox::LedColor::Green, false);
+		toggle->setModel(boolModel);
+		toggle->setToolTip(tooltip);
+		toggle->setAccessibleName(entry.name);
+
+		auto* lbl = new QLabel(shortLabel, wrap);
+		lbl->setAlignment(Qt::AlignHCenter | Qt::AlignTop);
+		lbl->setFont(labelFont);
+		lbl->setToolTip(tooltip);
+
+		vbox->addWidget(toggle, 0, Qt::AlignHCenter);
+		vbox->addWidget(lbl, 0, Qt::AlignHCenter);
+		boxLayout->addWidget(wrap, 0, Qt::AlignCenter);
+	}
+	else if (auto* intModel = dynamic_cast<IntModel*>(model))
+	{
+		const int32_t steps = m_bridge->parameterStepCount(entry.paramIndex);
+		const int maxAbs = std::max({1, std::abs(intModel->minValue()),
+			std::abs(intModel->maxValue()), static_cast<int>(steps)});
+		const int digits = std::clamp(
+			static_cast<int>(std::floor(std::log10(static_cast<double>(maxAbs)))) + 1, 1, 5);
+
+		auto* spin = new LcdSpinBox(digits, box, entry.name);
+		spin->setModel(intModel);
+		spin->setLabel(shortLabel);
+		spin->setToolTip(tooltip);
+		spin->setAccessibleName(entry.name);
+		boxLayout->addWidget(spin, 0, Qt::AlignCenter);
+	}
+	else if (auto* floatModel = dynamic_cast<FloatModel*>(model))
+	{
+		auto* knob = new Knob(KnobType::Bright26, shortLabel, SMALL_FONT_SIZE, box, entry.name);
+		knob->setModel(floatModel);
+		knob->setHintText(entry.name + QStringLiteral(": "),
+			entry.unit.isEmpty() ? QString() : QLatin1Char(' ') + entry.unit);
+		knob->setToolTip(tooltip);
+		knob->setAccessibleName(entry.name);
+		boxLayout->addWidget(knob, 0, Qt::AlignCenter);
+	}
+	else
+	{
+		delete box;
+		return nullptr;
+	}
+
+	entry.cell = box;
+	return box;
+}
+
+void PluginParameterPanel::rebuildVisibleControls()
+{
+	// Detach existing layout items without destroying cached control widgets.
+	while (QLayoutItem* item = m_gridLayout->takeAt(0))
+	{
+		if (QWidget* w = item->widget())
+		{
+			w->hide();
+		}
+		delete item;
+	}
+
+	const QString needle = m_searchEdit ? m_searchEdit->text().trimmed().toLower() : QString();
+	m_matchedCount = 0;
+	m_renderedCount = 0;
+
+	for (auto& entry : m_entries)
+	{
+		const bool groupMatch = m_activeGroupFilter.isEmpty()
+			|| (m_activeGroupFilter == QLatin1String("__general__")
+				? entry.group.isEmpty()
+				: entry.group == m_activeGroupFilter);
+		const bool textMatch = needle.isEmpty() || entry.searchKey.contains(needle);
+		if (!groupMatch || !textMatch) { continue; }
+		++m_matchedCount;
+
+		if (m_renderedCount < m_displayLimit)
+		{
+			if (QWidget* cell = createControlCell(entry))
+			{
+				cell->show();
+				m_gridLayout->addControlWidget(cell, entry.group);
+				++m_renderedCount;
+			}
+		}
+	}
+
+	const bool hasVisibleControls = m_renderedCount > 0;
+	m_scrollArea->setVisible(hasVisibleControls);
+	m_emptyLabel->setVisible(!hasVisibleControls);
+	if (!hasVisibleControls)
+	{
+		if (m_entries.empty())
+		{
+			m_emptyLabel->setText(m_emptyText.isEmpty()
+				? tr("This plugin exposes no automatable parameters.")
+				: m_emptyText);
+		}
+		else
+		{
+			m_emptyLabel->setText(tr("No controls match \"%1\".").arg(m_searchEdit->text().trimmed()));
+		}
+	}
+
+	const bool hasMore = m_matchedCount > m_renderedCount;
+	m_moreBar->setVisible(hasMore);
+	if (hasMore)
+	{
+		m_moreLabel->setText(tr("Showing %1 of %2 — filter to narrow")
+			.arg(m_renderedCount)
+			.arg(m_matchedCount));
+	}
+
+	m_gridLayout->invalidate();
+	m_gridLayout->activate();
+	m_gridContainer->updateGeometry();
+	m_scrollArea->updateGeometry();
+}
+
+void PluginParameterPanel::syncBridge()
+{
+	if (m_bridge)
+	{
+		m_bridge->syncGuiThread();
+	}
+}
+
+void PluginParameterPanel::showEvent(QShowEvent* event)
+{
+	QWidget::showEvent(event);
+	syncBridge();
+	if (m_syncTimer && m_bridge)
+	{
+		m_syncTimer->start();
+	}
+}
+
+void PluginParameterPanel::hideEvent(QHideEvent* event)
+{
+	if (m_syncTimer)
+	{
+		m_syncTimer->stop();
+	}
+	QWidget::hideEvent(event);
+}
+
+} // namespace mxm::gui

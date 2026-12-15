@@ -1,5 +1,5 @@
 /*
- * Vst2ParameterView.cpp - generic host controls for VST2 parameters
+ * Vst2ParameterView.cpp - VST2 program menu helper
  *
  * Copyright (c) 2026 Randolph Nimmer <dolf/at/dolfsdomain.com>
  *
@@ -25,19 +25,10 @@
 #include "Vst2ParameterView.h"
 
 #include <QAction>
-#include <QGridLayout>
-#include <QHBoxLayout>
-#include <QLabel>
 #include <QMenu>
-#include <QPushButton>
-#include <QScrollArea>
 #include <QStringList>
-#include <QVBoxLayout>
 
 #include "embed.h"
-#include "Knob.h"
-#include "MxmPluginBridge.h"
-#include "Vst2Plugin.h"
 #include "VstPlugin.h"
 
 namespace mxm
@@ -64,57 +55,6 @@ void populateVst2ProgramMenu(QMenu* menu, VstPlugin* plugin, int currentIndex,
 		});
 		menu->addAction(action);
 	}
-}
-
-Vst2ParameterView::Vst2ParameterView(MxmPluginBridge* bridge, QWidget* parent)
-	: QDialog(parent)
-{
-	setWindowTitle(bridge && bridge->plugin()
-		? bridge->plugin()->name() : tr("Plugin parameters"));
-	resize(900, 400);
-	setAttribute(Qt::WA_DeleteOnClose, true);
-
-	auto* layout = new QVBoxLayout(this);
-	auto* scroll = new QScrollArea(this);
-	scroll->setWidgetResizable(true);
-	auto* content = new QWidget(scroll);
-	auto* grid = new QGridLayout(content);
-
-	const int count = bridge ? bridge->parameterModelCount() : 0;
-	if (count == 0)
-	{
-		grid->addWidget(new QLabel(tr("This plugin exposes no automatable parameters."), content),
-			0, 0);
-	}
-	constexpr int columns = 10;
-	for (int index = 0; index < count; ++index)
-	{
-		const QString name = bridge->parameterName(index);
-		auto* knob = new gui::Knob(gui::KnobType::Bright26, name, content);
-		knob->setModel(bridge->parameterModel(index));
-		knob->setHintText(name, QString{});
-		grid->addWidget(knob, index / columns, index % columns, Qt::AlignCenter);
-	}
-
-	scroll->setWidget(content);
-	layout->addWidget(scroll);
-
-	auto* buttons = new QHBoxLayout;
-	auto* sync = new QPushButton(tr("Sync from plugin"), this);
-	QObject::connect(sync, &QPushButton::clicked, this, [bridge]
-	{
-		if (bridge == nullptr) { return; }
-		if (auto* plugin = dynamic_cast<Vst2Plugin*>(bridge->plugin()))
-		{
-			plugin->syncParameters();
-		}
-	});
-	buttons->addWidget(sync);
-	buttons->addStretch();
-	auto* close = new QPushButton(tr("Close"), this);
-	QObject::connect(close, &QPushButton::clicked, this, &QDialog::close);
-	buttons->addWidget(close);
-	layout->addLayout(buttons);
 }
 
 } // namespace mxm

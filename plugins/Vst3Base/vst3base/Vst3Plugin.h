@@ -31,6 +31,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "public.sdk/source/vst/hosting/connectionproxy.h"
@@ -168,6 +169,10 @@ private:
 	std::function<void(int32_t, int32_t)> m_editorResizeCallback;
 
 	mutable std::vector<Steinberg::Vst::ParameterInfo> m_parameterInfos;
+	mutable bool m_unitPathsLoaded = false;
+	mutable std::unordered_map<Steinberg::Vst::UnitID, QString> m_unitPaths;
+
+	QString unitPathFor(Steinberg::Vst::UnitID unitId) const;
 };
 
 } // namespace mxm

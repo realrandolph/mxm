@@ -9993,32 +9993,6 @@ Upewnij się, że masz uprawnienia do zapisu do pliku i katalogu zawierającego 
     </message>
 </context>
 <context>
-    <name>mxm::gui::LadspaControlDialog</name>
-    <message>
-        <location filename="../../plugins/LadspaEffect/LadspaControlDialog.cpp" line="61"/>
-        <source>Link Channels</source>
-        <translation>Połącz kanały</translation>
-    </message>
-    <message>
-        <location filename="../../plugins/LadspaEffect/LadspaControlDialog.cpp" line="92"/>
-        <source>Channel </source>
-        <translation>Kanał </translation>
-    </message>
-</context>
-<context>
-    <name>mxm::gui::LadspaControlView</name>
-    <message>
-        <location filename="../../src/gui/LadspaControlView.cpp" line="55"/>
-        <source>Link channels</source>
-        <translation>Połącz kanały</translation>
-    </message>
-    <message>
-        <location filename="../../src/gui/LadspaControlView.cpp" line="105"/>
-        <source>Value:</source>
-        <translation>Wartość:</translation>
-    </message>
-</context>
-<context>
     <name>mxm::gui::LadspaDescription</name>
     <message>
         <location filename="../../plugins/LadspaBrowser/LadspaDescription.cpp" line="83"/>
