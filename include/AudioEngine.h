@@ -33,6 +33,7 @@
 
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -242,6 +243,20 @@ public:
 		return s;
 	}
 
+	//! Transparent C1-smooth soft-knee ceiling for live hardware DAC output.
+	//! Bit-exact 1:1 for |s| <= 0.95; smoothly compresses > 0.95 into (0.95, 1.0)
+	//! so overlapping rapid-glissando voices never brickwall-clip into pops.
+	static inline sample_t softLimitHardwareSample(const sample_t s)
+	{
+		constexpr float threshold = 0.95f;
+		constexpr float headroom = 1.0f - threshold;
+		const float absS = std::abs(s);
+		if (absS <= threshold) { return s; }
+		if (!std::isfinite(s)) { return 0.0f; }
+		const float limited = threshold + headroom * std::tanh((absS - threshold) / headroom);
+		return s < 0.0f ? -limited : limited;
+	}
+
 
 	bool criticalXRuns() const;
 
@@ -443,8 +458,8 @@ private:
 			if (useHrtf)
 			{
 				const auto& binaural = m_hrtfOutputRead[static_cast<std::size_t>(m_outputBufferReadIndex)];
-				dst.sample(0, frame) = binaural[0];
-				dst.sample(1, frame) = binaural[1];
+				dst.sample(0, frame) = softLimitHardwareSample(binaural[0]);
+				dst.sample(1, frame) = softLimitHardwareSample(binaural[1]);
 				++m_outputBufferReadIndex;
 				continue;
 			}
@@ -461,12 +476,12 @@ private:
 				downmixFrameToStereo(sourceFrame.data(), m_masterLayout, left, right);
 				if (dst.channels() == 1)
 				{
-					dst.sample(0, frame) = 0.5f * (left + right);
+					dst.sample(0, frame) = softLimitHardwareSample(0.5f * (left + right));
 				}
 				else
 				{
-					dst.sample(0, frame) = left;
-					dst.sample(1, frame) = right;
+					dst.sample(0, frame) = softLimitHardwareSample(left);
+					dst.sample(1, frame) = softLimitHardwareSample(right);
 				}
 			}
 			else
@@ -480,7 +495,7 @@ private:
 					destinationFrame.data(), dstLayout);
 				for (ch_cnt_t channel = 0; channel < dst.channels(); ++channel)
 				{
-					dst.sample(channel, frame) = destinationFrame[channel];
+					dst.sample(channel, frame) = softLimitHardwareSample(destinationFrame[channel]);
 				}
 			}
 

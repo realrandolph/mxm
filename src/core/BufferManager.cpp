@@ -26,29 +26,103 @@
 
 #include "BufferManager.h"
 
+#include <mutex>
+#include <vector>
+
 #include "SampleFrame.h"
 
 
 namespace mxm
 {
 
+namespace
+{
+
+constexpr std::size_t PrewarmPooledBuffers = 32;
+constexpr std::size_t MaxPooledBuffers = 256;
+
+struct BufferPool
+{
+	std::mutex mutex;
+	std::vector<SampleFrame*> freeList;
+	f_cnt_t bufferFrames = 0;
+
+	~BufferPool()
+	{
+		for (SampleFrame* buf : freeList)
+		{
+			delete[] buf;
+		}
+		freeList.clear();
+	}
+};
+
+BufferPool& pool()
+{
+	static BufferPool instance;
+	return instance;
+}
+
+} // namespace
+
 f_cnt_t BufferManager::s_framesPerPeriod;
 
 void BufferManager::init( f_cnt_t fpp )
 {
+	auto& p = pool();
+	std::lock_guard lock(p.mutex);
 	s_framesPerPeriod = fpp;
+	if (p.bufferFrames != fpp)
+	{
+		for (SampleFrame* buf : p.freeList)
+		{
+			delete[] buf;
+		}
+		p.freeList.clear();
+		p.bufferFrames = fpp;
+	}
+	if (fpp > 0)
+	{
+		p.freeList.reserve(MaxPooledBuffers);
+		while (p.freeList.size() < PrewarmPooledBuffers)
+		{
+			p.freeList.push_back(new SampleFrame[fpp]);
+		}
+	}
 }
 
 
 SampleFrame* BufferManager::acquire()
 {
-	return new SampleFrame[s_framesPerPeriod];
+	f_cnt_t fpp = 0;
+	{
+		auto& p = pool();
+		std::lock_guard lock(p.mutex);
+		if (!p.freeList.empty())
+		{
+			SampleFrame* buf = p.freeList.back();
+			p.freeList.pop_back();
+			return buf;
+		}
+		fpp = s_framesPerPeriod;
+	}
+	return new SampleFrame[fpp];
 }
 
 
 
 void BufferManager::release( SampleFrame* buf )
 {
+	if (!buf) { return; }
+	{
+		auto& p = pool();
+		std::lock_guard lock(p.mutex);
+		if (p.bufferFrames == s_framesPerPeriod && p.freeList.size() < MaxPooledBuffers)
+		{
+			p.freeList.push_back(buf);
+			return;
+		}
+	}
 	delete[] buf;
 }
 

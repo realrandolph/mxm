@@ -175,9 +175,9 @@ InstrumentTrackView::InstrumentTrackView( InstrumentTrack * _it, TrackContainerV
 	connect( m_activityIndicator, SIGNAL(released()),
 				this, SLOT(activityIndicatorReleased()));
 	connect( _it, SIGNAL(newNote()),
-			 m_activityIndicator, SLOT(activate()));
+			 m_activityIndicator, SLOT(activate()), Qt::QueuedConnection);
 	connect( _it, SIGNAL(endNote()),
-	 		m_activityIndicator, SLOT(noteEnd()));
+	 		m_activityIndicator, SLOT(noteEnd()), Qt::QueuedConnection);
 	connect(getGUI()->mainWindow(), &MainWindow::periodicUpdate, this, &InstrumentTrackView::corruptStateUpdate);
 	connect(getGUI()->mainWindow(), &MainWindow::periodicUpdate, this, &InstrumentTrackView::updateRecordingControls);
 	connect(Engine::getSong(), &Song::recordingStateChanged, this, &InstrumentTrackView::updateRecordingControls);

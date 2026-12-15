@@ -485,20 +485,29 @@ void PianoView::mouseMoveEvent( QMouseEvent * _me )
 		const bool triggerNewKey = (_me->buttons() & Qt::LeftButton) && (pos.y() > PIANO_BASE);
 		if (m_lastKey != -1 || triggerNewKey)
 		{
-			// Batch glissando key-off and key-on under one audio guard so the
-			// transition lands atomically in the same render period.
-			const auto guard = Engine::audioEngine()->requestChangesGuard();
-			if( m_lastKey != -1 )
+			const int oldKey = m_lastKey;
+			// Batch glissando key-off and key-on under one short audio guard so
+			// the transition lands atomically without emitting GUI signals under the lock.
 			{
-				m_piano->midiEventProcessor()->processInEvent( MidiEvent( MidiNoteOff, -1, m_lastKey, 0 ) );
-				m_piano->setKeyState( m_lastKey, false );
+				const auto guard = Engine::audioEngine()->requestChangesGuard();
+				if (oldKey != -1)
+				{
+					m_piano->midiEventProcessor()->processInEvent(MidiEvent(MidiNoteOff, -1, oldKey, 0));
+				}
+				if (triggerNewKey)
+				{
+					m_piano->midiEventProcessor()->processInEvent(MidiEvent(MidiNoteOn, -1, key_num, velocity));
+				}
+			}
+			if (oldKey != -1)
+			{
+				m_piano->setKeyState(oldKey, false);
 				m_lastKey = -1;
 				m_lastVelocity = -1;
 			}
 			if (triggerNewKey)
 			{
-				m_piano->midiEventProcessor()->processInEvent( MidiEvent( MidiNoteOn, -1, key_num, velocity ) );
-				m_piano->setKeyState( key_num, true );
+				m_piano->setKeyState(key_num, true);
 				m_lastKey = key_num;
 				m_lastVelocity = velocity;
 			}
@@ -589,15 +598,23 @@ void PianoView::focusOutEvent( QFocusEvent * )
 	// if we lose focus, we HAVE to note off all running notes because
 	// we don't receive key-release-events anymore and so the notes would
 	// hang otherwise
+	QVector<int> pressedKeys;
+	for (int i = 0; i < NumKeys; ++i)
 	{
-		const auto guard = Engine::audioEngine()->requestChangesGuard();
-		for (int i = 0; i < NumKeys; ++i)
+		if (m_piano->isKeyPressed(i)) { pressedKeys.append(i); }
+	}
+	if (!pressedKeys.isEmpty())
+	{
 		{
-			if (m_piano->isKeyPressed(i))
+			const auto guard = Engine::audioEngine()->requestChangesGuard();
+			for (int key : pressedKeys)
 			{
-				m_piano->midiEventProcessor()->processInEvent(MidiEvent(MidiNoteOff, -1, i, 0));
-				m_piano->setKeyState(i, false);
+				m_piano->midiEventProcessor()->processInEvent(MidiEvent(MidiNoteOff, -1, key, 0));
 			}
+		}
+		for (int key : pressedKeys)
+		{
+			m_piano->setKeyState(key, false);
 		}
 	}
 	m_lastKey = -1;

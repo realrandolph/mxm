@@ -923,7 +923,7 @@ void PianoRoll::setCurrentMidiClip( MidiClip* newMidiClip )
 	connect(m_midiClip->instrumentTrack(), &InstrumentTrack::midiNoteOff, this,
 		[this](const Note& note) { if (m_stepRecorder.isRecording()) { m_stepRecorder.noteReleased(note); } });
 	connect( m_midiClip, SIGNAL(dataChanged()), this, SLOT(update()));
-	connect( m_midiClip->instrumentTrack()->pianoModel(), SIGNAL(dataChanged()), this, SLOT(update()));
+	connect( m_midiClip->instrumentTrack()->pianoModel(), SIGNAL(dataChanged()), this, SLOT(update()), Qt::QueuedConnection);
 
 	connect(m_midiClip->instrumentTrack()->firstKeyModel(), SIGNAL(dataChanged()), this, SLOT(update()));
 	connect(m_midiClip->instrumentTrack()->lastKeyModel(), SIGNAL(dataChanged()), this, SLOT(update()));
@@ -2282,6 +2282,7 @@ void PianoRoll::cancelStrumAction()
 void PianoRoll::testPlayKey( int key, int velocity, int pan )
 {
 	Piano *pianoModel = m_midiClip->instrumentTrack()->pianoModel();
+	const auto guard = Engine::audioEngine()->requestChangesGuard();
 	// turn off old key
 	pianoModel->handleKeyRelease( m_lastKey );
 	// if a chord was set, stop the chords notes as well

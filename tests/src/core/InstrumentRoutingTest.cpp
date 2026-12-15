@@ -38,6 +38,7 @@
 #include "AudioChannelBuffer.h"
 #include "AudioChannelLayout.h"
 #include "AudioEngine.h"
+#include "BufferManager.h"
 #include "Engine.h"
 #include "Instrument.h"
 #include "InstrumentPlayHandle.h"
@@ -472,6 +473,31 @@ private slots:
 
 		QVERIFY2(peak > 0.2f, qPrintable(QStringLiteral("Expected audible tone, peak=%1").arg(peak)));
 		QVERIFY2(maxStep < 0.12f, qPrintable(QStringLiteral("Unexpected click on key-pressure volume jump, maxStep=%1").arg(maxStep)));
+	}
+
+	void HardwareSoftLimiterAndBufferPoolBehaveCleanly()
+	{
+		// Bit-exact linear below 0.95 threshold
+		QCOMPARE(AudioEngine::softLimitHardwareSample(0.0f), 0.0f);
+		QCOMPARE(AudioEngine::softLimitHardwareSample(0.5f), 0.5f);
+		QCOMPARE(AudioEngine::softLimitHardwareSample(-0.95f), -0.95f);
+		QCOMPARE(AudioEngine::softLimitHardwareSample(0.95f), 0.95f);
+
+		// Smoothly bounded for overlapping glissando peaks > 1.0 (no brickwall overflow)
+		const float peakPos = AudioEngine::softLimitHardwareSample(2.2f);
+		const float peakNeg = AudioEngine::softLimitHardwareSample(-2.2f);
+		QVERIFY(peakPos > 0.95f && peakPos <= 1.0f);
+		QCOMPARE(peakNeg, -peakPos);
+		QCOMPARE(AudioEngine::softLimitHardwareSample(std::numeric_limits<float>::quiet_NaN()), 0.0f);
+		QCOMPARE(AudioEngine::softLimitHardwareSample(std::numeric_limits<float>::infinity()), 0.0f);
+
+		// BufferManager recycles buffers instead of reallocating on every note
+		SampleFrame* first = BufferManager::acquire();
+		QVERIFY(first != nullptr);
+		BufferManager::release(first);
+		SampleFrame* second = BufferManager::acquire();
+		QCOMPARE(second, first);
+		BufferManager::release(second);
 	}
 
 private:
