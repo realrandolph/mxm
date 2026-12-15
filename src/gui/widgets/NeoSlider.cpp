@@ -62,7 +62,13 @@ void NeoSlider::setLabel(const QString& label)
 
 QSize NeoSlider::sizeHint() const
 {
-	return m_orientation == Orientation::Horizontal ? QSize(128, 42) : QSize(56, 108);
+	if (m_orientation == Orientation::Horizontal)
+	{
+		const QFontMetrics labelMetrics(adjustedToPixelSize(font(), SMALL_FONT_SIZE));
+		const int preferredWidth = std::clamp(labelMetrics.horizontalAdvance(m_label) + 52, 128, 224);
+		return QSize(preferredWidth, 42);
+	}
+	return QSize(56, 108);
 }
 
 QSize NeoSlider::minimumSizeHint() const

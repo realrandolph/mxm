@@ -476,7 +476,7 @@ private slots:
 			QString formatParameterValue(uint32_t id, float norm) const override
 			{
 				if (id == 100 || id == 101 || id == 102 || id == 103 ||
-					id == 104 || id == 105)
+					id == 104 || id == 105 || id == 112)
 				{
 					return QStringLiteral("%1 %").arg(norm * 100.0f, 0, 'f', 1);
 				}
@@ -523,6 +523,7 @@ private slots:
 			addParam(103, QStringLiteral("Osc 2 Shape"), {});
 			addParam(104, QStringLiteral("Filter Cutoff"), {});
 			addParam(105, QStringLiteral("Filter Resonance"), {});
+			addParam(112, QStringLiteral("Filter FEG Mod Amount"), {});
 			addParam(106, QStringLiteral("Amp EG Attack"), {});
 			addParam(108, QStringLiteral("Amp EG Attack Shape"), {});
 			addParam(107, QStringLiteral("Amp EG Decay"), {});
@@ -556,8 +557,8 @@ private slots:
 				}
 			}
 			QVERIFY(headerTexts.contains(QStringLiteral("Oscillator")));
-			QVERIFY(headerTexts.contains(QStringLiteral("Osc 1")));
-			QVERIFY(headerTexts.contains(QStringLiteral("Osc 2")));
+			QVERIFY(headerTexts.contains(QStringLiteral("Oscillator 1")));
+			QVERIFY(headerTexts.contains(QStringLiteral("Oscillator 2")));
 			QVERIFY(headerTexts.contains(QStringLiteral("Filter")));
 			QVERIFY(headerTexts.contains(QStringLiteral("Envelope")));
 
@@ -588,6 +589,24 @@ private slots:
 			}
 			QVERIFY(oscPitch != nullptr);
 			QCOMPARE(oscPitch->label(), QStringLiteral("Pitch"));
+			QCOMPARE(panel.findChildren<NeoSlider*>().size(), 9);
+			NeoSlider* cutoff = nullptr;
+			NeoSlider* fegAmount = nullptr;
+			for (auto* slider : panel.findChildren<NeoSlider*>())
+			{
+				if (slider->accessibleName() == QStringLiteral("Filter Cutoff"))
+				{
+					cutoff = slider;
+				}
+				else if (slider->accessibleName() == QStringLiteral("Filter FEG Mod Amount"))
+				{
+					fegAmount = slider;
+				}
+			}
+			QVERIFY(cutoff != nullptr);
+			QCOMPARE(cutoff->label(), QStringLiteral("Cutoff Frequency"));
+			QVERIFY(fegAmount != nullptr);
+			QCOMPARE(fegAmount->label(), QStringLiteral("Filter Envelope Amount"));
 			const auto panelY = [&panel](QWidget* widget)
 			{
 				return widget->mapTo(&panel, QPoint(0, 0)).y();
@@ -647,9 +666,9 @@ private slots:
 					headerTexts.insert(label->text());
 				}
 			}
-			QVERIFY(headerTexts.contains(QStringLiteral("Global & FX")));
-			QVERIFY(headerTexts.contains(QStringLiteral("FX A1")));
-			QVERIFY(headerTexts.contains(QStringLiteral("FX A2")));
+			QVERIFY(headerTexts.contains(QStringLiteral("Global & Effects")));
+			QVERIFY(headerTexts.contains(QStringLiteral("Effects A1")));
+			QVERIFY(headerTexts.contains(QStringLiteral("Effects A2")));
 			QVERIFY(headerTexts.contains(QStringLiteral("Global")));
 
 			NeoSlider* fxParam = nullptr;
@@ -661,7 +680,7 @@ private slots:
 				}
 			}
 			QVERIFY(fxParam != nullptr);
-			QCOMPARE(fxParam->label(), QStringLiteral("Param 1"));
+			QCOMPARE(fxParam->label(), QStringLiteral("Parameter 1"));
 		}
 	}
 
