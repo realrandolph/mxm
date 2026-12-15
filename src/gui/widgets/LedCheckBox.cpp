@@ -99,6 +99,19 @@ void LedCheckBox::paintEvent(QPaintEvent*)
 	const bool lit = model() && model()->value();
 	const QPointF ledCenter(LedSlotSize * 0.5, height() * 0.5);
 	theme::drawNeonDot(p, ledCenter, 3.6, m_ledColor, lit);
+	// Non-color luminance/shape cue: bright center specular pip when ON, subtle hollow center when OFF.
+	if (lit)
+	{
+		p.setPen(Qt::NoPen);
+		p.setBrush(QColor(255, 255, 255, 220));
+		p.drawEllipse(ledCenter, 1.35, 1.35);
+	}
+	else
+	{
+		p.setPen(QPen(theme::textMuted(), 0.9));
+		p.setBrush(Qt::NoBrush);
+		p.drawLine(QLineF(ledCenter.x() - 1.6, ledCenter.y(), ledCenter.x() + 1.6, ledCenter.y()));
+	}
 
 	if (!m_text.isEmpty())
 	{

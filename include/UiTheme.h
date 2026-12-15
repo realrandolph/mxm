@@ -65,6 +65,31 @@ inline constexpr QRgb SynthVioletRgb     = 0x9B5CFF;
 inline constexpr QRgb PhosphorGreenRgb   = 0x1EE68C;
 inline constexpr QRgb SignalRedRgb       = 0xFF3355;
 
+// Standardized typography, spacing & control sizing tokens (#19)
+inline constexpr int FontSizeMicro       = 9;
+inline constexpr int FontSizeCaption     = 11;
+inline constexpr int FontSizeBody        = 12;
+inline constexpr int FontSizeTitle       = 14;
+inline constexpr int SpaceXS             = 4;
+inline constexpr int SpaceSM             = 6;
+inline constexpr int SpaceMD             = 10;
+inline constexpr int SpaceLG             = 16;
+inline constexpr int ControlHeightCompact = 22;
+inline constexpr int ControlHeightDefault = 26;
+
+//! Distinct semantic application states without conflicting accent meanings (#19).
+enum class SemanticState
+{
+	Selection,
+	Focus,
+	Active,
+	Armed,
+	Muted,
+	Bypassed,
+	Warning,
+	Error
+};
+
 inline QColor voidBg()         { return QColor::fromRgb(VoidBgRgb); }
 inline QColor recessedBg()     { return QColor::fromRgb(RecessedBgRgb); }
 inline QColor chassisBg()      { return QColor::fromRgb(ChassisBgRgb); }
@@ -84,6 +109,82 @@ inline QColor bebopAmber()     { return QColor::fromRgb(BebopAmberRgb); }
 inline QColor synthViolet()    { return QColor::fromRgb(SynthVioletRgb); }
 inline QColor phosphorGreen()  { return QColor::fromRgb(PhosphorGreenRgb); }
 inline QColor signalRed()      { return QColor::fromRgb(SignalRedRgb); }
+
+//! Authoritative semantic state color mapping (never overloaded across states).
+inline QColor semanticColor(SemanticState state)
+{
+	switch (state)
+	{
+	case SemanticState::Selection: return neonCyan();
+	case SemanticState::Focus:     return QColor::fromRgb(0x6CF5EA);
+	case SemanticState::Active:    return phosphorGreen();
+	case SemanticState::Armed:     return signalRed();
+	case SemanticState::Muted:     return QColor::fromRgb(0x9AA6B8);
+	case SemanticState::Bypassed:  return QColor::fromRgb(0x7D8A9E);
+	case SemanticState::Warning:   return bebopAmber();
+	case SemanticState::Error:     return QColor::fromRgb(0xFF5C77);
+	}
+	return textPrimary();
+}
+
+//! Non-color text/glyph badge paired with every semantic state so color is never the sole cue.
+inline QString semanticStateCue(SemanticState state)
+{
+	switch (state)
+	{
+	case SemanticState::Selection: return QStringLiteral("▸");
+	case SemanticState::Focus:     return QStringLiteral("◎");
+	case SemanticState::Active:    return QStringLiteral("ON");
+	case SemanticState::Armed:     return QStringLiteral("REC");
+	case SemanticState::Muted:     return QStringLiteral("MUTE");
+	case SemanticState::Bypassed:  return QStringLiteral("BYP");
+	case SemanticState::Warning:   return QStringLiteral("WARN");
+	case SemanticState::Error:     return QStringLiteral("ERR");
+	}
+	return {};
+}
+
+//! WCAG 2.1 relative luminance in [0, 1].
+inline double relativeLuminance(const QColor& c)
+{
+	const auto linearize = [](double channel) -> double
+	{
+		return channel <= 0.03928 ? channel / 12.92 : std::pow((channel + 0.055) / 1.055, 2.4);
+	};
+	return 0.2126 * linearize(c.redF()) + 0.7152 * linearize(c.greenF()) + 0.0722 * linearize(c.blueF());
+}
+
+//! WCAG 2.1 contrast ratio in [1, 21].
+inline double contrastRatio(const QColor& a, const QColor& b)
+{
+	const double l1 = relativeLuminance(a);
+	const double l2 = relativeLuminance(b);
+	return (std::max(l1, l2) + 0.05) / (std::min(l1, l2) + 0.05);
+}
+
+//! Approximate Vienot deuteranopia simulation for automated CVD contrast checks.
+inline QColor simulateDeuteranopia(const QColor& c)
+{
+	const double r = c.redF();
+	const double g = c.greenF();
+	const double b = c.blueF();
+	return QColor::fromRgbF(
+		static_cast<float>(std::clamp(0.625 * r + 0.375 * g, 0.0, 1.0)),
+		static_cast<float>(std::clamp(0.700 * r + 0.300 * g, 0.0, 1.0)),
+		static_cast<float>(std::clamp(0.300 * g + 0.700 * b, 0.0, 1.0)));
+}
+
+//! Approximate Vienot protanopia simulation for automated CVD contrast checks.
+inline QColor simulateProtanopia(const QColor& c)
+{
+	const double r = c.redF();
+	const double g = c.greenF();
+	const double b = c.blueF();
+	return QColor::fromRgbF(
+		static_cast<float>(std::clamp(0.567 * r + 0.433 * g, 0.0, 1.0)),
+		static_cast<float>(std::clamp(0.558 * r + 0.442 * g, 0.0, 1.0)),
+		static_cast<float>(std::clamp(0.242 * g + 0.758 * b, 0.0, 1.0)));
+}
 
 inline QColor withAlpha(const QColor& c, int alpha)
 {

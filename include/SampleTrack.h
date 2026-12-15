@@ -114,6 +114,7 @@ public:
 	FloatModel* panningModel() { return &m_panningModel; }
 	FloatModel* surroundFrontBackModel() { return &m_surroundFrontBackModel; }
 	FloatModel* lfeSendModel() { return &m_lfeSendModel; }
+	FloatModel* surroundHeightModel() { return &m_surroundHeightModel; }
 
 	inline IntModel * mixerChannelModel()
 	{
@@ -169,6 +170,7 @@ private:
 	FloatModel m_panningModel;
 	FloatModel m_surroundFrontBackModel;
 	FloatModel m_lfeSendModel;
+	FloatModel m_surroundHeightModel;
 	IntModel m_mixerChannelModel;
 	ComboBoxModel m_channelLayoutModel;
 	std::vector<AudioChannelLayout> m_layoutChoices;

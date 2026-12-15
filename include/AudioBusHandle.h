@@ -62,7 +62,8 @@ public:
 		FloatModel* volumeModel = nullptr, FloatModel* panningModel = nullptr,
 		BoolModel* mutedModel = nullptr,
 		FloatModel* surroundFrontBackModel = nullptr,
-		FloatModel* lfeSendModel = nullptr);
+		FloatModel* lfeSendModel = nullptr,
+		FloatModel* surroundHeightModel = nullptr);
 	virtual ~AudioBusHandle();
 
 	// indicate whether JACK & Co should provide output-buffer at ext. port
@@ -152,6 +153,7 @@ private:
 	BoolModel* m_mutedModel;
 	FloatModel* m_surroundFrontBackModel;
 	FloatModel* m_lfeSendModel;
+	FloatModel* m_surroundHeightModel;
 	
 	std::atomic<bool> m_corrupted = false;
 

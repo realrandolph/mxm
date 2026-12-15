@@ -439,7 +439,8 @@ void InstrumentTrackWindow::modelChanged()
 	connect(m_track->channelLayoutModel(), &ComboBoxModel::dataChanged,
 		this, &InstrumentTrackWindow::updateSurroundPanner, Qt::UniqueConnection);
 	m_surroundPanner->setModels(&m_track->m_panningModel,
-		&m_track->m_surroundFrontBackModel, &m_track->m_lfeSendModel);
+		&m_track->m_surroundFrontBackModel, &m_track->m_lfeSendModel,
+		&m_track->m_surroundHeightModel);
 	updateSurroundPanner();
 	m_pianoView->setModel( &m_track->m_piano );
 	{

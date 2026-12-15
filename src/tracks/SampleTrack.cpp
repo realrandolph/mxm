@@ -62,11 +62,12 @@ SampleTrack::SampleTrack(TrackContainer* tc) :
 	m_panningModel(DefaultPanning, PanningLeft, PanningRight, 0.1f, this, tr("Panning")),
 	m_surroundFrontBackModel(0.0f, -100.0f, 100.0f, 0.1f, this, tr("Front/Back")),
 	m_lfeSendModel(0.0f, 0.0f, 100.0f, 0.1f, this, tr("LFE send")),
+	m_surroundHeightModel(0.0f, 0.0f, 100.0f, 0.1f, this, tr("Elevation")),
 	m_mixerChannelModel(0, 0, 0, this, tr("Mixer channel")),
 	m_channelLayoutModel(this),
 	m_layoutChoices(),
 	m_audioBusHandle(tr("Sample track"), true, &m_volumeModel, &m_panningModel, &m_mutedModel,
-		&m_surroundFrontBackModel, &m_lfeSendModel),
+		&m_surroundFrontBackModel, &m_lfeSendModel, &m_surroundHeightModel),
 	m_isPlaying(false)
 {
 	setName(tr("Sample track"));
@@ -242,6 +243,10 @@ void SampleTrack::saveTrackSpecificSettings(QDomDocument& doc, QDomElement& this
 	{
 		m_lfeSendModel.saveSettings(doc, thisElem, "lfe");
 	}
+	if (m_surroundHeightModel.value() != 0.f || m_surroundHeightModel.isAutomatedOrControlled())
+	{
+		m_surroundHeightModel.saveSettings(doc, thisElem, "pan_z");
+	}
 	m_mixerChannelModel.saveSettings(doc, thisElem, "mixch");
 	thisElem.setAttribute("input_source", m_inputSourceId);
 	thisElem.setAttribute("recordchannel", recordChannel());
@@ -272,6 +277,8 @@ void SampleTrack::loadTrackSpecificSettings(const QDomElement & thisElem)
 	m_surroundFrontBackModel.loadSettings(thisElem, "pan_y");
 	m_lfeSendModel.setInitValue(0.f);
 	m_lfeSendModel.loadSettings(thisElem, "lfe");
+	m_surroundHeightModel.setInitValue(0.f);
+	m_surroundHeightModel.loadSettings(thisElem, "pan_z");
 	const auto layout = AudioChannelLayout::fromString(
 		thisElem.attribute("channel_layout"), DEFAULT_CHANNELS);
 	populateChannelLayoutModel(m_channelLayoutModel, m_layoutChoices, layout);

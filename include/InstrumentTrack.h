@@ -243,6 +243,11 @@ public:
 		return &m_lfeSendModel;
 	}
 
+	FloatModel * surroundHeightModel()
+	{
+		return &m_surroundHeightModel;
+	}
+
 	IntModel* pitchRangeModel()
 	{
 		return &m_pitchRangeModel;
@@ -337,6 +342,7 @@ private:
 	FloatModel m_panningModel;
 	FloatModel m_surroundFrontBackModel;
 	FloatModel m_lfeSendModel;
+	FloatModel m_surroundHeightModel;
 
 	Instrument * m_instrument = nullptr;
 	AudioBusHandle m_audioBusHandle;

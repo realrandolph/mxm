@@ -46,7 +46,8 @@ class SurroundPannerWidget : public QWidget
 public:
 	explicit SurroundPannerWidget(QWidget* parent = nullptr);
 
-	void setModels(FloatModel* panXModel, FloatModel* panYModel, FloatModel* lfeModel);
+	void setModels(FloatModel* panXModel, FloatModel* panYModel, FloatModel* lfeModel,
+		FloatModel* heightModel = nullptr);
 	void setChannelLayout(const AudioChannelLayout& layout);
 
 	auto sizeHint() const -> QSize override;
@@ -68,20 +69,25 @@ private:
 		None,
 		Stage,
 		LfeSlider,
+		HeightSlider,
 	};
 
 	auto stageRect() const -> QRectF;
 	auto lfeTrackRect() const -> QRectF;
+	auto heightTrackRect() const -> QRectF;
 	auto centerButtonRect() const -> QRectF;
 	auto hasLfeChannel() const -> bool;
+	auto hasHeightChannels() const -> bool;
 
 	auto normalizedPanX() const -> float;
 	auto normalizedPanY() const -> float;
+	auto normalizedPanZ() const -> float;
 	auto normalizedLfe() const -> float;
 
 	auto stagePointFor(float x, float y) const -> QPointF;
 	void updateStageFromPos(const QPointF& pos, Qt::KeyboardModifiers mods);
 	void updateLfeFromPos(const QPointF& pos);
+	void updateHeightFromPos(const QPointF& pos);
 	void beginJournalling(FloatModel* model);
 	void endJournalling(FloatModel* model);
 
@@ -89,11 +95,13 @@ private:
 	QPointer<FloatModel> m_panXModel;
 	QPointer<FloatModel> m_panYModel;
 	QPointer<FloatModel> m_lfeModel;
+	QPointer<FloatModel> m_heightModel;
 
 	DragTarget m_dragTarget = DragTarget::None;
 	QPointF m_lastDragPos;
 	bool m_hoverStage = false;
 	bool m_hoverLfe = false;
+	bool m_hoverHeight = false;
 	bool m_hoverCenterBtn = false;
 };
 

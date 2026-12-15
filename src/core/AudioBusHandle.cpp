@@ -43,7 +43,8 @@ AudioBusHandle::AudioBusHandle(const QString& name, bool hasEffectChain,
 	FloatModel* volumeModel, FloatModel* panningModel,
 	BoolModel* mutedModel,
 	FloatModel* surroundFrontBackModel,
-	FloatModel* lfeSendModel) :
+	FloatModel* lfeSendModel,
+	FloatModel* surroundHeightModel) :
 	m_bufferUsage(false),
 	m_channelLayout(AudioChannelLayout::stereo()),
 	m_buffer(nullptr),
@@ -55,7 +56,8 @@ AudioBusHandle::AudioBusHandle(const QString& name, bool hasEffectChain,
 	m_panningModel(panningModel),
 	m_mutedModel(mutedModel),
 	m_surroundFrontBackModel(surroundFrontBackModel),
-	m_lfeSendModel(lfeSendModel)
+	m_lfeSendModel(lfeSendModel),
+	m_surroundHeightModel(surroundHeightModel)
 {
 	m_buffer = createChannelBuffer(Engine::audioEngine()->framesPerPeriod(), m_channelLayout);
 
@@ -206,15 +208,18 @@ void AudioBusHandle::applyVolumeAndPan(bool hasNativeMultichannelInput)
 	ValueBuffer* panBuf = m_panningModel ? m_panningModel->valueBuffer() : nullptr;
 	ValueBuffer* panYBuf = m_surroundFrontBackModel ? m_surroundFrontBackModel->valueBuffer() : nullptr;
 	ValueBuffer* lfeBuf = m_lfeSendModel ? m_lfeSendModel->valueBuffer() : nullptr;
+	ValueBuffer* panZBuf = m_surroundHeightModel ? m_surroundHeightModel->valueBuffer() : nullptr;
 
 	const auto staticVolume = m_volumeModel ? m_volumeModel->value() * 0.01f : 1.0f;
 	const auto staticPan = m_panningModel ? m_panningModel->value() * 0.01f : 0.0f;
 	const auto staticPanY = m_surroundFrontBackModel ? m_surroundFrontBackModel->value() * 0.01f : 0.0f;
 	const auto staticLfe = m_lfeSendModel ? m_lfeSendModel->value() * 0.01f : 0.0f;
+	const auto staticPanZ = m_surroundHeightModel ? m_surroundHeightModel->value() * 0.01f : 0.0f;
 
 	const bool surroundBus = channels > DEFAULT_CHANNELS;
 	const bool surroundPanActive = surroundBus
-		&& (panYBuf != nullptr || lfeBuf != nullptr || staticPanY != 0.f || staticLfe > 0.f);
+		&& (panYBuf != nullptr || lfeBuf != nullptr || panZBuf != nullptr
+			|| staticPanY != 0.f || staticLfe > 0.f || staticPanZ > 0.f);
 
 	// Locate front L/R and LFE indices once for surround stereo-source panning and LFE sends.
 	ch_cnt_t frontLeftCh = 0;
@@ -228,11 +233,11 @@ void AudioBusHandle::applyVolumeAndPan(bool hasNativeMultichannelInput)
 	}
 
 	std::array<float, MaxChannelsPerAudioBuffer> panGains{};
-	const bool panGainsConstant = !panBuf && !panYBuf && !lfeBuf;
+	const bool panGainsConstant = !panBuf && !panYBuf && !lfeBuf && !panZBuf;
 	if (surroundPanActive && !hasNativeMultichannelInput && panGainsConstant)
 	{
 		computeSurroundPanGains(m_channelLayout, staticPan, staticPanY, staticLfe,
-			std::span<float>{panGains.data(), channels});
+			std::span<float>{panGains.data(), channels}, staticPanZ);
 	}
 
 	for (f_cnt_t frame = 0; frame < m_buffer->frames(); ++frame)
@@ -241,14 +246,15 @@ void AudioBusHandle::applyVolumeAndPan(bool hasNativeMultichannelInput)
 		const auto pan = panBuf ? panBuf->values()[frame] * 0.01f : staticPan;
 		const auto panY = panYBuf ? panYBuf->values()[frame] * 0.01f : staticPanY;
 		const auto lfeSend = std::clamp(lfeBuf ? lfeBuf->values()[frame] * 0.01f : staticLfe, 0.f, 1.f);
+		const auto panZ = std::clamp(panZBuf ? panZBuf->values()[frame] * 0.01f : staticPanZ, 0.f, 1.f);
 
 		if (surroundPanActive && !hasNativeMultichannelInput)
 		{
-			// Stereo/mono source playing on a surround bus: pan (FL, FR) across the 2D speaker field.
+			// Stereo/mono source playing on a surround bus: pan (FL, FR) across the 3D speaker field.
 			if (!panGainsConstant)
 			{
 				computeSurroundPanGains(m_channelLayout, pan, panY, lfeSend,
-					std::span<float>{panGains.data(), channels});
+					std::span<float>{panGains.data(), channels}, panZ);
 			}
 			const float inL = logical.bufferPtr(frontLeftCh)[frame];
 			const float inR = logical.bufferPtr(frontRightCh)[frame];

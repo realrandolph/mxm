@@ -56,9 +56,15 @@ auto gainsForRole(SpeakerRole role) -> StereoGains
 		return {0.f, 1.f};
 	case SpeakerRole::SideLeft:
 	case SpeakerRole::BackLeft:
+	case SpeakerRole::TopFrontLeft:
+	case SpeakerRole::TopMiddleLeft:
+	case SpeakerRole::TopBackLeft:
 		return {SurroundGain, 0.f};
 	case SpeakerRole::SideRight:
 	case SpeakerRole::BackRight:
+	case SpeakerRole::TopFrontRight:
+	case SpeakerRole::TopMiddleRight:
+	case SpeakerRole::TopBackRight:
 		return {0.f, SurroundGain};
 	case SpeakerRole::FrontCenter:
 	case SpeakerRole::FrontLeftOfCenter:
@@ -67,10 +73,6 @@ auto gainsForRole(SpeakerRole role) -> StereoGains
 	case SpeakerRole::Lfe:
 		return {LfeGain, LfeGain};
 	case SpeakerRole::BackCenter:
-	case SpeakerRole::TopFrontLeft:
-	case SpeakerRole::TopFrontRight:
-	case SpeakerRole::TopBackLeft:
-	case SpeakerRole::TopBackRight:
 		return {SurroundGain, SurroundGain};
 	case SpeakerRole::Unknown:
 		return {0.f, 0.f};
@@ -430,8 +432,9 @@ auto AudioChannelLayout::rolesFor(ch_cnt_t channels) -> Roles
 		roles[5] = SpeakerRole::BackRight;
 		roles[6] = SpeakerRole::SideLeft;
 		roles[7] = SpeakerRole::SideRight;
-		roles[8] = SpeakerRole::TopFrontLeft;
-		roles[9] = SpeakerRole::TopFrontRight;
+		// Standard 7.1.2 (Dolby Atmos / ITU-R BS.2051): .2 are overhead middle channels.
+		roles[8] = SpeakerRole::TopMiddleLeft;
+		roles[9] = SpeakerRole::TopMiddleRight;
 		break;
 	default:
 		break;
@@ -589,6 +592,8 @@ auto speakerRoleName(SpeakerRole role) -> const char*
 	case SpeakerRole::BackCenter: return "BC";
 	case SpeakerRole::TopFrontLeft: return "TFL";
 	case SpeakerRole::TopFrontRight: return "TFR";
+	case SpeakerRole::TopMiddleLeft: return "TML";
+	case SpeakerRole::TopMiddleRight: return "TMR";
 	case SpeakerRole::TopBackLeft: return "TBL";
 	case SpeakerRole::TopBackRight: return "TBR";
 	case SpeakerRole::Unknown: return "?";
@@ -612,6 +617,8 @@ auto speakerRoleFromName(const QString& name) -> SpeakerRole
 	if (value == "BC") { return SpeakerRole::BackCenter; }
 	if (value == "TFL") { return SpeakerRole::TopFrontLeft; }
 	if (value == "TFR") { return SpeakerRole::TopFrontRight; }
+	if (value == "TML") { return SpeakerRole::TopMiddleLeft; }
+	if (value == "TMR") { return SpeakerRole::TopMiddleRight; }
 	if (value == "TBL") { return SpeakerRole::TopBackLeft; }
 	if (value == "TBR") { return SpeakerRole::TopBackRight; }
 	return SpeakerRole::Unknown;
@@ -774,11 +781,29 @@ auto speakerRoleShortLabel(SpeakerRole role, ch_cnt_t channelIndex) -> QString
 	case SpeakerRole::BackCenter:         return QStringLiteral("BC");
 	case SpeakerRole::TopFrontLeft:       return QStringLiteral("TFL");
 	case SpeakerRole::TopFrontRight:      return QStringLiteral("TFR");
+	case SpeakerRole::TopMiddleLeft:      return QStringLiteral("TML");
+	case SpeakerRole::TopMiddleRight:     return QStringLiteral("TMR");
 	case SpeakerRole::TopBackLeft:        return QStringLiteral("TBL");
 	case SpeakerRole::TopBackRight:       return QStringLiteral("TBR");
 	case SpeakerRole::Unknown:
 	default:
 		return QString::number(channelIndex + 1);
+	}
+}
+
+auto isHeightSpeakerRole(SpeakerRole role) -> bool
+{
+	switch (role)
+	{
+	case SpeakerRole::TopFrontLeft:
+	case SpeakerRole::TopFrontRight:
+	case SpeakerRole::TopMiddleLeft:
+	case SpeakerRole::TopMiddleRight:
+	case SpeakerRole::TopBackLeft:
+	case SpeakerRole::TopBackRight:
+		return true;
+	default:
+		return false;
 	}
 }
 
@@ -798,6 +823,8 @@ auto speakerPosition2D(SpeakerRole role) -> SpeakerPosition2D
 	case SpeakerRole::BackCenter:         return { 0.00f, -0.96f, true};
 	case SpeakerRole::TopFrontLeft:       return {-0.52f,  0.52f, true};
 	case SpeakerRole::TopFrontRight:      return { 0.52f,  0.52f, true};
+	case SpeakerRole::TopMiddleLeft:      return {-0.52f,  0.00f, true};
+	case SpeakerRole::TopMiddleRight:     return { 0.52f,  0.00f, true};
 	case SpeakerRole::TopBackLeft:        return {-0.52f, -0.52f, true};
 	case SpeakerRole::TopBackRight:       return { 0.52f, -0.52f, true};
 	case SpeakerRole::Lfe:
@@ -808,7 +835,7 @@ auto speakerPosition2D(SpeakerRole role) -> SpeakerPosition2D
 }
 
 void computeSurroundPanGains(const AudioChannelLayout& layout,
-	float panX, float panY, float lfeSend, std::span<float> outGains)
+	float panX, float panY, float lfeSend, std::span<float> outGains, float panZ)
 {
 	const auto channels = std::min<std::size_t>(layout.channels(), outGains.size());
 	std::fill_n(outGains.begin(), channels, 0.f);
@@ -816,6 +843,7 @@ void computeSurroundPanGains(const AudioChannelLayout& layout,
 
 	const float x = std::clamp(panX, -1.f, 1.f);
 	const float y = std::clamp(panY, -1.f, 1.f);
+	const float z = std::clamp(panZ, 0.f, 1.f);
 	const float lfe = std::clamp(lfeSend, 0.f, 1.f);
 
 	const float left = x <= 0.f ? 1.f : 1.f - x;
@@ -838,21 +866,37 @@ void computeSurroundPanGains(const AudioChannelLayout& layout,
 	bool hasSides = false;
 	bool hasBacks = false;
 	bool hasBackCenter = false;
+	bool hasTopFront = false;
+	bool hasTopMiddle = false;
+	bool hasTopBack = false;
 	for (ch_cnt_t ch = 0; ch < channels; ++ch)
 	{
 		switch (layout.role(ch))
 		{
-		case SpeakerRole::FrontCenter: hasFrontCenter = true; break;
+		case SpeakerRole::FrontCenter:    hasFrontCenter = true; break;
 		case SpeakerRole::SideLeft:
-		case SpeakerRole::SideRight:   hasSides = true; break;
+		case SpeakerRole::SideRight:      hasSides = true; break;
 		case SpeakerRole::BackLeft:
-		case SpeakerRole::BackRight:   hasBacks = true; break;
-		case SpeakerRole::BackCenter:  hasBackCenter = true; break;
+		case SpeakerRole::BackRight:      hasBacks = true; break;
+		case SpeakerRole::BackCenter:     hasBackCenter = true; break;
+		case SpeakerRole::TopFrontLeft:
+		case SpeakerRole::TopFrontRight:  hasTopFront = true; break;
+		case SpeakerRole::TopMiddleLeft:
+		case SpeakerRole::TopMiddleRight: hasTopMiddle = true; break;
+		case SpeakerRole::TopBackLeft:
+		case SpeakerRole::TopBackRight:   hasTopBack = true; break;
 		default: break;
 		}
 	}
 
+	const bool hasHeights = hasTopFront || hasTopMiddle || hasTopBack;
 	constexpr float HalfPi = std::numbers::pi_v<float> * 0.5f;
+
+	// Equal-power elevation crossfade between ear-level bed and overhead height layer.
+	// LFE remains strictly independent of X/Y/Z spatial positioning.
+	const float bedScale = hasHeights ? std::cos(z * HalfPi) : 1.f;
+	const float heightScale = hasHeights ? std::sin(z * HalfPi) : 0.f;
+
 	const float rearAmt = std::clamp(-y, 0.f, 1.f);
 	const float frontFocus = std::clamp(y, 0.f, 1.f);
 
@@ -905,42 +949,87 @@ void computeSurroundPanGains(const AudioChannelLayout& layout,
 		backLrScale = backPlane * std::cos(bcBlend * HalfPi);
 	}
 
+	// Height layer front/middle/back distribution.
+	float topFrontPlane = 0.f;
+	float topMidPlane = 0.f;
+	float topBackPlane = 0.f;
+	if (hasHeights)
+	{
+		if (hasTopMiddle && !hasTopFront && !hasTopBack)
+		{
+			// Standard 7.1.2: overhead middle pair spans the height field left-to-right.
+			topMidPlane = heightScale;
+		}
+		else if (hasTopFront && hasTopBack)
+		{
+			const float t = (1.f - y) * 0.5f; // 0 = front, 1 = back
+			topFrontPlane = heightScale * std::cos(t * HalfPi);
+			topBackPlane = heightScale * std::sin(t * HalfPi);
+		}
+		else if (hasTopFront)
+		{
+			topFrontPlane = heightScale;
+		}
+		else if (hasTopBack)
+		{
+			topBackPlane = heightScale;
+		}
+	}
+
 	for (ch_cnt_t ch = 0; ch < channels; ++ch)
 	{
 		switch (layout.role(ch))
 		{
 		case SpeakerRole::FrontLeft:
 		case SpeakerRole::FrontLeftOfCenter:
-			outGains[ch] = frontLrScale * left;
+			outGains[ch] = bedScale * frontLrScale * left;
 			break;
 		case SpeakerRole::FrontRight:
 		case SpeakerRole::FrontRightOfCenter:
-			outGains[ch] = frontLrScale * right;
+			outGains[ch] = bedScale * frontLrScale * right;
 			break;
 		case SpeakerRole::FrontCenter:
-			outGains[ch] = fcGain;
+			outGains[ch] = bedScale * fcGain;
 			break;
 		case SpeakerRole::SideLeft:
-			outGains[ch] = sidePlane * left;
+			outGains[ch] = bedScale * sidePlane * left;
 			break;
 		case SpeakerRole::SideRight:
-			outGains[ch] = sidePlane * right;
+			outGains[ch] = bedScale * sidePlane * right;
 			break;
 		case SpeakerRole::BackLeft:
-			outGains[ch] = backLrScale * left;
+			outGains[ch] = bedScale * backLrScale * left;
 			break;
 		case SpeakerRole::BackRight:
-			outGains[ch] = backLrScale * right;
+			outGains[ch] = bedScale * backLrScale * right;
 			break;
 		case SpeakerRole::BackCenter:
-			outGains[ch] = bcGain;
+			outGains[ch] = bedScale * bcGain;
+			break;
+		case SpeakerRole::TopFrontLeft:
+			outGains[ch] = topFrontPlane * left;
+			break;
+		case SpeakerRole::TopFrontRight:
+			outGains[ch] = topFrontPlane * right;
+			break;
+		case SpeakerRole::TopMiddleLeft:
+			outGains[ch] = topMidPlane * left;
+			break;
+		case SpeakerRole::TopMiddleRight:
+			outGains[ch] = topMidPlane * right;
+			break;
+		case SpeakerRole::TopBackLeft:
+			outGains[ch] = topBackPlane * left;
+			break;
+		case SpeakerRole::TopBackRight:
+			outGains[ch] = topBackPlane * right;
 			break;
 		case SpeakerRole::Lfe:
 			outGains[ch] = lfe;
 			break;
 		case SpeakerRole::Unknown:
-			if (ch == 0) { outGains[ch] = frontLrScale * left; }
-			else if (ch == 1) { outGains[ch] = frontLrScale * right; }
+			if (ch == 0) { outGains[ch] = bedScale * frontLrScale * left; }
+			else if (ch == 1) { outGains[ch] = bedScale * frontLrScale * right; }
 			break;
 		default:
 			break;

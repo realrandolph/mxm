@@ -64,9 +64,10 @@ InstrumentTrack::InstrumentTrack(TrackContainer* tc) :
 	m_panningModel(DefaultPanning, PanningLeft, PanningRight, 0.1f, this, tr("Panning")),
 	m_surroundFrontBackModel(0.0f, -100.0f, 100.0f, 0.1f, this, tr("Front/Back")),
 	m_lfeSendModel(0.0f, 0.0f, 100.0f, 0.1f, this, tr("LFE send")),
+	m_surroundHeightModel(0.0f, 0.0f, 100.0f, 0.1f, this, tr("Elevation")),
 	m_instrument(nullptr),
 	m_audioBusHandle(tr("unnamed_track"), true, &m_volumeModel, &m_panningModel, &m_mutedModel,
-		&m_surroundFrontBackModel, &m_lfeSendModel),
+		&m_surroundFrontBackModel, &m_lfeSendModel, &m_surroundHeightModel),
 	m_pitchModel(0, MinPitchDefault, MaxPitchDefault, 1, this, tr("Pitch")),
 	m_pitchRangeModel(1, 1, 60, this, tr("Pitch range")),
 	m_mixerChannelModel(0, 0, 0, this, tr("Mixer channel")),
@@ -967,6 +968,10 @@ void InstrumentTrack::saveTrackSpecificSettings(QDomDocument& doc, QDomElement& 
 	{
 		m_lfeSendModel.saveSettings(doc, thisElement, "lfe");
 	}
+	if (m_surroundHeightModel.value() != 0.f || m_surroundHeightModel.isAutomatedOrControlled())
+	{
+		m_surroundHeightModel.saveSettings(doc, thisElement, "pan_z");
+	}
 	m_pitchModel.saveSettings( doc, thisElement, "pitch" );
 	m_pitchRangeModel.saveSettings( doc, thisElement, "pitchrange" );
 
@@ -1042,6 +1047,8 @@ void InstrumentTrack::loadTrackSpecificSettings( const QDomElement & thisElement
 	m_surroundFrontBackModel.loadSettings(thisElement, "pan_y");
 	m_lfeSendModel.setInitValue(0.f);
 	m_lfeSendModel.loadSettings(thisElement, "lfe");
+	m_surroundHeightModel.setInitValue(0.f);
+	m_surroundHeightModel.loadSettings(thisElement, "pan_z");
 	m_pitchRangeModel.loadSettings( thisElement, "pitchrange" );
 	m_pitchModel.loadSettings( thisElement, "pitch" );
 	m_mixerChannelModel.setRange( 0, Engine::mixer()->numChannels()-1 );

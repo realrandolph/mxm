@@ -317,7 +317,8 @@ void SampleTrackWindow::modelChanged()
 	connect(m_track->channelLayoutModel(), &ComboBoxModel::dataChanged,
 		this, &SampleTrackWindow::updateSurroundPanner, Qt::UniqueConnection);
 	m_surroundPanner->setModels(&m_track->m_panningModel,
-		&m_track->m_surroundFrontBackModel, &m_track->m_lfeSendModel);
+		&m_track->m_surroundFrontBackModel, &m_track->m_lfeSendModel,
+		&m_track->m_surroundHeightModel);
 	updateSurroundPanner();
 	{
 		const QSignalBlocker blocker(m_recordChannelComboBox);

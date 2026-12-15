@@ -31,6 +31,7 @@
 #include <QToolButton>
 #include <QWidget>
 
+#include "AudioChannelLayout.h"
 #include "AutomatableModel.h"
 #include "Engine.h"
 #include "Knob.h"
@@ -38,6 +39,8 @@
 #include "LedCheckBox.h"
 #include "SideBar.h"
 #include "SideBarWidget.h"
+#include "SurroundPannerWidget.h"
+#include "UiTheme.h"
 
 using namespace mxm;
 using namespace mxm::gui;
@@ -182,6 +185,54 @@ private slots:
 			const QPixmap shot = w->grab();
 			QVERIFY(!shot.isNull());
 			QVERIFY(shot.width() > 0 && shot.height() > 0);
+		}
+	}
+
+	void semanticRolesContrastCvdAndResponsiveSurround712()
+	{
+		// Verify semantic roles have distinct cues and WCAG-compliant contrast against dark chassis.
+		const QColor bg = theme::chassisBg();
+		QVERIFY(theme::contrastRatio(theme::textPrimary(), bg) >= 7.0);
+		QVERIFY(theme::contrastRatio(theme::textSecondary(), bg) >= 4.5);
+
+		const theme::SemanticState states[] = {
+			theme::SemanticState::Selection,
+			theme::SemanticState::Focus,
+			theme::SemanticState::Active,
+			theme::SemanticState::Armed,
+			theme::SemanticState::Muted,
+			theme::SemanticState::Bypassed,
+			theme::SemanticState::Warning,
+			theme::SemanticState::Error
+		};
+		for (theme::SemanticState st : states)
+		{
+			const QColor c = theme::semanticColor(st);
+			QVERIFY2(theme::contrastRatio(c, bg) >= 3.0,
+				qPrintable(QStringLiteral("Low contrast for state cue %1").arg(theme::semanticStateCue(st))));
+			QVERIFY(!theme::semanticStateCue(st).isEmpty());
+			// Verify contrast remains >= 3.0 under both deuteranopia and protanopia simulations.
+			QVERIFY(theme::contrastRatio(theme::simulateDeuteranopia(c), theme::simulateDeuteranopia(bg)) >= 3.0);
+			QVERIFY(theme::contrastRatio(theme::simulateProtanopia(c), theme::simulateProtanopia(bg)) >= 3.0);
+		}
+
+		// Verify 7.1.2 SurroundPannerWidget renders cleanly across compact and wide form factors.
+		FloatModel panX(0.f, -100.f, 100.f, 0.1f);
+		FloatModel panY(0.f, -100.f, 100.f, 0.1f);
+		FloatModel lfe(35.f, 0.f, 100.f, 0.1f);
+		FloatModel panZ(75.f, 0.f, 100.f, 0.1f);
+
+		SurroundPannerWidget panner;
+		panner.setChannelLayout(AudioChannelLayout::surround712());
+		panner.setModels(&panX, &panY, &lfe, &panZ);
+		for (const QSize& sz : {QSize(224, 160), QSize(360, 160)})
+		{
+			panner.resize(sz);
+			panner.show();
+			QCoreApplication::processEvents();
+			const QPixmap shot = panner.grab();
+			QVERIFY(!shot.isNull());
+			QCOMPARE(shot.size(), sz);
 		}
 	}
 };
