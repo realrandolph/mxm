@@ -248,6 +248,7 @@ MixerChannelView::MixerChannelView(QWidget* parent, MixerView* mixerView, int ch
 
 	connect(m_renameLineEdit, &QLineEdit::editingFinished, this, &MixerChannelView::renameFinished);
 
+	setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
 	setFocusPolicy(Qt::StrongFocus);
 }
 
@@ -665,6 +666,7 @@ void MixerChannelView::updateChannelLayoutUi()
 	}
 
 	updateHrtfUi();
+	updateGeometry();
 }
 
 void MixerChannelView::updateHrtfUi()

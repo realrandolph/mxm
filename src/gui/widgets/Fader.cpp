@@ -763,6 +763,17 @@ void Fader::paintLevels(QPaintEvent* /*ev*/, QPainter& painter, bool linear)
 		}
 	}
 
+	// Crisp 1px theme-matching hairline dividers separating adjacent channel bars
+	if (channelCount > 1)
+	{
+		const QColor dividerColor(0x1e, 0x27, 0x36);
+		for (int ch = 1; ch < channelCount; ++ch)
+		{
+			const int divX = bayRect.x() + (ch * bayRect.width()) / channelCount;
+			painter.fillRect(QRect(divX, bayRect.y(), 1, bayRect.height()), dividerColor);
+		}
+	}
+
 	painter.restore();
 }
 
