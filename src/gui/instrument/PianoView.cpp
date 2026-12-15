@@ -44,6 +44,7 @@
 #include <QPainterPath>  // IWYU pragma: keep
 #include <QVBoxLayout>
 
+#include "AudioEngine.h"
 #include "AutomatableModelView.h"
 #include "DeprecationHelper.h"
 #include "PianoView.h"
@@ -54,6 +55,7 @@
 #include "InstrumentTrack.h"
 #include "Song.h"
 #include "StringPairDrag.h"
+#include "UiTheme.h"
 
 
 namespace mxm::gui
@@ -392,6 +394,7 @@ void PianoView::mousePressEvent(QMouseEvent *me)
 			m_piano->midiEventProcessor()->processInEvent(MidiEvent(MidiNoteOn, -1, key_num, velocity));
 			m_piano->setKeyState(key_num, true);
 			m_lastKey = key_num;
+			m_lastVelocity = velocity;
 
 			emit keyPressed(key_num);
 		}
@@ -438,6 +441,7 @@ void PianoView::mouseReleaseEvent( QMouseEvent * )
 		update();
 
 		m_lastKey = -1;
+		m_lastVelocity = -1;
 		m_movedNoteModel = nullptr;
 	}
 }
@@ -478,31 +482,38 @@ void PianoView::mouseMoveEvent( QMouseEvent * _me )
 	// user just moved the cursor one pixel left but on the same key)
 	if( key_num != m_lastKey )
 	{
-		if( m_lastKey != -1 )
+		const bool triggerNewKey = (_me->buttons() & Qt::LeftButton) && (pos.y() > PIANO_BASE);
+		if (m_lastKey != -1 || triggerNewKey)
 		{
-			m_piano->midiEventProcessor()->processInEvent( MidiEvent( MidiNoteOff, -1, m_lastKey, 0 ) );
-			m_piano->setKeyState( m_lastKey, false );
-			m_lastKey = -1;
-		}
-		if( _me->buttons() & Qt::LeftButton )
-		{
-			if (pos.y() > PIANO_BASE)
+			// Batch glissando key-off and key-on under one audio guard so the
+			// transition lands atomically in the same render period.
+			const auto guard = Engine::audioEngine()->requestChangesGuard();
+			if( m_lastKey != -1 )
+			{
+				m_piano->midiEventProcessor()->processInEvent( MidiEvent( MidiNoteOff, -1, m_lastKey, 0 ) );
+				m_piano->setKeyState( m_lastKey, false );
+				m_lastKey = -1;
+				m_lastVelocity = -1;
+			}
+			if (triggerNewKey)
 			{
 				m_piano->midiEventProcessor()->processInEvent( MidiEvent( MidiNoteOn, -1, key_num, velocity ) );
 				m_piano->setKeyState( key_num, true );
 				m_lastKey = key_num;
+				m_lastVelocity = velocity;
 			}
-			else if (m_movedNoteModel != nullptr)
-			{
-				// upper section, move the base / first / last note marker
-				m_movedNoteModel->setInitValue(static_cast<float>(key_num));
-			}
+		}
+		else if ((_me->buttons() & Qt::LeftButton) && m_movedNoteModel != nullptr)
+		{
+			// upper section, move the base / first / last note marker
+			m_movedNoteModel->setInitValue(static_cast<float>(key_num));
 		}
 		// and let the user see that he pressed a key... :)
 		update();
 	}
-	else if( m_piano->isKeyPressed( key_num ) )
+	else if (m_piano->isKeyPressed(key_num) && velocity != m_lastVelocity)
 	{
+		m_lastVelocity = velocity;
 		m_piano->midiEventProcessor()->processInEvent( MidiEvent( MidiKeyPressure, -1, key_num, velocity ) );
 	}
 
@@ -575,14 +586,22 @@ void PianoView::focusOutEvent( QFocusEvent * )
 		return;
 	}
 
-	// if we loose focus, we HAVE to note off all running notes because
+	// if we lose focus, we HAVE to note off all running notes because
 	// we don't receive key-release-events anymore and so the notes would
 	// hang otherwise
-	for( int i = 0; i < NumKeys; ++i )
 	{
-		m_piano->midiEventProcessor()->processInEvent( MidiEvent( MidiNoteOff, -1, i, 0 ) );
-		m_piano->setKeyState( i, false );
+		const auto guard = Engine::audioEngine()->requestChangesGuard();
+		for (int i = 0; i < NumKeys; ++i)
+		{
+			if (m_piano->isKeyPressed(i))
+			{
+				m_piano->midiEventProcessor()->processInEvent(MidiEvent(MidiNoteOff, -1, i, 0));
+				m_piano->setKeyState(i, false);
+			}
+		}
 	}
+	m_lastKey = -1;
+	m_lastVelocity = -1;
 
 
 	update();
@@ -690,16 +709,15 @@ void PianoView::paintEvent( QPaintEvent * )
 	p.setFont(adjustedToPixelSize(p.font(), LABEL_TEXT_SIZE));
 
 
-	// draw bar above the keyboard (there will be the labels
-	// for all C's)
-	p.fillRect( QRect( 0, 1, width(), PIANO_BASE-2 ), p.background() );
+	// draw recessed Neo-Machina bar above the keyboard for octave labels and base/range markers
+	p.fillRect(QRect(0, 1, width(), PIANO_BASE - 2), theme::recessedBg());
 
-	// draw the line above the keyboard
-	p.setPen( Qt::black );
-	p.drawLine( 0, 0, width(), 0 );
-	p.drawLine( 0, PIANO_BASE-1, width(), PIANO_BASE-1 );
+	// draw crisp hairlines framing the header bar
+	p.setPen(theme::hairline());
+	p.drawLine(0, 0, width(), 0);
+	p.drawLine(0, PIANO_BASE - 1, width(), PIANO_BASE - 1);
 
-	p.setPen( Qt::white );
+	p.setPen(theme::textSecondary());
 
 	// Controls for first / last / base key models are shown only if microtuner or its key range import are disabled
 	if (m_piano != nullptr && !m_piano->instrumentTrack()->keyRangeImport())
@@ -708,7 +726,7 @@ void PianoView::paintEvent( QPaintEvent * )
 		const int base_key = m_piano->instrumentTrack()->baseNoteModel()->value();
 		const int first_key = m_piano->instrumentTrack()->firstKeyModel()->value();
 		const int last_key = m_piano->instrumentTrack()->lastKeyModel()->value();
-		QColor marker_color = QApplication::palette().color(QPalette::Active, QPalette::BrightText);
+		const QColor markerColor = theme::neonCyan();
 
 		// - prepare triangle shapes for start / end markers
 		QPainterPath first_marker(QPoint(getKeyX(first_key) + 1, 1));
@@ -719,11 +737,24 @@ void PianoView::paintEvent( QPaintEvent * )
 		last_marker.lineTo(getKeyX(last_key) + getKeyWidth(last_key), PIANO_BASE);
 		last_marker.lineTo(getKeyX(last_key) + getKeyWidth(last_key) - PIANO_BASE / 2, PIANO_BASE / 2);
 
-		// - fill all markers
-		p.fillRect(QRect(getKeyX(base_key), 1, getKeyWidth(base_key) - 1, PIANO_BASE - 2), marker_color);
-		p.fillPath(first_marker, marker_color);
-		p.fillPath(last_marker, marker_color);
+		// - fill all markers with subtle neon highlight on base key
+		const QRect baseRect(getKeyX(base_key), 1, getKeyWidth(base_key) - 1, PIANO_BASE - 2);
+		p.fillRect(baseRect.adjusted(-2, 0, 2, 0), theme::withAlpha(markerColor, 55));
+		p.fillRect(baseRect, markerColor);
+		p.fillPath(first_marker, markerColor);
+		p.fillPath(last_marker, markerColor);
 	}
+
+	auto paintPressedGlow = [&](const QRect& keyRect, bool isBlack) {
+		p.save();
+		const QColor glow = theme::neonCyan();
+		p.fillRect(keyRect, theme::withAlpha(glow, isBlack ? 115 : 95));
+		p.setPen(QPen(theme::withAlpha(glow, 220), 1.0));
+		p.drawRect(keyRect.adjusted(0, 0, -1, -1));
+		const QRect tipRect(keyRect.left() + 1, keyRect.bottom() - 4, std::max(1, keyRect.width() - 2), 3);
+		p.fillRect(tipRect, theme::withAlpha(glow.lighter(135), 220));
+		p.restore();
+	};
 
 	int cur_key = m_startKey;
 
@@ -741,6 +772,7 @@ void PianoView::paintEvent( QPaintEvent * )
 			if (m_piano && m_piano->isKeyPressed(cur_key))
 			{
 				p.drawPixmap(x, PIANO_BASE, m_whiteKeyPressedPm);
+				paintPressedGlow(QRect(x, PIANO_BASE, PW_WHITE_KEY_WIDTH, PW_WHITE_KEY_HEIGHT), false);
 			}
 			else
 			{
@@ -757,6 +789,7 @@ void PianoView::paintEvent( QPaintEvent * )
 		if ((Key)(cur_key % KeysPerOctave) == Key::C)
 		{
 			// label key of note C with "C" and number of current octave
+			p.setPen(theme::textSecondary());
 			p.drawText(x - PW_WHITE_KEY_WIDTH, LABEL_TEXT_SIZE + 2,
 					   QString("C") + QString::number(FirstOctave + cur_key / KeysPerOctave));
 		}
@@ -775,6 +808,7 @@ void PianoView::paintEvent( QPaintEvent * )
 			if (m_piano && m_piano->isKeyPressed(startKey))
 			{
 				p.drawPixmap(0 - PW_WHITE_KEY_WIDTH / 2, PIANO_BASE, m_blackKeyPressedPm);
+				paintPressedGlow(QRect(0 - PW_WHITE_KEY_WIDTH / 2, PIANO_BASE, PW_BLACK_KEY_WIDTH, PW_BLACK_KEY_HEIGHT), true);
 			}
 			else
 			{
@@ -798,6 +832,7 @@ void PianoView::paintEvent( QPaintEvent * )
 				if (m_piano && m_piano->isKeyPressed(cur_key))
 				{
 					p.drawPixmap(x + PW_WHITE_KEY_WIDTH / 2, PIANO_BASE, m_blackKeyPressedPm);
+					paintPressedGlow(QRect(x + PW_WHITE_KEY_WIDTH / 2, PIANO_BASE, PW_BLACK_KEY_WIDTH, PW_BLACK_KEY_HEIGHT), true);
 				}
 				else
 				{

@@ -60,6 +60,7 @@
 #include "LedCheckBox.h"
 #include "LeftRightNav.h"
 #include "MainWindow.h"
+#include "NeoComboBox.h"
 #include "PianoView.h"
 #include "PianoRoll.h"
 #include "PluginFactory.h"
@@ -82,7 +83,7 @@ namespace mxm::gui
 const int INSTRUMENT_WIDTH	= 254;
 const int INSTRUMENT_HEIGHT	= INSTRUMENT_WIDTH;
 const int PIANO_HEIGHT		= 80;
-const int PIANO_RECORD_CONTROLS_HEIGHT = 22;
+const int PIANO_RECORD_CONTROLS_HEIGHT = 26;
 
 
 InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
@@ -311,7 +312,7 @@ InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
 		tr("Arm this instrument track for recording."),
 		[this] { updateRecordingControls(); });
 
-	m_recordChannelComboBox = new QComboBox(this);
+	m_recordChannelComboBox = new NeoComboBox(this, 22);
 	m_recordChannelComboBox->setObjectName("recordChannelComboBox");
 	m_recordChannelComboBox->addItem(tr("All channels"), 0);
 	for (int channel = 1; channel <= MidiChannelCount; ++channel)
@@ -320,13 +321,9 @@ InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
 	}
 	m_recordChannelComboBox->setToolTip(tr("MIDI channel for recorded notes; All channels preserves the incoming channel."));
 	m_recordChannelComboBox->setAccessibleName(tr("MIDI recording channel"));
-	QFont channelFont = m_recordChannelComboBox->font();
-	if (channelFont.pointSizeF() > 2) { channelFont.setPointSizeF(channelFont.pointSizeF() - 1); }
-	else if (channelFont.pixelSize() > 2) { channelFont.setPixelSize(channelFont.pixelSize() - 1); }
-	m_recordChannelComboBox->setFont(channelFont);
-	m_recordChannelComboBox->setSizeAdjustPolicy(QComboBox::AdjustToContents);
-	m_recordChannelComboBox->setMinimumWidth(m_recordChannelComboBox->sizeHint().width());
-	m_recordChannelComboBox->setFixedHeight(20);
+	m_recordChannelComboBox->setFont(adjustedToPixelSize(m_recordChannelComboBox->font(), DEFAULT_FONT_SIZE - 1));
+	m_recordChannelComboBox->setMinimumWidth(98);
+	m_recordChannelComboBox->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Fixed);
 	connect(m_recordChannelComboBox, qOverload<int>(&QComboBox::currentIndexChanged), this,
 		[this](int index) { setRecordChannel(m_recordChannelComboBox->itemData(index).toInt()); });
 
@@ -339,13 +336,14 @@ InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
 	auto recordControls = new QWidget(pianoSection);
 	recordControls->setFixedHeight(PIANO_RECORD_CONTROLS_HEIGHT);
 	auto recordControlsLayout = new QHBoxLayout(recordControls);
-	recordControlsLayout->setContentsMargins(4, 1, 4, 1);
-	recordControlsLayout->setSpacing(4);
+	recordControlsLayout->setContentsMargins(4, 2, 4, 2);
+	recordControlsLayout->setSpacing(6);
 	recordControlsLayout->addWidget(m_recordButton);
 	recordControlsLayout->addStretch(1);
-	auto recordChannelLabel = new QLabel(tr("MIDI ch."), recordControls);
+	auto recordChannelLabel = new QLabel(tr("MIDI CH"), recordControls);
 	recordChannelLabel->setBuddy(m_recordChannelComboBox);
-	recordChannelLabel->setStyleSheet("font-size: 9px; color: palette(mid);");
+	recordChannelLabel->setFont(theme::microLegendFont(font(), 9, true));
+	recordChannelLabel->setStyleSheet(QStringLiteral("color: #8f9db2; background: transparent;"));
 	recordChannelLabel->setToolTip(m_recordChannelComboBox->toolTip());
 	recordControlsLayout->addWidget(recordChannelLabel);
 	recordControlsLayout->addWidget(m_recordChannelComboBox);

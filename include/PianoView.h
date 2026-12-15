@@ -174,6 +174,7 @@ private:
 	QScrollBar * m_pianoScroll;
 	int m_startKey; //!< first key when drawing
 	int m_lastKey = -1; //!< previously pressed key
+	int m_lastVelocity = -1; //!< velocity last emitted for m_lastKey
 	IntModel* m_movedNoteModel = nullptr; //!< note marker which is being moved
 
 private slots:

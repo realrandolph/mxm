@@ -53,6 +53,10 @@ public:
 	// length of the declicking fade in
 	f_cnt_t m_fadeInLength;
 
+	// per-note smoothed L/R volume gains used by InstrumentTrack::processAudioBuffer
+	float m_smoothedGain[DEFAULT_CHANNELS] = {0.f, 0.f};
+	bool m_hasSmoothedGain = false;
+
 	// specifies origin of NotePlayHandle
 	enum class Origin
 	{

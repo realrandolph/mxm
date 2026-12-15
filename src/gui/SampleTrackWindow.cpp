@@ -50,6 +50,7 @@
 #include "Knob.h"
 #include "MainWindow.h"
 #include "MixerChannelLcdSpinBox.h"
+#include "NeoComboBox.h"
 #include "SampleTrackView.h"
 #include "Song.h"
 #include "SubWindow.h"
@@ -59,57 +60,6 @@
 
 namespace mxm::gui
 {
-
-namespace
-{
-
-//! QComboBox rendered with the exact same Neo-Machina vector chrome as mxm::gui::ComboBox.
-class NeoComboBox final : public QComboBox
-{
-public:
-	explicit NeoComboBox(QWidget* parent = nullptr)
-		: QComboBox(parent)
-	{
-		setAttribute(Qt::WA_Hover, true);
-		setCursor(Qt::PointingHandCursor);
-		setFont(adjustedToPixelSize(font(), DEFAULT_FONT_SIZE));
-		setFixedHeight(26);
-		setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-	}
-
-	void showPopup() override
-	{
-		if (auto* popupView = view())
-		{
-			popupView->setMinimumWidth(std::max(width(), popupView->sizeHintForColumn(0) + 24));
-		}
-		m_popupOpen = true;
-		update();
-		QComboBox::showPopup();
-	}
-
-	void hidePopup() override
-	{
-		m_popupOpen = false;
-		QComboBox::hidePopup();
-		update();
-	}
-
-protected:
-	void paintEvent(QPaintEvent*) override
-	{
-		QPainter p(this);
-		const QIcon icon = itemIcon(currentIndex());
-		const QPixmap pm = icon.isNull() ? QPixmap() : icon.pixmap(16, 16);
-		theme::paintNeoComboBox(p, rect(), currentText(), font(), underMouse(), m_popupOpen, isEnabled(), pm);
-	}
-
-private:
-	bool m_popupOpen = false;
-};
-
-} // namespace
-
 
 SampleTrackWindow::SampleTrackWindow(SampleTrackView* stv)
 	: QWidget{}
@@ -243,8 +193,8 @@ SampleTrackWindow::SampleTrackWindow(SampleTrackView* stv)
 	recordingGrid->setContentsMargins(0, 0, 0, 0);
 	recordingGrid->setHorizontalSpacing(6);
 	recordingGrid->setVerticalSpacing(3);
-	recordingGrid->setColumnStretch(0, 3);
-	recordingGrid->setColumnStretch(1, 2);
+	recordingGrid->setColumnStretch(0, 1);
+	recordingGrid->setColumnStretch(1, 1);
 
 	m_inputSourceComboBox = new NeoComboBox(recordingBay);
 	m_inputSourceComboBox->setObjectName("inputSourceComboBox");

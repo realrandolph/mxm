@@ -22,7 +22,9 @@
  */
 
 #include <algorithm>
+#include <cmath>
 #include <memory>
+#include <numbers>
 #include <optional>
 #include <thread>
 #include <utility>
@@ -177,6 +179,49 @@ auto addRoute(RoutingTestInstrument& instrument, bridge::BusDirection direction,
 	auto& routes = const_cast<PluginBusRouteList&>(instrument.pluginBusRoutes());
 	return routes.set(route);
 }
+
+const Plugin::Descriptor sineTestInstrumentDescriptor{
+	"sinetestinstrument", "Sine test instrument", "Deterministic sine instrument for fade/smoothing tests", "MXM", 0x0100,
+	Plugin::Type::Instrument, nullptr, ""};
+
+class SineTestInstrument : public Instrument
+{
+public:
+	explicit SineTestInstrument(InstrumentTrack* track)
+		: Instrument(track, &sineTestInstrumentDescriptor, nullptr)
+	{
+	}
+
+	float desiredReleaseTimeMs() const override { return 8.f; }
+
+	void playNote(NotePlayHandle* n, SampleFrame* buf) override
+	{
+		const f_cnt_t frames = n->framesLeftForCurrentPeriod();
+		const f_cnt_t offset = n->noteOffset();
+		const float sr = static_cast<float>(getSampleRate());
+		const float phaseStep = 2.0f * std::numbers::pi_v<float> * n->frequency() / sr;
+		for (f_cnt_t f = 0; f < frames; ++f)
+		{
+			// Start at cos(phase) = 1.0 (worst-case non-zero attack/release amplitude)
+			const float sample = 0.8f * std::cos(m_phase);
+			buf[offset + f][0] = sample;
+			buf[offset + f][1] = sample;
+			m_phase += phaseStep;
+		}
+		applyFadeIn(buf, n);
+		applyRelease(buf, n);
+	}
+
+	void resetPhase() { m_phase = 0.0f; }
+
+	void saveSettings(QDomDocument&, QDomElement&) override {}
+	void loadSettings(const QDomElement&) override {}
+	QString nodeName() const override { return QStringLiteral("sinetestinstrument"); }
+	gui::PluginView* instantiateView(QWidget*) override { return nullptr; }
+
+private:
+	float m_phase = 0.0f;
+};
 
 void seedChannel(Mixer& mixer, mix_ch_t index, float left, float right)
 {
@@ -341,6 +386,92 @@ private slots:
 		}
 		QVERIFY(queue.push(42));
 		queue.free(queue.popList());
+	}
+
+	void OffsetNoteReleaseFadesCleanlyToZero()
+	{
+		InstrumentTrack track{Engine::getSong()};
+		track.loadInstrument(QStringLiteral("tripleoscillator"));
+		SineTestInstrument sineInst{&track};
+
+		const auto fpp = Engine::audioEngine()->framesPerPeriod();
+		const auto offset = fpp / 2;
+		// Short offset note (like an arpeggio sub-note) starting mid-period and
+		// ending within the same period so applyRelease must honor noteOffset().
+		const auto noteLen = std::min<f_cnt_t>(fpp - offset, std::max<f_cnt_t>(80, fpp / 2));
+		NotePlayHandle nph(&track, offset, noteLen, Note(TimePos(0), TimePos(0), 57, DefaultVolume),
+			nullptr, -1, NotePlayHandle::Origin::Arpeggio);
+
+		std::vector<SampleFrame> buf(static_cast<std::size_t>(fpp));
+		zeroSampleFrames(buf.data(), fpp);
+		sineInst.playNote(&nph, buf.data());
+
+		// Frames before noteOffset() must remain untouched silence.
+		for (f_cnt_t f = 0; f < offset; ++f)
+		{
+			QCOMPARE(buf[static_cast<std::size_t>(f)][0], 0.0f);
+		}
+
+		// Attack starts smoothly at 0, reaches audible peak, and release fades cleanly to near-zero.
+		QCOMPARE(buf[static_cast<std::size_t>(offset)][0], 0.0f);
+		float peak = 0.0f;
+		float prev = 0.0f;
+		float maxStep = 0.0f;
+		for (f_cnt_t f = offset; f < offset + noteLen; ++f)
+		{
+			const float s = buf[static_cast<std::size_t>(f)][0];
+			peak = std::max(peak, std::abs(s));
+			maxStep = std::max(maxStep, std::abs(s - prev));
+			prev = s;
+		}
+		// Include the transition to silence after the final sample of the note.
+		maxStep = std::max(maxStep, std::abs(prev));
+
+		QVERIFY2(peak > 0.05f, qPrintable(QStringLiteral("Expected audible offset note, peak=%1").arg(peak)));
+		QVERIFY2(std::abs(prev) < 0.02f, qPrintable(QStringLiteral("Expected offset release tail near zero, tail=%1").arg(prev)));
+		QVERIFY2(maxStep < 0.08f, qPrintable(QStringLiteral("Unexpected pop/click on offset release, maxStep=%1").arg(maxStep)));
+	}
+
+	void GlissandoAndKeyPressureStaySmooth()
+	{
+		InstrumentTrack track{Engine::getSong()};
+		track.loadInstrument(QStringLiteral("tripleoscillator"));
+
+		const auto fpp = Engine::audioEngine()->framesPerPeriod();
+		NotePlayHandle nph(&track, 0, fpp * 8, Note(TimePos(0), TimePos(0), 57, 100),
+			nullptr, -1, NotePlayHandle::Origin::MidiInput);
+
+		std::vector<SampleFrame> buf(static_cast<std::size_t>(fpp));
+		float prev = 0.0f;
+		float peak = 0.0f;
+		float maxStep = 0.0f;
+
+		const std::array<volume_t, 5> velocities = {100, 30, 180, 40, 150};
+		const float sr = static_cast<float>(Engine::audioEngine()->outputSampleRate());
+		const float phaseStep = 2.0f * std::numbers::pi_v<float> * nph.frequency() / sr;
+		float phase = 0.0f;
+		for (std::size_t p = 0; p < velocities.size(); ++p)
+		{
+			nph.setVolume(velocities[p]);
+			for (f_cnt_t f = 0; f < fpp; ++f)
+			{
+				const float sample = 0.8f * std::sin(phase);
+				buf[static_cast<std::size_t>(f)][0] = sample;
+				buf[static_cast<std::size_t>(f)][1] = sample;
+				phase += phaseStep;
+			}
+			track.processAudioBuffer(buf.data(), fpp, &nph);
+			for (f_cnt_t f = 0; f < fpp; ++f)
+			{
+				const float s = buf[static_cast<std::size_t>(f)][0];
+				peak = std::max(peak, std::abs(s));
+				maxStep = std::max(maxStep, std::abs(s - prev));
+				prev = s;
+			}
+		}
+
+		QVERIFY2(peak > 0.2f, qPrintable(QStringLiteral("Expected audible tone, peak=%1").arg(peak)));
+		QVERIFY2(maxStep < 0.12f, qPrintable(QStringLiteral("Unexpected click on key-pressure volume jump, maxStep=%1").arg(maxStep)));
 	}
 
 private:

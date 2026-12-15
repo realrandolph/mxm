@@ -276,11 +276,46 @@ void InstrumentTrack::processAudioBuffer( SampleFrame* buf, const f_cnt_t frames
 		const float vol = ( (float) n->getVolume() * DefaultVolumeRatio );
 		const panning_t pan = std::clamp(n->getPanning(), PanningLeft, PanningRight);
 		StereoVolumeVector vv = panningToVolumeVector( pan, vol );
-		for( f_cnt_t f = offset; f < frames; ++f )
+		const f_cnt_t activeFrames = frames - offset;
+		if (activeFrames > 0)
 		{
-			for( int c = 0; c < 2; ++c )
+			if (!n->m_hasSmoothedGain)
 			{
-				buf[f][c] *= vv.vol[c];
+				n->m_smoothedGain[0] = vv.vol[0];
+				n->m_smoothedGain[1] = vv.vol[1];
+				n->m_hasSmoothedGain = true;
+			}
+			const bool needsRamp =
+				std::abs(vv.vol[0] - n->m_smoothedGain[0]) > 1e-6f ||
+				std::abs(vv.vol[1] - n->m_smoothedGain[1]) > 1e-6f;
+			if (!needsRamp)
+			{
+				for (f_cnt_t f = offset; f < frames; ++f)
+				{
+					buf[f][0] *= vv.vol[0];
+					buf[f][1] *= vv.vol[1];
+				}
+			}
+			else
+			{
+				const f_cnt_t rampFrames = std::min<f_cnt_t>(activeFrames,
+					std::max<f_cnt_t>(32, Engine::audioEngine()->outputSampleRate() / 200));
+				const float step0 = (vv.vol[0] - n->m_smoothedGain[0]) / static_cast<float>(rampFrames);
+				const float step1 = (vv.vol[1] - n->m_smoothedGain[1]) / static_cast<float>(rampFrames);
+				for (f_cnt_t i = 0; i < rampFrames; ++i)
+				{
+					n->m_smoothedGain[0] += step0;
+					n->m_smoothedGain[1] += step1;
+					buf[offset + i][0] *= n->m_smoothedGain[0];
+					buf[offset + i][1] *= n->m_smoothedGain[1];
+				}
+				n->m_smoothedGain[0] = vv.vol[0];
+				n->m_smoothedGain[1] = vv.vol[1];
+				for (f_cnt_t f = offset + rampFrames; f < frames; ++f)
+				{
+					buf[f][0] *= vv.vol[0];
+					buf[f][1] *= vv.vol[1];
+				}
 			}
 		}
 	}
@@ -418,7 +453,6 @@ void InstrumentTrack::processInEvent( const MidiEvent& event, const TimePos& tim
 			{
 				// do actual note off and remove internal reference to NotePlayHandle (which itself will
 				// be deleted later automatically)
-				Engine::audioEngine()->requestChangeInModel();
 				note->noteOff( offset );
 				if (isSustainPedalPressed() &&
 					note->origin() ==
@@ -427,7 +461,6 @@ void InstrumentTrack::processInEvent( const MidiEvent& event, const TimePos& tim
 					m_sustainedNotes << note;
 				}
 				if (m_notes[event.key()] == note) { m_notes[event.key()] = nullptr; }
-				Engine::audioEngine()->doneChangeInModel();
 			}
 			eventHandled = true;
 			break;
