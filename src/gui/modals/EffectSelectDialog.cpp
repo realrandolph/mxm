@@ -27,6 +27,8 @@
 #include "DummyEffect.h"
 #include "EffectChain.h"
 #include "embed.h"
+#include "PluginBrowser.h"
+#include "PluginCatalog.h"
 #include "PluginFactory.h"
 
 #include <QApplication>
@@ -62,43 +64,8 @@ EffectSelectDialog::EffectSelectDialog(QWidget* parent) :
 	
 	setWindowIcon(embed::getIconPixmap("setup_audio"));
 
-	// Query effects
-	EffectKeyList subPluginEffectKeys;
-	for (const auto desc : getPluginFactory()->descriptors(Plugin::Type::Effect))
-	{
-		if (desc->subPluginFeatures)
-		{
-			desc->subPluginFeatures->listSubPluginKeys(desc, subPluginEffectKeys);
-		}
-		else
-		{
-			m_effectKeys << EffectKey(desc, desc->name);
-		}
-	}
-	m_effectKeys += subPluginEffectKeys;
-
-	// Fill the source model
-	m_sourceModel.setHorizontalHeaderItem(0, new QStandardItem(tr("Name")));
-	m_sourceModel.setHorizontalHeaderItem(1, new QStandardItem(tr("Type")));
-	int row = 0;
-	for (EffectKeyList::ConstIterator it = m_effectKeys.begin(); it != m_effectKeys.end(); ++it)
-	{
-		QString name;
-		QString type;
-		if (it->desc->subPluginFeatures)
-		{
-			name = it->displayName();
-			type = it->desc->displayName;
-		}
-		else
-		{
-			name = it->desc->displayName;
-			type = "MXM";
-		}
-		m_sourceModel.setItem(row, 0, new QStandardItem(name));
-		m_sourceModel.setItem(row, 1, new QStandardItem(type));
-		++row;
-	}
+	// Query and populate effects
+	populateEffects();
 
 	// Setup filtering
 	m_model.setSourceModel(&m_sourceModel);
@@ -108,8 +75,8 @@ EffectSelectDialog::EffectSelectDialog(QWidget* parent) :
 
 	QVBoxLayout* leftSectionLayout = new QVBoxLayout();
 
-	QStringList buttonLabels = { tr("All"), "MXM", "LADSPA", "LV2", "VST" };
-	QStringList buttonSearchString = { "", "MXM", "LADSPA", "LV2", "VST" };
+	QStringList buttonLabels = { tr("All"), "MXM", "LADSPA", "LV2", "VST", "VST3" };
+	QStringList buttonSearchString = { "", "MXM", "LADSPA", "LV2", "VST", "VST3" };
 
 	for (int i = 0; i < buttonLabels.size(); ++i)
 	{
@@ -117,8 +84,9 @@ EffectSelectDialog::EffectSelectDialog(QWidget* parent) :
 		const QString& searchString = buttonSearchString[i];
 
 		QPushButton* button = new QPushButton(label, this);
-		button->setFixedSize(50, 50);
+		button->setFixedSize(56, 44);
 		button->setFocusPolicy(Qt::NoFocus);
+		button->setAccessibleName(tr("Filter effects by %1").arg(label));
 		leftSectionLayout->addWidget(button);
 
 		connect(button, &QPushButton::clicked, this, [this, searchString] {
@@ -161,18 +129,35 @@ EffectSelectDialog::EffectSelectDialog(QWidget* parent) :
 	m_scrollArea->setMaximumHeight(180);
 	m_scrollArea->setFocusPolicy(Qt::NoFocus);
 
-	// Button Box
+	// Bottom bar: Rescan + Diagnostics on left, OK/Cancel on right
+	auto* bottomRow = new QHBoxLayout();
+	auto* rescanBtn = new QPushButton(tr("Rescan"), this);
+	rescanBtn->setFocusPolicy(Qt::NoFocus);
+	rescanBtn->setToolTip(tr("Rescan all plugin search paths"));
+	connect(rescanBtn, &QPushButton::clicked, this, [] { PluginCatalog::instance().rescan(); });
+
+	const int issueCount = PluginCatalog::instance().diagnosticCount();
+	m_diagButton = new QPushButton(issueCount > 0 ? tr("Diagnostics (%1)").arg(issueCount) : tr("Catalog..."), this);
+	m_diagButton->setFocusPolicy(Qt::NoFocus);
+	m_diagButton->setToolTip(tr("Inspect plugin catalog and failed/unavailable plugin diagnostics"));
+	connect(m_diagButton, &QPushButton::clicked, this, [this] { PluginBrowser::showDiagnosticsDialog(this); });
+
 	QDialogButtonBox* buttonBox = new QDialogButtonBox(Qt::Horizontal, this);
 	buttonBox->setStandardButtons(QDialogButtonBox::Cancel | QDialogButtonBox::Ok);
 	buttonBox->setFocusPolicy(Qt::NoFocus);
 	connect(buttonBox, &QDialogButtonBox::accepted, this, &EffectSelectDialog::acceptSelection);
 	connect(buttonBox, &QDialogButtonBox::rejected, this, &EffectSelectDialog::reject);
 
+	bottomRow->addWidget(rescanBtn);
+	bottomRow->addWidget(m_diagButton);
+	bottomRow->addStretch(1);
+	bottomRow->addWidget(buttonBox);
+
 	QVBoxLayout* rightSectionLayout = new QVBoxLayout();
 	rightSectionLayout->addWidget(m_filterEdit);
 	rightSectionLayout->addWidget(m_pluginList);
 	rightSectionLayout->addWidget(m_scrollArea);
-	rightSectionLayout->addWidget(buttonBox);
+	rightSectionLayout->addLayout(bottomRow);
 	mainLayout->addLayout(rightSectionLayout);
 
 	setLayout(mainLayout);
@@ -184,12 +169,65 @@ EffectSelectDialog::EffectSelectDialog(QWidget* parent) :
 
 	connect(m_pluginList, &QTableView::doubleClicked,
 			this, &EffectSelectDialog::acceptSelection);
-	
+
+	connect(&PluginCatalog::instance(), &PluginCatalog::catalogUpdated, this, [this]
+	{
+		populateEffects();
+		if (m_diagButton)
+		{
+			const int n = PluginCatalog::instance().diagnosticCount();
+			m_diagButton->setText(n > 0 ? tr("Diagnostics (%1)").arg(n) : tr("Catalog..."));
+		}
+		updateSelection();
+	});
+
 	setModal(true);
 	installEventFilter(this);
 
 	updateSelection();
 	show();
+}
+
+void EffectSelectDialog::populateEffects()
+{
+	m_effectKeys.clear();
+	m_sourceModel.clear();
+
+	EffectKeyList subPluginEffectKeys;
+	for (const auto desc : getPluginFactory()->descriptors(Plugin::Type::Effect))
+	{
+		if (desc->subPluginFeatures)
+		{
+			desc->subPluginFeatures->listSubPluginKeys(desc, subPluginEffectKeys);
+		}
+		else
+		{
+			m_effectKeys << EffectKey(desc, desc->name);
+		}
+	}
+	m_effectKeys += subPluginEffectKeys;
+
+	m_sourceModel.setHorizontalHeaderItem(0, new QStandardItem(tr("Name")));
+	m_sourceModel.setHorizontalHeaderItem(1, new QStandardItem(tr("Type")));
+	int row = 0;
+	for (EffectKeyList::ConstIterator it = m_effectKeys.begin(); it != m_effectKeys.end(); ++it)
+	{
+		QString name;
+		QString type;
+		if (it->desc->subPluginFeatures)
+		{
+			name = it->displayName();
+			type = it->desc->displayName;
+		}
+		else
+		{
+			name = it->desc->displayName;
+			type = "MXM";
+		}
+		m_sourceModel.setItem(row, 0, new QStandardItem(name));
+		m_sourceModel.setItem(row, 1, new QStandardItem(type));
+		++row;
+	}
 }
 
 

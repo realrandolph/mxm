@@ -32,12 +32,14 @@
 #include "AudioDeviceSetupWidget.h"
 #include "MidiClient.h"
 #include "MidiSetupWidget.h"
+#include "WorkstationPaths.h"
 
 
 class QCheckBox;
 class QComboBox;
 class QLabel;
 class QLineEdit;
+class QListWidget;
 class QSlider;
 
 
@@ -218,6 +220,8 @@ private:
 	QLineEdit * m_sf2FileLineEdit;
 #endif
 	QLineEdit * m_backgroundPicFileLineEdit;
+
+	QMap<LibraryCategory, QListWidget*> m_additionalPathLists;
 
 	QLabel * restartWarningLbl;
 };

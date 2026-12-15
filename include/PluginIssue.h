@@ -75,6 +75,7 @@ public:
 	{
 	}
 	PluginIssueType type() const { return m_issueType; }
+	QString description() const;
 	bool operator==(const PluginIssue& other) const;
 	bool operator<(const PluginIssue& other) const;
 	friend QDebug operator<<(QDebug stream, const PluginIssue& iss);

@@ -79,6 +79,18 @@ const char *PluginIssue::msgFor(const PluginIssueType &it)
 
 
 
+QString PluginIssue::description() const
+{
+	const char* msg = msgFor(m_issueType);
+	QString out = msg ? QString::fromUtf8(msg) : QString();
+	if (!m_info.empty())
+	{
+		if (!out.isEmpty()) { out += QStringLiteral(": "); }
+		out += QString::fromStdString(m_info);
+	}
+	return out;
+}
+
 bool PluginIssue::operator==(const PluginIssue &other) const
 {
 	return (m_issueType == other.m_issueType) && (m_info == other.m_info);

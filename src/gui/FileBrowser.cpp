@@ -28,6 +28,7 @@
 #include <PathUtil.h>
 #include <QApplication>
 #include <QCheckBox>
+#include <QFileDialog>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLineEdit>
@@ -82,12 +83,14 @@ enum TreeWidgetItemTypes
 } ;
 
 FileBrowser::FileBrowser(Type type, const QString& directories, const QString& filter, const QString& title, const QPixmap& pm,
-	QWidget* parent, bool dirs_as_items, const QString& userDir, const QString& factoryDir)
+	QWidget* parent, bool dirs_as_items, const QString& userDir, const QString& factoryDir,
+	std::optional<LibraryCategory> libraryCategory)
 	: SideBarWidget(title, pm, parent)
 	, m_type(type)
 	, m_directories(directories)
 	, m_filter(filter)
 	, m_dirsAsItems(dirs_as_items)
+	, m_libraryCategory(libraryCategory)
 	, m_userDir(userDir)
 	, m_factoryDir(factoryDir)
 {
@@ -111,6 +114,19 @@ FileBrowser::FileBrowser(Type type, const QString& directories, const QString& f
 	connect(&m_searchJob, &FileSearchJob::finished, this, &FileBrowser::onSearchFinished, Qt::QueuedConnection);
 	connect(&m_searchJob, &FileSearchJob::foundMatch, this, &FileBrowser::onSearchMatch, Qt::QueuedConnection);
 
+	if (m_libraryCategory.has_value())
+	{
+		auto* addFolderBtn = new QPushButton(embed::getIconPixmap("add_folder"), QString(), this);
+		addFolderBtn->setObjectName(QStringLiteral("sideBarHeaderBtn"));
+		addFolderBtn->setIconSize(QSize(14, 14));
+		addFolderBtn->setFixedSize(22, 22);
+		addFolderBtn->setCursor(Qt::PointingHandCursor);
+		addFolderBtn->setToolTip(tr("Add folder to %1 library").arg(title));
+		addFolderBtn->setAccessibleName(tr("Add %1 folder").arg(title));
+		connect(addFolderBtn, &QPushButton::clicked, this, &FileBrowser::addLibraryFolder);
+		addHeaderActionWidget(addFolderBtn);
+	}
+
 	auto reload_btn = new QPushButton(embed::getIconPixmap("reload"), QString(), this);
 	reload_btn->setObjectName(QStringLiteral("sideBarHeaderBtn"));
 	reload_btn->setIconSize(QSize(14, 14));
@@ -125,9 +141,11 @@ FileBrowser::FileBrowser(Type type, const QString& directories, const QString& f
 	addContentWidget(searchWidget);
 
 	m_fileBrowserTreeWidget = new FileBrowserTreeWidget( contentParent() );
+	m_fileBrowserTreeWidget->setLibraryCategory(m_libraryCategory);
 	addContentWidget( m_fileBrowserTreeWidget );
 
 	m_searchTreeWidget = new FileBrowserTreeWidget(contentParent());
+	m_searchTreeWidget->setLibraryCategory(m_libraryCategory);
 	m_searchTreeWidget->hide();
 	addContentWidget(m_searchTreeWidget);
 
@@ -147,6 +165,14 @@ FileBrowser::FileBrowser(Type type, const QString& directories, const QString& f
 			m_directories = ConfigManager::inst()->favoriteItems().join("*");
 			reloadTree();
 		});
+	}
+
+	if (m_libraryCategory.has_value())
+	{
+		connect(&WorkstationPaths::instance(), &WorkstationPaths::pathsChanged, this,
+			[this](LibraryCategory changed) {
+				if (changed == *m_libraryCategory) { reloadTree(); }
+			});
 	}
 
 	reloadTree();
@@ -229,6 +255,11 @@ void FileBrowser::onSearch(const QString& filter)
 	auto directories = m_directories.split('*');
 	if (m_showUserContent && !m_showUserContent->isChecked()) { directories.removeAll(m_userDir); }
 	if (m_showFactoryContent && !m_showFactoryContent->isChecked()) { directories.removeAll(m_factoryDir); }
+	if (m_libraryCategory.has_value() && (!m_showUserContent || m_showUserContent->isChecked()))
+	{
+		directories << WorkstationPaths::instance().additionalPaths(*m_libraryCategory);
+	}
+	directories = WorkstationPaths::deduplicatePaths(directories);
 	if (directories.isEmpty()) { return; }
 
 	auto directoryFilters = QDir::AllEntries | QDir::NoDotAndDotDot;
@@ -316,6 +347,30 @@ void FileBrowser::reloadTree()
 		{
 			addItems(path);
 		}
+		if (m_libraryCategory.has_value() && (!m_showUserContent || m_showUserContent->isChecked()))
+		{
+			const QStringList extraRoots = WorkstationPaths::instance().additionalPaths(*m_libraryCategory);
+			for (const QString& extraPath : extraRoots)
+			{
+				const QFileInfo fi(extraPath);
+				const QString label = fi.fileName().isEmpty() ? extraPath : fi.fileName();
+				if (fi.exists() && fi.isDir())
+				{
+					auto* rootDir = new Directory(label, fi.absolutePath(), m_filter);
+					rootDir->setData(0, Qt::UserRole, extraPath);
+					rootDir->setToolTip(0, tr("%1 (Custom library folder — right-click to remove)").arg(extraPath));
+					rootDir->update();
+					m_fileBrowserTreeWidget->addTopLevelItem(rootDir);
+				}
+				else
+				{
+					auto* missingItem = new Directory(label + tr(" (missing)"), fi.absolutePath(), m_filter);
+					missingItem->setData(0, Qt::UserRole, extraPath);
+					missingItem->setToolTip(0, tr("%1 (Unavailable folder — right-click to remove)").arg(extraPath));
+					m_fileBrowserTreeWidget->addTopLevelItem(missingItem);
+				}
+			}
+		}
 		break;
 	}
 
@@ -354,6 +409,21 @@ void FileBrowser::expandItems(const QList<QString>& expandedDirs, QTreeWidgetIte
 }
 
 
+
+void FileBrowser::addLibraryFolder()
+{
+	if (!m_libraryCategory.has_value()) { return; }
+	const QString startDir = !m_userDir.isEmpty() ? m_userDir : QDir::homePath();
+	const QString chosen = QFileDialog::getExistingDirectory(
+		this,
+		tr("Add %1 Library Folder").arg(WorkstationPaths::categoryLabel(*m_libraryCategory)),
+		startDir,
+		QFileDialog::ShowDirsOnly | QFileDialog::DontResolveSymlinks);
+	if (!chosen.isEmpty())
+	{
+		WorkstationPaths::instance().addAdditionalPath(*m_libraryCategory, chosen);
+	}
+}
 
 void FileBrowser::giveFocusToFilter()
 {
@@ -685,6 +755,17 @@ void FileBrowserTreeWidget::contextMenuEvent(QContextMenuEvent* e)
 		else
 		{
 			contextMenu.addAction(QIcon(embed::getIconPixmap("star")), tr("Add favorite folder"), [path] { ConfigManager::inst()->addFavoriteItem(path); });
+		}
+
+		const QString customRootPath = dir->data(0, Qt::UserRole).toString();
+		if (m_libraryCategory.has_value() && !customRootPath.isEmpty())
+		{
+			contextMenu.addSeparator();
+			const LibraryCategory category = *m_libraryCategory;
+			contextMenu.addAction(QIcon(embed::getIconPixmap("cancel")), tr("Remove folder from library"),
+				[category, customRootPath] {
+					WorkstationPaths::instance().removeAdditionalPath(category, customRootPath);
+				});
 		}
 		break;
 	}

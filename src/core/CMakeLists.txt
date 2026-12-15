@@ -62,6 +62,7 @@ set(MXM_SRCS
 	core/PlayHandle.cpp
 	core/Plugin.cpp
 	core/PluginBusRouting.cpp
+	core/PluginCatalog.cpp
 	core/PluginIssue.cpp
 	core/PluginFactory.cpp
 	core/PresetPreviewPlayHandle.cpp
@@ -95,6 +96,7 @@ set(MXM_SRCS
 	core/Clip.cpp
 	core/ValueBuffer.cpp
 	core/VstSyncController.cpp
+	core/WorkstationPaths.cpp
 	core/StepRecorder.cpp
 
 	core/audio/AudioAlsa.cpp

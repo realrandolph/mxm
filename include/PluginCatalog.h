@@ -1,0 +1,142 @@
+/*
+ * PluginCatalog.h - Unified cross-format plugin catalog, scanning & diagnostics (#3)
+ *
+ * Copyright (c) 2026 MXM contributors
+ *
+ * This file is part of MXM (Musica ex Machina), a fork of LMMS - https://lmms.io
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public
+ * License along with this program (see COPYING); if not, write to the
+ * Free Software Foundation, Inc., 51 Franklin Street, Fifth Floor,
+ * Boston, MA 02110-1301 USA.
+ */
+
+#ifndef MXM_PLUGIN_CATALOG_H
+#define MXM_PLUGIN_CATALOG_H
+
+#include <functional>
+#include <map>
+#include <mutex>
+#include <optional>
+#include <vector>
+
+#include <QObject>
+#include <QString>
+#include <QVector>
+
+#include "Plugin.h"
+#include "WorkstationPaths.h"
+#include "mxm_export.h"
+
+namespace mxm
+{
+
+enum class PluginFormat
+{
+	Native,
+	Ladspa,
+	Lv2,
+	Vst2,
+	Vst3,
+	Clap
+};
+
+enum class PluginStatus
+{
+	Available,
+	Unavailable,
+	Failed,
+	Blocked
+};
+
+struct PluginCatalogEntry
+{
+	QString id;
+	QString name;
+	QString vendor;
+	QString category;
+	PluginFormat format = PluginFormat::Native;
+	Plugin::Type pluginType = Plugin::Type::Undefined;
+	PluginStatus status = PluginStatus::Available;
+	QString location;
+	QString diagnostic;
+	QString hostDescriptorName;
+
+	bool isInstrument() const { return pluginType == Plugin::Type::Instrument; }
+	bool isEffect() const { return pluginType == Plugin::Type::Effect; }
+};
+
+//! Application-core plugin inventory, coordinated scanner, and diagnostics service.
+//! Independent of Qt widgets so GUI browsers, headless CLI, and MCP share one source of truth.
+class MXM_EXPORT PluginCatalog : public QObject
+{
+	Q_OBJECT
+public:
+	//! Callback registered by format hosts (e.g. VST3, future CLAP) to supply
+	//! discovered entries and failure diagnostics into the shared catalog.
+	//! @p forceRescan requests re-probing search roots from WorkstationPaths.
+	using FormatProvider = std::function<void(bool forceRescan, std::vector<PluginCatalogEntry>& out)>;
+
+	static PluginCatalog& instance();
+
+	static QString formatLabel(PluginFormat format);
+	static QString statusLabel(PluginStatus status);
+	static std::optional<PluginFormat> formatForLibraryCategory(LibraryCategory category);
+
+	//! Registers a format-specific discovery provider (replaces any prior provider for @p format).
+	void registerFormatProvider(PluginFormat format, FormatProvider provider);
+
+	//! Rebuilds the catalog snapshot from currently cached provider state (fast, non-destructive).
+	void refresh();
+
+	//! Runs a coordinated scan/rescan across all formats or a single format,
+	//! consuming WorkstationPaths and emitting progress and completion signals.
+	void rescan(std::optional<PluginFormat> format = std::nullopt);
+
+	//! Queries catalog entries with optional search text (matches name, vendor, category, format, diagnostic),
+	//! type, format, and status filters.
+	QVector<PluginCatalogEntry> query(
+		const QString& searchText = {},
+		std::optional<Plugin::Type> type = std::nullopt,
+		std::optional<PluginFormat> format = std::nullopt,
+		std::optional<PluginStatus> status = std::nullopt) const;
+
+	//! Returns all Unavailable, Failed, and Blocked entries across all formats.
+	QVector<PluginCatalogEntry> diagnostics() const;
+
+	int availableCount() const;
+	int diagnosticCount() const;
+	bool isScanning() const { return m_scanning; }
+
+signals:
+	void scanStarted();
+	void scanProgress(int current, int total, const QString& stage);
+	void catalogUpdated();
+
+private:
+	explicit PluginCatalog(QObject* parent = nullptr);
+
+	void scanInternal(bool forceRescan, std::optional<PluginFormat> targetFormat);
+	void collectNativeAndSubPluginEntries(std::vector<PluginCatalogEntry>& out) const;
+	void collectLv2Entries(bool forceRescan, std::vector<PluginCatalogEntry>& out) const;
+	void collectVst2AndClapPathDiagnostics(std::vector<PluginCatalogEntry>& out) const;
+
+	mutable std::mutex m_mutex;
+	std::map<PluginFormat, FormatProvider> m_providers;
+	std::vector<PluginCatalogEntry> m_entries;
+	bool m_scanning = false;
+};
+
+} // namespace mxm
+
+#endif // MXM_PLUGIN_CATALOG_H

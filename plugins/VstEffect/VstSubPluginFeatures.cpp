@@ -25,11 +25,15 @@
  */
 
 #include <QDir>
+#include <QDirIterator>
+#include <QFileInfo>
 #include <QLabel>
+#include <QSet>
 
 #include "VstSubPluginFeatures.h"
 #include "ConfigManager.h"
 #include "Effect.h"
+#include "WorkstationPaths.h"
 
 namespace mxm
 {
@@ -56,45 +60,55 @@ void VstSubPluginFeatures::fillDescriptionWidget( QWidget * _parent,
 void VstSubPluginFeatures::listSubPluginKeys( const Plugin::Descriptor * _desc,
 														KeyList & _kl ) const
 {
-	auto dlls = new QStringList();
-	const QString path = QString("");
-	addPluginsFromDir(dlls, path );
+	QStringList dlls;
+	addPluginsFromDir(&dlls, QString());
 	// TODO: eval m_type
-	for( QStringList::ConstIterator it = dlls->begin();
-							it != dlls->end(); ++it )
+	for (const QString& file : dlls)
 	{
 		EffectKey::AttributeMap am;
-		am["file"] = *it;
-		_kl.push_back( Key( _desc, QFileInfo( *it ).baseName(), am ) );
+		am["file"] = file;
+		_kl.push_back( Key( _desc, QFileInfo( file ).baseName(), am ) );
 	}
-	delete dlls;
 }
 
 void VstSubPluginFeatures::addPluginsFromDir( QStringList* filenames, QString path ) const
 {
-	QStringList dirs = QDir ( ConfigManager::inst()->vstDir() + path ).
-				entryList( QStringList() << "*" ,
-						   QDir::Dirs, QDir::Name );
-	for( int i = 0; i < dirs.size(); i++ )
+	Q_UNUSED(path)
+	const QStringList filters = {
+		QStringLiteral("*.dll")
+#ifdef MXM_BUILD_LINUX
+		, QStringLiteral("*.so")
+#endif
+	};
+
+	const QString primaryRoot = WorkstationPaths::normalizePath(ConfigManager::inst()->vstDir());
+	const QStringList roots = WorkstationPaths::instance().resolvedPaths(LibraryCategory::Vst2, true);
+	QSet<QString> seenFiles;
+
+	for (const QString& root : roots)
 	{
-		if( dirs.at( i )[0] != '.' )
+		QDir rootDir(root);
+		QDirIterator it(root, filters, QDir::Files, QDirIterator::Subdirectories);
+		while (it.hasNext())
 		{
-			addPluginsFromDir( filenames, path+QDir::separator() + dirs.at( i ) );
+			const QString absPath = it.next();
+			const QString dedupeKey = WorkstationPaths::canonicalDedupeKey(absPath);
+			if (seenFiles.contains(dedupeKey)) { continue; }
+			seenFiles.insert(dedupeKey);
+
+			// Preserve relative paths for the default VST directory (project compatibility);
+			// store absolute paths for additional/standard roots outside vstDir.
+			if (!primaryRoot.isEmpty() && WorkstationPaths::canonicalDedupeKey(root) == WorkstationPaths::canonicalDedupeKey(primaryRoot))
+			{
+				filenames->append(rootDir.relativeFilePath(absPath));
+			}
+			else
+			{
+				filenames->append(absPath);
+			}
 		}
 	}
-	QStringList dlls = QDir( ConfigManager::inst()->vstDir() + path ).
-				entryList( QStringList() << "*.dll"
-#ifdef MXM_BUILD_LINUX
-										 << "*.so"
-#endif
-						,
-						QDir::Files, QDir::Name );
-	for( int i = 0; i < dlls.size(); i++ )
-	{
-		QString fName = path + QDir::separator() + dlls.at( i );
-		fName.remove( 0, 1 );
-		filenames->append( fName );
-	}
+	filenames->sort(Qt::CaseInsensitive);
 }
 
 

@@ -20,6 +20,7 @@ set(MXM_TESTS
 	src/core/MxmPluginBridgeTest.cpp
 	src/core/NoteTest.cpp
 	src/core/PerTrackRecordingTest.cpp
+	src/core/PluginCatalogTest.cpp
 	src/core/ProjectVersionTest.cpp
 	src/core/RecordingSessionTest.cpp
 	src/core/RelativePathsTest.cpp
@@ -31,7 +32,8 @@ set(MXM_TESTS
 	src/core/StereoEffectAdapterTest.cpp
 	src/core/StereoDelayTest.cpp
 	src/core/SurroundHrtfTest.cpp
-	 src/core/TimelineTest.cpp
+	src/core/TimelineTest.cpp
+	src/core/WorkstationPathsTest.cpp
 	src/gui/ModernUiLayoutTest.cpp
 	src/tracks/AutomationTrackTest.cpp
 )

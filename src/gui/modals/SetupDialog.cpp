@@ -25,11 +25,15 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QFileDialog>
+#include <QFileInfo>
 #include <QGroupBox>
 #include <QImageReader>
 #include <QLabel>
 #include <QLayout>
 #include <QLineEdit>
+#include <QListWidget>
+#include <QPushButton>
 #include <QScrollArea>
 
 #include <vector>
@@ -874,6 +878,111 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 		SLOT(openBackgroundPicFile()),
 		m_backgroundPicFileLineEdit);
 
+	auto addMultiPathSection = [&](const QString& groupTitle, const QList<LibraryCategory>& categories) {
+		auto* sectionBox = new QGroupBox(groupTitle, pathSelectors);
+		auto* sectionLayout = new QVBoxLayout(sectionBox);
+		sectionLayout->setContentsMargins(8, 12, 8, 8);
+		sectionLayout->setSpacing(8);
+
+		for (LibraryCategory cat : categories)
+		{
+			auto* catLayout = new QVBoxLayout();
+			catLayout->setContentsMargins(0, 0, 0, 0);
+			catLayout->setSpacing(4);
+
+			auto* headerRow = new QHBoxLayout();
+			headerRow->setContentsMargins(0, 0, 0, 0);
+			headerRow->setSpacing(6);
+
+			auto* titleLbl = new QLabel(WorkstationPaths::categoryLabel(cat), sectionBox);
+			titleLbl->setStyleSheet(QStringLiteral("font-weight: 600;"));
+			headerRow->addWidget(titleLbl);
+			headerRow->addStretch(1);
+
+			auto* addBtn = new QPushButton(embed::getIconPixmap("add_folder", 14, 14), tr("Add Folder"), sectionBox);
+			addBtn->setCursor(Qt::PointingHandCursor);
+			addBtn->setToolTip(tr("Add an additional %1 search directory").arg(WorkstationPaths::categoryLabel(cat)));
+			auto* removeBtn = new QPushButton(tr("Remove"), sectionBox);
+			removeBtn->setCursor(Qt::PointingHandCursor);
+			removeBtn->setToolTip(tr("Remove selected search root (files on disk are never deleted)"));
+			removeBtn->setEnabled(false);
+
+			headerRow->addWidget(addBtn);
+			headerRow->addWidget(removeBtn);
+			catLayout->addLayout(headerRow);
+
+			QStringList builtIns = WorkstationPaths::instance().standardPaths(cat);
+			const QStringList envPaths = WorkstationPaths::instance().environmentPaths(cat);
+			for (const QString& ep : envPaths)
+			{
+				builtIns << (ep + tr(" (env)"));
+			}
+			auto* standardLbl = new QLabel(
+				builtIns.isEmpty()
+					? tr("Standard: none")
+					: tr("Standard: %1").arg(builtIns.join(QStringLiteral(", "))),
+				sectionBox);
+			standardLbl->setWordWrap(true);
+			standardLbl->setStyleSheet(QStringLiteral("color: #8f9db2; font-size: 10px;"));
+			catLayout->addWidget(standardLbl);
+
+			auto* listWidget = new QListWidget(sectionBox);
+			listWidget->setMaximumHeight(76);
+			listWidget->setSelectionMode(QAbstractItemView::SingleSelection);
+			listWidget->setAccessibleName(tr("Additional %1 folders").arg(WorkstationPaths::categoryLabel(cat)));
+			for (const QString& p : WorkstationPaths::instance().additionalPaths(cat))
+			{
+				auto* item = new QListWidgetItem(QDir::toNativeSeparators(p), listWidget);
+				item->setData(Qt::UserRole, p);
+				if (!QFileInfo(p).isDir())
+				{
+					item->setToolTip(tr("Directory currently unavailable on disk"));
+					item->setForeground(QColor(0xf5, 0xa6, 0x23));
+				}
+			}
+			m_additionalPathLists.insert(cat, listWidget);
+			catLayout->addWidget(listWidget);
+
+			connect(listWidget, &QListWidget::currentRowChanged, removeBtn, [removeBtn](int row) {
+				removeBtn->setEnabled(row >= 0);
+			});
+			connect(addBtn, &QPushButton::clicked, this, [this, cat, listWidget] {
+				const QString chosen = QFileDialog::getExistingDirectory(
+					this,
+					tr("Add %1 Folder").arg(WorkstationPaths::categoryLabel(cat)),
+					QDir::homePath(),
+					QFileDialog::ShowDirsOnly | QFileDialog::DontResolveSymlinks);
+				if (chosen.isEmpty()) { return; }
+				const QString norm = WorkstationPaths::normalizePath(chosen);
+				const QString key = WorkstationPaths::canonicalDedupeKey(norm);
+				for (int i = 0; i < listWidget->count(); ++i)
+				{
+					if (WorkstationPaths::canonicalDedupeKey(listWidget->item(i)->data(Qt::UserRole).toString()) == key)
+					{
+						return;
+					}
+				}
+				auto* item = new QListWidgetItem(QDir::toNativeSeparators(norm), listWidget);
+				item->setData(Qt::UserRole, norm);
+			});
+			connect(removeBtn, &QPushButton::clicked, this, [listWidget] {
+				delete listWidget->takeItem(listWidget->currentRow());
+			});
+
+			sectionLayout->addLayout(catLayout);
+		}
+
+		pathSelectorsLayout->addWidget(sectionBox);
+		pathSelectorsLayout->addSpacing(10);
+	};
+
+	addMultiPathSection(tr("Additional Library Folders"), {
+		LibraryCategory::Samples, LibraryCategory::Presets, LibraryCategory::Projects
+	});
+	addMultiPathSection(tr("Additional Plugin Search Paths"), {
+		LibraryCategory::Vst2, LibraryCategory::Vst3, LibraryCategory::Lv2, LibraryCategory::Clap
+	});
+
 	pathSelectorsLayout->addStretch();
 
 	pathSelectors->setLayout(pathSelectorsLayout);
@@ -1063,6 +1172,17 @@ void SetupDialog::accept()
 		it != m_midiIfaceSetupWidgets.end(); ++it)
 	{
 		it.value()->saveSettings();
+	}
+	// Persist workstation additional library & plugin search paths.
+	for (auto it = m_additionalPathLists.cbegin(); it != m_additionalPathLists.cend(); ++it)
+	{
+		QStringList updated;
+		QListWidget* listWidget = it.value();
+		for (int i = 0; i < listWidget->count(); ++i)
+		{
+			updated.append(listWidget->item(i)->data(Qt::UserRole).toString());
+		}
+		WorkstationPaths::instance().setAdditionalPaths(it.key(), updated);
 	}
 	ConfigManager::inst()->saveConfigFile();
 }

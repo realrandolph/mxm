@@ -159,17 +159,17 @@ MainWindow::MainWindow() :
 	sideBar->appendTab(new FileBrowser(FileBrowser::Type::Normal,
 		confMgr->userProjectsDir() + "*" + confMgr->factoryProjectsDir(), "*.mmp *.mmpz *.xml *.mid *.mpt",
 		tr("Projects"), embed::getIconPixmap("project_file"), splitter, false,
-		confMgr->userProjectsDir(), confMgr->factoryProjectsDir()));
+		confMgr->userProjectsDir(), confMgr->factoryProjectsDir(), LibraryCategory::Projects));
 
 	sideBar->appendTab(new FileBrowser(FileBrowser::Type::Normal,
 		confMgr->userSamplesDir() + "*" + confMgr->factorySamplesDir(), FileItem::defaultFilters(), tr("Samples"),
 		embed::getIconPixmap("sample_file"), splitter, false,
-		confMgr->userSamplesDir(), confMgr->factorySamplesDir()));
+		confMgr->userSamplesDir(), confMgr->factorySamplesDir(), LibraryCategory::Samples));
 
 	sideBar->appendTab(new FileBrowser(FileBrowser::Type::Normal,
 		confMgr->userPresetsDir() + "*" + confMgr->factoryPresetsDir(), "*.xpf *.cs.xml *.xiz *.lv2", tr("Presets"),
 		embed::getIconPixmap("preset_file"), splitter, false,
-		confMgr->userPresetsDir(), confMgr->factoryPresetsDir()));
+		confMgr->userPresetsDir(), confMgr->factoryPresetsDir(), LibraryCategory::Presets));
 
 	sideBar->appendTab(new FileBrowser(FileBrowser::Type::Normal, QDir::homePath(), FileItem::defaultFilters(),
 		tr("Home"), embed::getIconPixmap("home"), splitter, false));

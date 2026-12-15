@@ -83,6 +83,7 @@ class Lv2Manager
 {
 public:
 	void initPlugins();
+	void rescan();
 	void startPluginIndexing();
 	bool indexPluginBatch(std::size_t maxPlugins);
 	bool isPluginIndexReady() const { return m_pluginsReady; }
@@ -100,19 +101,25 @@ public:
 		//! use only for std::map internals
 		Lv2Info() : m_plugin(nullptr) {}
 		//! ctor used inside Lv2Manager
-		Lv2Info(const LilvPlugin* plug, Plugin::Type type, bool valid) :
-			m_plugin(plug), m_type(type), m_valid(valid) {}
+		Lv2Info(const LilvPlugin* plug, Plugin::Type type, bool valid,
+			bool blocked = false, QString diagnostic = {}) :
+			m_plugin(plug), m_type(type), m_valid(valid),
+			m_blocked(blocked), m_diagnostic(std::move(diagnostic)) {}
 		Lv2Info(Lv2Info&& other) = default;
 		Lv2Info& operator=(Lv2Info&& other) = default;
 
 		const LilvPlugin* plugin() const { return m_plugin; }
 		Plugin::Type type() const { return m_type; }
 		bool isValid() const { return m_valid; }
+		bool isBlocked() const { return m_blocked; }
+		const QString& diagnostic() const { return m_diagnostic; }
 
 	private:
 		const LilvPlugin* m_plugin;
 		Plugin::Type m_type;
 		bool m_valid = false;
+		bool m_blocked = false;
+		QString m_diagnostic;
 	};
 
 	//! Return descriptor with URI @p uri or nullptr if none exists
@@ -157,6 +164,7 @@ public:
 
 private:
 	struct PluginIndexState;
+	void loadWorld();
 	void beginPluginIndexing();
 	void finishPluginIndexing();
 

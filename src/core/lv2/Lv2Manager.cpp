@@ -53,6 +53,7 @@
 #include "Engine.h"
 #include "Plugin.h"
 #include "Lv2ControlBase.h"
+#include "WorkstationPaths.h"
 #include "Lv2Options.h"
 #include "PluginIssue.h"
 
@@ -236,7 +237,7 @@ Lv2Manager::Lv2Manager() :
 	m_debug = (dbgStr && *dbgStr);
 
 	m_world = lilv_world_new();
-	lilv_world_load_all(m_world);
+	loadWorld();
 
 	m_supportedFeatureURIs.insert(LV2_URID__map);
 	m_supportedFeatureURIs.insert(LV2_URID__unmap);
@@ -268,6 +269,32 @@ Lv2Manager::Lv2Manager() :
 Lv2Manager::~Lv2Manager()
 {
 	lilv_world_free(m_world);
+}
+
+void Lv2Manager::loadWorld()
+{
+	const QStringList lv2Paths = WorkstationPaths::instance().resolvedPaths(LibraryCategory::Lv2, true);
+	if (!lv2Paths.isEmpty())
+	{
+		const QByteArray joined = lv2Paths.join(QDir::listSeparator()).toLocal8Bit();
+		AutoLilvNode pathNode(lilv_new_string(m_world, joined.constData()));
+		lilv_world_set_option(m_world, LILV_OPTION_LV2_PATH, pathNode.get());
+	}
+	lilv_world_load_all(m_world);
+}
+
+void Lv2Manager::rescan()
+{
+	m_pluginIndexState.reset();
+	m_lv2InfoMap.clear();
+	m_pluginsReady = false;
+	if (m_world)
+	{
+		lilv_world_free(m_world);
+	}
+	m_world = lilv_world_new();
+	loadWorld();
+	initPlugins();
 }
 
 
@@ -386,11 +413,13 @@ bool Lv2Manager::indexPluginBatch(std::size_t maxPlugins)
 		Plugin::Type type;
 		bool valid;
 		bool isBlocked;
+		QString diagnostic;
 		if (cacheHit)
 		{
 			type = static_cast<Plugin::Type>(cachedType);
 			valid = cached.value("valid").toBool();
 			isBlocked = cached.value("blocked").toBool();
+			diagnostic = cached.value("diagnostic").toString();
 		}
 		else
 		{
@@ -402,6 +431,15 @@ bool Lv2Manager::indexPluginBatch(std::size_t maxPlugins)
 			valid = issues.empty();
 			isBlocked = std::any_of(issues.begin(), issues.end(),
 				[](const PluginIssue& issue) { return issue.type() == PluginIssueType::Blocked; });
+			if (!issues.empty())
+			{
+				QStringList parts;
+				for (const PluginIssue& issue : issues)
+				{
+					parts << issue.description();
+				}
+				diagnostic = parts.join(QStringLiteral("; "));
+			}
 			if (m_debug && !issues.empty())
 			{
 				qDebug() << "Lv2 plugin" << qStringFromPluginNode(curPlug, lilv_plugin_get_name)
@@ -416,10 +454,11 @@ bool Lv2Manager::indexPluginBatch(std::size_t maxPlugins)
 			record.insert("type", static_cast<int>(type));
 			record.insert("valid", valid);
 			record.insert("blocked", isBlocked);
+			if (!diagnostic.isEmpty()) { record.insert("diagnostic", diagnostic); }
 			state.updatedPlugins.insert(QString::fromStdString(pluginUri), record);
 		}
 
-		Lv2Info info(curPlug, type, valid);
+		Lv2Info info(curPlug, type, valid, isBlocked, diagnostic);
 
 		m_lv2InfoMap[pluginUri] = std::move(info);
 		if (valid) { ++state.pluginsLoaded; }

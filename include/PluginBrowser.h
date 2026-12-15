@@ -43,16 +43,28 @@ public:
 	~PluginBrowser() override = default;
 	void populatePlugins();
 
+	//! Opens the unified cross-format plugin diagnostics and rescan dialog.
+	static void showDiagnosticsDialog(QWidget* parent);
+
 private slots:
 	void onFilterChanged( const QString & filter );
+	void addPluginFolder();
+	void managePluginFolders();
+	void rescanPlugins();
+	void openDiagnostics();
+	void refreshCatalogView();
 
 private:
 	void addPlugins();
 	void updateRootVisibility( int index );
 	void updateRootVisibilities();
+	void updateStatusSummary();
 
 	QWidget * m_view;
 	QTreeWidget * m_descTree;
+	class QLabel* m_statusLabel = nullptr;
+	class QLineEdit* m_searchBar = nullptr;
+	class QPushButton* m_diagButton = nullptr;
 };
 
 

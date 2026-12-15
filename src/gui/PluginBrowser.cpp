@@ -24,25 +24,200 @@
 
 #include "PluginBrowser.h"
 
+#include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QDir>
+#include <QFileDialog>
+#include <QHBoxLayout>
 #include <QHeaderView>
+#include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPushButton>
 #include <QStyleOption>
+#include <QTableWidget>
 #include <QTreeWidget>
+#include <QVBoxLayout>
 
 #include "embed.h"
 #include "Engine.h"
 #include "InstrumentTrack.h"
+#include "PluginCatalog.h"
+#include "PluginFactory.h"
+#include "SetupDialog.h"
 #include "Song.h"
 #include "StringPairDrag.h"
 #include "TrackContainerView.h"
-#include "PluginFactory.h"
+#include "WorkstationPaths.h"
 
 namespace mxm::gui
 {
+
+namespace
+{
+
+class PluginDiagnosticsDialog : public QDialog
+{
+public:
+	explicit PluginDiagnosticsDialog(QWidget* parent = nullptr)
+		: QDialog(parent)
+	{
+		setWindowTitle(PluginBrowser::tr("Plugin Catalog & Diagnostics"));
+		resize(760, 460);
+
+		auto* layout = new QVBoxLayout(this);
+		layout->setContentsMargins(10, 10, 10, 10);
+		layout->setSpacing(8);
+
+		auto* topBar = new QHBoxLayout();
+		topBar->setSpacing(6);
+
+		m_searchEdit = new QLineEdit(this);
+		m_searchEdit->setPlaceholderText(PluginBrowser::tr("Filter by plugin name, vendor, format, or diagnostic..."));
+		m_searchEdit->setClearButtonEnabled(true);
+		m_searchEdit->setAccessibleName(PluginBrowser::tr("Filter plugin catalog"));
+
+		m_formatCombo = new QComboBox(this);
+		m_formatCombo->addItem(PluginBrowser::tr("All Formats"), -1);
+		m_formatCombo->addItem(QStringLiteral("MXM"), static_cast<int>(PluginFormat::Native));
+		m_formatCombo->addItem(QStringLiteral("LADSPA"), static_cast<int>(PluginFormat::Ladspa));
+		m_formatCombo->addItem(QStringLiteral("LV2"), static_cast<int>(PluginFormat::Lv2));
+		m_formatCombo->addItem(QStringLiteral("VST2"), static_cast<int>(PluginFormat::Vst2));
+		m_formatCombo->addItem(QStringLiteral("VST3"), static_cast<int>(PluginFormat::Vst3));
+		m_formatCombo->addItem(QStringLiteral("CLAP"), static_cast<int>(PluginFormat::Clap));
+		m_formatCombo->setAccessibleName(PluginBrowser::tr("Filter by plugin format"));
+
+		m_statusCombo = new QComboBox(this);
+		m_statusCombo->addItem(PluginBrowser::tr("Issues Only"), -2);
+		m_statusCombo->addItem(PluginBrowser::tr("All Statuses"), -1);
+		m_statusCombo->addItem(PluginBrowser::tr("Available"), static_cast<int>(PluginStatus::Available));
+		m_statusCombo->addItem(PluginBrowser::tr("Unavailable"), static_cast<int>(PluginStatus::Unavailable));
+		m_statusCombo->addItem(PluginBrowser::tr("Failed"), static_cast<int>(PluginStatus::Failed));
+		m_statusCombo->addItem(PluginBrowser::tr("Blocked"), static_cast<int>(PluginStatus::Blocked));
+		m_statusCombo->setAccessibleName(PluginBrowser::tr("Filter by plugin status"));
+
+		topBar->addWidget(m_searchEdit, 1);
+		topBar->addWidget(m_formatCombo);
+		topBar->addWidget(m_statusCombo);
+		layout->addLayout(topBar);
+
+		m_summaryLabel = new QLabel(this);
+		layout->addWidget(m_summaryLabel);
+
+		m_table = new QTableWidget(this);
+		m_table->setColumnCount(5);
+		m_table->setHorizontalHeaderLabels({
+			PluginBrowser::tr("Plugin"),
+			PluginBrowser::tr("Format"),
+			PluginBrowser::tr("Status"),
+			PluginBrowser::tr("Location"),
+			PluginBrowser::tr("Diagnostic")
+		});
+		m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+		m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
+		m_table->setSelectionMode(QAbstractItemView::SingleSelection);
+		m_table->setAlternatingRowColors(true);
+		m_table->verticalHeader()->hide();
+		m_table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+		m_table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+		m_table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+		m_table->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Interactive);
+		m_table->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Stretch);
+		layout->addWidget(m_table, 1);
+
+		auto* bottomBar = new QHBoxLayout();
+		auto* rescanBtn = new QPushButton(PluginBrowser::tr("Rescan Plugins"), this);
+		rescanBtn->setToolTip(PluginBrowser::tr("Re-scan all configured plugin search paths"));
+		auto* foldersBtn = new QPushButton(PluginBrowser::tr("Manage Folders..."), this);
+		foldersBtn->setToolTip(PluginBrowser::tr("Open Settings -> Paths to manage plugin search folders"));
+		auto* closeBtn = new QPushButton(PluginBrowser::tr("Close"), this);
+
+		bottomBar->addWidget(rescanBtn);
+		bottomBar->addWidget(foldersBtn);
+		bottomBar->addStretch(1);
+		bottomBar->addWidget(closeBtn);
+		layout->addLayout(bottomBar);
+
+		connect(m_searchEdit, &QLineEdit::textChanged, this, [this] { populate(); });
+		connect(m_formatCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this] { populate(); });
+		connect(m_statusCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this] { populate(); });
+		connect(rescanBtn, &QPushButton::clicked, this, [] { PluginCatalog::instance().rescan(); });
+		connect(foldersBtn, &QPushButton::clicked, this, [this]
+		{
+			SetupDialog sd(SetupDialog::ConfigTab::PathsSettings);
+			sd.exec();
+		});
+		connect(closeBtn, &QPushButton::clicked, this, &QDialog::accept);
+		connect(&PluginCatalog::instance(), &PluginCatalog::catalogUpdated, this, [this] { populate(); });
+
+		populate();
+	}
+
+private:
+	void populate()
+	{
+		auto& catalog = PluginCatalog::instance();
+		const int formatData = m_formatCombo->currentData().toInt();
+		const int statusData = m_statusCombo->currentData().toInt();
+
+		std::optional<PluginFormat> formatFilter;
+		if (formatData >= 0)
+		{
+			formatFilter = static_cast<PluginFormat>(formatData);
+		}
+
+		std::optional<PluginStatus> statusFilter;
+		if (statusData >= 0)
+		{
+			statusFilter = static_cast<PluginStatus>(statusData);
+		}
+
+		QVector<PluginCatalogEntry> entries = catalog.query(
+			m_searchEdit->text(), std::nullopt, formatFilter, statusFilter);
+
+		if (statusData == -2)
+		{
+			QVector<PluginCatalogEntry> onlyIssues;
+			onlyIssues.reserve(entries.size());
+			for (const auto& entry : entries)
+			{
+				if (entry.status != PluginStatus::Available)
+				{
+					onlyIssues.push_back(entry);
+				}
+			}
+			entries = std::move(onlyIssues);
+		}
+
+		m_summaryLabel->setText(PluginBrowser::tr("%1 available • %2 diagnostics • showing %3")
+			.arg(catalog.availableCount())
+			.arg(catalog.diagnosticCount())
+			.arg(entries.size()));
+
+		m_table->setRowCount(entries.size());
+		for (int row = 0; row < entries.size(); ++row)
+		{
+			const auto& e = entries[row];
+			m_table->setItem(row, 0, new QTableWidgetItem(e.name));
+			m_table->setItem(row, 1, new QTableWidgetItem(PluginCatalog::formatLabel(e.format)));
+			m_table->setItem(row, 2, new QTableWidgetItem(PluginCatalog::statusLabel(e.status)));
+			m_table->setItem(row, 3, new QTableWidgetItem(e.location));
+			m_table->setItem(row, 4, new QTableWidgetItem(e.diagnostic));
+		}
+	}
+
+	QLineEdit* m_searchEdit = nullptr;
+	QComboBox* m_formatCombo = nullptr;
+	QComboBox* m_statusCombo = nullptr;
+	QLabel* m_summaryLabel = nullptr;
+	QTableWidget* m_table = nullptr;
+};
+
+} // namespace
 
 
 PluginBrowser::PluginBrowser( QWidget * _parent ) :
@@ -58,6 +233,28 @@ PluginBrowser::PluginBrowser( QWidget * _parent ) :
 	view_layout->setContentsMargins(0, 0, 0, 0);
 	view_layout->setSpacing( 6 );
 
+	auto* actionRow = new QHBoxLayout();
+	actionRow->setContentsMargins(0, 0, 0, 0);
+	actionRow->setSpacing(4);
+
+	auto* addFolderBtn = new QPushButton(tr("+ Folder"), m_view);
+	addFolderBtn->setToolTip(tr("Add an external plugin folder (VST2, VST3, LV2, CLAP)"));
+	addFolderBtn->setAccessibleName(tr("Add plugin folder"));
+	connect(addFolderBtn, &QPushButton::clicked, this, &PluginBrowser::addPluginFolder);
+
+	auto* rescanBtn = new QPushButton(tr("Rescan"), m_view);
+	rescanBtn->setToolTip(tr("Rescan all plugin search paths"));
+	rescanBtn->setAccessibleName(tr("Rescan plugins"));
+	connect(rescanBtn, &QPushButton::clicked, this, &PluginBrowser::rescanPlugins);
+
+	m_diagButton = new QPushButton(tr("Status"), m_view);
+	m_diagButton->setToolTip(tr("View unified plugin catalog, missing paths, and scan diagnostics"));
+	m_diagButton->setAccessibleName(tr("Open plugin catalog diagnostics"));
+	connect(m_diagButton, &QPushButton::clicked, this, &PluginBrowser::openDiagnostics);
+
+	actionRow->addWidget(addFolderBtn);
+	actionRow->addWidget(rescanBtn);
+	actionRow->addWidget(m_diagButton);
 
 	auto hint = new QLabel( tr( "Drag an instrument "
 					"into either the Song Editor, the "
@@ -66,11 +263,15 @@ PluginBrowser::PluginBrowser( QWidget * _parent ) :
 								m_view );
 	hint->setWordWrap( true );
 
-	auto searchBar = new QLineEdit(m_view);
-	searchBar->setPlaceholderText(tr("Search"));
-	searchBar->setMaxLength(64);
-	searchBar->setClearButtonEnabled(true);
-	searchBar->addAction(embed::getIconPixmap("zoom"), QLineEdit::LeadingPosition);
+	m_searchBar = new QLineEdit(m_view);
+	m_searchBar->setPlaceholderText(tr("Search name, format..."));
+	m_searchBar->setMaxLength(64);
+	m_searchBar->setClearButtonEnabled(true);
+	m_searchBar->addAction(embed::getIconPixmap("zoom"), QLineEdit::LeadingPosition);
+	m_searchBar->setAccessibleName(tr("Search instrument plugins"));
+
+	m_statusLabel = new QLabel(m_view);
+	m_statusLabel->setWordWrap(true);
 
 	m_descTree = new QTreeWidget( m_view );
 	m_descTree->setColumnCount( 1 );
@@ -81,13 +282,31 @@ PluginBrowser::PluginBrowser( QWidget * _parent ) :
 	loadingItem->setText(0, tr("Loading plugins…"));
 	loadingItem->setFlags(Qt::NoItemFlags);
 
-	connect( searchBar, SIGNAL( textEdited( const QString& ) ),
+	connect( m_searchBar, SIGNAL( textEdited( const QString& ) ),
 			this, SLOT( onFilterChanged( const QString& ) ) );
 
-	view_layout->addWidget( hint );
-	view_layout->addWidget( searchBar );
-	view_layout->addWidget( m_descTree );
+	connect(&PluginCatalog::instance(), &PluginCatalog::catalogUpdated,
+		this, &PluginBrowser::refreshCatalogView);
+	connect(&PluginCatalog::instance(), &PluginCatalog::scanProgress,
+		this, [this](int current, int total, const QString& stage)
+		{
+			if (m_statusLabel)
+			{
+				m_statusLabel->setText(tr("Scanning (%1/%2): %3").arg(current).arg(total).arg(stage));
+			}
+		});
 
+	view_layout->addLayout(actionRow);
+	view_layout->addWidget( hint );
+	view_layout->addWidget( m_searchBar );
+	view_layout->addWidget( m_statusLabel );
+	view_layout->addWidget( m_descTree );
+}
+
+void PluginBrowser::showDiagnosticsDialog(QWidget* parent)
+{
+	PluginDiagnosticsDialog dlg(parent);
+	dlg.exec();
 }
 
 void PluginBrowser::populatePlugins()
@@ -95,6 +314,104 @@ void PluginBrowser::populatePlugins()
 	addPlugins();
 	m_descTree->header()->setSectionResizeMode(QHeaderView::ResizeToContents);
 	updateRootVisibilities();
+	PluginCatalog::instance().refresh();
+	updateStatusSummary();
+	if (m_searchBar && !m_searchBar->text().isEmpty())
+	{
+		onFilterChanged(m_searchBar->text());
+	}
+}
+
+void PluginBrowser::refreshCatalogView()
+{
+	addPlugins();
+	m_descTree->header()->setSectionResizeMode(QHeaderView::ResizeToContents);
+	updateRootVisibilities();
+	updateStatusSummary();
+	if (m_searchBar && !m_searchBar->text().isEmpty())
+	{
+		onFilterChanged(m_searchBar->text());
+	}
+}
+
+void PluginBrowser::updateStatusSummary()
+{
+	const auto& catalog = PluginCatalog::instance();
+	const int avail = catalog.availableCount();
+	const int issues = catalog.diagnosticCount();
+	if (m_statusLabel)
+	{
+		m_statusLabel->setText(issues > 0
+			? tr("%1 plugins • %2 issue(s)").arg(avail).arg(issues)
+			: tr("%1 plugins available").arg(avail));
+	}
+	if (m_diagButton)
+	{
+		m_diagButton->setText(issues > 0 ? tr("Issues (%1)").arg(issues) : tr("Catalog"));
+	}
+}
+
+void PluginBrowser::addPluginFolder()
+{
+	const QString dir = QFileDialog::getExistingDirectory(
+		this, tr("Add Plugin Folder"), QDir::homePath());
+	if (dir.isEmpty())
+	{
+		return;
+	}
+
+	const QList<LibraryCategory> detected = WorkstationPaths::detectPluginFormatsInDirectory(dir);
+	if (detected.size() == 1)
+	{
+		WorkstationPaths::instance().addAdditionalPath(detected.front(), dir);
+		return;
+	}
+
+	QStringList options = {
+		tr("VST3 Plugins"),
+		tr("LV2 Plugins"),
+		tr("VST2 Plugins"),
+		tr("CLAP Plugins")
+	};
+	const QList<LibraryCategory> categories = {
+		LibraryCategory::Vst3,
+		LibraryCategory::Lv2,
+		LibraryCategory::Vst2,
+		LibraryCategory::Clap
+	};
+
+	bool ok = false;
+	const QString chosen = QInputDialog::getItem(
+		this,
+		tr("Select Plugin Format"),
+		tr("Choose which plugin format this folder provides:"),
+		options, 0, false, &ok);
+	if (!ok)
+	{
+		return;
+	}
+
+	const int idx = options.indexOf(chosen);
+	if (idx >= 0 && idx < categories.size())
+	{
+		WorkstationPaths::instance().addAdditionalPath(categories[idx], dir);
+	}
+}
+
+void PluginBrowser::managePluginFolders()
+{
+	SetupDialog sd(SetupDialog::ConfigTab::PathsSettings);
+	sd.exec();
+}
+
+void PluginBrowser::rescanPlugins()
+{
+	PluginCatalog::instance().rescan();
+}
+
+void PluginBrowser::openDiagnostics()
+{
+	showDiagnosticsDialog(this);
 }
 
 
@@ -121,20 +438,29 @@ void PluginBrowser::onFilterChanged( const QString & filter )
 	for (int rootIndex = 0; rootIndex < rootCount; ++rootIndex)
 	{
 		QTreeWidgetItem * root = m_descTree->topLevelItem( rootIndex );
+		const bool rootMatches = !filter.isEmpty() && root->text(0).contains(filter, Qt::CaseInsensitive);
+		bool anyVisible = false;
 
 		int itemCount = root->childCount();
 		for (int itemIndex = 0; itemIndex < itemCount; ++itemIndex)
 		{
 			QTreeWidgetItem * item = root->child( itemIndex );
 			auto descWidget = static_cast<PluginDescWidget*>(m_descTree->itemWidget(item, 0));
-			if (descWidget->name().contains(filter, Qt::CaseInsensitive))
+			const bool matches = filter.isEmpty()
+				|| rootMatches
+				|| descWidget->name().contains(filter, Qt::CaseInsensitive)
+				|| descWidget->toolTip().contains(filter, Qt::CaseInsensitive);
+			item->setHidden(!matches);
+			if (matches)
 			{
-				item->setHidden( false );
+				anyVisible = true;
 			}
-			else
-			{
-				item->setHidden( true );
-			}
+		}
+
+		root->setHidden(!anyVisible);
+		if (!filter.isEmpty() && anyVisible)
+		{
+			root->setExpanded(true);
 		}
 	}
 }

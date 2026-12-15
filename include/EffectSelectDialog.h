@@ -68,7 +68,8 @@ protected:
 		
 		bool nameFilterPassed = nameRegularExpression.match(name).capturedStart() != -1;
 
-		bool typeFilterPassed = type.contains(m_effectTypeFilter, Qt::CaseInsensitive);
+		bool typeFilterPassed = m_effectTypeFilter.isEmpty()
+			|| QString::compare(type, m_effectTypeFilter, Qt::CaseInsensitive) == 0;
 
 		return nameFilterPassed && typeFilterPassed;
 	}
@@ -94,6 +95,8 @@ protected slots:
 	bool eventFilter(QObject* obj, QEvent* event) override;
 
 private:
+	void populateEffects();
+
 	EffectKeyList m_effectKeys;
 	EffectKey m_currentSelection;
 
@@ -103,6 +106,7 @@ private:
 	QTableView* m_pluginList;
 	QScrollArea* m_scrollArea;
 	QLineEdit* m_filterEdit;
+	class QPushButton* m_diagButton = nullptr;
 };
 
 } // namespace mxm::gui
