@@ -18,6 +18,7 @@ set(MXM_TESTS
 	src/core/MixerLayoutTest.cpp
 	src/core/MulticoreSchedulerTest.cpp
 	src/core/MxmPluginBridgeTest.cpp
+	src/core/NoteProcessorTest.cpp
 	src/core/NoteTest.cpp
 	src/core/PerTrackRecordingTest.cpp
 	src/core/PluginCatalogTest.cpp

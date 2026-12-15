@@ -52,6 +52,7 @@ set(MXM_SRCS
 	core/ModelVisitor.cpp
 	core/Note.cpp
 	core/NotePlayHandle.cpp
+	core/NoteProcessor.cpp
 	core/Oscillator.cpp
 	core/PathUtil.cpp
 	core/PatternClip.cpp

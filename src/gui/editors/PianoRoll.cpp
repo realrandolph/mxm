@@ -29,6 +29,11 @@
 #include <QtMath>  // IWYU pragma: keep
 #include <QApplication>
 #include <QCheckBox>
+#include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QDoubleSpinBox>
+#include <QFormLayout>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QInputDialog>
@@ -40,8 +45,11 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QScrollBar>
+#include <QSpinBox>
 #include <QStyleOption>
+#include <QTimer>
 #include <QToolButton>
+#include <QVBoxLayout>
 
 #include <algorithm>
 #include <cmath>
@@ -63,6 +71,7 @@
 #include "mxm_math.h"
 #include "MainWindow.h"
 #include "MidiClip.h"
+#include "NoteProcessor.h"
 #include "PatternStore.h"
 #include "PianoView.h"
 #include "PositionLine.h"
@@ -449,6 +458,10 @@ PianoRoll::PianoRoll() :
 
 	// trigger a redraw if keymap definitions change (different keys may become disabled)
 	connect(Engine::getSong(), SIGNAL(keymapListChanged(int)), this, SLOT(update()));
+
+	m_selectAutoScrollTimer = new QTimer(this);
+	m_selectAutoScrollTimer->setInterval(25);
+	connect(m_selectAutoScrollTimer, &QTimer::timeout, this, &PianoRoll::stepSelectAutoScroll);
 }
 
 
@@ -811,6 +824,302 @@ void PianoRoll::reverseNotes()
 	update();
 	getGUI()->songEditor()->update();
 	Engine::getSong()->setModified();
+}
+
+void PianoRoll::setScaleLock(bool enabled)
+{
+	m_scaleLock = enabled;
+	update();
+}
+
+std::vector<int> PianoRoll::activeScaleIntervals() const
+{
+	std::vector<int> intervals;
+	if (m_scaleModel.value() <= 0) { return intervals; }
+
+	const auto& scale = InstrumentFunctionNoteStacking::ChordTable::getInstance()
+		.getScaleByName(m_scaleModel.currentText());
+	if (scale.isEmpty()) { return intervals; }
+
+	const int octave = trackOctaveSize();
+	for (int s = 0; s < octave; ++s)
+	{
+		if (scale.hasSemiTone(s)) { intervals.push_back(s); }
+	}
+	return intervals;
+}
+
+int PianoRoll::activeScaleRoot() const
+{
+	return m_keyModel.value() > 0 ? (m_keyModel.value() - 1) % KeysPerOctave : 0;
+}
+
+int PianoRoll::snapKeyIfScaleLocked(int key) const
+{
+	if (!m_scaleLock) { return key; }
+	const auto intervals = activeScaleIntervals();
+	if (intervals.empty()) { return key; }
+	return NoteProcessor::snapKeyToScale(key, activeScaleRoot(), intervals, trackOctaveSize());
+}
+
+void PianoRoll::applyNoteTransform(const std::function<void(NoteVector&)>& transform)
+{
+	if (!hasValidMidiClip()) { return; }
+
+	NoteVector target = getSelectedNotes();
+	if (target.empty()) { target = m_midiClip->notes(); }
+	if (target.empty()) { return; }
+
+	m_midiClip->addJournalCheckPoint();
+	transform(target);
+	m_midiClip->rearrangeAllNotes();
+	m_midiClip->updateLength();
+	m_midiClip->dataChanged();
+	update();
+	getGUI()->songEditor()->update();
+	Engine::getSong()->setModified();
+}
+
+void PianoRoll::quantizeAdvancedDialog()
+{
+	if (!hasValidMidiClip()) { return; }
+
+	QDialog dlg(this);
+	dlg.setWindowTitle(tr("Quantize Notes"));
+	auto* layout = new QVBoxLayout(&dlg);
+	auto* form = new QFormLayout();
+
+	auto* strengthSpin = new QSpinBox(&dlg);
+	strengthSpin->setRange(0, 100);
+	strengthSpin->setValue(100);
+	strengthSpin->setSuffix(QStringLiteral("%"));
+
+	auto* swingSpin = new QSpinBox(&dlg);
+	swingSpin->setRange(-50, 50);
+	swingSpin->setValue(0);
+	swingSpin->setSuffix(QStringLiteral("%"));
+
+	auto* startCheck = new QCheckBox(tr("Quantize start positions"), &dlg);
+	startCheck->setChecked(true);
+	auto* lenCheck = new QCheckBox(tr("Quantize note lengths"), &dlg);
+	lenCheck->setChecked(false);
+
+	form->addRow(tr("Strength:"), strengthSpin);
+	form->addRow(tr("Swing:"), swingSpin);
+	form->addRow(startCheck);
+	form->addRow(lenCheck);
+	layout->addLayout(form);
+
+	auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+	connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+	connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+	layout->addWidget(buttons);
+
+	if (dlg.exec() != QDialog::Accepted) { return; }
+
+	NoteProcessor::QuantizeOptions opts;
+	opts.gridTicks = std::max(1, quantization());
+	opts.strength = static_cast<float>(strengthSpin->value()) / 100.0f;
+	opts.swing = static_cast<float>(swingSpin->value()) / 100.0f;
+	opts.quantizeStart = startCheck->isChecked();
+	opts.quantizeLength = lenCheck->isChecked();
+	applyNoteTransform([&](NoteVector& notes) { NoteProcessor::quantize(notes, opts); });
+}
+
+void PianoRoll::humanizeDialog()
+{
+	if (!hasValidMidiClip()) { return; }
+
+	QDialog dlg(this);
+	dlg.setWindowTitle(tr("Humanize Notes"));
+	auto* layout = new QVBoxLayout(&dlg);
+	auto* form = new QFormLayout();
+
+	auto* timingSpin = new QSpinBox(&dlg);
+	timingSpin->setRange(0, 48);
+	timingSpin->setValue(6);
+	timingSpin->setSuffix(tr(" ticks"));
+
+	auto* velSpin = new QSpinBox(&dlg);
+	velSpin->setRange(0, 64);
+	velSpin->setValue(10);
+	velSpin->setSuffix(QStringLiteral("%"));
+
+	auto* seedSpin = new QSpinBox(&dlg);
+	seedSpin->setRange(1, 99999);
+	seedSpin->setValue(1);
+
+	form->addRow(tr("Timing jitter (±):"), timingSpin);
+	form->addRow(tr("Velocity jitter (±):"), velSpin);
+	form->addRow(tr("Random seed:"), seedSpin);
+	layout->addLayout(form);
+
+	auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+	connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+	connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+	layout->addWidget(buttons);
+
+	if (dlg.exec() != QDialog::Accepted) { return; }
+
+	NoteProcessor::HumanizeOptions opts;
+	opts.maxTimingTicks = timingSpin->value();
+	opts.maxVelocityDelta = velSpin->value();
+	opts.seed = static_cast<std::uint32_t>(seedSpin->value());
+	applyNoteTransform([&](NoteVector& notes) { NoteProcessor::humanize(notes, opts); });
+}
+
+void PianoRoll::applyLegato()
+{
+	applyNoteTransform([](NoteVector& notes)
+	{
+		NoteProcessor::applyArticulation(notes, NoteProcessor::ArticulationMode::Legato, 1.0f, 0);
+	});
+}
+
+void PianoRoll::applyStaccato()
+{
+	applyNoteTransform([](NoteVector& notes)
+	{
+		NoteProcessor::applyArticulation(notes, NoteProcessor::ArticulationMode::Staccato, 0.5f, 0);
+	});
+}
+
+void PianoRoll::velocityTransformDialog()
+{
+	if (!hasValidMidiClip()) { return; }
+
+	QDialog dlg(this);
+	dlg.setWindowTitle(tr("Velocity Transform"));
+	auto* layout = new QVBoxLayout(&dlg);
+	auto* form = new QFormLayout();
+
+	auto* modeCombo = new QComboBox(&dlg);
+	modeCombo->addItem(tr("Linear Ramp (Start -> End)"), static_cast<int>(NoteProcessor::VelocityTransformOptions::Mode::Ramp));
+	modeCombo->addItem(tr("Scale (%)"), static_cast<int>(NoteProcessor::VelocityTransformOptions::Mode::Scale));
+	modeCombo->addItem(tr("Compress toward Mean"), static_cast<int>(NoteProcessor::VelocityTransformOptions::Mode::Compress));
+	modeCombo->addItem(tr("Fixed Velocity"), static_cast<int>(NoteProcessor::VelocityTransformOptions::Mode::Fixed));
+
+	auto* startSpin = new QSpinBox(&dlg);
+	startSpin->setRange(MinVolume, MaxVolume);
+	startSpin->setValue(60);
+
+	auto* endSpin = new QSpinBox(&dlg);
+	endSpin->setRange(MinVolume, MaxVolume);
+	endSpin->setValue(120);
+
+	auto* factorSpin = new QDoubleSpinBox(&dlg);
+	factorSpin->setRange(0.1, 3.0);
+	factorSpin->setSingleStep(0.05);
+	factorSpin->setValue(1.0);
+
+	form->addRow(tr("Mode:"), modeCombo);
+	form->addRow(tr("Start / Fixed velocity:"), startSpin);
+	form->addRow(tr("End velocity:"), endSpin);
+	form->addRow(tr("Scale / Ratio:"), factorSpin);
+	layout->addLayout(form);
+
+	auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+	connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+	connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+	layout->addWidget(buttons);
+
+	if (dlg.exec() != QDialog::Accepted) { return; }
+
+	NoteProcessor::VelocityTransformOptions opts;
+	opts.mode = static_cast<NoteProcessor::VelocityTransformOptions::Mode>(modeCombo->currentData().toInt());
+	opts.startVolume = static_cast<volume_t>(startSpin->value());
+	opts.endVolume = static_cast<volume_t>(endSpin->value());
+	opts.factor = static_cast<float>(factorSpin->value());
+	applyNoteTransform([&](NoteVector& notes) { NoteProcessor::transformVelocity(notes, opts); });
+}
+
+void PianoRoll::snapNotesToScale()
+{
+	const auto intervals = activeScaleIntervals();
+	if (intervals.empty()) { return; }
+	const int root = activeScaleRoot();
+	const int octave = trackOctaveSize();
+	applyNoteTransform([&](NoteVector& notes)
+	{
+		NoteProcessor::snapToScale(notes, root, intervals, octave);
+	});
+}
+
+void PianoRoll::invertNotePitches()
+{
+	applyNoteTransform([](NoteVector& notes) { NoteProcessor::invertPitch(notes); });
+}
+
+void PianoRoll::updateSelectAutoScroll(int mouseX)
+{
+	constexpr int edgeZone = 28;
+	const int leftEdge = m_whiteKeyWidth + edgeZone;
+	const int rightEdge = width() - edgeZone;
+
+	if (mouseX < leftEdge)
+	{
+		const int overflow = std::max(1, leftEdge - mouseX);
+		m_selectAutoScrollDelta = -std::clamp(overflow / 8 + 1, 1, 12);
+		if (m_selectAutoScrollTimer && !m_selectAutoScrollTimer->isActive())
+		{
+			m_selectAutoScrollTimer->start();
+		}
+	}
+	else if (mouseX > rightEdge)
+	{
+		const int overflow = std::max(1, mouseX - rightEdge);
+		m_selectAutoScrollDelta = std::clamp(overflow / 8 + 1, 1, 12);
+		if (m_selectAutoScrollTimer && !m_selectAutoScrollTimer->isActive())
+		{
+			m_selectAutoScrollTimer->start();
+		}
+	}
+	else
+	{
+		stopSelectAutoScroll();
+	}
+}
+
+void PianoRoll::stopSelectAutoScroll()
+{
+	m_selectAutoScrollDelta = 0;
+	if (m_selectAutoScrollTimer && m_selectAutoScrollTimer->isActive())
+	{
+		m_selectAutoScrollTimer->stop();
+	}
+}
+
+void PianoRoll::stepSelectAutoScroll()
+{
+	if (m_action != Action::SelectNotes || m_selectAutoScrollDelta == 0 || !m_leftRightScroll)
+	{
+		stopSelectAutoScroll();
+		return;
+	}
+
+	const int curVal = m_leftRightScroll->value();
+	int nextVal = curVal + m_selectAutoScrollDelta;
+	if (nextVal < 0)
+	{
+		nextVal = 0;
+	}
+	else if (nextVal > m_leftRightScroll->maximum())
+	{
+		// Dynamically extend horizontal range so drag-selection can continue cleanly.
+		m_leftRightScroll->setMaximum(nextVal + 4);
+	}
+
+	if (nextVal == curVal)
+	{
+		if (m_selectAutoScrollDelta < 0) { stopSelectAutoScroll(); }
+		return;
+	}
+
+	m_leftRightScroll->setValue(nextVal);
+	const int relX = m_lastMouseX - m_whiteKeyWidth;
+	const int posTicks = relX * TimePos::ticksPerBar() / m_ppb + m_currentPosition;
+	m_selectedTick = std::max(-m_selectStartTick, posTicks - m_selectStartTick);
+	update();
 }
 
 
@@ -1827,6 +2136,27 @@ void PianoRoll::mousePressEvent(QMouseEvent * me )
 			if( edit_note )
 			{
 				m_midiClip->addJournalCheckPoint();
+				m_action = Action::ChangeNoteProperty;
+				m_propDragRampActive = (me->modifiers() & Qt::ShiftModifier) != 0;
+				m_propDragStartTick = pos_ticks;
+				if (m_noteEditMode == NoteEditMode::Volume)
+				{
+					m_propDragStartValue = std::clamp(
+						static_cast<float>(MinVolume)
+							+ static_cast<float>(std::max(0, noteEditBottom() - pos.y()))
+							/ static_cast<float>(std::max(1, noteEditBottom() - noteEditTop()))
+							* static_cast<float>(MaxVolume - MinVolume),
+						static_cast<float>(MinVolume), static_cast<float>(MaxVolume));
+				}
+				else
+				{
+					m_propDragStartValue = std::clamp(
+						static_cast<float>(PanningLeft)
+							+ static_cast<float>(std::max(0, noteEditBottom() - pos.y()))
+							/ static_cast<float>(std::max(1, noteEditBottom() - noteEditTop()))
+							* static_cast<float>(PanningRight - PanningLeft),
+						static_cast<float>(PanningLeft), static_cast<float>(PanningRight));
+				}
 				// scribble note edit changes
 				mouseMoveEvent( me );
 				return;
@@ -1857,7 +2187,8 @@ void PianoRoll::mousePressEvent(QMouseEvent * me )
 					TimePos note_pos( pos_ticks - ( quantization() / 2 ) );
 					TimePos note_len( newNoteLen() );
 
-					Note new_note( note_len, note_pos, key_num );
+					const int snappedKey = snapKeyIfScaleLocked(key_num);
+					Note new_note( note_len, note_pos, snappedKey );
 					new_note.setSelected( true );
 					new_note.setPanning( m_lastNotePanning );
 					new_note.setVolume( m_lastNoteVolume );
@@ -2461,6 +2792,8 @@ void PianoRoll::mouseReleaseEvent( QMouseEvent * me )
 		pauseChordNotes(m_lastKey);
 	}
 
+	stopSelectAutoScroll();
+	m_propDragRampActive = false;
 	m_currentNote = nullptr;
 
 	if (m_action != Action::Knife && m_action != Action::Strum)
@@ -2542,11 +2875,8 @@ void PianoRoll::mouseMoveEvent( QMouseEvent * me )
 	}
 	else if (pos.y() > PR_TOP_MARGIN || m_action != Action::None)
 	{
-		// TODO convert this into a proper separate action so that it doesn't require
-		// cursor to be within the bounds *while* dragging.
-		// See: https://github.com/LMMS/lmms/pull/8389#issuecomment-4486111452
-		bool edit_note = (pos.y() > noteEditTop())
-			&& m_action != Action::SelectNotes;
+		bool edit_note = (m_action == Action::ChangeNoteProperty)
+			|| ((pos.y() > noteEditTop()) && m_action != Action::SelectNotes);
 
 
 		int key_num = getKey(pos.y());
@@ -2639,6 +2969,41 @@ void PianoRoll::mouseMoveEvent( QMouseEvent * me )
 			{
 				m_lastNotePanning = pan;
 				showPanTextFloat(pan, position(me));
+			}
+
+			// Shift+drag draws a smooth linear velocity/panning ramp between press and cursor
+			if (m_propDragRampActive && (me->buttons() & Qt::LeftButton))
+			{
+				const int curTick = x * TimePos::ticksPerBar() / m_ppb + m_currentPosition;
+				const int tickA = std::min(m_propDragStartTick, curTick);
+				const int tickB = std::max(m_propDragStartTick, curTick);
+				const float endVal = (m_noteEditMode == NoteEditMode::Volume)
+					? static_cast<float>(vol) : static_cast<float>(pan);
+				const bool hasSel = isSelection();
+				for (Note* n : notes)
+				{
+					if (hasSel && !n->selected()) { continue; }
+					const int nt = n->pos().getTicks();
+					if (nt < tickA || nt > tickB) { continue; }
+					const float t = (curTick != m_propDragStartTick)
+						? std::clamp(static_cast<float>(nt - m_propDragStartTick)
+							/ static_cast<float>(curTick - m_propDragStartTick), 0.0f, 1.0f)
+						: 1.0f;
+					const float interp = m_propDragStartValue + (endVal - m_propDragStartValue) * t;
+					if (m_noteEditMode == NoteEditMode::Volume)
+					{
+						n->setVolume(std::clamp(static_cast<volume_t>(std::lround(interp)), MinVolume, MaxVolume));
+					}
+					else if (m_noteEditMode == NoteEditMode::Panning)
+					{
+						n->setPanning(std::clamp(static_cast<panning_t>(std::lround(interp)), PanningLeft, PanningRight));
+					}
+				}
+				m_midiClip->dataChanged();
+				m_lastMouseX = pos.x();
+				m_lastMouseY = pos.y();
+				update();
+				return;
 			}
 
 			// When alt is pressed we only edit the note under the cursor
@@ -2750,7 +3115,8 @@ void PianoRoll::mouseMoveEvent( QMouseEvent * me )
 						m_editMode == EditMode::Select &&
 						m_action == Action::SelectNotes )
 		{
-			// change size of selection
+			// change size of selection and auto-scroll horizontally past viewport edges
+			updateSelectAutoScroll(pos.x());
 
 			// get tick in which the cursor is posated
 			int pos_ticks = x * TimePos::ticksPerBar() / m_ppb +
@@ -4239,6 +4605,8 @@ void PianoRoll::wheelEvent(QWheelEvent * we )
 
 void PianoRoll::focusOutEvent( QFocusEvent * )
 {
+	stopSelectAutoScroll();
+	m_propDragRampActive = false;
 	if( hasValidMidiClip() )
 	{
 		for( int i = 0; i < NumKeys; ++i )
@@ -5203,16 +5571,20 @@ PianoRollWindow::PianoRollWindow() :
 	auto quantizeAction = new QAction(embed::getIconPixmap("quantize"), tr("Quantize"), this);
 	auto quantizePosAction = new QAction(tr("Quantize positions"), this);
 	auto quantizeLengthAction = new QAction(tr("Quantize lengths"), this);
+	auto quantizeAdvancedAction = new QAction(tr("Quantize (Strength / Swing)..."), this);
 
 	connect(quantizeAction, &QAction::triggered, [this](){ m_editor->quantizeNotes(); });
 	connect(quantizePosAction, &QAction::triggered, [this](){ m_editor->quantizeNotes(PianoRoll::QuantizeAction::Pos); });
 	connect(quantizeLengthAction, &QAction::triggered, [this](){ m_editor->quantizeNotes(PianoRoll::QuantizeAction::Length); });
+	connect(quantizeAdvancedAction, &QAction::triggered, m_editor, &PianoRoll::quantizeAdvancedDialog);
 
 	quantizeButton->setPopupMode(QToolButton::MenuButtonPopup);
 	quantizeButton->setDefaultAction(quantizeAction);
 	quantizeButton->setMenu(quantizeButtonMenu);
 	quantizeButtonMenu->addAction(quantizePosAction);
 	quantizeButtonMenu->addAction(quantizeLengthAction);
+	quantizeButtonMenu->addSeparator();
+	quantizeButtonMenu->addAction(quantizeAdvancedAction);
 
 	notesActionsToolBar->addAction( drawAction );
 	notesActionsToolBar->addAction( eraseAction );
@@ -5302,6 +5674,24 @@ PianoRollWindow::PianoRollWindow() :
 	connect(reverseAction, &QAction::triggered, [this](){ m_editor->reverseNotes(); });
 	reverseAction->setShortcut(keySequence(Qt::SHIFT, Qt::Key_R));
 
+	auto humanizeAction = new QAction(tr("Humanize..."), noteToolsButton);
+	connect(humanizeAction, &QAction::triggered, m_editor, &PianoRoll::humanizeDialog);
+
+	auto legatoAction = new QAction(tr("Articulation: Legato"), noteToolsButton);
+	connect(legatoAction, &QAction::triggered, m_editor, &PianoRoll::applyLegato);
+
+	auto staccatoAction = new QAction(tr("Articulation: Staccato (50%)"), noteToolsButton);
+	connect(staccatoAction, &QAction::triggered, m_editor, &PianoRoll::applyStaccato);
+
+	auto velTransformAction = new QAction(tr("Velocity Transform / Ramp..."), noteToolsButton);
+	connect(velTransformAction, &QAction::triggered, m_editor, &PianoRoll::velocityTransformDialog);
+
+	auto snapScaleAction = new QAction(tr("Snap Notes to Active Scale"), noteToolsButton);
+	connect(snapScaleAction, &QAction::triggered, m_editor, &PianoRoll::snapNotesToScale);
+
+	auto invertPitchAction = new QAction(tr("Invert Pitches"), noteToolsButton);
+	connect(invertPitchAction, &QAction::triggered, m_editor, &PianoRoll::invertNotePitches);
+
 	noteToolsButton->addAction(glueAction);
 	noteToolsButton->addAction(knifeAction);
 	noteToolsButton->addAction(strumAction);
@@ -5310,6 +5700,14 @@ PianoRollWindow::PianoRollWindow() :
 	noteToolsButton->addAction(minLengthAction);
 	noteToolsButton->addAction(maxLengthAction);
 	noteToolsButton->addAction(reverseAction);
+	noteToolsButton->addSeparator();
+	noteToolsButton->addAction(humanizeAction);
+	noteToolsButton->addAction(legatoAction);
+	noteToolsButton->addAction(staccatoAction);
+	noteToolsButton->addAction(velTransformAction);
+	noteToolsButton->addSeparator();
+	noteToolsButton->addAction(snapScaleAction);
+	noteToolsButton->addAction(invertPitchAction);
 
 	notesActionsToolBar->addWidget(noteToolsButton);
 
@@ -5366,6 +5764,13 @@ PianoRollWindow::PianoRollWindow() :
 	m_scaleComboBox->setModel( &m_editor->m_scaleModel );
 	m_scaleComboBox->setFixedSize(155, ComboBox::DEFAULT_HEIGHT);
 	m_scaleComboBox->setToolTip( tr( "Scale") );
+
+	m_scaleLockButton = new QPushButton(tr("Lock"), m_toolBar);
+	m_scaleLockButton->setCheckable(true);
+	m_scaleLockButton->setFixedHeight(ComboBox::DEFAULT_HEIGHT);
+	m_scaleLockButton->setToolTip(tr("Lock drawn notes to the active scale"));
+	m_scaleLockButton->setAccessibleName(tr("Scale lock"));
+	connect(m_scaleLockButton, &QPushButton::toggled, m_editor, &PianoRoll::setScaleLock);
 
 	// setup chord-stuff
 	auto chord_lbl = new QLabel(m_toolBar);
@@ -5436,6 +5841,7 @@ PianoRollWindow::PianoRollWindow() :
 	// Add the key selection between scale label and key
 	scale_hbox->addWidget(m_keyComboBox);
 	scale_hbox->addWidget(m_scaleComboBox);
+	scale_hbox->addWidget(m_scaleLockButton);
 	scale_widget->setLayout(scale_hbox);
 	zoomAndNotesToolBar->addSeparator();
 	zoomAndNotesToolBar->addWidget(scale_widget);

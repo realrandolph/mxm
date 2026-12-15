@@ -29,6 +29,7 @@
 
 #include <QWidget>
 
+#include <functional>
 #include <vector>
 
 #include "Editor.h"
@@ -243,6 +244,15 @@ protected slots:
 	void reverseNotes();
 	void constrainNoteLengths(bool constrainMax);
 
+	void quantizeAdvancedDialog();
+	void humanizeDialog();
+	void applyLegato();
+	void applyStaccato();
+	void velocityTransformDialog();
+	void snapNotesToScale();
+	void invertNotePitches();
+	void setScaleLock(bool enabled);
+
 	void changeSnapMode();
 
 
@@ -393,8 +403,21 @@ private:
 	QScrollBar * m_topBottomScroll;
 
 	void adjustLeftRightScoll(int value);
+	void updateSelectAutoScroll(int mouseX);
+	void stopSelectAutoScroll();
+	void stepSelectAutoScroll();
+	std::vector<int> activeScaleIntervals() const;
+	int activeScaleRoot() const;
+	int snapKeyIfScaleLocked(int key) const;
+	void applyNoteTransform(const std::function<void(NoteVector&)>& transform);
 
 	TimePos m_currentPosition;
+	class QTimer* m_selectAutoScrollTimer = nullptr;
+	int m_selectAutoScrollDelta = 0;
+	bool m_scaleLock = false;
+	bool m_propDragRampActive = false;
+	int m_propDragStartTick = 0;
+	float m_propDragStartValue = 0.0f;
 	bool m_sessionRecording{false};
 	bool m_doAutoQuantization{false};
 
@@ -628,6 +651,7 @@ private:
 	ComboBox * m_noteLenComboBox;
 	ComboBox * m_keyComboBox;
 	ComboBox * m_scaleComboBox;
+	QPushButton* m_scaleLockButton = nullptr;
 	ComboBox * m_chordComboBox;
 	ComboBox* m_snapComboBox;
 	QPushButton * m_clearGhostButton;
