@@ -193,9 +193,12 @@ private slots:
 	//! Layouts without a named form round trip through their role list
 	void RoundTrip_RoleList()
 	{
-		const auto layout = AudioChannelLayout::standard(3);
+		QCOMPARE(AudioChannelLayout::standard(3).toString(), QStringLiteral("3.0"));
+		QVERIFY(AudioChannelLayout::fromString(QStringLiteral("3.0")) == AudioChannelLayout::standard(3));
+
+		const auto layout = AudioChannelLayout{3, {SpeakerRole::FrontLeft, SpeakerRole::FrontRight, SpeakerRole::Lfe}};
 		QVERIFY(layout.hasKnownRoles());
-		QCOMPARE(layout.toString(), QStringLiteral("roles:FL,FR,FC"));
+		QCOMPARE(layout.toString(), QStringLiteral("roles:FL,FR,LFE"));
 
 		const auto parsed = AudioChannelLayout::fromString(layout.toString());
 		QVERIFY(parsed == layout);

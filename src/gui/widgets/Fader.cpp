@@ -665,28 +665,20 @@ void Fader::paintLevels(QPaintEvent* /*ev*/, QPainter& painter, bool linear)
 	painter.save();
 
 	const QRect baseRect = rect();
-	const int h = baseRect.height();
 	const int channelCount = std::clamp<int>(m_channelLayout.channels(), 1, MaxChannelsPerAudioBuffer);
-	const bool multichannel = channelCount > DEFAULT_CHANNELS;
 
 	const int margin = 1;
-	const int gap = multichannel ? 1 : 2;
-	QRect bayRect = baseRect.adjusted(margin, margin, -margin, -margin);
+	const QRect outerBay = baseRect.adjusted(margin, margin, -margin, -margin);
 
-	if (multichannel)
-	{
-		// Unified dark recessed meter bay for surround / discrete channel banks.
-		painter.setRenderHint(QPainter::Antialiasing, true);
-		painter.setPen(QPen(QColor(0x28, 0x2f, 0x38), 1.0));
-		painter.setBrush(QColor(0x0a, 0x0c, 0x10));
-		painter.drawRoundedRect(QRectF(bayRect).adjusted(0.5, 0.5, -0.5, -0.5), 3.0, 3.0);
-		bayRect = bayRect.adjusted(2, 2, -2, -2);
-	}
+	// Unified pure-black recessed meter bay across all channel layouts (mono through surround)
+	painter.setRenderHint(QPainter::Antialiasing, true);
+	painter.setPen(QPen(theme::hairline(), 1.0));
+	painter.setBrush(Qt::black);
+	painter.drawRoundedRect(QRectF(outerBay).adjusted(0.5, 0.5, -0.5, -0.5), 3.0, 3.0);
 
-	const int totalGap = gap * (channelCount - 1);
-	const int availWidth = std::max(channelCount, bayRect.width() - totalGap);
-	const int meterTop = multichannel ? bayRect.y() : (margin + 1);
-	const int meterHeight = multichannel ? bayRect.height() : (h - 2 * margin - 2);
+	const QRect bayRect = outerBay.adjusted(1, 1, -1, -1);
+	const int meterTop = bayRect.y();
+	const int meterHeight = bayRect.height();
 
 	const LinearMap<float> valuesToWindowCoordinates(
 		mappedMaxPeak, static_cast<float>(meterTop),
@@ -713,66 +705,26 @@ void Fader::paintLevels(QPaintEvent* /*ev*/, QPainter& painter, bool linear)
 	lfeGrad.setColorAt(mapBetweenClipAndOk.map(mappedWarnStart), QColor(0xff, 0x7a, 0x3b));
 	lfeGrad.setColorAt(1, QColor(0xf0, 0x9c, 0x1a));
 
+	// Contiguous gapless channel slices inside the unified black bay
 	const auto channelSlotRect = [&](int ch) -> QRect {
-		if (!multichannel && channelCount == 2)
-		{
-			const int w = (baseRect.width() - 2 * margin - gap) / 2;
-			const int x = ch == 0 ? margin : (baseRect.width() - margin - w);
-			return QRect(x, margin, w, h - 2 * margin);
-		}
-		if (!multichannel && channelCount == 1)
-		{
-			return QRect(margin + 3, margin, std::max(6, baseRect.width() - 2 * (margin + 3)), h - 2 * margin);
-		}
-		const int x0 = bayRect.x() + (ch * availWidth) / channelCount + ch * gap;
-		const int x1 = bayRect.x() + ((ch + 1) * availWidth) / channelCount + ch * gap;
-		return QRect(x0, bayRect.y(), std::max(2, x1 - x0), bayRect.height());
+		const int x0 = bayRect.x() + (ch * bayRect.width()) / channelCount;
+		const int x1 = bayRect.x() + ((ch + 1) * bayRect.width()) / channelCount;
+		return QRect(x0, bayRect.y(), std::max(1, x1 - x0), bayRect.height());
 	};
 
-	const qreal radius = multichannel ? 1.0 : 2.0;
-
-	if (!multichannel)
-	{
-		QPainterPath bgPath;
-		for (int ch = 0; ch < channelCount; ++ch)
-		{
-			bgPath.addRoundedRect(channelSlotRect(ch), radius, radius);
-		}
-		painter.fillPath(bgPath, Qt::black);
-		painter.setClipPath(bgPath);
-	}
-	else
-	{
-		painter.setClipRect(bayRect);
-	}
+	QPainterPath clipPath;
+	clipPath.addRoundedRect(QRectF(bayRect), 2.0, 2.0);
+	painter.setClipPath(clipPath);
 
 	const int unityY = static_cast<int>(valuesToWindowCoordinates.map(mappedUnity));
 	if (getRenderUnityLine())
 	{
-		if (multichannel)
-		{
-			painter.fillRect(QRect(bayRect.x(), unityY, bayRect.width(), 1), QColor(0x46, 0x50, 0x5e, 180));
-		}
-		else
-		{
-			for (int ch = 0; ch < channelCount; ++ch)
-			{
-				const QRect inner = channelSlotRect(ch).marginsRemoved(QMargins(1, 1, 1, 1));
-				painter.fillRect(QRect(inner.x(), unityY, inner.width(), 1), m_unityMarker);
-			}
-		}
+		painter.fillRect(QRect(bayRect.x(), unityY, bayRect.width(), 1), m_unityMarker);
 	}
 
 	for (int ch = 0; ch < channelCount; ++ch)
 	{
-		const QRect slot = channelSlotRect(ch);
-		const QRect meterRect = multichannel ? slot : slot.marginsRemoved(QMargins(1, 1, 1, 1));
-
-		if (multichannel)
-		{
-			// Subtle recessed channel well inside the unified meter bay.
-			painter.fillRect(meterRect, QColor(0x13, 0x17, 0x1e));
-		}
+		const QRect meterRect = channelSlotRect(ch);
 
 		const bool isLfe = m_channelLayout.role(static_cast<ch_cnt_t>(ch)) == SpeakerRole::Lfe;
 		const QLinearGradient& grad = isLfe ? lfeGrad : linearGrad;
@@ -784,16 +736,8 @@ void Fader::paintLevels(QPaintEvent* /*ev*/, QPainter& painter, bool linear)
 		{
 			QRect levelRect(meterRect);
 			levelRect.setTop(static_cast<int>(valuesToWindowCoordinates.map(mappedPeak)));
-			if (multichannel)
-			{
-				painter.fillRect(levelRect, grad);
-			}
-			else
-			{
-				QPainterPath meterPath;
-				meterPath.addRoundedRect(levelRect, radius, radius);
-				painter.fillPath(meterPath, grad);
-			}
+			painter.fillRect(levelRect, grad);
+
 			// Luminous neon crest bloom at the active signal tip
 			const QColor crestColor = mappedPeak >= mappedClipStarts
 				? m_peakClip
@@ -814,7 +758,7 @@ void Fader::paintLevels(QPaintEvent* /*ev*/, QPainter& painter, bool linear)
 				theme::withAlpha(holdColor, 55));
 			painter.fillRect(QRect(meterRect.x(), peakY - 1, meterRect.width(), 4),
 				theme::withAlpha(holdColor, 125));
-			painter.fillRect(QRect(meterRect.x(), peakY, meterRect.width(), multichannel ? 2 : 1),
+			painter.fillRect(QRect(meterRect.x(), peakY, meterRect.width(), 2),
 				holdColor.lighter(155));
 		}
 	}

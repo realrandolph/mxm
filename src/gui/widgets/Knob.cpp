@@ -380,13 +380,32 @@ void Knob::drawKnob(QPainter* p)
 	}
 
 	const bool enabled = isEnabled();
-	const QColor arcColor = enabled ? m_arcActiveColor : m_arcInactiveColor;
-	const QColor lineColor = enabled ? m_lineActiveColor : m_lineInactiveColor;
 
+	// Progressive glow intensity: 0.0 (unlit / no glow) at leftmost -> 1.0 (full neon) at rightmost
+	const qreal normPos = (m_totalAngle > 0.0f)
+		? std::clamp(static_cast<qreal>((m_angle + m_totalAngle * 0.5f) / m_totalAngle), 0.0, 1.0)
+		: 0.0;
+	const qreal glowIntensity = enabled ? std::pow(normPos, 1.15) : 0.0;
+
+	auto blendColor = [](const QColor& from, const QColor& to, qreal t) {
+		return QColor::fromRgbF(
+			from.redF() + (to.redF() - from.redF()) * t,
+			from.greenF() + (to.greenF() - from.greenF()) * t,
+			from.blueF() + (to.blueF() - from.blueF()) * t,
+			from.alphaF() + (to.alphaF() - from.alphaF()) * t);
+	};
+	const QColor arcColor = enabled
+		? blendColor(theme::hairlineBright(), m_arcActiveColor, std::min(1.0, 0.25 + 0.75 * normPos))
+		: m_arcInactiveColor;
+	const QColor lineColor = enabled
+		? blendColor(theme::textSecondary(), m_lineActiveColor, std::min(1.0, 0.25 + 0.75 * normPos))
+		: m_lineInactiveColor;
+
+	// Reserve outer margin >= 2.35 * arcWidth so multi-pass neon bloom fades smoothly without edge clipping
 	const qreal diameter = static_cast<qreal>(knobDiameter());
 	const QPointF mid(width() * 0.5, diameter * 0.5);
-	const qreal arcWidth = m_knobNum == KnobType::Small17 ? 1.8 : 2.2;
-	const qreal arcRadius = diameter * 0.5 - arcWidth * 0.85 - 0.5;
+	const qreal arcWidth = m_knobNum == KnobType::Small17 ? 1.45 : 1.85;
+	const qreal arcRadius = std::max(4.5, diameter * 0.5 - arcWidth * 2.35);
 	const QRectF arcRect(mid.x() - arcRadius, mid.y() - arcRadius, arcRadius * 2.0, arcRadius * 2.0);
 
 	// Recessed outer dial track
@@ -395,7 +414,7 @@ void Knob::drawKnob(QPainter* p)
 		static_cast<int>(m_totalAngle * 16.0f));
 
 	// Machined dark obsidian knob cap
-	const qreal capRadius = std::max(3.5, arcRadius - arcWidth - 1.4);
+	const qreal capRadius = std::max(3.2, arcRadius - arcWidth - 1.1);
 	QRadialGradient capGrad(mid - QPointF(capRadius * 0.25, capRadius * 0.3), capRadius * 1.4);
 	if (m_knobNum == KnobType::Bright26 || m_knobNum == KnobType::Vintage32)
 	{
@@ -413,7 +432,7 @@ void Knob::drawKnob(QPainter* p)
 	p->setPen(QPen(enabled ? theme::hairlineBright() : theme::hairline(), 1.0));
 	p->drawEllipse(mid, capRadius, capRadius);
 
-	// Glowing neon value arc from center value to current angle
+	// Glowing neon value arc from center value to current angle (scales smoothly from 0 at leftmost to peak at rightmost)
 	if (model() && model()->maxValue() != model()->minValue())
 	{
 		const int centerAngle = angleFromValue(
@@ -421,14 +440,14 @@ void Knob::drawKnob(QPainter* p)
 			model()->minValue(), model()->maxValue(), m_totalAngle);
 		const int span16 = -16 * (m_angle - centerAngle);
 		theme::drawNeonArc(*p, arcRect, (90 - centerAngle) * 16, span16, arcColor,
-			arcWidth, enabled ? 1.35 : 0.0);
+			arcWidth, 1.45 * glowIntensity);
 	}
 
 	// Glowing indicator needle on cap
-	const qreal needleInner = m_knobNum == KnobType::Small17 ? 1.5 : capRadius * 0.28;
-	const qreal needleOuter = std::max(needleInner + 2.0, capRadius - 1.5);
+	const qreal needleInner = m_knobNum == KnobType::Small17 ? 1.2 : capRadius * 0.25;
+	const qreal needleOuter = std::max(needleInner + 1.8, capRadius - 1.2);
 	const QLineF needle = calculateLine(mid, static_cast<float>(needleOuter), static_cast<float>(needleInner));
-	theme::drawNeonLine(*p, needle, lineColor, m_knobNum == KnobType::Small17 ? 1.45 : 1.85, enabled ? 1.2 : 0.0);
+	theme::drawNeonLine(*p, needle, lineColor, m_knobNum == KnobType::Small17 ? 1.35 : 1.65, 1.3 * glowIntensity);
 
 	p->restore();
 }

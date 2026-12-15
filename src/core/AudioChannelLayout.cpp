@@ -523,6 +523,7 @@ auto AudioChannelLayout::toString() const -> QString
 	if (m_channels == 0) { return "discrete:0"; }
 	if (*this == mono()) { return "mono"; }
 	if (*this == stereo()) { return "stereo"; }
+	if (*this == standard(3)) { return "3.0"; }
 	if (*this == quadraphonic()) { return "4.0"; }
 	if (*this == surround50()) { return "5.0"; }
 	if (*this == surround51()) { return "5.1"; }
