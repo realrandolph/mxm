@@ -22,6 +22,8 @@
  * Boston, MA 02110-1301 USA.
  */
 
+#include <algorithm>
+#include <cmath>
 #include <memory>
 #include <vector>
 
@@ -39,13 +41,18 @@
 
 #include "AudioChannelLayout.h"
 #include "AutomatableModel.h"
+#include "ComboBox.h"
+#include "ComboBoxModel.h"
 #include "ControlLayout.h"
 #include "Engine.h"
 #include "Knob.h"
+#include "LcdSpinBox.h"
 #include "LcdWidget.h"
 #include "LedCheckBox.h"
 #include "MxmBridge.h"
 #include "MxmPluginBridge.h"
+#include "NeoMultiSwitch.h"
+#include "NeoSlider.h"
 #include "PluginParameterPanel.h"
 #include "SideBar.h"
 #include "SideBarWidget.h"
@@ -428,6 +435,125 @@ private slots:
 			QCOMPARE(panel.renderedParameterCount(), 1);
 			QCOMPARE(panel.scrollArea()->verticalScrollBar()->maximum(), 0);
 		}
+	}
+
+	void pluginParameterControlStylesMatchFormattedSemantics()
+	{
+		struct StyledMockPlugin : bridge::IPlugin
+		{
+			std::vector<bridge::ParameterInfo> params;
+
+			bool isValid() const override { return true; }
+			QString name() const override { return QStringLiteral("StyledSynth"); }
+			bool initialize(double, int32_t) override { return true; }
+			int32_t audioBusCount(bridge::BusDirection dir) const override
+			{
+				return dir == bridge::BusDirection::Output ? 1 : 0;
+			}
+			bool audioBusInfo(bridge::BusDirection dir, int32_t index,
+				bridge::AudioBusInfo& out) const override
+			{
+				if (dir != bridge::BusDirection::Output || index != 0) { return false; }
+				out = {0, QStringLiteral("Main"), 2, true,
+					QStringLiteral("output.main"), AudioChannelLayout::stereo()};
+				return true;
+			}
+			int audioInputCount() const override { return 0; }
+			int audioOutputCount() const override { return 2; }
+			void process(float* const*, float* const*, int32_t,
+				const bridge::ProcessContext&) override {}
+			int32_t parameterCount() const override
+			{
+				return static_cast<int32_t>(params.size());
+			}
+			bool parameterInfo(int32_t index, bridge::ParameterInfo& out) const override
+			{
+				if (index < 0 || index >= static_cast<int32_t>(params.size())) { return false; }
+				out = params[static_cast<std::size_t>(index)];
+				return true;
+			}
+			QString formatParameterValue(uint32_t id, float norm) const override
+			{
+				switch (id)
+				{
+				case 0:
+					return QStringLiteral("%1 dB").arg(-48.0f + norm * 48.0f, 0, 'f', 2);
+				case 1:
+					return QStringLiteral("%1 ms").arg(norm * 1000.0f, 0, 'f', 1);
+				case 2:
+					return norm < 0.5f ? QStringLiteral("Off") : QStringLiteral("On");
+				case 3:
+				{
+					static const char* modes[] = {"Single", "Key Split", "Dual", "Channel Split"};
+					return QString::fromLatin1(modes[std::clamp(
+						static_cast<int>(std::lround(norm * 3.0f)), 0, 3)]);
+				}
+				case 4:
+				{
+					static const char* filters[] = {"LP 24 dB", "HP 12 dB", "BP 12 dB",
+						"FX Comb +", "FX Comb -", "Muted", "Saw", "Square", "Triangle", "Noise"};
+					return QString::fromLatin1(filters[std::clamp(
+						static_cast<int>(std::lround(norm * 9.0f)), 0, 9)]);
+				}
+				case 5:
+					return QString::number(-3 + static_cast<int>(std::lround(norm * 6.0f)));
+				default:
+					return {};
+				}
+			}
+		};
+
+		auto mock = std::make_unique<StyledMockPlugin>();
+		auto addParam = [&mock](uint32_t id, const QString& name, const QString& group)
+		{
+			bridge::ParameterInfo info;
+			info.id = id;
+			info.name = name;
+			info.group = group;
+			info.flags = bridge::ParameterInfo::CanAutomate;
+			mock->params.push_back(info);
+		};
+		addParam(0, QStringLiteral("Volume"), QStringLiteral("Global"));
+		addParam(1, QStringLiteral("A Envelope Attack"), QStringLiteral("A Envelope"));
+		addParam(2, QStringLiteral("Keytrack"), QStringLiteral("Oscillator"));
+		addParam(3, QStringLiteral("Scene Mode"), QStringLiteral("Global"));
+		addParam(4, QStringLiteral("Filter Type"), QStringLiteral("Filter"));
+		addParam(5, QStringLiteral("Octave"), QStringLiteral("Oscillator"));
+		addParam(6, QStringLiteral("Unformatted"), QStringLiteral("Oscillator"));
+
+		Model owner(nullptr);
+		MxmPluginBridge bridge(&owner, std::move(mock));
+		bridge.init();
+
+		using Style = MxmPluginBridge::ParameterControlStyle;
+		QCOMPARE(bridge.parameterControlStyle(0), Style::HorizontalSlider);
+		QCOMPARE(bridge.parameterControlStyle(1), Style::VerticalSlider);
+		QCOMPARE(bridge.parameterControlStyle(2), Style::Toggle);
+		QCOMPARE(bridge.parameterControlStyle(3), Style::SegmentedSelector);
+		QCOMPARE(bridge.parameterControlStyle(4), Style::ComboBox);
+		QCOMPARE(bridge.parameterControlStyle(5), Style::NumberField);
+		QCOMPARE(bridge.parameterControlStyle(6), Style::Knob);
+		QCOMPARE(bridge.parameterChoices(3).size(), 4);
+		QVERIFY(dynamic_cast<BoolModel*>(bridge.parameterModel(2)) != nullptr);
+		QVERIFY(dynamic_cast<ComboBoxModel*>(bridge.parameterModel(3)) != nullptr);
+		QVERIFY(dynamic_cast<ComboBoxModel*>(bridge.parameterModel(4)) != nullptr);
+		QVERIFY(dynamic_cast<IntModel*>(bridge.parameterModel(5)) != nullptr);
+		QCOMPARE(bridge.parameterStepCount(5), 6);
+		QVERIFY(dynamic_cast<FloatModel*>(bridge.parameterModel(6)) != nullptr);
+
+		PluginParameterPanel panel(&bridge);
+		panel.resize(panel.sizeHint());
+		panel.show();
+		QVERIFY(QTest::qWaitForWindowExposed(&panel));
+		QCoreApplication::processEvents();
+
+		QCOMPARE(panel.findChildren<NeoSlider*>().size(), 2);
+		QCOMPARE(panel.findChildren<NeoMultiSwitch*>().size(), 1);
+		QCOMPARE(panel.findChildren<ComboBox*>().size(), 1);
+		QCOMPARE(panel.findChildren<LcdSpinBox*>().size(), 1);
+		QCOMPARE(panel.findChildren<LedCheckBox*>().size(), 1);
+		QCOMPARE(panel.findChildren<Knob*>().size(), 1);
+		QVERIFY(!panel.grab().isNull());
 	}
 };
 

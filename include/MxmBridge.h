@@ -74,6 +74,7 @@ struct ParameterInfo
 
 	static constexpr int32_t CanAutomate = 1 << 0;
 	static constexpr int32_t IsReadOnly = 1 << 1;
+	static constexpr int32_t IsList = 1 << 3;
 	static constexpr int32_t IsHidden = 1 << 4;
 	static constexpr int32_t IsProgramChange = 1 << 15;
 	static constexpr int32_t IsBypass = 1 << 16;

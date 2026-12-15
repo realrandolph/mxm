@@ -120,6 +120,8 @@ SET(MXM_SRCS
 	gui/widgets/LeftRightNav.cpp
 	gui/widgets/MeterDialog.cpp
 	gui/widgets/MixerChannelLcdSpinBox.cpp
+	gui/widgets/NeoMultiSwitch.cpp
+	gui/widgets/NeoSlider.cpp
 	gui/widgets/NStateButton.cpp
 	gui/widgets/Oscilloscope.cpp
 	gui/widgets/PeakIndicator.cpp

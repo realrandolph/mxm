@@ -27,11 +27,14 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <utility>
 
 #include <QDomDocument>
 #include <QDomElement>
+#include <QSet>
 
 #include "AudioEngine.h"
+#include "ComboBoxModel.h"
 #include "Engine.h"
 #include "Midi.h"
 #include "MidiEvent.h"
@@ -63,6 +66,311 @@ auto frontChannel(const AudioChannelLayout& layout, int fallback) -> int
 		return frontLeft;
 	}
 	return layout.channels() == 0 ? -1 : std::min(fallback, static_cast<int>(layout.channels()) - 1);
+}
+
+//! Parsed leading numeric token from a plugin-formatted value string.
+struct DisplayNumber
+{
+	bool valid = false;
+	bool integer = false;
+	double value = 0.0;
+	QString suffix;
+};
+
+//! Parses strings such as "-36.00 dB", "25 %" or "-3". Labels such as "2 > 1" are not numbers.
+auto parseDisplayNumber(const QString& text) -> DisplayNumber
+{
+	const QString trimmed = text.trimmed();
+	int pos = 0;
+	const int len = trimmed.size();
+	if (pos < len && (trimmed.at(pos) == QLatin1Char('+') || trimmed.at(pos) == QLatin1Char('-')))
+	{
+		++pos;
+	}
+	bool hasDigit = false;
+	while (pos < len && trimmed.at(pos).isDigit())
+	{
+		hasDigit = true;
+		++pos;
+	}
+	bool hasDecimal = false;
+	if (pos < len && trimmed.at(pos) == QLatin1Char('.'))
+	{
+		hasDecimal = true;
+		++pos;
+		while (pos < len && trimmed.at(pos).isDigit())
+		{
+			hasDigit = true;
+			++pos;
+		}
+	}
+	if (!hasDigit)
+	{
+		return {};
+	}
+	bool ok = false;
+	const double value = trimmed.mid(0, pos).toDouble(&ok);
+	if (!ok)
+	{
+		return {};
+	}
+
+	DisplayNumber result;
+	result.valid = true;
+	result.integer = !hasDecimal;
+	result.value = value;
+	result.suffix = trimmed.mid(pos).trimmed();
+	// A unit tail containing another number or comparison operator is an enum label,
+	// not a numeric measurement (e.g. Surge's "2 > 1" FM routing mode).
+	for (const QChar ch : result.suffix)
+	{
+		if (ch.isDigit() || ch == QLatin1Char('<') || ch == QLatin1Char('>')
+			|| ch == QLatin1Char('=') || ch == QLatin1Char('|'))
+		{
+			return {};
+		}
+	}
+	return result;
+}
+
+auto isBoolLikeLabels(const QStringList& labels) -> bool
+{
+	if (labels.size() != 2)
+	{
+		return false;
+	}
+	QString a = labels[0].trimmed().toLower();
+	QString b = labels[1].trimmed().toLower();
+	if (a > b)
+	{
+		std::swap(a, b);
+	}
+	static const QSet<QString> boolPairs = {
+		QStringLiteral("off|on"),
+		QStringLiteral("no|yes"),
+		QStringLiteral("false|true"),
+		QStringLiteral("disabled|enabled"),
+		QStringLiteral("inactive|active"),
+		QStringLiteral("bypass|active"),
+		QStringLiteral("0|1")
+	};
+	return boolPairs.contains(a + QLatin1Char('|') + b);
+}
+
+auto isVerticalSliderParameter(const QString& name, const QString& group) -> bool
+{
+	const QString lowerName = name.toLower();
+	const QString lowerGroup = group.toLower();
+	const bool isModulationStage = lowerGroup.contains(QStringLiteral("envelope"))
+		|| lowerGroup.contains(QStringLiteral("lfo"))
+		|| lowerGroup.contains(QStringLiteral("modulator"));
+	if (!isModulationStage)
+	{
+		return false;
+	}
+	return lowerName.contains(QStringLiteral("attack"))
+		|| lowerName.contains(QStringLiteral("decay"))
+		|| lowerName.contains(QStringLiteral("sustain"))
+		|| lowerName.contains(QStringLiteral("release"))
+		|| lowerName.contains(QStringLiteral("hold"))
+		|| lowerName.contains(QStringLiteral("delay"));
+}
+
+auto isSegmentedChoiceSet(const QStringList& choices) -> bool
+{
+	if (choices.size() < 2 || choices.size() > 5)
+	{
+		return false;
+	}
+	int totalChars = 0;
+	for (const QString& choice : choices)
+	{
+		const QString trimmed = choice.trimmed();
+		if (trimmed.size() > 14)
+		{
+			return false;
+		}
+		totalChars += trimmed.size();
+	}
+	return totalChars <= 36;
+}
+
+struct InferredParameter
+{
+	enum class Kind
+	{
+		Continuous,
+		Boolean,
+		Integer,
+		Enumeration
+	};
+
+	Kind kind = Kind::Continuous;
+	int32_t stepCount = 0;
+	QStringList choices;
+	bool hasFormatting = false;
+};
+
+//! Derives control type and enum choices from standard metadata and a plugin's
+//! own human-readable value formatting (without plugin-specific hard coding).
+auto inferParameter(const bridge::IPlugin* plugin, const bridge::ParameterInfo& info) -> InferredParameter
+{
+	InferredParameter result;
+	if (!plugin)
+	{
+		return result;
+	}
+	const auto formatAt = [plugin, id = info.id](float normalized)
+	{
+		return plugin->formatParameterValue(id, std::clamp(normalized, 0.0f, 1.0f)).trimmed();
+	};
+
+	if (info.stepCount == 1)
+	{
+		result.kind = InferredParameter::Kind::Boolean;
+		result.stepCount = 1;
+		return result;
+	}
+
+	if (info.stepCount > 1)
+	{
+		result.kind = InferredParameter::Kind::Integer;
+		result.stepCount = info.stepCount;
+		if (info.stepCount <= 64)
+		{
+			QStringList labels;
+			bool allNamed = true;
+			bool anyNonNumeric = false;
+			bool allUnique = true;
+			for (int32_t step = 0; step <= info.stepCount; ++step)
+			{
+				const QString label = formatAt(static_cast<float>(step) / static_cast<float>(info.stepCount));
+				if (label.isEmpty())
+				{
+					allNamed = false;
+					break;
+				}
+				if (!parseDisplayNumber(label).valid)
+				{
+					anyNonNumeric = true;
+				}
+				if (labels.contains(label))
+				{
+					allUnique = false;
+				}
+				labels.append(label);
+			}
+			if (allNamed && allUnique && anyNonNumeric)
+			{
+				result.kind = InferredParameter::Kind::Enumeration;
+				result.choices = labels;
+				result.hasFormatting = true;
+				return result;
+			}
+		}
+		return result;
+	}
+
+	if (info.flags & bridge::ParameterInfo::IsBypass)
+	{
+		result.kind = InferredParameter::Kind::Boolean;
+		result.stepCount = 1;
+		return result;
+	}
+
+	static constexpr float initialSamples[] = {0.0f, 0.25f, 0.5f, 0.75f, 1.0f};
+	QStringList initialTexts;
+	int numericCount = 0;
+	bool anyFormatted = false;
+	for (const float normalized : initialSamples)
+	{
+		const QString text = formatAt(normalized);
+		initialTexts.append(text);
+		if (!text.isEmpty())
+		{
+			anyFormatted = true;
+			if (parseDisplayNumber(text).valid)
+			{
+				++numericCount;
+			}
+		}
+	}
+	if (!anyFormatted)
+	{
+		return result;
+	}
+	result.hasFormatting = true;
+
+	if (numericCount >= 3)
+	{
+		double minValue = std::numeric_limits<double>::max();
+		double maxValue = std::numeric_limits<double>::lowest();
+		bool allNumericIntegers = true;
+		constexpr int sampleCount = 17;
+		for (int sample = 0; sample < sampleCount; ++sample)
+		{
+			const float normalized = static_cast<float>(sample) / static_cast<float>(sampleCount - 1);
+			const DisplayNumber number = parseDisplayNumber(formatAt(normalized));
+			if (!number.valid || !number.integer || !number.suffix.isEmpty())
+			{
+				allNumericIntegers = false;
+				break;
+			}
+			minValue = std::min(minValue, number.value);
+			maxValue = std::max(maxValue, number.value);
+		}
+		if (allNumericIntegers)
+		{
+			const double range = maxValue - minValue;
+			if (range >= 1.0 && range <= 128.0)
+			{
+				result.kind = InferredParameter::Kind::Integer;
+				result.stepCount = static_cast<int32_t>(std::lround(range));
+				return result;
+			}
+		}
+		result.kind = InferredParameter::Kind::Continuous;
+		return result;
+	}
+
+	QStringList labels;
+	constexpr int enumSampleCount = 129;
+	for (int sample = 0; sample < enumSampleCount; ++sample)
+	{
+		const float normalized = static_cast<float>(sample) / static_cast<float>(enumSampleCount - 1);
+		const QString label = formatAt(normalized);
+		if (label.isEmpty())
+		{
+			continue;
+		}
+		if (!labels.contains(label))
+		{
+			labels.append(label);
+			if (labels.size() > 64)
+			{
+				result.hasFormatting = false;
+				return result;
+			}
+		}
+	}
+
+	if (labels.size() == 2 && isBoolLikeLabels(labels))
+	{
+		result.kind = InferredParameter::Kind::Boolean;
+		result.stepCount = 1;
+		return result;
+	}
+	if (labels.size() >= 2)
+	{
+		result.kind = InferredParameter::Kind::Enumeration;
+		result.stepCount = static_cast<int32_t>(labels.size() - 1);
+		result.choices = labels;
+		return result;
+	}
+
+	// Constant non-numeric label: no reliable discrete semantics, keep the default knob.
+	result.hasFormatting = false;
+	return result;
 }
 
 //! Maps a host layout into a plugin input bus by speaker role.
@@ -189,23 +497,54 @@ void MxmPluginBridge::createParameterModels()
 			continue;
 		}
 
+		const InferredParameter inferred = inferParameter(m_plugin.get(), info);
+		const int32_t stepCount = inferred.stepCount;
+		QStringList choices = inferred.choices;
+		ParameterControlStyle controlStyle = ParameterControlStyle::Knob;
+
 		AutomatableModel* model = nullptr;
-		if (info.stepCount == 1)
+		if (inferred.kind == InferredParameter::Kind::Boolean)
 		{
 			model = new BoolModel(info.defaultNormalizedValue >= 0.5f, m_meAsModel, info.name);
+			controlStyle = ParameterControlStyle::Toggle;
 		}
-		else if (info.stepCount > 1)
+		else if (inferred.kind == InferredParameter::Kind::Enumeration && !choices.isEmpty())
 		{
-			const int def = static_cast<int>(std::lround(info.defaultNormalizedValue * info.stepCount));
-			model = new IntModel(def, 0, info.stepCount, m_meAsModel, info.name);
+			auto* comboModel = new ComboBoxModel(m_meAsModel, info.name);
+			for (const QString& choice : choices)
+			{
+				comboModel->addItem(choice);
+			}
+			const int maxIndex = std::max(0, static_cast<int>(choices.size()) - 1);
+			const int def = std::clamp(
+				static_cast<int>(std::lround(info.defaultNormalizedValue * maxIndex)), 0, maxIndex);
+			comboModel->setValue(def);
+			model = comboModel;
+			controlStyle = isSegmentedChoiceSet(choices)
+				? ParameterControlStyle::SegmentedSelector
+				: ParameterControlStyle::ComboBox;
+		}
+		else if (inferred.kind == InferredParameter::Kind::Integer && stepCount > 0)
+		{
+			const int def = std::clamp(
+				static_cast<int>(std::lround(info.defaultNormalizedValue * stepCount)), 0, stepCount);
+			model = new IntModel(def, 0, stepCount, m_meAsModel, info.name);
+			controlStyle = ParameterControlStyle::NumberField;
 		}
 		else
 		{
 			model = new FloatModel(info.defaultNormalizedValue, 0.0f, 1.0f, 0.001f, m_meAsModel, info.name);
+			if (inferred.hasFormatting)
+			{
+				controlStyle = isVerticalSliderParameter(info.name, info.group)
+					? ParameterControlStyle::VerticalSlider
+					: ParameterControlStyle::HorizontalSlider;
+			}
 		}
 
 		const int index = static_cast<int>(m_parameters.size());
-		m_parameters.push_back({info.id, info.stepCount, info.flags, info.unit, info.group, model});
+		m_parameters.push_back({info.id, stepCount, info.flags, info.unit, info.group,
+			choices, controlStyle, model});
 		m_pending.emplace_back(false);
 		m_controllerDirty.emplace_back(false);
 
@@ -244,6 +583,16 @@ int32_t MxmPluginBridge::parameterFlags(int index) const
 	return m_parameters[static_cast<std::size_t>(index)].flags;
 }
 
+MxmPluginBridge::ParameterControlStyle MxmPluginBridge::parameterControlStyle(int index) const
+{
+	return m_parameters[static_cast<std::size_t>(index)].controlStyle;
+}
+
+QStringList MxmPluginBridge::parameterChoices(int index) const
+{
+	return m_parameters[static_cast<std::size_t>(index)].choices;
+}
+
 QString MxmPluginBridge::parameterDisplayText(int index) const
 {
 	const auto& p = m_parameters[static_cast<std::size_t>(index)];
@@ -258,7 +607,13 @@ QString MxmPluginBridge::parameterDisplayText(int index) const
 				: formatted + QLatin1Char(' ') + p.unit;
 		}
 	}
-	if (p.stepCount == 1)
+	if (!p.choices.isEmpty())
+	{
+		const int choiceIndex = std::clamp(
+			static_cast<int>(std::lround(norm * p.stepCount)), 0, static_cast<int>(p.choices.size()) - 1);
+		return p.choices[choiceIndex];
+	}
+	if (dynamic_cast<const BoolModel*>(p.model))
 	{
 		return norm >= 0.5f ? QStringLiteral("On") : QStringLiteral("Off");
 	}
@@ -295,18 +650,19 @@ float MxmPluginBridge::normalizedValue(int index) const
 void MxmPluginBridge::setModelFromNormalized(int index, float normalized)
 {
 	Parameter& p = m_parameters[static_cast<std::size_t>(index)];
-	if (p.stepCount == 1)
+	if (auto* boolModel = dynamic_cast<BoolModel*>(p.model))
 	{
-		static_cast<BoolModel*>(p.model)->setValue(normalized >= 0.5f);
+		boolModel->setValue(normalized >= 0.5f);
 	}
-	else if (p.stepCount > 1)
+	else if (auto* intModel = dynamic_cast<IntModel*>(p.model))
 	{
-		static_cast<IntModel*>(p.model)->setValue(
-			static_cast<int>(std::lround(normalized * static_cast<float>(p.stepCount))));
+		intModel->setValue(std::clamp(
+			static_cast<int>(std::lround(normalized * static_cast<float>(p.stepCount))),
+			0, std::max(0, p.stepCount)));
 	}
-	else
+	else if (auto* floatModel = dynamic_cast<FloatModel*>(p.model))
 	{
-		static_cast<FloatModel*>(p.model)->setValue(normalized);
+		floatModel->setValue(normalized);
 	}
 }
 

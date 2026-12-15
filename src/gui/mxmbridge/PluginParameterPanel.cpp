@@ -40,12 +40,16 @@
 #include <QVBoxLayout>
 
 #include "AutomatableModel.h"
+#include "ComboBox.h"
+#include "ComboBoxModel.h"
 #include "ControlLayout.h"
 #include "FontHelper.h"
 #include "Knob.h"
 #include "LcdSpinBox.h"
 #include "LedCheckBox.h"
 #include "MxmPluginBridge.h"
+#include "NeoMultiSwitch.h"
+#include "NeoSlider.h"
 #include "embed.h"
 
 namespace mxm::gui
@@ -349,6 +353,8 @@ QWidget* PluginParameterPanel::createControlCell(Entry& entry)
 	boxLayout->setContentsMargins(2, 2, 2, 2);
 	boxLayout->setSpacing(2);
 
+	const auto style = m_bridge->parameterControlStyle(entry.paramIndex);
+
 	if (auto* boolModel = dynamic_cast<BoolModel*>(model))
 	{
 		auto* wrap = new QWidget(box);
@@ -372,28 +378,124 @@ QWidget* PluginParameterPanel::createControlCell(Entry& entry)
 	}
 	else if (auto* intModel = dynamic_cast<IntModel*>(model))
 	{
-		const int32_t steps = m_bridge->parameterStepCount(entry.paramIndex);
-		const int maxAbs = std::max({1, std::abs(intModel->minValue()),
-			std::abs(intModel->maxValue()), static_cast<int>(steps)});
-		const int digits = std::clamp(
-			static_cast<int>(std::floor(std::log10(static_cast<double>(maxAbs)))) + 1, 1, 5);
+		if (style == MxmPluginBridge::ParameterControlStyle::SegmentedSelector
+			|| style == MxmPluginBridge::ParameterControlStyle::ComboBox)
+		{
+			const QStringList choices = m_bridge->parameterChoices(entry.paramIndex);
+			auto* wrap = new QWidget(box);
+			auto* vbox = new QVBoxLayout(wrap);
+			vbox->setContentsMargins(0, 0, 0, 0);
+			vbox->setSpacing(3);
+			bool created = false;
 
-		auto* spin = new LcdSpinBox(digits, box, entry.name);
-		spin->setModel(intModel);
-		spin->setLabel(shortLabel);
-		spin->setToolTip(tooltip);
-		spin->setAccessibleName(entry.name);
-		boxLayout->addWidget(spin, 0, Qt::AlignCenter);
+			if (style == MxmPluginBridge::ParameterControlStyle::SegmentedSelector && !choices.isEmpty())
+			{
+				auto* selector = new NeoMultiSwitch(choices, shortLabel, wrap, entry.name);
+				selector->setModel(intModel);
+				selector->setToolTip(tooltip);
+				selector->setAccessibleName(entry.name);
+				vbox->addWidget(selector, 0, Qt::AlignHCenter);
+				created = true;
+			}
+			else if (auto* comboModel = dynamic_cast<ComboBoxModel*>(model))
+			{
+				auto* combo = new ComboBox(wrap, entry.name);
+				combo->setModel(comboModel);
+				combo->setToolTip(tooltip);
+				combo->setAccessibleName(entry.name);
+				const QFontMetrics comboMetrics(labelFont);
+				int maxChoiceWidth = 0;
+				for (int i = 0; i < comboModel->size(); ++i)
+				{
+					maxChoiceWidth = std::max(maxChoiceWidth,
+						comboMetrics.horizontalAdvance(comboModel->itemText(i)));
+				}
+				combo->setFixedWidth(std::clamp(maxChoiceWidth + 32, 76, 152));
+
+				auto* lbl = new QLabel(shortLabel, wrap);
+				lbl->setAlignment(Qt::AlignHCenter | Qt::AlignTop);
+				lbl->setFont(labelFont);
+				lbl->setToolTip(tooltip);
+
+				vbox->addWidget(combo, 0, Qt::AlignHCenter);
+				vbox->addWidget(lbl, 0, Qt::AlignHCenter);
+				created = true;
+			}
+			if (created)
+			{
+				boxLayout->addWidget(wrap, 0, Qt::AlignCenter);
+			}
+			else
+			{
+				delete wrap;
+			}
+		}
+		else
+		{
+			const int32_t steps = m_bridge->parameterStepCount(entry.paramIndex);
+			int displayOffset = 0;
+			if (m_bridge->plugin())
+			{
+				const QString minText = m_bridge->plugin()
+					->formatParameterValue(m_bridge->parameterId(entry.paramIndex), 0.0f)
+					.trimmed();
+				bool ok = false;
+				const int parsed = minText.toInt(&ok);
+				if (ok && minText == QString::number(parsed))
+				{
+					displayOffset = parsed;
+				}
+			}
+			const int maxValue = static_cast<int>(steps);
+			const int maxAbs = std::max({1, std::abs(displayOffset),
+				std::abs(displayOffset + maxValue), maxValue});
+			int digits = std::clamp(
+				static_cast<int>(std::floor(std::log10(static_cast<double>(maxAbs)))) + 1, 1, 5);
+			if (displayOffset < 0)
+			{
+				++digits;
+			}
+
+			auto* spin = new LcdSpinBox(digits, box, entry.name);
+			spin->setModel(intModel);
+			spin->setDisplayOffset(displayOffset);
+			spin->setLabel(shortLabel);
+			spin->setToolTip(tooltip);
+			spin->setAccessibleName(entry.name);
+			spin->update();
+			boxLayout->addWidget(spin, 0, Qt::AlignCenter);
+		}
 	}
 	else if (auto* floatModel = dynamic_cast<FloatModel*>(model))
 	{
-		auto* knob = new Knob(KnobType::Bright26, shortLabel, SMALL_FONT_SIZE, box, entry.name);
-		knob->setModel(floatModel);
-		knob->setHintText(entry.name + QStringLiteral(": "),
-			entry.unit.isEmpty() ? QString() : QLatin1Char(' ') + entry.unit);
-		knob->setToolTip(tooltip);
-		knob->setAccessibleName(entry.name);
-		boxLayout->addWidget(knob, 0, Qt::AlignCenter);
+		if (style == MxmPluginBridge::ParameterControlStyle::HorizontalSlider
+			|| style == MxmPluginBridge::ParameterControlStyle::VerticalSlider)
+		{
+			const auto orientation = style == MxmPluginBridge::ParameterControlStyle::VerticalSlider
+				? NeoSlider::Orientation::Vertical
+				: NeoSlider::Orientation::Horizontal;
+			auto* slider = new NeoSlider(shortLabel, orientation, box, entry.name);
+			slider->setModel(floatModel);
+			slider->setValueFormatter([bridge = m_bridge, paramIndex = entry.paramIndex](float)
+			{
+				return bridge->parameterDisplayText(paramIndex);
+			});
+			slider->setHintText(entry.name + QStringLiteral(": "),
+				entry.unit.isEmpty() ? QString() : QLatin1Char(' ') + entry.unit);
+			slider->setToolTip(tooltip);
+			slider->setAccessibleName(entry.name);
+			boxLayout->addWidget(slider, 0, Qt::AlignCenter);
+		}
+		else
+		{
+			auto* knob = new Knob(KnobType::Bright26, shortLabel, SMALL_FONT_SIZE, box, entry.name);
+			knob->setModel(floatModel);
+			knob->setHintText(entry.name + QStringLiteral(": "),
+				entry.unit.isEmpty() ? QString() : QLatin1Char(' ') + entry.unit);
+			knob->setToolTip(tooltip);
+			knob->setAccessibleName(entry.name);
+			boxLayout->addWidget(knob, 0, Qt::AlignCenter);
+		}
 	}
 	else
 	{

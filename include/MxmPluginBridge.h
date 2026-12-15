@@ -71,6 +71,18 @@ class Model;
 class MXM_EXPORT MxmPluginBridge : public bridge::IHost
 {
 public:
+	//! Presentation control style inferred from parameter metadata and value formatting.
+	enum class ParameterControlStyle
+	{
+		Knob,
+		HorizontalSlider,
+		VerticalSlider,
+		Toggle,
+		SegmentedSelector,
+		ComboBox,
+		NumberField
+	};
+
 	//! @param meAsModel the owning Effect/Instrument (used as model parent).
 	MxmPluginBridge(Model* meAsModel, std::unique_ptr<bridge::IPlugin> plugin);
 	~MxmPluginBridge();
@@ -94,6 +106,8 @@ public:
 	QString parameterGroup(int index) const;
 	int32_t parameterStepCount(int index) const;
 	int32_t parameterFlags(int index) const;
+	ParameterControlStyle parameterControlStyle(int index) const;
+	QStringList parameterChoices(int index) const;
 	QString parameterDisplayText(int index) const;
 	uint32_t parameterId(int index) const;
 
@@ -223,6 +237,8 @@ private:
 		int32_t flags = 0;
 		QString unit;
 		QString group;
+		QStringList choices;
+		ParameterControlStyle controlStyle = ParameterControlStyle::Knob;
 		AutomatableModel* model = nullptr;
 	};
 
