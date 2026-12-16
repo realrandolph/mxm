@@ -45,6 +45,9 @@ private slots:
 		QVERIFY(QDir().mkpath(realDir));
 		const QString linkDir = temp.filePath(QStringLiteral("link_samples"));
 		const bool linked = QFile::link(realDir, linkDir);
+		// Windows creates a .lnk shortcut that is not a resolvable directory symlink.
+		const bool usableLink = linked && QFileInfo(linkDir).isDir()
+			&& QFileInfo(linkDir).canonicalFilePath() == QFileInfo(realDir).canonicalFilePath();
 
 		const QString missingDir = temp.filePath(QStringLiteral("does_not_exist/sub"));
 		QStringList input = {
@@ -52,7 +55,7 @@ private slots:
 			realDir + QStringLiteral("/./"),
 			missingDir
 		};
-		if (linked) { input.append(linkDir); }
+		if (usableLink) { input.append(linkDir); }
 
 		const QStringList deduped = WorkstationPaths::deduplicatePaths(input);
 		QCOMPARE(deduped.size(), 2);
