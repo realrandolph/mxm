@@ -50,6 +50,9 @@ public:
 
 	//! Dedicated header action slot (e.g., Refresh, #31 Add Folder, filter actions).
 	void addHeaderActionWidget(QWidget* widget);
+	//! Adds a standard compact icon-only header action button.
+	QPushButton* addHeaderActionButton(const QPixmap& icon, const QString& toolTip,
+		const QString& accessibleName);
 
 signals:
 	void closeButtonClicked();

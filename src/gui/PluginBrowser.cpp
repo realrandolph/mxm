@@ -233,28 +233,23 @@ PluginBrowser::PluginBrowser( QWidget * _parent ) :
 	view_layout->setContentsMargins(0, 0, 0, 0);
 	view_layout->setSpacing( 6 );
 
-	auto* actionRow = new QHBoxLayout();
-	actionRow->setContentsMargins(0, 0, 0, 0);
-	actionRow->setSpacing(4);
-
-	auto* addFolderBtn = new QPushButton(tr("+ Folder"), m_view);
-	addFolderBtn->setToolTip(tr("Add an external plugin folder (VST2, VST3, LV2, CLAP)"));
-	addFolderBtn->setAccessibleName(tr("Add plugin folder"));
+	auto* addFolderBtn = addHeaderActionButton(
+		embed::getIconPixmap("add_folder"),
+		tr("Add an external plugin folder (VST2, VST3, LV2, CLAP)"),
+		tr("Add plugin folder"));
 	connect(addFolderBtn, &QPushButton::clicked, this, &PluginBrowser::addPluginFolder);
 
-	auto* rescanBtn = new QPushButton(tr("Rescan"), m_view);
-	rescanBtn->setToolTip(tr("Rescan all plugin search paths"));
-	rescanBtn->setAccessibleName(tr("Rescan plugins"));
+	auto* rescanBtn = addHeaderActionButton(
+		embed::getIconPixmap("reload"),
+		tr("Rescan all plugin search paths"),
+		tr("Rescan plugins"));
 	connect(rescanBtn, &QPushButton::clicked, this, &PluginBrowser::rescanPlugins);
 
-	m_diagButton = new QPushButton(tr("Status"), m_view);
-	m_diagButton->setToolTip(tr("View unified plugin catalog, missing paths, and scan diagnostics"));
-	m_diagButton->setAccessibleName(tr("Open plugin catalog diagnostics"));
+	m_diagButton = addHeaderActionButton(
+		embed::getIconPixmap("hint"),
+		tr("View unified plugin catalog, missing paths, and scan diagnostics"),
+		tr("Open plugin catalog diagnostics"));
 	connect(m_diagButton, &QPushButton::clicked, this, &PluginBrowser::openDiagnostics);
-
-	actionRow->addWidget(addFolderBtn);
-	actionRow->addWidget(rescanBtn);
-	actionRow->addWidget(m_diagButton);
 
 	auto hint = new QLabel( tr( "Drag an instrument "
 					"into either the Song Editor, the "
@@ -296,7 +291,6 @@ PluginBrowser::PluginBrowser( QWidget * _parent ) :
 			}
 		});
 
-	view_layout->addLayout(actionRow);
 	view_layout->addWidget( hint );
 	view_layout->addWidget( m_searchBar );
 	view_layout->addWidget( m_statusLabel );
@@ -347,7 +341,12 @@ void PluginBrowser::updateStatusSummary()
 	}
 	if (m_diagButton)
 	{
-		m_diagButton->setText(issues > 0 ? tr("Issues (%1)").arg(issues) : tr("Catalog"));
+		m_diagButton->setToolTip(issues > 0
+			? tr("Plugin catalog: %1 issue(s) — open diagnostics").arg(issues)
+			: tr("View plugin catalog and scan diagnostics"));
+		m_diagButton->setAccessibleName(issues > 0
+			? tr("Open plugin catalog diagnostics (%1 issue(s))").arg(issues)
+			: tr("Open plugin catalog diagnostics"));
 	}
 }
 

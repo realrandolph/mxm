@@ -116,25 +116,16 @@ FileBrowser::FileBrowser(Type type, const QString& directories, const QString& f
 
 	if (m_libraryCategory.has_value())
 	{
-		auto* addFolderBtn = new QPushButton(embed::getIconPixmap("add_folder"), QString(), this);
-		addFolderBtn->setObjectName(QStringLiteral("sideBarHeaderBtn"));
-		addFolderBtn->setIconSize(QSize(14, 14));
-		addFolderBtn->setFixedSize(22, 22);
-		addFolderBtn->setCursor(Qt::PointingHandCursor);
-		addFolderBtn->setToolTip(tr("Add folder to %1 library").arg(title));
-		addFolderBtn->setAccessibleName(tr("Add %1 folder").arg(title));
+		auto* addFolderBtn = addHeaderActionButton(
+			embed::getIconPixmap("add_folder"),
+			tr("Add folder to %1 library").arg(title),
+			tr("Add %1 folder").arg(title));
 		connect(addFolderBtn, &QPushButton::clicked, this, &FileBrowser::addLibraryFolder);
-		addHeaderActionWidget(addFolderBtn);
 	}
 
-	auto reload_btn = new QPushButton(embed::getIconPixmap("reload"), QString(), this);
-	reload_btn->setObjectName(QStringLiteral("sideBarHeaderBtn"));
-	reload_btn->setIconSize(QSize(14, 14));
-	reload_btn->setFixedSize(22, 22);
-	reload_btn->setCursor(Qt::PointingHandCursor);
-	reload_btn->setToolTip(tr("Refresh list"));
+	auto* reload_btn = addHeaderActionButton(
+		embed::getIconPixmap("reload"), tr("Refresh list"), tr("Refresh list"));
 	connect(reload_btn, &QPushButton::clicked, this, &FileBrowser::reloadTree);
-	addHeaderActionWidget(reload_btn);
 
 	searchWidgetLayout->addWidget(m_filterEdit);
 

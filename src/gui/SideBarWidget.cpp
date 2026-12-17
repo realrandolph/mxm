@@ -93,4 +93,18 @@ void SideBarWidget::addHeaderActionWidget(QWidget* widget)
 	m_headerActionsLayout->addWidget(widget);
 }
 
+QPushButton* SideBarWidget::addHeaderActionButton(const QPixmap& icon,
+	const QString& toolTip, const QString& accessibleName)
+{
+	auto* button = new QPushButton(icon, QString(), this);
+	button->setObjectName(QStringLiteral("sideBarHeaderBtn"));
+	button->setIconSize(QSize(14, 14));
+	button->setFixedSize(22, 22);
+	button->setCursor(Qt::PointingHandCursor);
+	button->setToolTip(toolTip);
+	button->setAccessibleName(accessibleName);
+	addHeaderActionWidget(button);
+	return button;
+}
+
 } // namespace mxm::gui
