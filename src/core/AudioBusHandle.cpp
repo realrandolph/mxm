@@ -89,9 +89,9 @@ void AudioBusHandle::setChannelLayout(const AudioChannelLayout& layout)
 	m_buffer = createChannelBuffer(fpp, m_channelLayout);
 	{
 		QMutexLocker lockGuard(&m_playHandleLock);
-		for (PlayHandle* handle : m_playHandles)
+		for (PlayHandle* handle = m_playHandlesHead; handle; handle = handle->m_busNext)
 		{
-			if (handle) { handle->prepareForBusLayout(m_channelLayout, fpp); }
+			handle->prepareForBusLayout(m_channelLayout, fpp);
 		}
 	}
 
@@ -350,7 +350,7 @@ void AudioBusHandle::doProcessing()
 	// Instruments are part of this bus's graph job: all sidechain/main input
 	// sources have rendered before the bus is queued. Run them even while
 	// muted so queued MIDI events are consumed instead of bursting on unmute.
-	for (PlayHandle* ph : m_playHandles)
+	for (PlayHandle* ph = m_playHandlesHead; ph; ph = ph->m_busNext)
 	{
 		if (ph->type() != PlayHandle::Type::InstrumentPlayHandle) { continue; }
 		ph->reset();
@@ -377,7 +377,7 @@ void AudioBusHandle::doProcessing()
 	// Mix all play handles into this bus. Native multichannel play handles are
 	// converted by speaker role here; stereo play handles feed the front pair.
 	bool hasNativeMultichannelInput = false;
-	for (PlayHandle* ph : m_playHandles)
+	for (PlayHandle* ph = m_playHandlesHead; ph; ph = ph->m_busNext)
 	{
 		if (auto* multichannel = ph->multichannelBuffer())
 		{
@@ -501,25 +501,74 @@ void AudioBusHandle::onProcessingFinished()
 
 
 
+void AudioBusHandle::appendPlayHandleUnlocked(PlayHandle* handle)
+{
+	if (!handle) { return; }
+	handle->m_busNext = nullptr;
+	if (m_playHandlesTail)
+	{
+		m_playHandlesTail->m_busNext = handle;
+	}
+	else
+	{
+		m_playHandlesHead = handle;
+	}
+	m_playHandlesTail = handle;
+}
+
+
+void AudioBusHandle::removePlayHandleUnlocked(PlayHandle* handle)
+{
+	if (!handle) { return; }
+	PlayHandle* previous = nullptr;
+	for (PlayHandle* current = m_playHandlesHead; current; previous = current, current = current->m_busNext)
+	{
+		if (current != handle) { continue; }
+		if (previous)
+		{
+			previous->m_busNext = current->m_busNext;
+		}
+		else
+		{
+			m_playHandlesHead = current->m_busNext;
+		}
+		if (m_playHandlesTail == current) { m_playHandlesTail = previous; }
+		current->m_busNext = nullptr;
+		return;
+	}
+}
+
+
 void AudioBusHandle::addPlayHandle(PlayHandle* handle)
 {
-	if (handle && !AudioEngine::isRenderingThread())
+	if (!handle) { return; }
+	if (!AudioEngine::isRenderingThread())
 	{
 		handle->prepareForBusLayout(m_channelLayout, Engine::audioEngine()->framesPerPeriod());
 	}
 	QMutexLocker lockGuard(&m_playHandleLock);
-	m_playHandles.append(handle);
+	appendPlayHandleUnlocked(handle);
+}
+
+
+void AudioBusHandle::addPlayHandleFromRenderThread(PlayHandle* handle)
+{
+	// The render thread already holds the engine change lock, so no other thread
+	// can mutate the bus while a period is being prepared.
+	appendPlayHandleUnlocked(handle);
 }
 
 
 void AudioBusHandle::removePlayHandle(PlayHandle* handle)
 {
 	QMutexLocker lockGuard(&m_playHandleLock);
-	PlayHandleList::Iterator it = std::find(m_playHandles.begin(), m_playHandles.end(), handle);
-	if (it != m_playHandles.end())
-	{
-		m_playHandles.erase(it);
-	}
+	removePlayHandleUnlocked(handle);
+}
+
+
+void AudioBusHandle::removePlayHandleFromRenderThread(PlayHandle* handle)
+{
+	removePlayHandleUnlocked(handle);
 }
 
 } // namespace mxm

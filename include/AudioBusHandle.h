@@ -130,6 +130,12 @@ public:
 	bool isCorrupted() const { return m_corrupted.load(std::memory_order_relaxed); }
 
 private:
+	//! Render-thread variants rely on the engine change lock and never allocate or lock.
+	void addPlayHandleFromRenderThread(PlayHandle* handle);
+	void removePlayHandleFromRenderThread(PlayHandle* handle);
+	void appendPlayHandleUnlocked(PlayHandle* handle);
+	void removePlayHandleUnlocked(PlayHandle* handle);
+
 	//! Applies this bus's volume and 2D surround pan / LFE models to its logical channels.
 	void applyVolumeAndPan(bool hasNativeMultichannelInput);
 
@@ -145,7 +151,9 @@ private:
 
 	std::unique_ptr<EffectChain> m_effects;
 
-	PlayHandleList m_playHandles;
+	//! Intrusive list avoids heap allocation when the render thread attaches a handle.
+	PlayHandle* m_playHandlesHead = nullptr;
+	PlayHandle* m_playHandlesTail = nullptr;
 	QMutex m_playHandleLock;
 
 	FloatModel* m_volumeModel;
