@@ -7,7 +7,8 @@ ENDIF()
 BUILD_PLUGIN(vstbase
 	../vst_base.cpp ../VstPlugin.cpp ../VstPlugin.h ../Vst2Plugin.cpp
 	../Vst2Plugin.h ../Vst2ParameterView.cpp
-	../Vst2ParameterView.h ../communication.h
+	../Vst2ParameterView.h ../Vst2Manager.cpp ../Vst2Manager.h
+	../VstSubPluginFeatures.cpp ../VstSubPluginFeatures.h ../communication.h
 	MOCFILES ../VstPlugin.h
 	EXPORT_BASE_NAME vstbase
 	LINK SHARED

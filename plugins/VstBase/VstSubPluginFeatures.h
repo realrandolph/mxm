@@ -27,14 +27,13 @@
 #ifndef _VST_SUBPLUGIN_FEATURES_H
 #define _VST_SUBPLUGIN_FEATURES_H
 
-
 #include "Plugin.h"
+#include "vstbase_export.h"
 
 namespace mxm
 {
 
-
-class VstSubPluginFeatures : public Plugin::Descriptor::SubPluginFeatures
+class VSTBASE_EXPORT VstSubPluginFeatures : public Plugin::Descriptor::SubPluginFeatures
 {
 public:
 	VstSubPluginFeatures( Plugin::Type _type );
@@ -44,12 +43,12 @@ public:
 
 	void listSubPluginKeys( const Plugin::Descriptor * _desc,
 											KeyList & _kl ) const override;
-private:
-	void addPluginsFromDir(QStringList* filenames,  QString path) const;
+
+	QString displayName( const Key & _k ) const override;
+	QString description( const Key & _k ) const override;
 } ;
 
 
 } // namespace mxm
 
 #endif
-

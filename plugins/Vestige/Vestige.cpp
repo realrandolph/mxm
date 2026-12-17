@@ -36,6 +36,7 @@
 #include <QPushButton>
 #include <QSharedPointer>
 #include <QStringList>
+#include <QThread>
 #include <QVBoxLayout>
 #include <QVector>
 #include <QtGlobal>
@@ -66,6 +67,7 @@
 #include "Vst2ParameterView.h"
 #include "Vst2Plugin.h"
 #include "VstPlugin.h"
+#include "VstSubPluginFeatures.h"
 
 namespace mxm
 {
@@ -93,7 +95,7 @@ Plugin::Descriptor Q_DECL_EXPORT  vestige_plugin_descriptor =
 		"so",
 #	endif
 #endif
-	nullptr,
+	new VstSubPluginFeatures( Plugin::Type::Instrument )
 } ;
 
 }
@@ -101,7 +103,7 @@ Plugin::Descriptor Q_DECL_EXPORT  vestige_plugin_descriptor =
 namespace
 {
 
-bool s_suppressNativeEditorShow = false;
+thread_local bool s_suppressNativeEditorShow = false;
 
 struct ScopedNativeEditorSuppression
 {
@@ -125,12 +127,23 @@ namespace gui
 } // namespace gui
 
 
-VestigeInstrument::VestigeInstrument( InstrumentTrack * _instrument_track ) :
-	Instrument(_instrument_track, &vestige_plugin_descriptor, nullptr, Flag::IsSingleStreamed | Flag::IsMidiBased)
+VestigeInstrument::VestigeInstrument( InstrumentTrack * _instrument_track,
+	const Plugin::Descriptor::SubPluginFeatures::Key * _key ) :
+	Instrument(_instrument_track, &vestige_plugin_descriptor, _key, Flag::IsSingleStreamed | Flag::IsMidiBased)
 {
 	// now we need a play-handle which cares for calling play()
 	auto iph = new InstrumentPlayHandle(this, _instrument_track);
 	Engine::audioEngine()->addPlayHandle( iph );
+
+	if( _key != nullptr )
+	{
+		const QString file = _key->attributes.value( QStringLiteral("file") );
+		if( !file.isEmpty() )
+		{
+			ScopedNativeEditorSuppression suppress;
+			loadFile( file );
+		}
+	}
 }
 
 
@@ -158,7 +171,11 @@ void VestigeInstrument::loadSettings( const QDomElement & _this )
 
 	{
 		ScopedNativeEditorSuppression suppress;
-		loadFile( plugin );
+		if( m_bridge == nullptr
+			|| m_pluginDLL != PathUtil::toShortestRelative( plugin ) )
+		{
+			loadFile( plugin );
+		}
 	}
 
 	{
@@ -244,7 +261,8 @@ void VestigeInstrument::loadFile( const QString & _file )
 	m_pluginDLL = relative;
 
 	gui::TextFloat * tf = nullptr;
-	if( gui::getGUI() != nullptr )
+	if( gui::getGUI() != nullptr
+		&& QThread::currentThread() == gui::getGUI()->thread() )
 	{
 		tf = gui::TextFloat::displayMessage(
 				tr( "Loading plugin" ),
@@ -761,9 +779,10 @@ extern "C"
 {
 
 // necessary for getting instance out of shared lib
-Q_DECL_EXPORT Plugin * mxm_plugin_main( Model *m, void * )
+Q_DECL_EXPORT Plugin * mxm_plugin_main( Model *m, void * _data )
 {
-	return new VestigeInstrument( static_cast<InstrumentTrack *>( m ) );
+	return new VestigeInstrument( static_cast<InstrumentTrack *>( m ),
+		static_cast<const Plugin::Descriptor::SubPluginFeatures::Key *>( _data ) );
 }
 
 }

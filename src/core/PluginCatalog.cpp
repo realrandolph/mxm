@@ -30,7 +30,6 @@
 #include <QDirIterator>
 #include <QFileInfo>
 
-#include "ConfigManager.h"
 #include "Engine.h"
 #include "PluginFactory.h"
 
@@ -128,6 +127,10 @@ void PluginCatalog::scanInternal(bool forceRescan, std::optional<PluginFormat> t
 	m_scanning = true;
 	emit scanStarted();
 
+	// Bring up the plugin factory before snapshotting providers so sub-plugin
+	// features can register their format providers while libraries load.
+	getPluginFactory();
+
 	std::map<PluginFormat, FormatProvider> providersCopy;
 	{
 		std::lock_guard lock(m_mutex);
@@ -196,9 +199,10 @@ void PluginCatalog::collectNativeAndSubPluginEntries(std::vector<PluginCatalogEn
 			if (!desc || !desc->name) { continue; }
 			const QString descName = QString::fromUtf8(desc->name);
 
-			// LV2 and VST3 are indexed with richer diagnostics by their dedicated providers.
+			// LV2, VST2 and VST3 are indexed with richer diagnostics by their dedicated providers.
 			if (descName == QStringLiteral("lv2instrument") || descName == QStringLiteral("lv2effect")
-				|| descName == QStringLiteral("vst3instrument") || descName == QStringLiteral("vst3effect"))
+				|| descName == QStringLiteral("vst3instrument") || descName == QStringLiteral("vst3effect")
+				|| descName == QStringLiteral("vsteffect") || descName == QStringLiteral("vestige"))
 			{
 				continue;
 			}
@@ -210,25 +214,14 @@ void PluginCatalog::collectNativeAndSubPluginEntries(std::vector<PluginCatalogEn
 
 				PluginFormat fmt = PluginFormat::Native;
 				if (descName == QStringLiteral("ladspaeffect")) { fmt = PluginFormat::Ladspa; }
-				else if (descName == QStringLiteral("vsteffect") || descName == QStringLiteral("vestige")) { fmt = PluginFormat::Vst2; }
 
 				for (const auto& key : keys)
 				{
 					PluginCatalogEntry entry;
 					const QString file = key.attributes.value(QStringLiteral("file"));
 					const QString plugin = key.attributes.value(QStringLiteral("plugin"));
-					QString resolvedFile = file;
-					if (fmt == PluginFormat::Vst2 && !file.isEmpty()
-						&& QFileInfo(file).isRelative())
-					{
-						const auto* config = ConfigManager::inst();
-						if (config && !config->vstDir().isEmpty())
-						{
-							resolvedFile = QDir(config->vstDir()).filePath(file);
-						}
-					}
-					const QString canonicalLoc = resolvedFile.isEmpty()
-						? key.name : WorkstationPaths::normalizePath(resolvedFile);
+					const QString canonicalLoc = file.isEmpty()
+						? key.name : WorkstationPaths::normalizePath(file);
 					entry.id = QStringLiteral("%1:%2:%3").arg(formatLabel(fmt).toLower(), canonicalLoc, plugin);
 					entry.name = key.displayName();
 					entry.format = fmt;

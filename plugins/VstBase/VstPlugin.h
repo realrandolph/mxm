@@ -33,6 +33,7 @@
 
 #include "JournallingObject.h"
 #include "RemotePlugin.h"
+#include "aeffectx.h"
 
 #include "vstbase_export.h"
 
@@ -44,7 +45,8 @@ class VSTBASE_EXPORT VstPlugin : public RemotePlugin, public JournallingObject
 {
 	Q_OBJECT
 public:
-	VstPlugin( const QString & _plugin );
+	VstPlugin( const QString & _plugin, bool forceHeadless = false,
+		bool connectHostSignals = true );
 	~VstPlugin() override;
 
 	void tryLoad( const QString &remoteVstPluginExecutable );
@@ -54,6 +56,21 @@ public:
 	inline bool hasEditor() const
 	{
 		return m_pluginWindowID != 0;
+	}
+
+	inline int pluginFlags() const
+	{
+		return m_pluginFlags;
+	}
+
+	inline bool isSynth() const
+	{
+		return ( m_pluginFlags & effFlagsIsSynth ) != 0;
+	}
+
+	inline bool hasEditorFlag() const
+	{
+		return ( m_pluginFlags & effFlagsHasEditor ) != 0;
 	}
 
 	QSize editorSize() const
@@ -142,6 +159,7 @@ private:
 	int m_pluginWindowID;
 	QSize m_pluginGeometry;
 	const bool m_headless;
+	int m_pluginFlags = 0;
 
 	QString m_name;
 	int m_version;

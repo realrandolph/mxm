@@ -753,6 +753,8 @@ void RemoteVstPlugin::init( const std::string & _plugin_file )
 					addString( pluginVendorString() ) );
 	sendMessage( message( IdVstPluginProductString ).
 					addString( pluginProductString() ) );
+	sendMessage( message( IdVstPluginFlags ).
+					addInt( static_cast<int>( m_plugin->flags ) ) );
 
 	sendMessage( IdInitDone );
 
@@ -1682,7 +1684,8 @@ void RemoteVstPlugin::loadChunkFromFile(const std::string& _file, std::size_t _l
 int RemoteVstPlugin::updateInOutCount()
 {
 	sendLatencyIfChanged();
-	if( inputCount() == RemotePluginClient::inputCount() &&
+	if( isInitialized() &&
+		inputCount() == RemotePluginClient::inputCount() &&
 		outputCount() == RemotePluginClient::outputCount() )
 	{
 		return 1;

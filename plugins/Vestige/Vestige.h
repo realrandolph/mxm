@@ -56,7 +56,8 @@ class VestigeInstrument : public Instrument
 {
 	Q_OBJECT
 public:
-	VestigeInstrument( InstrumentTrack * _instrument_track );
+	VestigeInstrument( InstrumentTrack * _instrument_track,
+		const Plugin::Descriptor::SubPluginFeatures::Key * _key = nullptr );
 	~VestigeInstrument() override;
 
 	void play( SampleFrame* _working_buffer ) override;

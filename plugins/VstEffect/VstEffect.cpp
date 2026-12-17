@@ -73,8 +73,7 @@ VstEffect::VstEffect( Model * _parent,
 	{
 		loaded = openPlugin(_key->attributes["file"]);
 	}
-	setDisplayName( _key->attributes["file"].section( ".dll", 0, 0 ).isEmpty()
-		? _key->name : _key->attributes["file"].section( ".dll", 0, 0 ) );
+	setDisplayName( _key->displayName() );
 
 	setDontRun(!loaded);
 }

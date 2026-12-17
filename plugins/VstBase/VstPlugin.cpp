@@ -33,6 +33,7 @@
 #include <QFileInfo>
 #include <QLocale>
 #include <QTemporaryFile>
+#include <QThread>
 #include <QTimerEvent>
 
 #ifdef MXM_BUILD_LINUX
@@ -119,10 +120,11 @@ enum class ExecutableType
 	Unknown, Win32, Win64, Linux64,
 };
 
-VstPlugin::VstPlugin( const QString & _plugin ) :
+VstPlugin::VstPlugin( const QString & _plugin, bool forceHeadless,
+	bool connectHostSignals ) :
 	m_plugin( PathUtil::toAbsolute(_plugin) ),
 	m_pluginWindowID( 0 ),
-	m_headless( gui::getGUI() == nullptr ),
+	m_headless( forceHeadless || gui::getGUI() == nullptr ),
 	m_version( 0 ),
 	m_currentProgram()
 {
@@ -174,17 +176,31 @@ VstPlugin::VstPlugin( const QString & _plugin ) :
 		return;
 	}
 
-	setTempo( Engine::getSong()->getTempo() );
+	if( m_failed )
+	{
+		return;
+	}
 
-	connect( Engine::getSong(), SIGNAL( tempoChanged( mxm::bpm_t ) ),
-			this, SLOT( setTempo( mxm::bpm_t ) ), Qt::DirectConnection );
-	connect( Engine::audioEngine(), SIGNAL( sampleRateChanged() ),
-				this, SLOT( updateSampleRate() ) );
+	if( connectHostSignals )
+	{
+		if( auto * song = Engine::getSong() )
+		{
+			setTempo( song->getTempo() );
 
-	// update once per second
-	m_idleTimer.start( 1000 );
-	connect( &m_idleTimer, SIGNAL( timeout() ),
-				this, SLOT( idleUpdate() ) );
+			connect( song, SIGNAL( tempoChanged( mxm::bpm_t ) ),
+					this, SLOT( setTempo( mxm::bpm_t ) ), Qt::DirectConnection );
+		}
+		if( auto * audioEngine = Engine::audioEngine() )
+		{
+			connect( audioEngine, SIGNAL( sampleRateChanged() ),
+						this, SLOT( updateSampleRate() ) );
+		}
+
+		// update once per second
+		m_idleTimer.start( 1000 );
+		connect( &m_idleTimer, SIGNAL( timeout() ),
+					this, SLOT( idleUpdate() ) );
+	}
 }
 
 
@@ -373,7 +389,9 @@ bool VstPlugin::processMessage( const message & _m )
 	{
 	case IdVstPluginWindowID:
 		m_pluginWindowID = _m.getInt();
-		if (!m_headless && !gui::GuiApplication::isWayland()
+		if (!m_headless && gui::getGUI() != nullptr
+			&& QThread::currentThread() == gui::getGUI()->thread()
+			&& !gui::GuiApplication::isWayland()
 			&& ConfigManager::inst()->value("ui", "vstalwaysontop").toInt())
 		{
 #ifdef MXM_BUILD_WIN32
@@ -416,6 +434,10 @@ bool VstPlugin::processMessage( const message & _m )
 
 		case IdVstPluginProductString:
 			m_productString = _m.getQString();
+			break;
+
+		case IdVstPluginFlags:
+			m_pluginFlags = _m.getInt();
 			break;
 
 		case IdVstCurrentProgram:

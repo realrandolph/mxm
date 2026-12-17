@@ -626,6 +626,14 @@ void PluginDescWidget::openInNewInstrumentTrack(QString value)
 {
 	TrackContainer* tc = Engine::getSong();
 	auto it = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, tc));
+	if( value == QLatin1String( "vestige" ) )
+	{
+		// VST2 plugins must be loaded on the GUI thread so their remote
+		// plugin objects inherit the GUI thread affinity.
+		it->loadInstrument( value, &m_pluginKey );
+		return;
+	}
+	Engine::setDndPluginKey(&m_pluginKey);
 	auto ilt = new InstrumentLoaderThread(this, it, value);
 	ilt->start();
 }

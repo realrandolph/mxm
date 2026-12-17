@@ -543,8 +543,15 @@ void TrackContainerView::dropEvent( QDropEvent * _de )
 	if( type == "instrument" )
 	{
 		auto it = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, m_tc));
-		auto ilt = new InstrumentLoaderThread(this, it, value);
-		ilt->start();
+		if( value == QLatin1String( "vestige" ) )
+		{
+			it->loadInstrument( value, nullptr, true );
+		}
+		else
+		{
+			auto ilt = new InstrumentLoaderThread(this, it, value);
+			ilt->start();
+		}
 		//it->toggledInstrumentTrackButton( true );
 		_de->accept();
 	}

@@ -78,6 +78,7 @@ enum VstRemoteMessageIDs
 	IdVstPluginVersion,
 	IdVstPluginVendorString,
 	IdVstPluginProductString,
+	IdVstPluginFlags,
 	IdVstPluginUniqueID,
 	IdVstSetParameter,
 	IdVstParameterDump,
