@@ -33,6 +33,7 @@
 #include <memory>
 #include <set>
 #include <string_view>
+#include <utility>
 #include <lilv/lilv.h>
 
 #include "Lv2Basics.h"
@@ -82,6 +83,8 @@ namespace mxm
 class Lv2Manager
 {
 public:
+	using WorldPtr = std::shared_ptr<LilvWorld>;
+
 	void initPlugins();
 	void rescan();
 	void startPluginIndexing();
@@ -126,6 +129,9 @@ public:
 	const LilvPlugin *getPlugin(const std::string &uri);
 	//! Return descriptor with URI @p uri or nullptr if none exists
 	const LilvPlugin *getPlugin(const QString& uri);
+	//! Return a plugin plus a reference to the LilvWorld that owns it. The
+	//! reference keeps the world alive if a later rescan replaces m_world.
+	std::pair<const LilvPlugin*, WorldPtr> getPluginForInstance(const QString& uri);
 
 	using Lv2InfoMap = std::map<std::string, Lv2Info>;
 	using Iterator = Lv2InfoMap::iterator;
@@ -133,7 +139,7 @@ public:
 	Iterator end() { return m_lv2InfoMap.end(); }
 
 	UridMap& uridMap() { return m_uridMap; }
-	LilvWorld* world() { return m_world; }
+	LilvWorld* world() { return m_world.get(); }
 	const Lv2UridCache& uridCache() const { return m_uridCache; }
 	const std::set<std::string_view>& supportedFeatureURIs() const
 	{
@@ -171,7 +177,7 @@ private:
 	// general data
 	bool m_debug; //!< if set, debug output will be printed
 	bool m_wantUi;
-	LilvWorld* m_world;
+	WorldPtr m_world;
 	Lv2InfoMap m_lv2InfoMap;
 	bool m_pluginsReady = false;
 	std::unique_ptr<PluginIndexState> m_pluginIndexState;

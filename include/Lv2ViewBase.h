@@ -63,11 +63,12 @@ class Lv2ViewProc : public LinkedModelGroupView
 {
 public:
 	//! @param colNum numbers of columns for the controls
-	Lv2ViewProc(QWidget *parent, Lv2Proc *proc, int colNum);
+	Lv2ViewProc(QWidget *parent, Lv2Proc *proc, LilvWorld *world, int colNum);
 	~Lv2ViewProc() override = default;
 
 private:
-	static AutoLilvNode uri(const char *uriStr);
+	AutoLilvNode uri(const char *uriStr) const;
+	LilvWorld* m_world = nullptr;
 };
 
 
@@ -110,7 +111,7 @@ protected:
 	void modelChanged(Lv2ControlBase* ctrlBase);
 
 private:
-	static AutoLilvNode uri(const char *uriStr);
+	AutoLilvNode uri(const char *uriStr) const;
 	LinkedModelGroupView* getGroupView() override { return m_procView; }
 	void onHelpWindowClosed();
 	void closeNativeUi();

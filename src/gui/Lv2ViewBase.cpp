@@ -62,8 +62,9 @@ namespace mxm::gui
 {
 
 
-Lv2ViewProc::Lv2ViewProc(QWidget* parent, Lv2Proc* proc, int colNum) :
+Lv2ViewProc::Lv2ViewProc(QWidget* parent, Lv2Proc* proc, LilvWorld* world, int colNum) :
 	LinkedModelGroupView (parent, proc, colNum)
+	, m_world(world)
 {
 	class SetupTheWidget : public Lv2Ports::ConstVisitor
 	{
@@ -116,7 +117,7 @@ Lv2ViewProc::Lv2ViewProc(QWidget* parent, Lv2Proc* proc, int colNum) :
 	AutoLilvNode pgGroupUri = uri(LV2_PORT_GROUPS__group);
 	AutoLilvNode lv2NameUri = uri(LV2_CORE__name);
 	AutoLilvNode rdfsLabelUri = uri(LILV_NS_RDFS "label");
-	LilvWorld* world = Engine::getLv2Manager()->world();
+	LilvWorld* const world = m_world ? m_world : Engine::getLv2Manager()->world();
 
 	proc->foreach_port(
 		[this, &commentUri, &pgGroupUri, &lv2NameUri, &rdfsLabelUri, world](const Lv2Ports::PortBase* port)
@@ -160,9 +161,10 @@ Lv2ViewProc::Lv2ViewProc(QWidget* parent, Lv2Proc* proc, int colNum) :
 
 
 
-AutoLilvNode Lv2ViewProc::uri(const char *uriStr)
+AutoLilvNode Lv2ViewProc::uri(const char *uriStr) const
 {
-	return Engine::getLv2Manager()->uri(uriStr);
+	LilvWorld* world = m_world ? m_world : Engine::getLv2Manager()->world();
+	return AutoLilvNode(lilv_new_uri(world, uriStr));
 }
 
 
@@ -181,7 +183,7 @@ Lv2ViewBase::Lv2ViewBase(QWidget* meAsWidget, Lv2ControlBase *ctrlBase) :
 	btnBox->setContentsMargins(0, 0, 0, 0);
 	btnBox->setSpacing(6);
 
-	m_procView = new Lv2ViewProc(meAsWidget, ctrlBase->control(0), m_colNum);
+	m_procView = new Lv2ViewProc(meAsWidget, ctrlBase->control(0), ctrlBase->world(), m_colNum);
 	m_scrollArea = new ControlScrollArea(meAsWidget);
 	m_scrollArea->setWidget(m_procView);
 
@@ -407,9 +409,11 @@ void Lv2ViewBase::modelChanged(Lv2ControlBase *ctrlBase)
 
 
 
-AutoLilvNode Lv2ViewBase::uri(const char *uriStr)
+AutoLilvNode Lv2ViewBase::uri(const char *uriStr) const
 {
-	return Engine::getLv2Manager()->uri(uriStr);
+	LilvWorld* world = (m_ctrlBase && m_ctrlBase->world())
+		? m_ctrlBase->world() : Engine::getLv2Manager()->world();
+	return AutoLilvNode(lilv_new_uri(world, uriStr));
 }
 
 

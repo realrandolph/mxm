@@ -92,6 +92,7 @@ public:
 	void init(Model* meAsModel);
 
 	const LilvPlugin* getPlugin() const { return m_plugin; }
+	LilvWorld* world() const { return m_world.get(); }
 
 	Lv2Proc *control(std::size_t idx)
 	{
@@ -191,6 +192,8 @@ private:
 	void copyModelsToLmms() const;
 	void run(f_cnt_t frames);
 
+	//! Keeps the LilvWorld owning m_plugin alive across manager rescans.
+	std::shared_ptr<LilvWorld> m_world;
 	std::vector<std::unique_ptr<Lv2Proc>> m_procs;
 	std::vector<AudioBus> m_inputBuses;
 	std::vector<AudioBus> m_outputBuses;

@@ -424,6 +424,7 @@ bool WorkstationPaths::removeAdditionalPath(LibraryCategory category, const QStr
 void WorkstationPaths::setAdditionalPaths(LibraryCategory category, const QStringList& paths)
 {
 	const QStringList cleaned = deduplicatePaths(paths);
+	if (cleaned == additionalPaths(category)) { return; }
 	if (auto* cfg = ConfigManager::inst())
 	{
 		cfg->setValue(QStringLiteral("paths"), configItemName(category),
