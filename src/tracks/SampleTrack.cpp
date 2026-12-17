@@ -70,6 +70,7 @@ SampleTrack::SampleTrack(TrackContainer* tc) :
 		&m_surroundFrontBackModel, &m_lfeSendModel, &m_surroundHeightModel),
 	m_isPlaying(false)
 {
+	m_audioBusHandle.setTrack(this);
 	setName(tr("Sample track"));
 	m_panningModel.setCenterValue(DefaultPanning);
 	m_surroundFrontBackModel.setCenterValue(0.0f);

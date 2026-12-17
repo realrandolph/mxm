@@ -465,7 +465,8 @@ void AudioPortAudio::setTrackInputSource(quint64 id, const QStringList& endpoint
 		input.sourceChannels.push_back(0);
 		if (captureChannels > 1) { input.sourceChannels.push_back(1); }
 	}
-	input.mappedFrames.resize(static_cast<std::size_t>(audioEngine()->framesPerAudioBuffer()) * 2);
+	input.mappedFrames.resize(static_cast<std::size_t>(audioEngine()->framesPerAudioBuffer())
+		* input.sourceChannels.size());
 	auto captureIt = m_inputDevices.find(deviceIndex);
 	if (captureIt == m_inputDevices.end())
 	{
@@ -580,21 +581,26 @@ int AudioPortAudio::trackInputCallback(const void* input, void*, unsigned long f
 	for (auto* inputState : capture.subscribers)
 	{
 		if (!inputState || inputState->sourceChannels.empty()) { continue; }
-		const auto scratchFrames = static_cast<f_cnt_t>(inputState->mappedFrames.size() / 2);
+		const auto channels = static_cast<ch_cnt_t>(inputState->sourceChannels.size());
+		const auto scratchFrames = static_cast<f_cnt_t>(
+			inputState->mappedFrames.size() / static_cast<std::size_t>(channels));
+		if (scratchFrames == 0) { continue; }
 		for (unsigned long offset = 0; offset < frameCount;)
 		{
 			const auto frames = static_cast<f_cnt_t>(std::min<unsigned long>(
-				frameCount - offset, scratchFrames));
+				frameCount - offset, static_cast<unsigned long>(scratchFrames)));
 			for (f_cnt_t frame = 0; frame < frames; ++frame)
 			{
 				const auto* sourceFrame = source + (offset + frame) * capture.channels;
-				const auto scratchIndex = static_cast<std::size_t>(frame) * 2;
-				inputState->mappedFrames[scratchIndex] = sourceFrame[inputState->sourceChannels[0]];
-				inputState->mappedFrames[scratchIndex + 1] = inputState->sourceChannels.size() > 1
-					? sourceFrame[inputState->sourceChannels[1]] : 0.f;
+				const auto scratchIndex = static_cast<std::size_t>(frame) * channels;
+				for (ch_cnt_t channel = 0; channel < channels; ++channel)
+				{
+					inputState->mappedFrames[scratchIndex + channel]
+						= sourceFrame[inputState->sourceChannels[channel]];
+				}
 			}
 			inputState->engine->pushTrackInputFrames(inputState->trackId,
-				InterleavedBufferView<const float>{inputState->mappedFrames.data(), 2, frames});
+				InterleavedBufferView<const float>{inputState->mappedFrames.data(), channels, frames});
 			offset += frames;
 		}
 	}

@@ -30,6 +30,7 @@
 #include <QFormLayout>
 #include <QComboBox>
 #include <QLabel>
+#include <QMetaObject>
 #include <SDL.h>
 
 #include <cstring>
@@ -349,6 +350,17 @@ void AudioSdl::sdlTrackInputCallback(void* data, Uint8* buffer, int length)
 			static_cast<ch_cnt_t>(capture.inputChannels), frames});
 }
 
+void AudioSdl::handleCaptureDeviceRemoved(Uint32 deviceId)
+{
+	for (auto& [id, capture] : m_trackCaptures)
+	{
+		if (capture->device == 0 || capture->device != deviceId) { continue; }
+		SDL_CloseAudioDevice(capture->device);
+		capture->device = 0;
+		audioEngine()->setTrackInputCaptureFailed(id, true);
+	}
+}
+
 void AudioSdl::checkDeviceRoutes()
 {
 	SDL_PumpEvents();
@@ -366,7 +378,15 @@ int AudioSdl::sdlAudioEventWatch(void* data, SDL_Event* event)
 	if (!event || event->type != SDL_AUDIODEVICEREMOVED) { return 1; }
 
 	auto* const device = static_cast<AudioSdl*>(data);
-	if (!event->adevice.iscapture && device->m_outputDevice != 0 && event->adevice.which == device->m_outputDevice)
+	if (event->adevice.iscapture)
+	{
+		const auto removedDevice = event->adevice.which;
+		QMetaObject::invokeMethod(&device->m_deviceMonitor, [device, removedDevice] {
+			device->handleCaptureDeviceRemoved(removedDevice);
+		}, Qt::QueuedConnection);
+		return 1;
+	}
+	if (device->m_outputDevice != 0 && event->adevice.which == device->m_outputDevice)
 	{
 		device->m_playbackDeviceRemoved.store(true, std::memory_order_release);
 	}

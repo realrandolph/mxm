@@ -34,6 +34,7 @@
 #include "EffectChain.h"
 #include "Mixer.h"
 #include "Engine.h"
+#include "Track.h"
 #include "MixHelpers.h"
 
 namespace mxm
@@ -57,7 +58,8 @@ AudioBusHandle::AudioBusHandle(const QString& name, bool hasEffectChain,
 	m_mutedModel(mutedModel),
 	m_surroundFrontBackModel(surroundFrontBackModel),
 	m_lfeSendModel(lfeSendModel),
-	m_surroundHeightModel(surroundHeightModel)
+	m_surroundHeightModel(surroundHeightModel),
+	m_track(nullptr)
 {
 	m_buffer = createChannelBuffer(Engine::audioEngine()->framesPerPeriod(), m_channelLayout);
 
@@ -144,7 +146,8 @@ void AudioBusHandle::setNextMixerChannel(const mix_ch_t chnl)
 
 bool AudioBusHandle::isMuted() const
 {
-	return m_mutedModel && m_mutedModel->value();
+	return (m_mutedModel && m_mutedModel->value())
+		|| (m_track && m_track->isEffectivelyMuted());
 }
 
 void AudioBusHandle::prepareGraph()
@@ -358,7 +361,8 @@ void AudioBusHandle::doProcessing()
 		ph->process();
 	}
 
-	if (m_mutedModel && m_mutedModel->value())
+	if ((m_mutedModel && m_mutedModel->value())
+		|| (m_track && m_track->isEffectivelyMuted()))
 	{
 		if (m_inputDelay.hasPendingAudio() || m_outputDelay.hasPendingAudio())
 		{

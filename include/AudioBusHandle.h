@@ -43,6 +43,7 @@ namespace mxm
 class EffectChain;
 class FloatModel;
 class BoolModel;
+class Track;
 
 /**
 	@brief Job between @ref PlayHandle and @ref MixerChannel
@@ -98,6 +99,9 @@ public:
 	EffectChain* effects() { return m_effects.get(); }
 	const EffectChain* effects() const { return m_effects.get(); }
 	bool processEffects();
+
+	//! Binds this bus to its owning track for organizational effective mute.
+	void setTrack(Track* track) { m_track = track; }
 
 	// ThreadableJob stuff
 	void doProcessing() override;
@@ -162,6 +166,7 @@ private:
 	FloatModel* m_surroundFrontBackModel;
 	FloatModel* m_lfeSendModel;
 	FloatModel* m_surroundHeightModel;
+	Track* m_track = nullptr;
 	
 	std::atomic<bool> m_corrupted = false;
 

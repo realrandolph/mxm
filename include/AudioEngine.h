@@ -429,6 +429,7 @@ private:
 
 	void renderNextBuffer(AudioBufferView<float> auto dst)
 	{
+		const auto guard = requestChangesGuard();
 		if (!m_masterBufferRead || dst.channels() == 0) { return; }
 		beginRenderCallback();
 
