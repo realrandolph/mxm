@@ -79,7 +79,7 @@ extern "C"
 Plugin::Descriptor Q_DECL_EXPORT  vestige_plugin_descriptor =
 {
 	MXM_STRINGIFY( PLUGIN_NAME ),
-	"VeSTige",
+	"VST2",
 	QT_TRANSLATE_NOOP( "PluginBrowser",
 			"VST-host for using VST(i)-plugins within MXM" ),
 	"Tobias Doerffel <tobydox/at/users.sf.net>",
@@ -305,6 +305,10 @@ void VestigeInstrument::loadFile( const QString & _file )
 			&& !s_suppressNativeEditorShow )
 		{
 			plugin->showUI();
+		}
+		else if( s_suppressNativeEditorShow )
+		{
+			plugin->hideUI();
 		}
 
 		if( setChannelName )

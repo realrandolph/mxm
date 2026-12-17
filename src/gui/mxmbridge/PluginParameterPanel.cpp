@@ -186,6 +186,17 @@ QString shortDisplayLabel(const QString& name, const QString& familyPrefix,
 		}
 	}
 
+	if (stripped && tokens.size() == 1)
+	{
+		bool isNumber = false;
+		tokens.front().toInt(&isNumber);
+		if (isNumber)
+		{
+			// Keep meaningful prefixes such as "Slot 1" instead of showing
+			// a bare number when a plugin exposes numbered generic slots.
+			return name;
+		}
+	}
 	if (tokens.size() >= 2)
 	{
 		bool isNumber = false;

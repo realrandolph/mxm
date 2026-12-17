@@ -868,7 +868,8 @@ void RemoteVstPlugin::initEditor()
 			static_cast<unsigned int>(m_windowWidth), static_cast<unsigned int>(m_windowHeight));
 	}
 
-	XMapWindow(m_display, m_window);
+	// Create the editor window hidden. The host maps it only when the user
+	// opens the native GUI, so loading a plugin does not pop up a window.
 	XFlush(m_display);
 
 	pluginDispatch(effEditOpen, 0, (intptr_t) m_display, (void*) m_window);
@@ -877,7 +878,7 @@ void RemoteVstPlugin::initEditor()
 			| ButtonMotionMask | ExposureMask | KeyPressMask);
 	
 	pluginDispatch(effEditTop);
-	m_x11WindowVisible = true;
+	m_x11WindowVisible = false;
 #endif // NATIVE_LINUX_VST
 }
 
