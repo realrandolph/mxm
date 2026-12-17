@@ -250,6 +250,10 @@ void TrackContainer::loadSettings( const QDomElement & _this )
 			pd = nullptr;
 		}
 	}
+
+	// Restored folders/groups and collapsed states must reach the views even
+	// though metadata and tracks were loaded directly from XML.
+	emit organizationChanged();
 }
 
 

@@ -2208,7 +2208,8 @@ void PianoRoll::mousePressEvent(QMouseEvent * me )
 							{
 								note_pos += note_len;
 							}
-							Note new_note( note_len, note_pos, key_num + chord[i] );
+							Note new_note( note_len, note_pos,
+								snapKeyIfScaleLocked(snappedKey + chord[i]) );
 							new_note.setSelected( true );
 							new_note.setPanning( m_lastNotePanning );
 							new_note.setVolume( m_lastNoteVolume );
