@@ -132,8 +132,8 @@ EffectSelectDialog::EffectSelectDialog(QWidget* parent) :
 	m_pluginList->setItemsExpandable(true);
 	m_pluginList->setUniformRowHeights(true);
 	m_pluginList->setAllColumnsShowFocus(true);
-	m_pluginList->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
-	m_pluginList->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+	m_pluginList->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+	m_pluginList->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
 	m_pluginList->setFocusPolicy(Qt::NoFocus);
 
 	// Scroll Area

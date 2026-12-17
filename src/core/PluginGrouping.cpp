@@ -143,7 +143,7 @@ auto trimFamilySuffix(QString& family) -> void
 	{
 		const QChar last = family.back();
 		if (last.isSpace() || last == QLatin1Char('(') || last == QLatin1Char('[')
-			|| last == QLatin1Char('{') || last == QLatin1Char('-')
+			|| last == QLatin1Char(0x7b) || last == QLatin1Char('-')
 			|| last == QLatin1Char('_') || last == QLatin1Char('/'))
 		{
 			family.chop(1);
