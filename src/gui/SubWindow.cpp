@@ -30,6 +30,7 @@
 
 #include <algorithm>
 
+#include <QEvent>
 #include <QGuiApplication>
 #include <QLabel>
 #include <QLayout>
@@ -160,11 +161,26 @@ void SubWindow::paintEvent(QPaintEvent*)
 
 void SubWindow::changeEvent( QEvent *event )
 {
+	Qt::WindowStates oldState = Qt::WindowNoState;
+	if (event->type() == QEvent::WindowStateChange)
+	{
+		oldState = static_cast<QWindowStateChangeEvent*>(event)->oldState();
+	}
+
 	QMdiSubWindow::changeEvent( event );
 
 	if( event->type() == QEvent::WindowTitleChange )
 	{
 		adjustTitleBar();
+	}
+	else if (event->type() == QEvent::WindowStateChange
+		&& !m_programmaticGeometry && isVisible())
+	{
+		const auto stateMask = Qt::WindowMinimized | Qt::WindowMaximized | Qt::WindowFullScreen;
+		if ((windowState() & stateMask) != (oldState & stateMask))
+		{
+			emit userGeometryChanged();
+		}
 	}
 }
 
@@ -421,13 +437,21 @@ void SubWindow::setProgrammaticGeometry(const QRect& rect)
 	m_programmaticGeometry = false;
 }
 
+void SubWindow::setProgrammaticWindowState(Qt::WindowStates state)
+{
+	const bool wasProgrammatic = m_programmaticGeometry;
+	m_programmaticGeometry = true;
+	setWindowState(state);
+	m_programmaticGeometry = wasProgrammatic;
+}
+
 void SubWindow::moveEvent(QMoveEvent* event)
 {
 	QMdiSubWindow::moveEvent(event);
 	if (!isMaximized() && !isMinimized() && !isFullScreen())
 	{
 		m_trackedNormalGeom.moveTopLeft(event->pos());
-		if (!m_programmaticGeometry && isVisible() && event->spontaneous())
+		if (!m_programmaticGeometry && isVisible())
 		{
 			emit userGeometryChanged();
 		}
@@ -552,7 +576,7 @@ void SubWindow::resizeEvent( QResizeEvent * event )
 	if (!isMaximized() && !isMinimized() && !isFullScreen())
 	{
 		m_trackedNormalGeom.setSize(event->size());
-		if (!m_programmaticGeometry && isVisible() && event->spontaneous())
+		if (!m_programmaticGeometry && isVisible())
 		{
 			emit userGeometryChanged();
 		}

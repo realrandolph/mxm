@@ -733,13 +733,15 @@ void FileBrowserTreeWidget::contextMenuEvent(QContextMenuEvent* e)
 	}
 	case TypeDirectoryItem: {
 		auto dir = dynamic_cast<Directory*>(item);
-		const auto path = QFileInfo{dir->fullName()}.absoluteFilePath();
+		const QString customRootPath = dir->data(0, Qt::UserRole).toString();
+		const QString dirFullName = customRootPath.isEmpty() ? dir->fullName() : customRootPath;
+		const auto path = QFileInfo{dirFullName}.absoluteFilePath();
 
 		contextMenu.addAction(QIcon(embed::getIconPixmap("folder")), tr("Open in %1").arg(fileManager), [=] {
-			FileRevealer::openDir(dir->fullName());
+			FileRevealer::openDir(dirFullName);
 		});
 
-		if (ConfigManager::inst()->isFavoriteItem(dir->fullName()))
+		if (ConfigManager::inst()->isFavoriteItem(dirFullName))
 		{
 			contextMenu.addAction(QIcon(embed::getIconPixmap("star")), tr("Remove favorite folder"), [path] { ConfigManager::inst()->removeFavoriteItem(path); });
 		}
@@ -748,7 +750,6 @@ void FileBrowserTreeWidget::contextMenuEvent(QContextMenuEvent* e)
 			contextMenu.addAction(QIcon(embed::getIconPixmap("star")), tr("Add favorite folder"), [path] { ConfigManager::inst()->addFavoriteItem(path); });
 		}
 
-		const QString customRootPath = dir->data(0, Qt::UserRole).toString();
 		if (m_libraryCategory.has_value() && !customRootPath.isEmpty())
 		{
 			contextMenu.addSeparator();

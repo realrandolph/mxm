@@ -35,6 +35,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
+#include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPushButton>
@@ -305,15 +306,9 @@ void PluginBrowser::showDiagnosticsDialog(QWidget* parent)
 
 void PluginBrowser::populatePlugins()
 {
-	addPlugins();
-	m_descTree->header()->setSectionResizeMode(QHeaderView::ResizeToContents);
-	updateRootVisibilities();
+	// The catalog scan emits catalogUpdated, which rebuilds the view once
+	// through refreshCatalogView().
 	PluginCatalog::instance().refresh();
-	updateStatusSummary();
-	if (m_searchBar && !m_searchBar->text().isEmpty())
-	{
-		onFilterChanged(m_searchBar->text());
-	}
 }
 
 void PluginBrowser::refreshCatalogView()
@@ -360,24 +355,31 @@ void PluginBrowser::addPluginFolder()
 	}
 
 	const QList<LibraryCategory> detected = WorkstationPaths::detectPluginFormatsInDirectory(dir);
+	if (detected.isEmpty())
+	{
+		QMessageBox::information(
+			this,
+			tr("Add Plugin Folder"),
+			tr("No supported plugin formats were found in %1.").arg(dir));
+		return;
+	}
 	if (detected.size() == 1)
 	{
 		WorkstationPaths::instance().addAdditionalPath(detected.front(), dir);
 		return;
 	}
 
-	QStringList options = {
-		tr("VST3 Plugins"),
-		tr("LV2 Plugins"),
-		tr("VST2 Plugins"),
-		tr("CLAP Plugins")
-	};
-	const QList<LibraryCategory> categories = {
-		LibraryCategory::Vst3,
-		LibraryCategory::Lv2,
-		LibraryCategory::Vst2,
-		LibraryCategory::Clap
-	};
+	QStringList options;
+	for (LibraryCategory category : detected)
+	{
+		switch (category)
+		{
+			case LibraryCategory::Vst2: options << tr("VST2 Plugins"); break;
+			case LibraryCategory::Vst3: options << tr("VST3 Plugins"); break;
+			case LibraryCategory::Lv2: options << tr("LV2 Plugins"); break;
+			case LibraryCategory::Clap: options << tr("CLAP Plugins"); break;
+		}
+	}
 
 	bool ok = false;
 	const QString chosen = QInputDialog::getItem(
@@ -391,16 +393,10 @@ void PluginBrowser::addPluginFolder()
 	}
 
 	const int idx = options.indexOf(chosen);
-	if (idx >= 0 && idx < categories.size())
+	if (idx >= 0 && idx < detected.size())
 	{
-		WorkstationPaths::instance().addAdditionalPath(categories[idx], dir);
+		WorkstationPaths::instance().addAdditionalPath(detected[idx], dir);
 	}
-}
-
-void PluginBrowser::managePluginFolders()
-{
-	SetupDialog sd(SetupDialog::ConfigTab::PathsSettings);
-	sd.exec();
 }
 
 void PluginBrowser::rescanPlugins()

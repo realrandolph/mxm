@@ -146,7 +146,7 @@ public:
 	static void saveWidgetState( QWidget * _w, QDomElement & _de );
 	static void restoreWidgetState( QWidget * _w, const QDomElement & _de );
 	void setAllSubWindowsDetached(bool detached);
-	void applyDefaultWorkspaceLayout();
+	void applyDefaultWorkspaceLayout(bool revealDefaults = false);
 	void resetDefaultWorkspaceLayout();
 
 	bool eventFilter(QObject* watched, QEvent* event) override;

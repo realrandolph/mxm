@@ -74,6 +74,7 @@ public:
 	// Update works automatically if QMdiSubWindows are used.
 	void updateTitleBar();
 	void setProgrammaticGeometry(const QRect& rect);
+	void setProgrammaticWindowState(Qt::WindowStates state);
 
 public slots:
 	void detach();

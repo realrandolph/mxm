@@ -37,7 +37,6 @@
 #include "DeprecationHelper.h"
 #include "FontHelper.h"
 #include "KeyboardShortcuts.h"
-#include "StringPairDrag.h"
 #include "UiTheme.h"
 
 namespace mxm::gui
@@ -115,12 +114,6 @@ void NeoMultiSwitch::mousePressEvent(QMouseEvent* event)
 		return;
 	}
 	AutomatableModelView::mousePressEvent(event);
-	if (event->button() == Qt::LeftButton)
-	{
-		new StringPairDrag(QStringLiteral("automatable_model"),
-			QString::number(modelUntyped() ? modelUntyped()->id() : 0), QPixmap(), this);
-		event->accept();
-	}
 }
 
 void NeoMultiSwitch::mouseMoveEvent(QMouseEvent* event)
@@ -191,7 +184,6 @@ void NeoMultiSwitch::keyPressEvent(QKeyEvent* event)
 
 void NeoMultiSwitch::contextMenuEvent(QContextMenuEvent* event)
 {
-	mouseReleaseEvent(nullptr);
 	CaptionMenu menu(model() ? model()->displayName() : windowTitle(), this);
 	addDefaultActions(&menu);
 	menu.exec(event->globalPos());

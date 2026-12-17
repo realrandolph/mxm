@@ -634,7 +634,7 @@ SubWindow* MainWindow::addWindowedWidget(QWidget *w, Qt::WindowFlags windowFlags
 	return win;
 }
 
-void MainWindow::applyDefaultWorkspaceLayout()
+void MainWindow::applyDefaultWorkspaceLayout(bool revealDefaults)
 {
 	if (!m_workspace || !m_workspace->viewport()) { return; }
 	const QSize vp = m_workspace->viewport()->size();
@@ -651,23 +651,27 @@ void MainWindow::applyDefaultWorkspaceLayout()
 	SubWindow* mixerWin = subWinFor(gui->mixerView());
 	if (!songWin || !mixerWin) { return; }
 
-	// Preserve any non-default open windows (e.g., Piano Roll, Pattern Editor,
-	// instruments, effects) in their current z-order so they stay on top after tiling.
 	QMdiSubWindow* previousActive = m_workspace->activeSubWindow();
-	QList<QMdiSubWindow*> openOtherWindows;
-	for (QMdiSubWindow* win : m_workspace->subWindowList(QMdiArea::StackingOrder))
-	{
-		if (!win || win == songWin || win == mixerWin || !win->isVisible()) { continue; }
-		if (auto* sub = qobject_cast<SubWindow*>(win); sub && sub->isDetached()) { continue; }
-		openOtherWindows.append(win);
-	}
+	const bool activeWasHidden = !previousActive || previousActive->isHidden();
 
 	m_applyingDefaultLayout = true;
 
-	auto placeSubWindow = [](SubWindow* win, const QRect& target) {
+	auto placeSubWindow = [revealDefaults](SubWindow* win, const QRect& target) {
 		if (!win || win->isDetached()) { return; }
-		win->setWindowState(win->windowState() & ~(Qt::WindowMaximized | Qt::WindowMinimized));
-		win->show();
+		if (revealDefaults)
+		{
+			const auto state = win->windowState();
+			if (state & (Qt::WindowMaximized | Qt::WindowMinimized))
+			{
+				win->setProgrammaticWindowState(
+					state & ~(Qt::WindowMaximized | Qt::WindowMinimized));
+			}
+			win->show();
+			win->setProgrammaticGeometry(target);
+			return;
+		}
+		if (!win->isVisible()) { return; }
+		if (win->isMaximized() || win->isMinimized() || win->isFullScreen()) { return; }
 		win->setProgrammaticGeometry(target);
 	};
 
@@ -681,20 +685,12 @@ void MainWindow::applyDefaultWorkspaceLayout()
 	placeSubWindow(songWin, QRect(0, 0, w, topH));
 	placeSubWindow(mixerWin, QRect(0, topH, w, h - topH));
 
-	if (openOtherWindows.isEmpty())
+	// Preserve the user's active editor and z-order. Only explicit layout reset
+	// reveals and focuses the default editors when nothing visible was active.
+	if (revealDefaults && (activeWasHidden || !previousActive || !previousActive->isVisible()))
 	{
-		m_workspace->setActiveSubWindow(songWin);
-	}
-	else
-	{
-		for (QMdiSubWindow* win : openOtherWindows)
-		{
-			win->raise();
-		}
-		QMdiSubWindow* topOther = openOtherWindows.contains(previousActive)
-			? previousActive
-			: openOtherWindows.last();
-		m_workspace->setActiveSubWindow(topOther);
+		if (songWin->isVisible()) { m_workspace->setActiveSubWindow(songWin); }
+		else if (mixerWin->isVisible()) { m_workspace->setActiveSubWindow(mixerWin); }
 	}
 
 	m_applyingDefaultLayout = false;
@@ -703,7 +699,7 @@ void MainWindow::applyDefaultWorkspaceLayout()
 void MainWindow::resetDefaultWorkspaceLayout()
 {
 	m_autoTileWorkspace = true;
-	applyDefaultWorkspaceLayout();
+	applyDefaultWorkspaceLayout(true);
 }
 
 void MainWindow::showEvent(QShowEvent* se)
@@ -899,7 +895,7 @@ void MainWindow::restoreWidgetState(QWidget* w, const QDomElement& de)
 	}
 
 	// First restore the window, as attempting to resize a maximized window can cause graphical glitches.
-	win->setWindowState(win->windowState() & ~(Qt::WindowMaximized | Qt::WindowMinimized));
+	win->setProgrammaticWindowState(win->windowState() & ~(Qt::WindowMaximized | Qt::WindowMinimized));
 
 	// Then resize it. `QWidget::setGeometry` adjusts the size if it is invalid / under the minimum size.
 	win->setProgrammaticGeometry(normalGeometry);
@@ -907,7 +903,7 @@ void MainWindow::restoreWidgetState(QWidget* w, const QDomElement& de)
 	// Set the window to its correct "maximized?" state.
 	auto winState = win->windowState();
 	winState.setFlag(Qt::WindowMaximized, de.attribute("maximized").toInt());
-	win->setWindowState(winState);
+	win->setProgrammaticWindowState(winState);
 
 	if (const auto visible = de.attribute("visible"); !visible.isEmpty())
 	{

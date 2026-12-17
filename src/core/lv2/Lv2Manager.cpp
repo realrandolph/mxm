@@ -280,12 +280,28 @@ Lv2Manager::~Lv2Manager()
 
 void Lv2Manager::loadWorld()
 {
-	const QStringList lv2Paths = WorkstationPaths::instance().resolvedPaths(LibraryCategory::Lv2, true);
-	if (!lv2Paths.isEmpty())
+	// Load MXM-configured additional LV2 roots, then let lilv perform its
+	// normal discovery so its built-in default LV2_PATH or the LV2_PATH
+	// environment variable is preserved.
+	const QStringList additional = WorkstationPaths::instance().additionalPaths(LibraryCategory::Lv2);
+	for (const QString& root : additional)
 	{
-		const QByteArray joined = lv2Paths.join(QDir::listSeparator()).toLocal8Bit();
-		AutoLilvNode pathNode(lilv_new_string(m_world.get(), joined.constData()));
-		lilv_world_set_option(m_world.get(), LILV_OPTION_LV2_PATH, pathNode.get());
+		const QDir dir(root);
+		if (!dir.exists()) { continue; }
+		const QFileInfoList entries = dir.entryInfoList(
+			QDir::Dirs | QDir::NoDotAndDotDot);
+		for (const QFileInfo& entry : entries)
+		{
+			if (!QFileInfo(entry.absoluteFilePath() + QStringLiteral("/manifest.ttl")).isFile())
+			{
+				continue;
+			}
+			const QByteArray bundlePath =
+				(entry.absoluteFilePath() + QStringLiteral("/")).toLocal8Bit();
+			AutoLilvNode bundleUri(lilv_new_file_uri(m_world.get(), nullptr, bundlePath.constData()));
+			if (!bundleUri) { continue; }
+			lilv_world_load_bundle(m_world.get(), bundleUri.get());
+		}
 	}
 	lilv_world_load_all(m_world.get());
 }

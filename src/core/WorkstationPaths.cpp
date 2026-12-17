@@ -54,6 +54,22 @@ QString expandLeadingTilde(const QString& path)
 	return path;
 }
 
+QStringList normalizeAndDeduplicateForCategory(LibraryCategory category, const QStringList& paths)
+{
+	QStringList result;
+	QSet<QString> seen;
+	for (const QString& raw : paths)
+	{
+		const QString normalized = WorkstationPaths::normalizeSearchPath(category, raw);
+		if (normalized.isEmpty()) { continue; }
+		const QString key = WorkstationPaths::canonicalDedupeKey(normalized);
+		if (seen.contains(key)) { continue; }
+		seen.insert(key);
+		result.append(normalized);
+	}
+	return result;
+}
+
 } // namespace
 
 WorkstationPaths& WorkstationPaths::instance()
@@ -130,6 +146,21 @@ QString WorkstationPaths::normalizePath(const QString& path)
 	return QDir::cleanPath(fi.absoluteFilePath());
 }
 
+QString WorkstationPaths::normalizeSearchPath(LibraryCategory category, const QString& path)
+{
+	QString raw = QDir::cleanPath(expandLeadingTilde(path.trimmed()));
+	if (raw.isEmpty() || raw == QStringLiteral(".")) { return {}; }
+	if (category == LibraryCategory::Lv2)
+	{
+		const QFileInfo fi(raw);
+		if (fi.fileName().endsWith(QStringLiteral(".lv2"), Qt::CaseInsensitive))
+		{
+			raw = fi.absolutePath();
+		}
+	}
+	return normalizePath(raw);
+}
+
 QString WorkstationPaths::canonicalDedupeKey(const QString& path)
 {
 	const QString normalized = normalizePath(path);
@@ -162,9 +193,17 @@ QList<LibraryCategory> WorkstationPaths::detectPluginFormatsInDirectory(const QS
 	const QString normalized = normalizePath(directory);
 	QFileInfo rootInfo(normalized);
 	if (!rootInfo.exists() || !rootInfo.isDir()) { return formats; }
+	const QString selectedName = QFileInfo(
+		QDir::cleanPath(expandLeadingTilde(directory.trimmed()))).fileName();
+	if (rootInfo.fileName().endsWith(QStringLiteral(".lv2"), Qt::CaseInsensitive)
+		|| selectedName.endsWith(QStringLiteral(".lv2"), Qt::CaseInsensitive))
+	{
+		formats.append(LibraryCategory::Lv2);
+		return formats;
+	}
 
 	bool hasVst3 = rootInfo.fileName().endsWith(QStringLiteral(".vst3"), Qt::CaseInsensitive);
-	bool hasLv2 = rootInfo.fileName().endsWith(QStringLiteral(".lv2"), Qt::CaseInsensitive);
+	bool hasLv2 = false;
 	bool hasClap = false;
 	bool hasVst2 = false;
 
@@ -350,7 +389,8 @@ QStringList WorkstationPaths::additionalPaths(LibraryCategory category) const
 	if (!cfg) { return {}; }
 	const QString raw = cfg->value(QStringLiteral("paths"), configItemName(category));
 	if (raw.isEmpty()) { return {}; }
-	return deduplicatePaths(raw.split(QDir::listSeparator(), Qt::SkipEmptyParts));
+	return normalizeAndDeduplicateForCategory(category,
+		raw.split(QDir::listSeparator(), Qt::SkipEmptyParts));
 }
 
 QStringList WorkstationPaths::resolvedPaths(LibraryCategory category, bool existingOnly) const
@@ -385,7 +425,7 @@ QStringList WorkstationPaths::resolvedPaths(LibraryCategory category, bool exist
 
 bool WorkstationPaths::addAdditionalPath(LibraryCategory category, const QString& path)
 {
-	const QString normalized = normalizePath(path);
+	const QString normalized = normalizeSearchPath(category, path);
 	if (normalized.isEmpty()) { return false; }
 
 	QStringList current = additionalPaths(category);
@@ -401,7 +441,7 @@ bool WorkstationPaths::addAdditionalPath(LibraryCategory category, const QString
 
 bool WorkstationPaths::removeAdditionalPath(LibraryCategory category, const QString& path)
 {
-	const QString removeKey = canonicalDedupeKey(path);
+	const QString removeKey = canonicalDedupeKey(normalizeSearchPath(category, path));
 	if (removeKey.isEmpty()) { return false; }
 
 	QStringList current = additionalPaths(category);
@@ -423,7 +463,7 @@ bool WorkstationPaths::removeAdditionalPath(LibraryCategory category, const QStr
 
 void WorkstationPaths::setAdditionalPaths(LibraryCategory category, const QStringList& paths)
 {
-	const QStringList cleaned = deduplicatePaths(paths);
+	const QStringList cleaned = normalizeAndDeduplicateForCategory(category, paths);
 	if (cleaned == additionalPaths(category)) { return; }
 	if (auto* cfg = ConfigManager::inst())
 	{

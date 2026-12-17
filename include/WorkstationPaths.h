@@ -67,6 +67,10 @@ public:
 	//! and platform case sensitivity rules.
 	static QString canonicalDedupeKey(const QString& path);
 
+	//! Normalizes a user-selected search path for @p category. For LV2, a
+	//! selected .lv2 bundle directory is mapped to its parent search root.
+	static QString normalizeSearchPath(LibraryCategory category, const QString& path);
+
 	//! Deduplicates a list of paths while preserving deterministic order.
 	static QStringList deduplicatePaths(const QStringList& paths);
 

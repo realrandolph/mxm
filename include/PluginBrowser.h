@@ -52,7 +52,6 @@ public:
 private slots:
 	void onFilterChanged( const QString & filter );
 	void addPluginFolder();
-	void managePluginFolders();
 	void rescanPlugins();
 	void openDiagnostics();
 	void refreshCatalogView();

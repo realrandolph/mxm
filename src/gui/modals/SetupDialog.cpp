@@ -953,7 +953,7 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 					QDir::homePath(),
 					QFileDialog::ShowDirsOnly | QFileDialog::DontResolveSymlinks);
 				if (chosen.isEmpty()) { return; }
-				const QString norm = WorkstationPaths::normalizePath(chosen);
+				const QString norm = WorkstationPaths::normalizeSearchPath(cat, chosen);
 				const QString key = WorkstationPaths::canonicalDedupeKey(norm);
 				for (int i = 0; i < listWidget->count(); ++i)
 				{
