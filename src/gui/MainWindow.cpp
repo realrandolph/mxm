@@ -138,13 +138,13 @@ MainWindow::MainWindow() :
 	connect(sideBar, &SideBar::panelVisibilityChanged, this, [this](bool) {
 		if (m_autoTileWorkspace)
 		{
-			QTimer::singleShot(0, this, &MainWindow::applyDefaultWorkspaceLayout);
+			QTimer::singleShot(0, this, [this] { applyDefaultWorkspaceLayout(); });
 		}
 	});
 	connect(splitter, &QSplitter::splitterMoved, this, [this](int, int) {
 		if (m_autoTileWorkspace)
 		{
-			QTimer::singleShot(0, this, &MainWindow::applyDefaultWorkspaceLayout);
+			QTimer::singleShot(0, this, [this] { applyDefaultWorkspaceLayout(); });
 		}
 	});
 
@@ -707,7 +707,7 @@ void MainWindow::showEvent(QShowEvent* se)
 	QMainWindow::showEvent(se);
 	if (m_autoTileWorkspace)
 	{
-		QTimer::singleShot(0, this, &MainWindow::applyDefaultWorkspaceLayout);
+		QTimer::singleShot(0, this, [this] { applyDefaultWorkspaceLayout(); });
 	}
 }
 
@@ -716,7 +716,7 @@ void MainWindow::resizeEvent(QResizeEvent* re)
 	QMainWindow::resizeEvent(re);
 	if (m_autoTileWorkspace && isVisible())
 	{
-		QTimer::singleShot(0, this, &MainWindow::applyDefaultWorkspaceLayout);
+		QTimer::singleShot(0, this, [this] { applyDefaultWorkspaceLayout(); });
 	}
 }
 

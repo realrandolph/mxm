@@ -378,6 +378,7 @@ void PluginBrowser::addPluginFolder()
 			case LibraryCategory::Vst3: options << tr("VST3 Plugins"); break;
 			case LibraryCategory::Lv2: options << tr("LV2 Plugins"); break;
 			case LibraryCategory::Clap: options << tr("CLAP Plugins"); break;
+			default: break;
 		}
 	}
 
