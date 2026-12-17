@@ -40,6 +40,7 @@
 #include <QVector>
 #include <QtGlobal>
 #include <memory>
+#include <utility>
 
 #include "AudioEngine.h"
 #include "Clipboard.h"
@@ -97,6 +98,26 @@ Plugin::Descriptor Q_DECL_EXPORT  vestige_plugin_descriptor =
 
 }
 
+namespace
+{
+
+bool s_suppressNativeEditorShow = false;
+
+struct ScopedNativeEditorSuppression
+{
+	ScopedNativeEditorSuppression() : m_previous(s_suppressNativeEditorShow)
+	{
+		s_suppressNativeEditorShow = true;
+	}
+	~ScopedNativeEditorSuppression()
+	{
+		s_suppressNativeEditorShow = m_previous;
+	}
+	bool m_previous;
+};
+
+} // namespace
+
 namespace gui
 {
 
@@ -135,7 +156,10 @@ void VestigeInstrument::loadSettings( const QDomElement & _this )
 		return;
 	}
 
-	loadFile( plugin );
+	{
+		ScopedNativeEditorSuppression suppress;
+		loadFile( plugin );
+	}
 
 	{
 		QMutexLocker lock( &m_pluginMutex );
@@ -236,7 +260,9 @@ void VestigeInstrument::loadFile( const QString & _file )
 			collectErrorForUI( VstPlugin::tr( "The VST plugin %1 could not be loaded." )
 				.arg( m_pluginDLL ) );
 			m_pluginDLL.clear();
+			lock.unlock();
 			delete tf;
+			emit dataChanged();
 			return;
 		}
 
@@ -251,11 +277,14 @@ void VestigeInstrument::loadFile( const QString & _file )
 			collectErrorForUI( VstPlugin::tr( "The VST plugin %1 could not be loaded." )
 				.arg( m_pluginDLL ) );
 			m_pluginDLL.clear();
+			lock.unlock();
 			delete tf;
+			emit dataChanged();
 			return;
 		}
 
-		if( !( instrumentTrack() != nullptr && instrumentTrack()->isPreviewMode() ) )
+		if( !( instrumentTrack() != nullptr && instrumentTrack()->isPreviewMode() )
+			&& !s_suppressNativeEditorShow )
 		{
 			plugin->showUI();
 		}
@@ -324,13 +353,22 @@ bool VestigeInstrument::handleMidiEvent( const MidiEvent& event, const TimePos& 
 
 void VestigeInstrument::closePlugin( void )
 {
-	QMutexLocker lock( &m_pluginMutex );
-	m_bridge.reset();
-	m_vst2 = nullptr;
-	updateBridgeOutputBus();
-	if( auto* mixer = Engine::mixer() )
+	std::unique_ptr<MxmPluginBridge> oldBridge;
 	{
-		mixer->refreshPluginBusRoutes();
+		QMutexLocker lock( &m_pluginMutex );
+		oldBridge = std::move( m_bridge );
+		m_vst2 = nullptr;
+		updateBridgeOutputBus();
+		if( auto* mixer = Engine::mixer() )
+		{
+			mixer->refreshPluginBusRoutes();
+		}
+	}
+	// Clear attached views while the old bridge and its parameter models are
+	// still alive, then let oldBridge destroy the models safely.
+	if( oldBridge != nullptr )
+	{
+		emit dataChanged();
 	}
 }
 

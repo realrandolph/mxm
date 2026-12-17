@@ -118,7 +118,8 @@ struct Meta
 	bool m_optional = false;
 	bool m_used = true;
 
-	std::vector<PluginIssue> get(const LilvPlugin* plugin, std::size_t portNum);
+	std::vector<PluginIssue> get(const LilvPlugin* plugin, std::size_t portNum,
+		LilvWorld* world = nullptr);
 
 	float def() const { return m_def; }
 	float min(sample_rate_t sr) const { return m_sampleRate ? sr * m_min : m_min; }

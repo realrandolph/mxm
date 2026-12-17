@@ -456,7 +456,18 @@ MxmPluginBridge::~MxmPluginBridge()
 	{
 		m_plugin->closeEditor();
 		m_plugin->terminate();
+		m_plugin.reset();
 	}
+	for (Parameter& parameter : m_parameters)
+	{
+		if (parameter.dataChangedConnection)
+		{
+			QObject::disconnect(parameter.dataChangedConnection);
+		}
+		delete parameter.model;
+		parameter.model = nullptr;
+	}
+	m_parameters.clear();
 }
 
 void MxmPluginBridge::init()
@@ -554,8 +565,9 @@ void MxmPluginBridge::createParameterModels()
 		m_pending.emplace_back(false);
 		m_controllerDirty.emplace_back(false);
 
-		QObject::connect(model, &AutomatableModel::dataChanged,
-			[this, index]() { onParameterModelChanged(index); });
+		m_parameters.back().dataChangedConnection =
+			QObject::connect(model, &AutomatableModel::dataChanged,
+				[this, index]() { onParameterModelChanged(index); });
 	}
 }
 

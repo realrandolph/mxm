@@ -137,17 +137,19 @@ private:
 };
 
 
-bool hasStatement(const LilvNode* subject, const char* predicateUri, const char* objectUri)
+bool hasStatement(LilvWorld* world, const LilvNode* subject,
+	const char* predicateUri, const char* objectUri)
 {
-	auto manager = Engine::getLv2Manager();
-	AutoLilvNode predicate = manager->uri(predicateUri);
-	AutoLilvNode object = objectUri ? manager->uri(objectUri) : AutoLilvNode{};
-	AutoLilvNodes values = manager->findNodes(subject, predicate.get(), object.get());
+	AutoLilvNode predicate(lilv_new_uri(world, predicateUri));
+	AutoLilvNode object = objectUri
+		? AutoLilvNode(lilv_new_uri(world, objectUri)) : AutoLilvNode{};
+	AutoLilvNodes values(lilv_world_find_nodes(
+		world, subject, predicate.get(), object.get()));
 	return values && lilv_nodes_size(values.get()) != 0;
 }
 
 
-bool requiredFeaturesSupported(const LilvNode* uiUri)
+bool requiredFeaturesSupported(const LilvNode* uiUri, LilvWorld* world)
 {
 	static const std::array<const char*, 12> supportedFeatures = {
 		LV2_ATOM__eventTransfer,
@@ -164,9 +166,9 @@ bool requiredFeaturesSupported(const LilvNode* uiUri)
 		LV2_URID__unmap,
 	};
 
-	auto manager = Engine::getLv2Manager();
-	AutoLilvNode requiredFeature = manager->uri(LV2_CORE__requiredFeature);
-	AutoLilvNodes required = manager->findNodes(uiUri, requiredFeature.get(), nullptr);
+	AutoLilvNode requiredFeature(lilv_new_uri(world, LV2_CORE__requiredFeature));
+	AutoLilvNodes required(lilv_world_find_nodes(
+		world, uiUri, requiredFeature.get(), nullptr));
 	LILV_FOREACH(nodes, i, required.get())
 	{
 		const char* uri = lilv_node_as_uri(lilv_nodes_get(required.get(), i));
@@ -177,8 +179,9 @@ bool requiredFeaturesSupported(const LilvNode* uiUri)
 		}
 	}
 
-	AutoLilvNode requiredOption = manager->uri(LV2_OPTIONS__requiredOption);
-	AutoLilvNodes options = manager->findNodes(uiUri, requiredOption.get(), nullptr);
+	AutoLilvNode requiredOption(lilv_new_uri(world, LV2_OPTIONS__requiredOption));
+	AutoLilvNodes options(lilv_world_find_nodes(
+		world, uiUri, requiredOption.get(), nullptr));
 	LILV_FOREACH(nodes, i, options.get())
 	{
 		const char* uri = lilv_node_as_uri(lilv_nodes_get(options.get(), i));
@@ -193,11 +196,17 @@ bool requiredFeaturesSupported(const LilvNode* uiUri)
 
 
 template<typename Function>
-bool withBestUi(const LilvPlugin* plugin, const Function& function, bool diagnose)
+bool withBestUi(const LilvPlugin* plugin, LilvWorld* world,
+	const Function& function, bool diagnose)
 {
 	if (!plugin)
 	{
 		if (diagnose) { warnUi("plugin descriptor is null"); }
+		return false;
+	}
+	if (!world)
+	{
+		if (diagnose) { warnUi("plugin world is null"); }
 		return false;
 	}
 	if (QGuiApplication::platformName() != QStringLiteral("xcb"))
@@ -210,7 +219,7 @@ bool withBestUi(const LilvPlugin* plugin, const Function& function, bool diagnos
 		return false;
 	}
 
-	AutoLilvNode x11Ui = Engine::getLv2Manager()->uri(LV2_UI__X11UI);
+	AutoLilvNode x11Ui(lilv_new_uri(world, LV2_UI__X11UI));
 	LilvUIs* uis = lilv_plugin_get_uis(plugin);
 	if (!uis)
 	{
@@ -226,7 +235,8 @@ bool withBestUi(const LilvPlugin* plugin, const Function& function, bool diagnos
 		const LilvUI* ui = lilv_uis_get(uis, i);
 		const LilvNode* uiType = nullptr;
 		const unsigned quality = lilv_ui_is_supported(ui, suil_ui_supported, x11Ui.get(), &uiType);
-		if (quality && quality < bestQuality && requiredFeaturesSupported(lilv_ui_get_uri(ui)))
+		if (quality && quality < bestQuality
+			&& requiredFeaturesSupported(lilv_ui_get_uri(ui), world))
 		{
 			bestUi = ui;
 			bestType = uiType;
@@ -246,9 +256,10 @@ bool withBestUi(const LilvPlugin* plugin, const Function& function, bool diagnos
 class Lv2UiHost::Impl
 {
 public:
-	Impl(QWidget* parent, const LilvPlugin* plugin, Lv2ControlBase* ctrlBase,
-		std::function<void()> closed) :
+	Impl(QWidget* parent, const LilvPlugin* plugin, LilvWorld* world,
+		Lv2ControlBase* ctrlBase, std::function<void()> closed) :
 		m_plugin(plugin),
+		m_world(world ? world : (ctrlBase ? ctrlBase->world() : nullptr)),
 		m_ctrlBase(ctrlBase),
 		m_proc(ctrlBase ? ctrlBase->control(0) : nullptr),
 		m_closed(std::move(closed))
@@ -306,7 +317,7 @@ public:
 			warnUi("suil_host_new failed");
 			return;
 		}
-		if (!withBestUi(plugin, [this](const LilvUI* ui, const LilvNode* type)
+		if (!withBestUi(plugin, m_world, [this](const LilvUI* ui, const LilvNode* type)
 			{ return instantiate(ui, type); }, true))
 		{
 			return;
@@ -358,22 +369,22 @@ private:
 	{
 		auto manager = Engine::getLv2Manager();
 		const LilvNode* uiUri = lilv_ui_get_uri(ui);
-		m_noUserResize = hasStatement(uiUri, LV2_CORE__extensionData, LV2_UI__noUserResize) ||
-			hasStatement(uiUri, LV2_CORE__extensionData, LV2_UI__fixedSize) ||
-			hasStatement(uiUri, LV2_CORE__requiredFeature, LV2_UI__noUserResize) ||
-			hasStatement(uiUri, LV2_CORE__requiredFeature, LV2_UI__fixedSize) ||
-			hasStatement(uiUri, LV2_CORE__optionalFeature, LV2_UI__noUserResize) ||
-			hasStatement(uiUri, LV2_CORE__optionalFeature, LV2_UI__fixedSize);
+		m_noUserResize = hasStatement(m_world, uiUri, LV2_CORE__extensionData, LV2_UI__noUserResize) ||
+			hasStatement(m_world, uiUri, LV2_CORE__extensionData, LV2_UI__fixedSize) ||
+			hasStatement(m_world, uiUri, LV2_CORE__requiredFeature, LV2_UI__noUserResize) ||
+			hasStatement(m_world, uiUri, LV2_CORE__requiredFeature, LV2_UI__fixedSize) ||
+			hasStatement(m_world, uiUri, LV2_CORE__optionalFeature, LV2_UI__noUserResize) ||
+			hasStatement(m_world, uiUri, LV2_CORE__optionalFeature, LV2_UI__fixedSize);
 
-		if (hasStatement(uiUri, LV2_OPTIONS__supportedOption, LV2_UI__scaleFactor) ||
-			hasStatement(uiUri, LV2_OPTIONS__requiredOption, LV2_UI__scaleFactor))
+		if (hasStatement(m_world, uiUri, LV2_OPTIONS__supportedOption, LV2_UI__scaleFactor) ||
+			hasStatement(m_world, uiUri, LV2_OPTIONS__requiredOption, LV2_UI__scaleFactor))
 		{
 			m_options.push_back({LV2_OPTIONS_INSTANCE, 0,
 				manager->uridMap().map(LV2_UI__scaleFactor), sizeof(float),
 				manager->uridMap().map(LV2_ATOM__Float), &m_scaleFactor});
 		}
-		if (hasStatement(uiUri, LV2_OPTIONS__supportedOption, LV2_PARAMETERS__sampleRate) ||
-			hasStatement(uiUri, LV2_OPTIONS__requiredOption, LV2_PARAMETERS__sampleRate))
+		if (hasStatement(m_world, uiUri, LV2_OPTIONS__supportedOption, LV2_PARAMETERS__sampleRate) ||
+			hasStatement(m_world, uiUri, LV2_OPTIONS__requiredOption, LV2_PARAMETERS__sampleRate))
 		{
 			m_options.push_back({LV2_OPTIONS_INSTANCE, 0,
 				manager->uridMap().map(LV2_PARAMETERS__sampleRate), sizeof(float),
@@ -526,6 +537,7 @@ private:
 	}
 
 	const LilvPlugin* m_plugin = nullptr;
+	LilvWorld* m_world = nullptr;
 	Lv2ControlBase* m_ctrlBase = nullptr;
 	Lv2Proc* m_proc = nullptr;
 	std::function<void()> m_closed;
@@ -551,15 +563,16 @@ private:
 };
 
 
-bool Lv2UiHost::isAvailable(const LilvPlugin* plugin)
+bool Lv2UiHost::isAvailable(const LilvPlugin* plugin, LilvWorld* world)
 {
-	return withBestUi(plugin, [](const LilvUI*, const LilvNode*) { return true; }, false);
+	return withBestUi(plugin, world,
+		[](const LilvUI*, const LilvNode*) { return true; }, false);
 }
 
 
-Lv2UiHost::Lv2UiHost(QWidget* parent, const LilvPlugin* plugin, Lv2ControlBase* ctrlBase,
-	std::function<void()> closed) :
-	m_impl(std::make_unique<Impl>(parent, plugin, ctrlBase, std::move(closed)))
+Lv2UiHost::Lv2UiHost(QWidget* parent, const LilvPlugin* plugin, LilvWorld* world,
+	Lv2ControlBase* ctrlBase, std::function<void()> closed) :
+	m_impl(std::make_unique<Impl>(parent, plugin, world, ctrlBase, std::move(closed)))
 {
 }
 

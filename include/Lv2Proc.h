@@ -75,7 +75,7 @@ public:
 	/*
 		ctor/dtor/reload
 	*/
-	Lv2Proc(const LilvPlugin* plugin, Model *parent);
+	Lv2Proc(const LilvPlugin* plugin, LilvWorld* world, Model *parent);
 	~Lv2Proc() override;
 	void reload();
 	void onSampleRateChanged();
@@ -160,6 +160,7 @@ protected:
 
 private:
 	const LilvPlugin* m_plugin;
+	LilvWorld* m_world = nullptr;
 	LilvInstance* m_instance = nullptr;
 	Lv2Features m_features;
 
@@ -215,8 +216,9 @@ private:
 
 	void dumpPort(std::size_t num);
 
-	static bool portIsSideChain(const LilvPlugin* plugin, const LilvPort *port);
-	static AutoLilvNode uri(const char* uriStr);
+	static bool portIsSideChain(const LilvPlugin* plugin, const LilvPort *port,
+		LilvWorld* world);
+	AutoLilvNode uri(const char* uriStr) const;
 };
 
 

@@ -188,7 +188,8 @@ Plugin::Type Lv2Proc::check(const LilvPlugin *plugin,
 
 		bool portMustBeUsed =
 			!portIsSideChain(plugin,
-							lilv_plugin_get_port_by_index(plugin, portNum)) &&
+							lilv_plugin_get_port_by_index(plugin, portNum),
+							Engine::getLv2Manager()->world()) &&
 			!meta.m_optional;
 		if (meta.m_type == Lv2Ports::Type::Audio && portMustBeUsed)
 		{
@@ -272,9 +273,10 @@ private:
 
 
 
-Lv2Proc::Lv2Proc(const LilvPlugin *plugin, Model* parent) :
+Lv2Proc::Lv2Proc(const LilvPlugin *plugin, LilvWorld* world, Model* parent) :
 	LinkedModelGroup(parent),
 	m_plugin(plugin),
+	m_world(world),
 	m_workLock(1),
 	m_midiInputBuf(m_maxMidiInputEvents),
 	m_midiInputReader(m_midiInputBuf)
@@ -319,7 +321,7 @@ void Lv2Proc::reload()
 std::optional<QByteArray> Lv2Proc::saveState() const
 {
 	Lv2Manager* manager = Engine::getLv2Manager();
-	AutoLilvNode stateInterface = manager->uri(LV2_STATE__interface);
+	AutoLilvNode stateInterface = uri(LV2_STATE__interface);
 	if (!m_instance || !lilv_plugin_has_extension_data(m_plugin, stateInterface.get()))
 	{
 		return std::nullopt;
@@ -345,7 +347,7 @@ std::optional<QByteArray> Lv2Proc::saveState() const
 	}
 
 	AutoLilvPtr<char> serialized(lilv_state_to_string(
-		manager->world(),
+		m_world,
 		manager->uridMap().mapFeature(),
 		manager->uridMap().unmapFeature(),
 		state.get(),
@@ -368,7 +370,7 @@ bool Lv2Proc::restoreState(const QByteArray& serializedState)
 {
 	Lv2Manager* manager = Engine::getLv2Manager();
 	AutoLilvState state(lilv_state_new_from_string(
-		manager->world(), manager->uridMap().mapFeature(), serializedState.constData()));
+		m_world, manager->uridMap().mapFeature(), serializedState.constData()));
 	if (!state)
 	{
 		qWarning() << "Failed to parse LV2 state for"
@@ -614,7 +616,7 @@ LV2_Handle Lv2Proc::instanceHandle() const
 
 uint32_t Lv2Proc::portIndex(const char* symbol) const
 {
-	AutoLilvNode symbolNode(lilv_new_string(Engine::getLv2Manager()->world(), symbol));
+	AutoLilvNode symbolNode(lilv_new_string(m_world, symbol));
 	const LilvPort* port = lilv_plugin_get_port_by_symbol(m_plugin, symbolNode.get());
 	return port ? lilv_port_get_index(m_plugin, port) : LV2UI_INVALID_PORT_INDEX;
 }
@@ -862,8 +864,7 @@ void Lv2Proc::initPluginSpecificFeatures()
 	m_features[LV2_OPTIONS__options] = const_cast<LV2_Options_Option*>(m_options.feature());
 
 	// worker (if plugin has worker extension)
-	Lv2Manager* mgr = Engine::getLv2Manager();
-	if (lilv_plugin_has_extension_data(m_plugin, mgr->uri(LV2_WORKER__interface).get()))
+	if (lilv_plugin_has_extension_data(m_plugin, uri(LV2_WORKER__interface).get()))
 	{
 		bool threaded = !Engine::audioEngine()->renderOnly();
 		m_worker.emplace(&m_workLock, threaded);
@@ -886,7 +887,7 @@ void Lv2Proc::loadFileInternal(const QString &file)
 void Lv2Proc::createPort(std::size_t portNum)
 {
 	Lv2Ports::Meta meta;
-	meta.get(m_plugin, portNum);
+	meta.get(m_plugin, portNum, m_world);
 
 	const LilvPort* lilvPort = lilv_plugin_get_port_by_index(m_plugin,
 								static_cast<uint32_t>(portNum));
@@ -993,7 +994,7 @@ void Lv2Proc::createPort(std::size_t portNum)
 		case Lv2Ports::Type::Audio:
 		{
 			auto audio = new Lv2Ports::Audio(static_cast<std::size_t>(Engine::audioEngine()->framesPerPeriod()),
-				portIsSideChain(m_plugin, lilvPort));
+				portIsSideChain(m_plugin, lilvPort, m_world));
 			port = audio;
 			break;
 		}
@@ -1002,9 +1003,9 @@ void Lv2Proc::createPort(std::size_t portNum)
 			auto atomPort = new Lv2Ports::AtomSeq;
 
 			{
-				AutoLilvNode uriAtomSupports(Engine::getLv2Manager()->uri(LV2_ATOM__supports));
+				AutoLilvNode uriAtomSupports = uri(LV2_ATOM__supports);
 				AutoLilvNodes atomSupports(lilv_port_get_value(m_plugin, lilvPort, uriAtomSupports.get()));
-				AutoLilvNode uriMidiEvent(Engine::getLv2Manager()->uri(LV2_MIDI__MidiEvent));
+				AutoLilvNode uriMidiEvent = uri(LV2_MIDI__MidiEvent);
 
 				LILV_FOREACH (nodes, itr, atomSupports.get())
 				{
@@ -1021,7 +1022,7 @@ void Lv2Proc::createPort(std::size_t portNum)
 
 			// check for alternative minimum size
 			{
-				AutoLilvNode rszMinimumSize = mgr->uri(LV2_RESIZE_PORT__minimumSize);
+				AutoLilvNode rszMinimumSize = uri(LV2_RESIZE_PORT__minimumSize);
 				AutoLilvNodes minSizeV(lilv_port_get_value(m_plugin, lilvPort, rszMinimumSize.get()));
 				LilvNode* minSize = minSizeV ? lilv_nodes_get_first(minSizeV.get()) : nullptr;
 				if (minSize && lilv_node_is_int(minSize))
@@ -1207,18 +1208,19 @@ void Lv2Proc::dumpPort(std::size_t num)
 
 
 
-bool Lv2Proc::portIsSideChain(const LilvPlugin *plugin, const LilvPort *port)
+bool Lv2Proc::portIsSideChain(const LilvPlugin *plugin, const LilvPort *port,
+	LilvWorld* world)
 {
-	return	lilv_port_has_property(plugin, port,
-									uri(LV2_CORE_PREFIX "isSidechain").get());
+	AutoLilvNode isSidechain(lilv_new_uri(world, LV2_CORE_PREFIX "isSidechain"));
+	return lilv_port_has_property(plugin, port, isSidechain.get());
 }
 
 
 
 
-AutoLilvNode Lv2Proc::uri(const char *uriStr)
+AutoLilvNode Lv2Proc::uri(const char *uriStr) const
 {
-	return Engine::getLv2Manager()->uri(uriStr);
+	return AutoLilvNode(lilv_new_uri(m_world, uriStr));
 }
 
 

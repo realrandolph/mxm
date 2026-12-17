@@ -370,7 +370,7 @@ Lv2ControlBase::~Lv2ControlBase()
 
 void Lv2ControlBase::init(Model* meAsModel)
 {
-	m_procs.push_back(std::make_unique<Lv2Proc>(m_plugin, meAsModel));
+	m_procs.push_back(std::make_unique<Lv2Proc>(m_plugin, m_world.get(), meAsModel));
 	linkAllModels();
 	buildAudioBuses();
 
@@ -386,7 +386,7 @@ void Lv2ControlBase::init(Model* meAsModel)
 	};
 	if (mainChannels(m_inputBuses) == 1 && mainChannels(m_outputBuses) == 1)
 	{
-		m_procs.push_back(std::make_unique<Lv2Proc>(m_plugin, meAsModel));
+		m_procs.push_back(std::make_unique<Lv2Proc>(m_plugin, m_world.get(), meAsModel));
 		linkAllModels();
 		buildAudioBuses();
 	}

@@ -252,7 +252,8 @@ Lv2ViewBase::Lv2ViewBase(QWidget* meAsWidget, Lv2ControlBase *ctrlBase) :
 #ifdef MXM_HAVE_LV2_UI
 	// Native LV2 UIs stay synchronized across all backing DSP instances,
 	// including duplicated-mono pairs via Lv2ControlBase fan-out & LinkedModelGroups.
-	if (ctrlBase->processorCount() >= 1 && Lv2UiHost::isAvailable(ctrlBase->getPlugin()))
+	if (ctrlBase->processorCount() >= 1
+		&& Lv2UiHost::isAvailable(ctrlBase->getPlugin(), ctrlBase->world()))
 	{
 		m_toggleUIButton = new QPushButton(QObject::tr("Show GUI"),
 											meAsWidget);
@@ -339,7 +340,7 @@ void Lv2ViewBase::toggleUI()
 
 	const char* pluginUri = lilv_node_as_uri(lilv_plugin_get_uri(m_ctrlBase->getPlugin()));
 	auto uiHost = std::make_unique<Lv2UiHost>(m_pluginWidget, m_ctrlBase->getPlugin(),
-		m_ctrlBase, [this]()
+		m_ctrlBase->world(), m_ctrlBase, [this]()
 		{
 			QSignalBlocker blocker(m_toggleUIButton);
 			if (m_toggleUIButton) { m_toggleUIButton->setChecked(false); }

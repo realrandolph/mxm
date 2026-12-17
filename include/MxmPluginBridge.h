@@ -34,6 +34,7 @@
 #include <memory>
 #include <vector>
 
+#include <QMetaObject>
 #include <QSize>
 #include <QString>
 #include <QStringList>
@@ -240,6 +241,7 @@ private:
 		QStringList choices;
 		ParameterControlStyle controlStyle = ParameterControlStyle::Knob;
 		AutomatableModel* model = nullptr;
+		QMetaObject::Connection dataChangedConnection;
 	};
 
 	struct OutputParamChange

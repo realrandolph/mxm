@@ -63,10 +63,13 @@ auto legacyVst2ParameterModels(const QDomElement& source, QDomDocument& doc) -> 
 		!element.isNull(); element = element.nextSiblingElement())
 	{
 		const QString tag = element.tagName();
-		if (!tag.startsWith(QStringLiteral("param"))) { continue; }
-		bool ok = false;
-		tag.mid(5).toInt(&ok);
-		if (!ok) { continue; }
+		if (tag != QStringLiteral("connection"))
+		{
+			if (!tag.startsWith(QStringLiteral("param"))) { continue; }
+			bool ok = false;
+			tag.mid(5).toInt(&ok);
+			if (!ok) { continue; }
+		}
 
 		if (models.isNull()) { models = doc.createElement(QStringLiteral("models")); }
 		models.appendChild(doc.importNode(element, true));
