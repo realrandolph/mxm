@@ -117,10 +117,10 @@ Lv2ViewProc::Lv2ViewProc(QWidget* parent, Lv2Proc* proc, LilvWorld* world, int c
 	AutoLilvNode pgGroupUri = uri(LV2_PORT_GROUPS__group);
 	AutoLilvNode lv2NameUri = uri(LV2_CORE__name);
 	AutoLilvNode rdfsLabelUri = uri(LILV_NS_RDFS "label");
-	LilvWorld* const world = m_world ? m_world : Engine::getLv2Manager()->world();
+	LilvWorld* const lookupWorld = m_world ? m_world : Engine::getLv2Manager()->world();
 
 	proc->foreach_port(
-		[this, &commentUri, &pgGroupUri, &lv2NameUri, &rdfsLabelUri, world](const Lv2Ports::PortBase* port)
+		[this, &commentUri, &pgGroupUri, &lv2NameUri, &rdfsLabelUri, lookupWorld](const Lv2Ports::PortBase* port)
 		{
 			if(!lilv_port_has_property(port->m_plugin, port->m_port,
 										uri(LV2_PORT_PROPS__notOnGUI).get()))
@@ -134,12 +134,12 @@ Lv2ViewProc::Lv2ViewProc(QWidget* parent, Lv2Proc* proc, LilvWorld* world, int c
 				{
 					QString groupName;
 					AutoLilvNode groupNode(lilv_port_get(port->m_plugin, port->m_port, pgGroupUri.get()));
-					if (groupNode && world)
+					if (groupNode && lookupWorld)
 					{
-						AutoLilvNode nameNode(lilv_world_get(world, groupNode.get(), lv2NameUri.get(), nullptr));
+						AutoLilvNode nameNode(lilv_world_get(lookupWorld, groupNode.get(), lv2NameUri.get(), nullptr));
 						if (!nameNode)
 						{
-							nameNode.reset(lilv_world_get(world, groupNode.get(), rdfsLabelUri.get(), nullptr));
+							nameNode.reset(lilv_world_get(lookupWorld, groupNode.get(), rdfsLabelUri.get(), nullptr));
 						}
 						if (nameNode)
 						{
