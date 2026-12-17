@@ -121,18 +121,6 @@ QString bundleMetadataFingerprint(const LilvPlugin* plugin)
 
 const std::set<std::string_view> Lv2Manager::unstablePlugins =
 {
-	// github.com/calf-studio-gear/calf, #278
-	"http://calf.sourceforge.net/plugins/Analyzer",
-	"http://calf.sourceforge.net/plugins/BassEnhancer",
-	"http://calf.sourceforge.net/plugins/CompensationDelay",
-	"http://calf.sourceforge.net/plugins/Crusher",
-	"http://calf.sourceforge.net/plugins/Exciter",
-	"http://calf.sourceforge.net/plugins/Saturator",
-	"http://calf.sourceforge.net/plugins/StereoTools",
-	"http://calf.sourceforge.net/plugins/TapeSimulator",
-	"http://calf.sourceforge.net/plugins/TransientDesigner",
-	"http://calf.sourceforge.net/plugins/Vinyl",
-
 	// https://gitlab.com/drobilla/blop-lv2/-/issues/3
 	"http://drobilla.net/plugins/blop/pulse",
 	"http://drobilla.net/plugins/blop/sawtooth",
