@@ -297,8 +297,12 @@ void TrackOperationsWidget::updateMenu()
 				this, tr("New Track Folder"), tr("Folder name:"), QLineEdit::Normal, tr("Folder"), &ok);
 			if (ok && !name.trimmed().isEmpty())
 			{
+				// createFolder() snapshots the pre-edit state, including this
+				// track's membership, so avoid a second intermediate checkpoint.
 				const QString id = tc->createFolder(name.trimmed(), track->folderId());
+				track->saveJournallingState(false);
 				track->setFolderId(id);
+				track->restoreJournallingState();
 			}
 		});
 		if (!track->folderId().isEmpty())
@@ -329,8 +333,12 @@ void TrackOperationsWidget::updateMenu()
 				this, tr("New Track Group"), tr("Group name:"), QLineEdit::Normal, tr("Group"), &ok);
 			if (ok && !name.trimmed().isEmpty())
 			{
+				// createTrackGroup() snapshots the pre-edit state, including this
+				// track's membership, so avoid a second intermediate checkpoint.
 				const QString id = tc->createTrackGroup(name.trimmed());
+				track->saveJournallingState(false);
 				track->setGroupId(id);
+				track->restoreJournallingState();
 			}
 		});
 		if (!track->groupId().isEmpty())

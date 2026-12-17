@@ -33,8 +33,10 @@
 #include <algorithm>
 #include <utility>
 
+#include "AudioEngine.h"
 #include "AutomationClip.h"
 #include "embed.h"
+#include "Engine.h"
 #include "TrackContainer.h"
 #include "PatternClip.h"
 #include "PatternStore.h"
@@ -47,6 +49,20 @@
 
 namespace mxm
 {
+
+namespace
+{
+
+AudioEngine::RequestChangesGuard audioChangesGuard()
+{
+	if (auto* audioEngine = Engine::audioEngine())
+	{
+		return audioEngine->requestChangesGuard();
+	}
+	return AudioEngine::RequestChangesGuard{};
+}
+
+}
 
 
 TrackContainer::TrackContainer() :
@@ -133,16 +149,13 @@ void TrackContainer::saveSettings( QDomDocument & _doc, QDomElement & _this )
 
 void TrackContainer::loadSettings( const QDomElement & _this )
 {
-	bool journalRestore = _this.parentNode().nodeName() == "journaldata";
-	if( journalRestore )
-	{
-		clearAllTracks();
-	}
-	else
-	{
-		m_folders.clear();
-		m_trackGroups.clear();
-	}
+	const auto guard = audioChangesGuard();
+	const bool journalRestore = _this.parentNode().nodeName() == "journaldata";
+	// Journal restoration of organization metadata keeps existing Track objects
+	// alive (and their views valid); their membership is restored from the
+	// saved track nodes below.
+	m_folders.clear();
+	m_trackGroups.clear();
 
 	// First restore organizational metadata (<folders>, <groups>) so tracks
 	// referencing folderId/groupId resolve immediately on creation.
@@ -205,6 +218,7 @@ void TrackContainer::loadSettings( const QDomElement & _this )
 	}
 
 	QDomNode node = _this.firstChild();
+	std::size_t restoredTrackIndex = 0;
 	while( !node.isNull() )
 	{
 		if( pd != nullptr )
@@ -229,15 +243,26 @@ void TrackContainer::loadSettings( const QDomElement & _this )
 		if( node.isElement() &&
 			!node.toElement().attribute( "metadata" ).toInt() )
 		{
-			QString trackName = node.toElement().hasAttribute( "name" ) ?
-						node.toElement().attribute( "name" ) :
-						node.firstChild().toElement().attribute( "name" );
-			if( pd != nullptr )
+			if( journalRestore )
 			{
-				pd->setLabelText( tr("Loading Track %1 (%2/Total %3)").arg( trackName ).
-						  arg( pd->value() + 1 ).arg( Engine::getSong()->getLoadingTrackCount() ) );
+				if( restoredTrackIndex < m_tracks.size() && m_tracks[restoredTrackIndex] )
+				{
+					m_tracks[restoredTrackIndex]->loadOrganizationSettings( node.toElement() );
+				}
+				++restoredTrackIndex;
 			}
-			Track::create( node.toElement(), this );
+			else
+			{
+				QString trackName = node.toElement().hasAttribute( "name" ) ?
+							node.toElement().attribute( "name" ) :
+							node.firstChild().toElement().attribute( "name" );
+				if( pd != nullptr )
+				{
+					pd->setLabelText( tr("Loading Track %1 (%2/Total %3)").arg( trackName ).
+							  arg( pd->value() + 1 ).arg( Engine::getSong()->getLoadingTrackCount() ) );
+				}
+				Track::create( node.toElement(), this );
+			}
 		}
 		node = node.nextSibling();
 	}
@@ -349,6 +374,8 @@ void TrackContainer::clearAllTracks()
 void TrackContainer::clearOrganization()
 {
 	if (m_folders.empty() && m_trackGroups.empty()) { return; }
+	const auto guard = audioChangesGuard();
+	if (m_folders.empty() && m_trackGroups.empty()) { return; }
 	m_folders.clear();
 	m_trackGroups.clear();
 	emit organizationChanged();
@@ -430,6 +457,7 @@ bool TrackContainer::wouldCreateFolderCycle(const QString& folderId, const QStri
 
 QString TrackContainer::createFolder(const QString& name, const QString& parentFolderId, const QString& explicitId)
 {
+	const auto guard = audioChangesGuard();
 	QString id = (!explicitId.isEmpty() && !findFolder(explicitId)) ? explicitId : allocateUniqueFolderId();
 	TrackFolder folder;
 	folder.id = id;
@@ -438,6 +466,7 @@ QString TrackContainer::createFolder(const QString& name, const QString& parentF
 	{
 		folder.parentFolderId = parentFolderId;
 	}
+	addJournalCheckPoint();
 	m_folders.push_back(std::move(folder));
 	if (auto* song = Engine::getSong()) { song->setModified(); }
 	emit organizationChanged();
@@ -446,10 +475,12 @@ QString TrackContainer::createFolder(const QString& name, const QString& parentF
 
 bool TrackContainer::removeFolder(const QString& folderId)
 {
+	const auto guard = audioChangesGuard();
 	const auto it = std::find_if(m_folders.begin(), m_folders.end(),
 		[&](const TrackFolder& f) { return f.id == folderId; });
 	if (it == m_folders.end()) { return false; }
 
+	addJournalCheckPoint();
 	const QString reparentTo = it->parentFolderId;
 	m_folders.erase(it);
 
@@ -464,7 +495,9 @@ bool TrackContainer::removeFolder(const QString& folderId)
 	{
 		if (track && track->folderId() == folderId)
 		{
+			track->saveJournallingState(false);
 			track->setFolderId(reparentTo);
+			track->restoreJournallingState();
 		}
 	}
 	if (auto* song = Engine::getSong()) { song->setModified(); }
@@ -474,9 +507,13 @@ bool TrackContainer::removeFolder(const QString& folderId)
 
 bool TrackContainer::setFolderName(const QString& folderId, const QString& name)
 {
+	const auto guard = audioChangesGuard();
 	TrackFolder* folder = findFolderMutable(folderId);
-	if (!folder || name.trimmed().isEmpty()) { return false; }
-	folder->name = name.trimmed();
+	const QString trimmed = name.trimmed();
+	if (!folder || trimmed.isEmpty()) { return false; }
+	if (folder->name == trimmed) { return true; }
+	addJournalCheckPoint();
+	folder->name = trimmed;
 	if (auto* song = Engine::getSong()) { song->setModified(); }
 	emit organizationChanged();
 	return true;
@@ -484,12 +521,15 @@ bool TrackContainer::setFolderName(const QString& folderId, const QString& name)
 
 bool TrackContainer::setFolderParent(const QString& folderId, const QString& parentFolderId)
 {
+	const auto guard = audioChangesGuard();
 	TrackFolder* folder = findFolderMutable(folderId);
 	if (!folder) { return false; }
 	if (!parentFolderId.isEmpty() && (!findFolder(parentFolderId) || wouldCreateFolderCycle(folderId, parentFolderId)))
 	{
 		return false;
 	}
+	if (folder->parentFolderId == parentFolderId) { return true; }
+	addJournalCheckPoint();
 	folder->parentFolderId = parentFolderId;
 	if (auto* song = Engine::getSong()) { song->setModified(); }
 	emit organizationChanged();
@@ -498,9 +538,11 @@ bool TrackContainer::setFolderParent(const QString& folderId, const QString& par
 
 bool TrackContainer::setFolderCollapsed(const QString& folderId, bool collapsed)
 {
+	const auto guard = audioChangesGuard();
 	TrackFolder* folder = findFolderMutable(folderId);
 	if (!folder) { return false; }
 	if (folder->collapsed == collapsed) { return true; }
+	addJournalCheckPoint();
 	folder->collapsed = collapsed;
 	if (auto* song = Engine::getSong()) { song->setModified(); }
 	emit organizationChanged();
@@ -509,9 +551,11 @@ bool TrackContainer::setFolderCollapsed(const QString& folderId, bool collapsed)
 
 bool TrackContainer::setFolderMuted(const QString& folderId, bool muted)
 {
+	const auto guard = audioChangesGuard();
 	TrackFolder* folder = findFolderMutable(folderId);
 	if (!folder) { return false; }
 	if (folder->muted == muted) { return true; }
+	addJournalCheckPoint();
 	folder->muted = muted;
 	if (auto* song = Engine::getSong()) { song->setModified(); }
 	emit organizationChanged();
@@ -520,9 +564,11 @@ bool TrackContainer::setFolderMuted(const QString& folderId, bool muted)
 
 bool TrackContainer::setFolderSolo(const QString& folderId, bool solo)
 {
+	const auto guard = audioChangesGuard();
 	TrackFolder* folder = findFolderMutable(folderId);
 	if (!folder) { return false; }
 	if (folder->solo == solo) { return true; }
+	addJournalCheckPoint();
 	folder->solo = solo;
 	if (auto* song = Engine::getSong()) { song->setModified(); }
 	emit organizationChanged();
@@ -576,10 +622,12 @@ int TrackContainer::folderDepth(const Track* track) const
 
 QString TrackContainer::createTrackGroup(const QString& name, const QString& explicitId)
 {
+	const auto guard = audioChangesGuard();
 	QString id = (!explicitId.isEmpty() && !findTrackGroup(explicitId)) ? explicitId : allocateUniqueGroupId();
 	TrackGroup group;
 	group.id = id;
 	group.name = name.trimmed().isEmpty() ? tr("Group") : name.trimmed();
+	addJournalCheckPoint();
 	m_trackGroups.push_back(std::move(group));
 	if (auto* song = Engine::getSong()) { song->setModified(); }
 	emit organizationChanged();
@@ -588,15 +636,19 @@ QString TrackContainer::createTrackGroup(const QString& name, const QString& exp
 
 bool TrackContainer::removeTrackGroup(const QString& groupId)
 {
+	const auto guard = audioChangesGuard();
 	const auto it = std::find_if(m_trackGroups.begin(), m_trackGroups.end(),
 		[&](const TrackGroup& g) { return g.id == groupId; });
 	if (it == m_trackGroups.end()) { return false; }
+	addJournalCheckPoint();
 	m_trackGroups.erase(it);
 	for (Track* track : m_tracks)
 	{
 		if (track && track->groupId() == groupId)
 		{
+			track->saveJournallingState(false);
 			track->setGroupId({});
+			track->restoreJournallingState();
 		}
 	}
 	if (auto* song = Engine::getSong()) { song->setModified(); }
@@ -606,9 +658,13 @@ bool TrackContainer::removeTrackGroup(const QString& groupId)
 
 bool TrackContainer::setTrackGroupName(const QString& groupId, const QString& name)
 {
+	const auto guard = audioChangesGuard();
 	TrackGroup* group = findTrackGroupMutable(groupId);
-	if (!group || name.trimmed().isEmpty()) { return false; }
-	group->name = name.trimmed();
+	const QString trimmed = name.trimmed();
+	if (!group || trimmed.isEmpty()) { return false; }
+	if (group->name == trimmed) { return true; }
+	addJournalCheckPoint();
+	group->name = trimmed;
 	if (auto* song = Engine::getSong()) { song->setModified(); }
 	emit organizationChanged();
 	return true;
@@ -616,9 +672,11 @@ bool TrackContainer::setTrackGroupName(const QString& groupId, const QString& na
 
 bool TrackContainer::setTrackGroupMuted(const QString& groupId, bool muted)
 {
+	const auto guard = audioChangesGuard();
 	TrackGroup* group = findTrackGroupMutable(groupId);
 	if (!group) { return false; }
 	if (group->muted == muted) { return true; }
+	addJournalCheckPoint();
 	group->muted = muted;
 	if (auto* song = Engine::getSong()) { song->setModified(); }
 	emit organizationChanged();
@@ -627,9 +685,11 @@ bool TrackContainer::setTrackGroupMuted(const QString& groupId, bool muted)
 
 bool TrackContainer::setTrackGroupSolo(const QString& groupId, bool solo)
 {
+	const auto guard = audioChangesGuard();
 	TrackGroup* group = findTrackGroupMutable(groupId);
 	if (!group) { return false; }
 	if (group->solo == solo) { return true; }
+	addJournalCheckPoint();
 	group->solo = solo;
 	if (auto* song = Engine::getSong()) { song->setModified(); }
 	emit organizationChanged();
@@ -677,7 +737,7 @@ bool TrackContainer::isTrackEffectivelyMuted(const Track* track) const
 		}
 	}
 
-	if (anyOrgSolo && track->type() != Track::Type::Automation)
+	if (anyOrgSolo && !track->isAutomationTrack())
 	{
 		if (!inSoloedFolder && !inSoloedGroup && !track->isSolo())
 		{

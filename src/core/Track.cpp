@@ -34,6 +34,7 @@
 #include <QDomElement>
 #include <QVariant>
 
+#include "AudioEngine.h"
 #include "AutomationClip.h"
 #include "AutomationTrack.h"
 #include "ConfigManager.h"
@@ -47,6 +48,20 @@
 
 namespace mxm
 {
+
+namespace
+{
+
+AudioEngine::RequestChangesGuard audioChangesGuard()
+{
+	if (auto* audioEngine = Engine::audioEngine())
+	{
+		return audioEngine->requestChangesGuard();
+	}
+	return AudioEngine::RequestChangesGuard{};
+}
+
+}
 
 Track::Track(Type type, TrackContainer* tc)
 	: Model(tc)
@@ -228,11 +243,25 @@ void Track::loadTrack(const QDomElement& element, bool presetMode)
 		setColor(QColor{element.attribute("color")});
 	}
 
+	bool membershipChanged = false;
 	if (!presetMode)
 	{
-		m_folderId = element.attribute("folderId");
-		m_groupId = element.attribute("groupId");
-		m_muteGroup = std::clamp(element.attribute("muteGroup", "0").toInt(), 0, MaxMuteGroups);
+		const QString oldFolderId = m_folderId;
+		const QString oldGroupId = m_groupId;
+		const int oldMuteGroup = m_muteGroup;
+		{
+			const auto guard = audioChangesGuard();
+			loadOrganizationSettings(element);
+		}
+		membershipChanged = oldFolderId != m_folderId
+			|| oldGroupId != m_groupId
+			|| oldMuteGroup != m_muteGroup;
+	}
+	if (membershipChanged && m_trackContainer
+		&& Engine::getSong() != nullptr && !Engine::getSong()->isLoadingProject())
+	{
+		emit organizationChanged();
+		emit m_trackContainer->organizationChanged();
 	}
 
 	if (presetMode)
@@ -519,7 +548,7 @@ void Track::toggleSolo()
 			{
 				track->setMuted(false);
 			}
-			else if (soloLegacyBehavior || track->type() != Type::Automation)
+			else if (soloLegacyBehavior || !track->isAutomationTrack())
 			{
 				track->setMuted(true);
 			}
@@ -532,7 +561,7 @@ void Track::toggleSolo()
 		{
 			// Unless we are on the sololegacybehavior mode, only restores the
 			// mute state if the track isn't an Automation Track
-			if (soloLegacyBehavior || track->type() != Type::Automation)
+			if (soloLegacyBehavior || !track->isAutomationTrack())
 			{
 				track->setMuted(track->m_mutedBeforeSolo);
 			}
@@ -546,32 +575,49 @@ void Track::setColor(const std::optional<QColor>& color)
 	emit colorChanged();
 }
 
-void Track::setFolderId(const QString& folderId)
+void Track::loadOrganizationSettings(const QDomElement& element)
 {
-	if (m_folderId == folderId) { return; }
-	m_folderId = folderId;
+	m_folderId = element.attribute("folderId");
+	m_groupId = element.attribute("groupId");
+	m_muteGroup = std::clamp(element.attribute("muteGroup", "0").toInt(), 0, MaxMuteGroups);
+}
+
+void Track::notifyOrganizationChanged()
+{
 	if (auto* song = Engine::getSong()) { song->setModified(); }
 	emit organizationChanged();
 	if (m_trackContainer) { emit m_trackContainer->organizationChanged(); }
 }
 
+void Track::setFolderId(const QString& folderId)
+{
+	if (m_folderId == folderId) { return; }
+	const auto guard = audioChangesGuard();
+	if (m_folderId == folderId) { return; }
+	addJournalCheckPoint();
+	m_folderId = folderId;
+	notifyOrganizationChanged();
+}
+
 void Track::setGroupId(const QString& groupId)
 {
 	if (m_groupId == groupId) { return; }
+	const auto guard = audioChangesGuard();
+	if (m_groupId == groupId) { return; }
+	addJournalCheckPoint();
 	m_groupId = groupId;
-	if (auto* song = Engine::getSong()) { song->setModified(); }
-	emit organizationChanged();
-	if (m_trackContainer) { emit m_trackContainer->organizationChanged(); }
+	notifyOrganizationChanged();
 }
 
 void Track::setMuteGroup(int group)
 {
 	const int clamped = std::clamp(group, 0, MaxMuteGroups);
 	if (m_muteGroup == clamped) { return; }
+	const auto guard = audioChangesGuard();
+	if (m_muteGroup == clamped) { return; }
+	addJournalCheckPoint();
 	m_muteGroup = clamped;
-	if (auto* song = Engine::getSong()) { song->setModified(); }
-	emit organizationChanged();
-	if (m_trackContainer) { emit m_trackContainer->organizationChanged(); }
+	notifyOrganizationChanged();
 }
 
 bool Track::isEffectivelyMuted() const

@@ -116,6 +116,11 @@ public:
 		return m_type;
 	}
 
+	bool isAutomationTrack() const
+	{
+		return m_type == Type::Automation || m_type == Type::HiddenAutomation;
+	}
+
 	virtual bool play( const TimePos & start, const f_cnt_t frames,
 						const f_cnt_t frameBase, int clipNum = -1 ) = 0;
 
@@ -328,6 +333,8 @@ private:
 	//! @param presetMode Indicates if a preset or a full track is loaded
 	//! @todo Load the track height.
 	void loadTrack(const QDomElement& element, bool presetMode);
+	void loadOrganizationSettings(const QDomElement& element);
+	void notifyOrganizationChanged();
 
 private:
 	TrackContainer* m_trackContainer;
@@ -353,6 +360,7 @@ private:
 	bool m_beingDestroyed = false;
 
 	friend class gui::TrackView;
+	friend class TrackContainer;
 
 
 signals:
