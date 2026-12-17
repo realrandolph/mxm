@@ -4728,15 +4728,12 @@ void PianoRoll::startClipRecording(RecordingSession::Transport transport,
 	}
 	if (!hasValidMidiClip()) { return; }
 
-	auto* track = m_midiClip->instrumentTrack();
 	auto* container = m_midiClip->getTrack()->trackContainer();
 	if (container != song && container != Engine::patternStore()) { return; }
 	if (transport == RecordingSession::Transport::Song && container != song) { return; }
 	if (transport == RecordingSession::Transport::Pattern && container != Engine::patternStore()) { return; }
 
 	if (song->isPlaying()) { stop(); }
-	m_midiClip->addJournalCheckPoint();
-	session.setArmed(track, true);
 	if (session.start(m_midiClip, transport, mode,
 		m_doAutoQuantization ? quantization() : 0))
 	{

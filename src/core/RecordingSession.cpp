@@ -252,20 +252,6 @@ auto RecordingSession::startTargets(ArmMode mode, MidiClip* clip, Transport tran
 		if (!clipTrack || !container) { return false; }
 		if (transport == Transport::Song && container != m_song) { return false; }
 		if (transport == Transport::Pattern && container != Engine::patternStore()) { return false; }
-		// Naming an existing clip is an explicit recording target even when the
-		// track was not armed beforehand.
-		if (!isArmed(clipTrack)) { setArmed(clipTrack, true); }
-	}
-
-	if (mode == ArmMode::CountIn) { m_song->metronome().prepareCountInCues(); }
-	if (clip && transport == Transport::Pattern)
-	{
-		auto* patternStore = Engine::patternStore();
-		const auto pattern = clip->getTrack()->getClipNum(clip);
-		if (pattern >= 0 && patternStore->currentPattern() != pattern)
-		{
-			patternStore->setCurrentPattern(pattern);
-		}
 	}
 
 	// Song transport is the shared session transport and keeps every armed,
@@ -279,18 +265,20 @@ auto RecordingSession::startTargets(ArmMode mode, MidiClip* clip, Transport tran
 		auto* automation = dynamic_cast<AutomationTrack*>(target.track.data());
 		return target.track.isNull() || (automation && !automation->automatableModel());
 	});
+	if (clip && transport != Transport::Song
+		&& std::any_of(m_targets.begin(), m_targets.end(),
+			[clipTrack](const Target& target) { return target.track != clipTrack; }))
+	{
+		m_targets.clear();
+		m_song->collectError(Song::tr(
+			"Pattern and MIDI-clip recording cannot include other armed tracks."));
+		return false;
+	}
+
+	const bool clipTrackWasArmed = clipTrack && isArmed(clipTrack);
 	Target* selected = nullptr;
 	if (clip)
 	{
-		if (transport != Transport::Song
-			&& std::any_of(m_targets.begin(), m_targets.end(),
-				[clipTrack](const Target& target) { return target.track != clipTrack; }))
-		{
-			m_targets.clear();
-			m_song->collectError(Song::tr(
-				"Pattern and MIDI-clip recording cannot include other armed tracks."));
-			return false;
-		}
 		auto found = std::find_if(m_targets.begin(), m_targets.end(),
 			[clipTrack](const Target& target) { return target.track == clipTrack; });
 		if (found == m_targets.end())
@@ -306,6 +294,20 @@ auto RecordingSession::startTargets(ArmMode mode, MidiClip* clip, Transport tran
 		}
 	}
 	if (m_targets.empty()) { return false; }
+	// Naming an existing clip is an explicit recording target even when the
+	// track was not armed beforehand. Arm only after all validation succeeded.
+	if (clip && !clipTrackWasArmed) { setArmed(clipTrack, true); }
+
+	if (mode == ArmMode::CountIn) { m_song->metronome().prepareCountInCues(); }
+	if (clip && transport == Transport::Pattern)
+	{
+		auto* patternStore = Engine::patternStore();
+		const auto pattern = clip->getTrack()->getClipNum(clip);
+		if (pattern >= 0 && patternStore->currentPattern() != pattern)
+		{
+			patternStore->setCurrentPattern(pattern);
+		}
+	}
 
 	auto* engine = Engine::audioEngine();
 	const auto guard = engine ? engine->requestChangesGuard() : AudioEngine::RequestChangesGuard{};
@@ -439,6 +441,7 @@ auto RecordingSession::startTargets(ArmMode mode, MidiClip* clip, Transport tran
 			// Insert notes without MidiClip::updateLength() resetting a trimmed
 			// clip's offset mid-take. The finalization path grows and restores
 			// the existing clip explicitly.
+			target.midiClip->addJournalCheckPoint();
 			target.existingMidiAutoResize = target.midiClip->getAutoResize();
 			target.existingMidiLength = target.midiClip->length();
 			target.existingMidiStartOffset = target.midiClip->startTimeOffset();

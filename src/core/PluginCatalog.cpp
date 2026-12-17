@@ -30,6 +30,7 @@
 #include <QDirIterator>
 #include <QFileInfo>
 
+#include "ConfigManager.h"
 #include "Engine.h"
 #include "PluginFactory.h"
 
@@ -216,14 +217,25 @@ void PluginCatalog::collectNativeAndSubPluginEntries(std::vector<PluginCatalogEn
 					PluginCatalogEntry entry;
 					const QString file = key.attributes.value(QStringLiteral("file"));
 					const QString plugin = key.attributes.value(QStringLiteral("plugin"));
-					const QString canonicalLoc = file.isEmpty() ? key.name : WorkstationPaths::normalizePath(file);
+					QString resolvedFile = file;
+					if (fmt == PluginFormat::Vst2 && !file.isEmpty()
+						&& QFileInfo(file).isRelative())
+					{
+						const auto* config = ConfigManager::inst();
+						if (config && !config->vstDir().isEmpty())
+						{
+							resolvedFile = QDir(config->vstDir()).filePath(file);
+						}
+					}
+					const QString canonicalLoc = resolvedFile.isEmpty()
+						? key.name : WorkstationPaths::normalizePath(resolvedFile);
 					entry.id = QStringLiteral("%1:%2:%3").arg(formatLabel(fmt).toLower(), canonicalLoc, plugin);
 					entry.name = key.displayName();
 					entry.format = fmt;
 					entry.pluginType = type;
 					entry.status = PluginStatus::Available;
 					entry.category = (type == Plugin::Type::Instrument) ? tr("Instrument") : tr("Effect");
-					entry.location = file;
+					entry.location = file.isEmpty() ? file : canonicalLoc;
 					entry.hostDescriptorName = descName;
 					out.push_back(std::move(entry));
 				}

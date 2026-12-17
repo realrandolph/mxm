@@ -382,6 +382,10 @@ void MixerView::updateMixerChannel(int index)
 		thisLine->m_sendArrow->setToolTip(sendHelp);
 		thisLine->m_sendArrow->setAccessibleName(sendHelp);
 	}
+	else if (thisLine->m_sendKnob->model() != nullptr)
+	{
+		thisLine->m_sendKnob->setModel(nullptr);
+	}
 
 	const auto receivesFromThis = mixer->channelSendRoute(index, currentIndex) != nullptr;
 	thisLine->m_receiveArrowOrSendButton->setCurrentIndex(receivesFromThis
