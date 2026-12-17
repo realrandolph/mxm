@@ -29,6 +29,7 @@
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QFileDialog>
+#include <QHash>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QInputDialog>
@@ -43,12 +44,14 @@
 #include <QTableWidget>
 #include <QTreeWidget>
 #include <QVBoxLayout>
+#include <functional>
 
 #include "embed.h"
 #include "Engine.h"
 #include "InstrumentTrack.h"
 #include "PluginCatalog.h"
 #include "PluginFactory.h"
+#include "PluginGrouping.h"
 #include "SetupDialog.h"
 #include "Song.h"
 #include "StringPairDrag.h"
@@ -430,34 +433,46 @@ void PluginBrowser::updateRootVisibilities()
 
 void PluginBrowser::onFilterChanged( const QString & filter )
 {
-	int rootCount = m_descTree->topLevelItemCount();
-	for (int rootIndex = 0; rootIndex < rootCount; ++rootIndex)
+	std::function<bool(QTreeWidgetItem *, bool)> applyFilter =
+		[&](QTreeWidgetItem * item, bool ancestorMatches) -> bool
 	{
-		QTreeWidgetItem * root = m_descTree->topLevelItem( rootIndex );
-		const bool rootMatches = !filter.isEmpty() && root->text(0).contains(filter, Qt::CaseInsensitive);
-		bool anyVisible = false;
+		const bool selfMatches = !filter.isEmpty()
+			&& (item->text(0).contains(filter, Qt::CaseInsensitive)
+				|| item->toolTip(0).contains(filter, Qt::CaseInsensitive));
+		const bool matchedByContainer = ancestorMatches || selfMatches;
 
-		int itemCount = root->childCount();
-		for (int itemIndex = 0; itemIndex < itemCount; ++itemIndex)
+		auto * descWidget = static_cast<PluginDescWidget *>(
+			m_descTree->itemWidget(item, 0));
+		if (descWidget != nullptr)
 		{
-			QTreeWidgetItem * item = root->child( itemIndex );
-			auto descWidget = static_cast<PluginDescWidget*>(m_descTree->itemWidget(item, 0));
 			const bool matches = filter.isEmpty()
-				|| rootMatches
+				|| matchedByContainer
 				|| descWidget->name().contains(filter, Qt::CaseInsensitive)
 				|| descWidget->toolTip().contains(filter, Qt::CaseInsensitive);
 			item->setHidden(!matches);
-			if (matches)
+			return matches;
+		}
+
+		bool anyVisible = false;
+		for (int childIndex = 0; childIndex < item->childCount(); ++childIndex)
+		{
+			if (applyFilter(item->child(childIndex), matchedByContainer))
 			{
 				anyVisible = true;
 			}
 		}
-
-		root->setHidden(!anyVisible);
+		item->setHidden(!anyVisible);
 		if (!filter.isEmpty() && anyVisible)
 		{
-			root->setExpanded(true);
+			item->setExpanded(true);
 		}
+		return anyVisible;
+	};
+
+	const int rootCount = m_descTree->topLevelItemCount();
+	for (int rootIndex = 0; rootIndex < rootCount; ++rootIndex)
+	{
+		applyFilter(m_descTree->topLevelItem(rootIndex), false);
 	}
 }
 
@@ -483,6 +498,15 @@ void PluginBrowser::addPlugins()
 
 	// Remove any existing plugins from the tree
 	m_descTree->clear();
+
+	QHash<QString, QString> vendorById;
+	for (const PluginCatalogEntry& entry : PluginCatalog::instance().query())
+	{
+		if (!entry.id.isEmpty() && !entry.vendor.isEmpty())
+		{
+			vendorById.insert(entry.id, entry.vendor);
+		}
+	}
 
 	// Fetch and sort all instrument plugin descriptors
 	auto descs = getPluginFactory()->descriptors(Plugin::Type::Instrument);
@@ -512,9 +536,83 @@ void PluginBrowser::addPlugins()
 				}
 			);
 
-			// Create a root node for this plugin and add the subplugins under it
+			struct FamilyBucket
+			{
+				QString label;
+				QString familyKey;
+				Plugin::Descriptor::SubPluginFeatures::KeyList keys;
+			};
+			QList<FamilyBucket> buckets;
+			QHash<QString, int> bucketByFamily;
+			for (const auto& key : subPluginKeys)
+			{
+				const QString lookupId = catalogLookupIdForSubPlugin(desc, key);
+				const QString vendor = vendorById.value(lookupId);
+				const PluginGroupInfo groupInfo =
+					classifyPluginFamily(key.displayName(), vendor);
+				int bucketIndex = bucketByFamily.value(groupInfo.familyKey, -1);
+				if (bucketIndex < 0)
+				{
+					bucketIndex = static_cast<int>(buckets.size());
+					bucketByFamily.insert(groupInfo.familyKey, bucketIndex);
+					buckets.push_back({groupInfo.familyName, groupInfo.familyKey, {}});
+				}
+				buckets[bucketIndex].keys.append(key);
+			}
+
+			struct RootEntry
+			{
+				QString label;
+				int bucketIndex = -1;
+			};
+			QList<RootEntry> entries;
+			entries.reserve(buckets.size());
+			for (int bucketIndex = 0; bucketIndex < buckets.size(); ++bucketIndex)
+			{
+				const auto& bucket = buckets[bucketIndex];
+				if (bucket.keys.size() > 1)
+				{
+					entries.push_back({tr("%1 (%2)")
+						.arg(bucket.label).arg(bucket.keys.size()), bucketIndex});
+				}
+				else if (!bucket.keys.isEmpty())
+				{
+					entries.push_back({bucket.keys.first().displayName(), bucketIndex});
+				}
+			}
+			std::sort(entries.begin(), entries.end(),
+				[](const RootEntry& l, const RootEntry& r)
+				{
+					return QString::compare(l.label, r.label, Qt::CaseInsensitive) < 0;
+				}
+			);
+
+			// Create a root node for this plugin and add the subplugins under it.
+			// Related variants are grouped by generic family classification.
 			const auto root = addRoot(desc->displayName);
-			for (const auto& key : subPluginKeys) { addPlugin(key, root); }
+			for (const RootEntry& entry : entries)
+			{
+				const auto& bucket = buckets[entry.bucketIndex];
+				if (bucket.keys.size() > 1)
+				{
+					const auto familyItem = new QTreeWidgetItem(root);
+					familyItem->setText(0, entry.label);
+					QFont familyFont = familyItem->font(0);
+					familyFont.setBold(true);
+					familyItem->setFont(0, familyFont);
+					familyItem->setToolTip(0,
+						tr("Related variants grouped by name and channel/configuration suffix"));
+					familyItem->setExpanded(false);
+					for (const auto& key : bucket.keys)
+					{
+						addPlugin(key, familyItem);
+					}
+				}
+				else
+				{
+					addPlugin(bucket.keys.first(), root);
+				}
+			}
 		}
 		else
 		{

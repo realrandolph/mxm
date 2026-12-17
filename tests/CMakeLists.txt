@@ -22,6 +22,7 @@ set(MXM_TESTS
 	src/core/NoteTest.cpp
 	src/core/PerTrackRecordingTest.cpp
 	src/core/PluginCatalogTest.cpp
+	src/core/PluginGroupingTest.cpp
 	src/core/PluginParameterSyncTest.cpp
 	src/core/ProjectVersionTest.cpp
 	src/core/RecordingSessionTest.cpp

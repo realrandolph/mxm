@@ -35,7 +35,7 @@
 
 class QPushButton;
 class QScrollArea;
-class QTableView;
+class QTreeView;
 class QLineEdit;
 
 namespace mxm::gui
@@ -47,6 +47,7 @@ class DualColumnFilterProxyModel : public QSortFilterProxyModel
 public:
 	DualColumnFilterProxyModel(QObject* parent = nullptr) : QSortFilterProxyModel(parent)
 	{
+		setDynamicSortFilter(true);
 	}
 
 	void setEffectTypeFilter(const QString& filter)
@@ -58,18 +59,42 @@ public:
 protected:
 	bool filterAcceptsRow(int source_row, const QModelIndex& source_parent) const override
 	{
-		QModelIndex nameIndex = sourceModel()->index(source_row, 0, source_parent);
-		QModelIndex typeIndex = sourceModel()->index(source_row, 1, source_parent);
+		auto* itemModel = qobject_cast<QStandardItemModel*>(sourceModel());
+		if (sourceModel() == nullptr)
+		{
+			return false;
+		}
 
-		QString name = sourceModel()->data(nameIndex, Qt::DisplayRole).toString();
-		QString type = sourceModel()->data(typeIndex, Qt::DisplayRole).toString();
+		const QModelIndex nameIndex = sourceModel()->index(source_row, 0, source_parent);
+		const QModelIndex typeIndex = sourceModel()->index(source_row, 1, source_parent);
+		QStandardItem* item = itemModel ? itemModel->itemFromIndex(nameIndex) : nullptr;
 
-		QRegularExpression nameRegularExpression(filterRegularExpression());
-		nameRegularExpression.setPatternOptions(QRegularExpression::CaseInsensitiveOption);
-		
-		bool nameFilterPassed = nameRegularExpression.match(name).capturedStart() != -1;
+		// Family rows are accepted when any descendant matches all filters.
+		if (item != nullptr && item->hasChildren())
+		{
+			for (int row = 0; row < item->rowCount(); ++row)
+			{
+				if (filterAcceptsRow(row, nameIndex))
+				{
+					return true;
+				}
+			}
+			return false;
+		}
 
-		bool typeFilterPassed = m_effectTypeFilter.isEmpty()
+		const QString name = sourceModel()->data(nameIndex, Qt::DisplayRole).toString();
+		const QString type = sourceModel()->data(typeIndex, Qt::DisplayRole).toString();
+
+		const QRegularExpression nameExpression = filterRegularExpression();
+		bool nameFilterPassed = nameExpression.pattern().isEmpty()
+			|| nameExpression.match(name).hasMatch();
+		if (!nameFilterPassed && source_parent.isValid())
+		{
+			const QString parentName = sourceModel()->data(source_parent, Qt::DisplayRole).toString();
+			nameFilterPassed = nameExpression.match(parentName).hasMatch();
+		}
+
+		const bool typeFilterPassed = m_effectTypeFilter.isEmpty()
 			|| QString::compare(type, m_effectTypeFilter, Qt::CaseInsensitive) == 0;
 
 		return nameFilterPassed && typeFilterPassed;
@@ -92,8 +117,6 @@ protected slots:
 	void acceptSelection();
 	void rowChanged(const QModelIndex&, const QModelIndex&);
 	void updateSelection();
-	
-	bool eventFilter(QObject* obj, QEvent* event) override;
 
 private:
 	void populateEffects();
@@ -104,7 +127,7 @@ private:
 	QStandardItemModel m_sourceModel;
 	DualColumnFilterProxyModel m_model;
 	QWidget* m_descriptionWidget;
-	QTableView* m_pluginList;
+	QTreeView* m_pluginList;
 	QScrollArea* m_scrollArea;
 	QLineEdit* m_filterEdit;
 	QPushButton* m_diagButton = nullptr;

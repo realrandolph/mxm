@@ -66,6 +66,7 @@ set(MXM_SRCS
 	core/PluginCatalog.cpp
 	core/PluginIssue.cpp
 	core/PluginFactory.cpp
+	core/PluginGrouping.cpp
 	core/PresetPreviewPlayHandle.cpp
 	core/ProjectJournal.cpp
 	core/ProjectRenderer.cpp

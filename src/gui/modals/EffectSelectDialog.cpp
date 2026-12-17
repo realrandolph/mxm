@@ -30,20 +30,25 @@
 #include "PluginBrowser.h"
 #include "PluginCatalog.h"
 #include "PluginFactory.h"
+#include "PluginGrouping.h"
 
 #include <QApplication>
 #include <QDialogButtonBox>
+#include <QFont>
 #include <QHBoxLayout>
+#include <QHash>
 #include <QHeaderView>
 #include <QItemSelectionModel>
-#include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QScrollArea>
-#include <QTableView>
+#include <QStandardItem>
+#include <QTreeView>
 #include <QVBoxLayout>
+#include <algorithm>
+#include <functional>
 
 
 namespace mxm::gui
@@ -56,7 +61,7 @@ EffectSelectDialog::EffectSelectDialog(QWidget* parent) :
 	m_sourceModel(),
 	m_model(),
 	m_descriptionWidget(nullptr),
-	m_pluginList(new QTableView(this)),
+	m_pluginList(new QTreeView(this)),
 	m_scrollArea(new QScrollArea(this))
 {
 	setWindowTitle(tr("Add effect"));
@@ -91,6 +96,10 @@ EffectSelectDialog::EffectSelectDialog(QWidget* parent) :
 
 		connect(button, &QPushButton::clicked, this, [this, searchString] {
 			m_model.setEffectTypeFilter(searchString);
+			if (!searchString.isEmpty() || !m_filterEdit->text().isEmpty())
+			{
+				m_pluginList->expandAll();
+			}
 			updateSelection();
 		});
 	}
@@ -101,6 +110,10 @@ EffectSelectDialog::EffectSelectDialog(QWidget* parent) :
 	m_filterEdit = new QLineEdit(this);
 	connect(m_filterEdit, &QLineEdit::textChanged, this, [this](const QString& text) {
 		m_model.setFilterRegularExpression(QRegularExpression(text, QRegularExpression::CaseInsensitiveOption));
+		if (!text.isEmpty())
+		{
+			m_pluginList->expandAll();
+		}
 	});
 	connect(m_filterEdit, &QLineEdit::textChanged, this, &EffectSelectDialog::updateSelection);
 	m_filterEdit->setFocus();
@@ -115,8 +128,10 @@ EffectSelectDialog::EffectSelectDialog(QWidget* parent) :
 	m_pluginList->setSelectionMode(QAbstractItemView::SingleSelection);
 	m_pluginList->setSortingEnabled(true);
 	m_pluginList->sortByColumn(0, Qt::AscendingOrder);  // Initial sort by column 0 (Name)
-	m_pluginList->verticalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
-	m_pluginList->verticalHeader()->hide();
+	m_pluginList->setRootIsDecorated(true);
+	m_pluginList->setItemsExpandable(true);
+	m_pluginList->setUniformRowHeights(true);
+	m_pluginList->setAllColumnsShowFocus(true);
 	m_pluginList->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
 	m_pluginList->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
 	m_pluginList->setFocusPolicy(Qt::NoFocus);
@@ -167,8 +182,15 @@ EffectSelectDialog::EffectSelectDialog(QWidget* parent) :
 	connect(selectionModel, &QItemSelectionModel::currentRowChanged,
 			this, &EffectSelectDialog::rowChanged);
 
-	connect(m_pluginList, &QTableView::doubleClicked,
-			this, &EffectSelectDialog::acceptSelection);
+	connect(m_pluginList, &QTreeView::doubleClicked, this, [this](const QModelIndex& index)
+	{
+		const QModelIndex sourceIndex = m_model.mapToSource(index);
+		QStandardItem* item = m_sourceModel.itemFromIndex(sourceIndex);
+		if (item != nullptr && item->data(Qt::UserRole).isValid())
+		{
+			acceptSelection();
+		}
+	});
 
 	connect(&PluginCatalog::instance(), &PluginCatalog::catalogUpdated, this, [this]
 	{
@@ -182,7 +204,6 @@ EffectSelectDialog::EffectSelectDialog(QWidget* parent) :
 	});
 
 	setModal(true);
-	installEventFilter(this);
 
 	updateSelection();
 	show();
@@ -193,40 +214,121 @@ void EffectSelectDialog::populateEffects()
 	m_effectKeys.clear();
 	m_sourceModel.clear();
 
-	EffectKeyList subPluginEffectKeys;
-	for (const auto desc : getPluginFactory()->descriptors(Plugin::Type::Effect))
+	QHash<QString, QString> vendorById;
+	for (const PluginCatalogEntry& entry : PluginCatalog::instance().query())
 	{
-		if (desc->subPluginFeatures)
+		if (!entry.id.isEmpty() && !entry.vendor.isEmpty())
 		{
-			desc->subPluginFeatures->listSubPluginKeys(desc, subPluginEffectKeys);
-		}
-		else
-		{
-			m_effectKeys << EffectKey(desc, desc->name);
+			vendorById.insert(entry.id, entry.vendor);
 		}
 	}
-	m_effectKeys += subPluginEffectKeys;
 
+	m_sourceModel.setColumnCount(2);
 	m_sourceModel.setHorizontalHeaderItem(0, new QStandardItem(tr("Name")));
 	m_sourceModel.setHorizontalHeaderItem(1, new QStandardItem(tr("Type")));
-	int row = 0;
-	for (EffectKeyList::ConstIterator it = m_effectKeys.begin(); it != m_effectKeys.end(); ++it)
+
+	const auto appendPluginRow = [this](QStandardItem* parent, const EffectKey& key)
 	{
+		const int keyIndex = static_cast<int>(m_effectKeys.size());
+		m_effectKeys.append(key);
+
 		QString name;
 		QString type;
-		if (it->desc->subPluginFeatures)
+		if (key.desc->subPluginFeatures)
 		{
-			name = it->displayName();
-			type = it->desc->displayName;
+			name = key.displayName();
+			type = key.desc->displayName;
 		}
 		else
 		{
-			name = it->desc->displayName;
-			type = "MXM";
+			name = key.desc->displayName;
+			type = QStringLiteral("MXM");
 		}
-		m_sourceModel.setItem(row, 0, new QStandardItem(name));
-		m_sourceModel.setItem(row, 1, new QStandardItem(type));
-		++row;
+
+		auto* nameItem = new QStandardItem(name);
+		nameItem->setEditable(false);
+		nameItem->setData(keyIndex, Qt::UserRole);
+		auto* typeItem = new QStandardItem(type);
+		typeItem->setEditable(false);
+
+		if (parent != nullptr)
+		{
+			parent->appendRow({nameItem, typeItem});
+		}
+		else
+		{
+			m_sourceModel.appendRow({nameItem, typeItem});
+		}
+	};
+
+	for (const auto desc : getPluginFactory()->descriptors(Plugin::Type::Effect))
+	{
+		if (!desc->subPluginFeatures)
+		{
+			appendPluginRow(nullptr, EffectKey(desc, desc->name));
+			continue;
+		}
+
+		EffectKeyList keys;
+		desc->subPluginFeatures->listSubPluginKeys(desc, keys);
+
+		struct FamilyBucket
+		{
+			QString label;
+			QList<EffectKey> keys;
+		};
+		QList<FamilyBucket> buckets;
+		QHash<QString, int> bucketByFamily;
+		for (const EffectKey& key : keys)
+		{
+			const QString vendor = vendorById.value(
+				catalogLookupIdForSubPlugin(desc, key));
+			const PluginGroupInfo groupInfo =
+				classifyPluginFamily(key.displayName(), vendor);
+			int bucketIndex = bucketByFamily.value(groupInfo.familyKey, -1);
+			if (bucketIndex < 0)
+			{
+				bucketIndex = static_cast<int>(buckets.size());
+				bucketByFamily.insert(groupInfo.familyKey, bucketIndex);
+				buckets.push_back({groupInfo.familyName, {}});
+			}
+			buckets[bucketIndex].keys.append(key);
+		}
+
+		for (FamilyBucket& bucket : buckets)
+		{
+			std::sort(bucket.keys.begin(), bucket.keys.end(),
+				[](const EffectKey& l, const EffectKey& r)
+				{
+					return QString::compare(l.displayName(), r.displayName(),
+						Qt::CaseInsensitive) < 0;
+				});
+
+			if (bucket.keys.size() > 1)
+			{
+				auto* groupName = new QStandardItem(
+					tr("%1 (%2)").arg(bucket.label).arg(bucket.keys.size()));
+				groupName->setEditable(false);
+				groupName->setFlags(groupName->flags() & ~Qt::ItemIsSelectable);
+				QFont groupFont = groupName->font();
+				groupFont.setBold(true);
+				groupName->setFont(groupFont);
+
+				auto* groupType = new QStandardItem(QString::fromUtf8(desc->displayName));
+				groupType->setEditable(false);
+				groupType->setFlags(groupType->flags() & ~Qt::ItemIsSelectable);
+				m_sourceModel.appendRow({groupName, groupType});
+
+				for (const EffectKey& key : bucket.keys)
+				{
+					appendPluginRow(groupName, key);
+				}
+			}
+			else if (!bucket.keys.isEmpty())
+			{
+				appendPluginRow(nullptr, bucket.keys.first());
+			}
+		}
 	}
 }
 
@@ -258,14 +360,21 @@ void EffectSelectDialog::rowChanged(const QModelIndex& idx, const QModelIndex&)
 	delete m_descriptionWidget;
 	m_descriptionWidget = nullptr;
 
-	if (m_model.mapToSource(idx).row() < 0)
+	const QModelIndex sourceIndex = m_model.mapToSource(idx);
+	QStandardItem* item = sourceIndex.isValid()
+		? m_sourceModel.itemFromIndex(sourceIndex)
+		: nullptr;
+	const int keyIndex = (item != nullptr && item->data(Qt::UserRole).isValid())
+		? item->data(Qt::UserRole).toInt()
+		: -1;
+	if (keyIndex < 0 || keyIndex >= static_cast<int>(m_effectKeys.size()))
 	{
 		// Invalidate current selection
 		m_currentSelection = Plugin::Descriptor::SubPluginFeatures::Key();
 	}
 	else
 	{
-		m_currentSelection = m_effectKeys[m_model.mapToSource(idx).row()];
+		m_currentSelection = m_effectKeys[keyIndex];
 	}
 	if (m_currentSelection.desc)
 	{
@@ -342,37 +451,53 @@ void EffectSelectDialog::rowChanged(const QModelIndex& idx, const QModelIndex&)
 
 void EffectSelectDialog::updateSelection()
 {
-	// No valid selection anymore due to changed filter?
-	if (m_pluginList->selectionModel()->selection().size() <= 0)
+	if (m_pluginList->selectionModel()->selection().size() > 0
+		&& m_pluginList->selectionModel()->currentIndex().isValid())
 	{
-		// Then select our first item
-		m_pluginList->selectionModel()->
-			select(m_model.index(0, 0), QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
-		rowChanged(m_model.index(0, 0), QModelIndex());
+		return;
 	}
-}
 
-bool EffectSelectDialog::eventFilter(QObject *obj, QEvent *event)
-{
-	if (obj == this && event->type() == QEvent::KeyPress)
+	std::function<QModelIndex(const QModelIndex&)> findFirstSelectable =
+		[&](const QModelIndex& parent) -> QModelIndex
 	{
-		QKeyEvent *keyEvent = static_cast<QKeyEvent*>(event);
-		if (keyEvent->key() == Qt::Key_Up || keyEvent->key() == Qt::Key_Down)
+		const int rows = m_model.rowCount(parent);
+		for (int row = 0; row < rows; ++row)
 		{
-			QItemSelectionModel* selectionModel = m_pluginList->selectionModel();
-			int currentRow = selectionModel->currentIndex().row();
-			int newRow = (keyEvent->key() == Qt::Key_Up) ? currentRow - 1 : currentRow + 1;
-			int rowCount = m_pluginList->model()->rowCount();
-			newRow = qBound(0, newRow, rowCount - 1);
-			
-			selectionModel->setCurrentIndex(m_pluginList->model()->index(newRow, 0),
-				QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
-			m_pluginList->scrollTo(m_pluginList->model()->index(newRow, 0));
-			return true;
+			const QModelIndex index = m_model.index(row, 0, parent);
+			const QModelIndex child = findFirstSelectable(index);
+			if (child.isValid())
+			{
+				return child;
+			}
+			if (m_model.flags(index) & Qt::ItemIsSelectable)
+			{
+				return index;
+			}
 		}
+		return {};
+	};
+
+	const QModelIndex first = findFirstSelectable(QModelIndex());
+	if (!first.isValid())
+	{
+		m_pluginList->selectionModel()->clearSelection();
+		rowChanged(QModelIndex(), QModelIndex());
+		return;
 	}
 
-	return QDialog::eventFilter(obj, event);
+	QModelIndex parent = first.parent();
+	while (parent.isValid())
+	{
+		m_pluginList->expand(parent);
+		parent = parent.parent();
+	}
+
+	m_pluginList->selectionModel()->select(first,
+		QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+	m_pluginList->selectionModel()->setCurrentIndex(first,
+		QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+	m_pluginList->scrollTo(first);
+	rowChanged(first, QModelIndex());
 }
 
 } // namespace mxm::gui
