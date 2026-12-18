@@ -60,6 +60,7 @@ SamplePlayHandle::SamplePlayHandle( SampleClip* clip ) :
 	SamplePlayHandle(&clip->sample(), false)
 {
 	m_track = clip->getTrack();
+	m_choke = m_track ? m_track->muteGroupChoke() : Track::MuteGroupChoke{};
 	auto* bus = static_cast<SampleTrack*>(clip->getTrack())->audioBusHandle();
 	setAudioBusHandle(bus);
 	if (bus)
@@ -127,6 +128,14 @@ void SamplePlayHandle::prepareForBusLayout(const AudioChannelLayout& layout, f_c
 
 void SamplePlayHandle::play( SampleFrame* buffer )
 {
+	// Mute-group choke: a sibling track triggered since this sample started.
+	// Jump to the end so this period is silenced and the regular finished-
+	// handle stage reaps the handle without locking or deleting here.
+	if (m_choke.isRequested(m_track))
+	{
+		m_frame = totalFrames();
+	}
+
 	const f_cnt_t fpp = Engine::audioEngine()->framesPerPeriod();
 	AudioBusHandle* bus = audioBusHandle();
 

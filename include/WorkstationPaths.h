@@ -24,6 +24,8 @@
 #ifndef MXM_WORKSTATION_PATHS_H
 #define MXM_WORKSTATION_PATHS_H
 
+#include <optional>
+
 #include <QList>
 #include <QObject>
 #include <QString>
@@ -33,6 +35,16 @@
 
 namespace mxm
 {
+
+enum class PluginFormat
+{
+	Native,
+	Ladspa,
+	Lv2,
+	Vst2,
+	Vst3,
+	Clap
+};
 
 //! Typed workstation library and plugin search-path categories.
 //! These are user/workstation settings, never project-owned assets.
@@ -55,6 +67,10 @@ class MXM_EXPORT WorkstationPaths : public QObject
 public:
 	static WorkstationPaths& instance();
 
+	static QList<PluginFormat> pluginFormats();
+	static QString formatLabel(PluginFormat format);
+	static QString effectFilterLabel(PluginFormat format);
+	static std::optional<PluginFormat> formatForLibraryCategory(LibraryCategory category);
 	static QString categoryKey(LibraryCategory category);
 	static QString categoryLabel(LibraryCategory category);
 	static bool isPluginCategory(LibraryCategory category);

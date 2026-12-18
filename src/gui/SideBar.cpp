@@ -157,7 +157,8 @@ SideBar::SideBar(Qt::Orientation /*orientation*/, QWidget* parent, bool onRight)
 
 	auto* headerLabel = new QLabel(tr("LIBRARY"), this);
 	headerLabel->setFont(theme::microLegendFont(font(), 11, true));
-	headerLabel->setStyleSheet(QStringLiteral("color: #8798b4; padding: 2px 12px 6px 12px;"));
+	headerLabel->setStyleSheet(QStringLiteral("color: %1; padding: 2px 12px 6px 12px;")
+		.arg(theme::textSecondary().name()));
 	m_layout->addWidget(headerLabel);
 
 	m_layout->addStretch(1);

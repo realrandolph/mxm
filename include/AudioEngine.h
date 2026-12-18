@@ -400,6 +400,8 @@ public:
 		return RequestChangesGuard{this};
 	}
 	RequestChangesGuard tryRequestChangesGuard() { return RequestChangesGuard{this, true}; }
+	//! Like requestChangesGuard(), but returns an inert guard while no engine exists.
+	static RequestChangesGuard modelChangesGuard();
 
 	static bool isAudioDevNameValid(QString name);
 	static bool isMidiDevNameValid(QString name);

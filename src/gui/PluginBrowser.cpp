@@ -88,12 +88,10 @@ public:
 
 		m_formatCombo = new QComboBox(this);
 		m_formatCombo->addItem(PluginBrowser::tr("All Formats"), -1);
-		m_formatCombo->addItem(QStringLiteral("MXM"), static_cast<int>(PluginFormat::Native));
-		m_formatCombo->addItem(QStringLiteral("LADSPA"), static_cast<int>(PluginFormat::Ladspa));
-		m_formatCombo->addItem(QStringLiteral("LV2"), static_cast<int>(PluginFormat::Lv2));
-		m_formatCombo->addItem(QStringLiteral("VST2"), static_cast<int>(PluginFormat::Vst2));
-		m_formatCombo->addItem(QStringLiteral("VST3"), static_cast<int>(PluginFormat::Vst3));
-		m_formatCombo->addItem(QStringLiteral("CLAP"), static_cast<int>(PluginFormat::Clap));
+		for (PluginFormat format : WorkstationPaths::pluginFormats())
+		{
+			m_formatCombo->addItem(PluginCatalog::formatLabel(format), static_cast<int>(format));
+		}
 		m_formatCombo->setAccessibleName(PluginBrowser::tr("Filter by plugin format"));
 
 		m_statusCombo = new QComboBox(this);
@@ -187,13 +185,9 @@ private:
 		if (statusData == -2)
 		{
 			QVector<PluginCatalogEntry> onlyIssues;
-			onlyIssues.reserve(entries.size());
 			for (const auto& entry : entries)
 			{
-				if (entry.status != PluginStatus::Available)
-				{
-					onlyIssues.push_back(entry);
-				}
+				if (entry.status != PluginStatus::Available) { onlyIssues.push_back(entry); }
 			}
 			entries = std::move(onlyIssues);
 		}
@@ -223,7 +217,6 @@ private:
 };
 
 } // namespace
-
 
 PluginBrowser::PluginBrowser( QWidget * _parent ) :
 	SideBarWidget( tr( "Instrument Plugins" ),
@@ -376,13 +369,9 @@ void PluginBrowser::addPluginFolder()
 			QStringList options;
 			for (LibraryCategory candidate : detected)
 			{
-				switch (candidate)
+				if (WorkstationPaths::isPluginCategory(candidate))
 				{
-					case LibraryCategory::Vst2: options << tr("VST2 Plugins"); break;
-					case LibraryCategory::Vst3: options << tr("VST3 Plugins"); break;
-					case LibraryCategory::Lv2: options << tr("LV2 Plugins"); break;
-					case LibraryCategory::Clap: options << tr("CLAP Plugins"); break;
-					default: break;
+					options << tr("%1 Plugins").arg(WorkstationPaths::categoryLabel(candidate));
 				}
 			}
 
@@ -432,23 +421,17 @@ void PluginBrowser::openDiagnostics()
 	showDiagnosticsDialog(this);
 }
 
-
 void PluginBrowser::updateRootVisibility( int rootIndex )
 {
 	QTreeWidgetItem * root = m_descTree->topLevelItem( rootIndex );
 	root->setHidden( !root->childCount() );
 }
 
-
 void PluginBrowser::updateRootVisibilities()
 {
-	int rootCount = m_descTree->topLevelItemCount();
-	for (int rootIndex = 0; rootIndex < rootCount; ++rootIndex)
-	{
-		updateRootVisibility( rootIndex );
-	}
+	const int rootCount = m_descTree->topLevelItemCount();
+	for (int rootIndex = 0; rootIndex < rootCount; ++rootIndex) { updateRootVisibility(rootIndex); }
 }
-
 
 void PluginBrowser::onFilterChanged( const QString & filter )
 {
@@ -495,7 +478,6 @@ void PluginBrowser::onFilterChanged( const QString & filter )
 	}
 }
 
-
 void PluginBrowser::addPlugins()
 {
 	// Add a root node to the plugin tree with the specified `label` and return it
@@ -521,10 +503,7 @@ void PluginBrowser::addPlugins()
 	QHash<QString, QString> vendorById;
 	for (const PluginCatalogEntry& entry : PluginCatalog::instance().query())
 	{
-		if (!entry.id.isEmpty() && !entry.vendor.isEmpty())
-		{
-			vendorById.insert(entry.id, entry.vendor);
-		}
+		if (!entry.id.isEmpty() && !entry.vendor.isEmpty()) { vendorById.insert(entry.id, entry.vendor); }
 	}
 
 	// Fetch and sort all instrument plugin descriptors
@@ -537,7 +516,7 @@ void PluginBrowser::addPlugins()
 	);
 
 	// Add a root node to the tree for native MXM plugins
-	const auto mxmRoot = addRoot("MXM");
+	const auto mxmRoot = addRoot(PluginCatalog::formatLabel(PluginFormat::Native));
 	mxmRoot->setExpanded(true);
 
 	// Add all of the descriptors to the tree
@@ -594,9 +573,6 @@ void PluginBrowser::addPlugins()
 	}
 }
 
-
-
-
 PluginDescWidget::PluginDescWidget(const PluginKey &_pk,
 							QWidget * _parent ) :
 	QWidget( _parent ),
@@ -612,16 +588,10 @@ PluginDescWidget::PluginDescWidget(const PluginKey &_pk,
 		: tr(_pk.desc->description));
 }
 
-
-
-
 QString PluginDescWidget::name() const
 {
 	return m_pluginKey.displayName();
 }
-
-
-
 
 void PluginDescWidget::paintEvent( QPaintEvent * )
 {
@@ -649,7 +619,6 @@ void PluginDescWidget::paintEvent( QPaintEvent * )
 		p.fontMetrics().elidedText(m_pluginKey.displayName(), Qt::ElideRight, textRect.width()));
 }
 
-
 void PluginDescWidget::enterEvent(QEnterEvent* event)
 {
 	m_mouseOver = true;
@@ -657,18 +626,12 @@ void PluginDescWidget::enterEvent(QEnterEvent* event)
 	QWidget::enterEvent(event);
 }
 
-
-
-
 void PluginDescWidget::leaveEvent( QEvent * _e )
 {
 	m_mouseOver = false;
 
 	QWidget::leaveEvent( _e );
 }
-
-
-
 
 void PluginDescWidget::mousePressEvent( QMouseEvent * _me )
 {
@@ -681,7 +644,6 @@ void PluginDescWidget::mousePressEvent( QMouseEvent * _me )
 	}
 }
 
-
 void PluginDescWidget::contextMenuEvent(QContextMenuEvent* e)
 {
 	QMenu contextMenu(this);
@@ -691,7 +653,6 @@ void PluginDescWidget::contextMenuEvent(QContextMenuEvent* e)
 	);
 	contextMenu.exec(e->globalPos());
 }
-
 
 void PluginDescWidget::openInNewInstrumentTrack(QString value)
 {
@@ -708,6 +669,5 @@ void PluginDescWidget::openInNewInstrumentTrack(QString value)
 	auto ilt = new InstrumentLoaderThread(this, it, value);
 	ilt->start();
 }
-
 
 } // namespace mxm::gui

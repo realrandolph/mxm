@@ -41,16 +41,6 @@
 namespace mxm
 {
 
-enum class PluginFormat
-{
-	Native,
-	Ladspa,
-	Lv2,
-	Vst2,
-	Vst3,
-	Clap
-};
-
 enum class PluginStatus
 {
 	Available,

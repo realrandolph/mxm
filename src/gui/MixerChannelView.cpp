@@ -120,26 +120,44 @@ private:
 	Kind m_kind;
 };
 
-const QString kBadgeSurroundStyle = QStringLiteral(
-	"QToolButton { background: #14281f; color: #3be88c; border: 1px solid #0ad45c;"
-	" border-radius: 3px; font-size: 10px; font-weight: bold; padding: 0px 6px; }"
-	"QToolButton:hover { background: #1b382a; }");
-const QString kBadgeMonoStyle = QStringLiteral(
-	"QToolButton { background: #1c2430; color: #8ab4f8; border: 1px solid #446491;"
-	" border-radius: 3px; font-size: 10px; font-weight: bold; padding: 0px 6px; }"
-	"QToolButton:hover { background: #253040; }");
-const QString kBadgeStereoStyle = QStringLiteral(
-	"QToolButton { background: #1c2330; color: #c4d2e5; border: 1px solid #35455e;"
-	" border-radius: 3px; font-size: 10px; font-weight: bold; padding: 0px 6px; }"
-	"QToolButton:hover { background: #263143; color: #e2eaf5; border-color: #2ee6d6; }");
-const QString kHrtfOnStyle = QStringLiteral(
-	"QToolButton { background: #132836; color: #56ccf2; border: 1px solid #38bdf8;"
-	" border-radius: 3px; font-size: 9px; font-weight: bold; padding: 0px 5px; }"
-	"QToolButton:hover { background: #1a374a; }");
-const QString kHrtfOffStyle = QStringLiteral(
-	"QToolButton { background: #1c2330; color: #c4d2e5; border: 1px solid #35455e;"
-	" border-radius: 3px; font-size: 9px; font-weight: bold; padding: 0px 5px; }"
-	"QToolButton:hover { background: #263143; color: #e2eaf5; border-color: #2ee6d6; }");
+QString cssColor(const QColor& color)
+{
+	return color.alpha() == 255
+		? color.name(QColor::HexRgb)
+		: QStringLiteral("rgba(%1, %2, %3, %4)")
+			.arg(color.red()).arg(color.green()).arg(color.blue()).arg(color.alpha());
+}
+
+QString toolButtonStyle(const QColor& bg, const QColor& fg, const QColor& border,
+	const QColor& hoverBg, int fontSize, int padding,
+	const QColor& hoverFg = {}, const QColor& hoverBorder = {})
+{
+	QString hover = QStringLiteral("background: %1;").arg(cssColor(hoverBg));
+	if (hoverFg.isValid()) { hover += QStringLiteral(" color: %1;").arg(cssColor(hoverFg)); }
+	if (hoverBorder.isValid()) { hover += QStringLiteral(" border-color: %1;").arg(cssColor(hoverBorder)); }
+	return QStringLiteral(
+		"QToolButton { background: %1; color: %2; border: 1px solid %3;"
+		" border-radius: 3px; font-size: %4px; font-weight: bold; padding: 0px %5px; }"
+		"QToolButton:hover { %6 }")
+		.arg(cssColor(bg), cssColor(fg), cssColor(border))
+		.arg(fontSize).arg(padding).arg(hover);
+}
+
+const QString kBadgeSurroundStyle = toolButtonStyle(
+	theme::withAlpha(theme::phosphorGreen(), 30), theme::phosphorGreen(),
+	theme::phosphorGreen(), theme::withAlpha(theme::phosphorGreen(), 50), 10, 6);
+const QString kBadgeMonoStyle = toolButtonStyle(
+	theme::recessedBg(), theme::textSecondary(), theme::hairlineBright(),
+	theme::hoverBg(), 10, 6);
+const QString kBadgeStereoStyle = toolButtonStyle(
+	theme::recessedBg(), theme::textPrimary(), theme::hairlineBright(),
+	theme::hoverBg(), 10, 6, theme::textPrimary(), theme::neonCyan());
+const QString kHrtfOnStyle = toolButtonStyle(
+	theme::withAlpha(theme::phosphorGreen(), 30), theme::phosphorGreen(),
+	theme::phosphorGreen(), theme::withAlpha(theme::phosphorGreen(), 50), 9, 5);
+const QString kHrtfOffStyle = toolButtonStyle(
+	theme::recessedBg(), theme::textPrimary(), theme::hairlineBright(),
+	theme::hoverBg(), 9, 5, theme::textPrimary(), theme::neonCyan());
 
 } // namespace
 

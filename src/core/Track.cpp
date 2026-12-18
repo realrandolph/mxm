@@ -44,24 +44,11 @@
 #include "PatternTrack.h"
 #include "SampleTrack.h"
 #include "Song.h"
+#include "TrackContainer.h"
 
 
 namespace mxm
 {
-
-namespace
-{
-
-AudioEngine::RequestChangesGuard audioChangesGuard()
-{
-	if (auto* audioEngine = Engine::audioEngine())
-	{
-		return audioEngine->requestChangesGuard();
-	}
-	return AudioEngine::RequestChangesGuard{};
-}
-
-}
 
 Track::Track(Type type, TrackContainer* tc)
 	: Model(tc)
@@ -197,9 +184,9 @@ void Track::saveTrack(QDomDocument& doc, QDomElement& element, bool presetMode)
 		{
 			element.setAttribute("groupId", m_groupId);
 		}
-		if (m_muteGroup > 0)
+		if (m_muteGroup.load(std::memory_order_relaxed) > 0)
 		{
-			element.setAttribute("muteGroup", m_muteGroup);
+			element.setAttribute("muteGroup", m_muteGroup.load(std::memory_order_relaxed));
 		}
 	}
 	
@@ -248,14 +235,14 @@ void Track::loadTrack(const QDomElement& element, bool presetMode)
 	{
 		const QString oldFolderId = m_folderId;
 		const QString oldGroupId = m_groupId;
-		const int oldMuteGroup = m_muteGroup;
+		const int oldMuteGroup = muteGroup();
 		{
-			const auto guard = audioChangesGuard();
+			const auto guard = AudioEngine::modelChangesGuard();
 			loadOrganizationSettings(element);
 		}
 		membershipChanged = oldFolderId != m_folderId
 			|| oldGroupId != m_groupId
-			|| oldMuteGroup != m_muteGroup;
+			|| oldMuteGroup != muteGroup();
 	}
 	if (membershipChanged && m_trackContainer
 		&& Engine::getSong() != nullptr && !Engine::getSong()->isLoadingProject())
@@ -579,7 +566,24 @@ void Track::loadOrganizationSettings(const QDomElement& element)
 {
 	m_folderId = element.attribute("folderId");
 	m_groupId = element.attribute("groupId");
-	m_muteGroup = std::clamp(element.attribute("muteGroup", "0").toInt(), 0, MaxMuteGroups);
+	m_muteGroup.store(std::clamp(element.attribute("muteGroup", "0").toInt(), 0, MaxMuteGroups),
+		std::memory_order_relaxed);
+}
+
+Track::MuteGroupChoke Track::muteGroupChoke() const
+{
+	const int group = muteGroup();
+	if (group <= 0 || m_trackContainer == nullptr) { return {}; }
+	const auto* groupCounter = m_trackContainer->muteGroupTriggerCounter(group);
+	return {groupCounter, groupCounter->load(std::memory_order_acquire),
+		m_muteGroupTriggers.load(std::memory_order_relaxed)};
+}
+
+bool Track::MuteGroupChoke::isRequested(const Track* track) const
+{
+	return group != nullptr && track != nullptr
+		&& group->load(std::memory_order_acquire) - groupTriggers
+			> track->muteGroupTriggerCount() - trackTriggers;
 }
 
 void Track::notifyOrganizationChanged()
@@ -592,7 +596,7 @@ void Track::notifyOrganizationChanged()
 void Track::setFolderId(const QString& folderId)
 {
 	if (m_folderId == folderId) { return; }
-	const auto guard = audioChangesGuard();
+	const auto guard = AudioEngine::modelChangesGuard();
 	if (m_folderId == folderId) { return; }
 	addJournalCheckPoint();
 	m_folderId = folderId;
@@ -602,7 +606,7 @@ void Track::setFolderId(const QString& folderId)
 void Track::setGroupId(const QString& groupId)
 {
 	if (m_groupId == groupId) { return; }
-	const auto guard = audioChangesGuard();
+	const auto guard = AudioEngine::modelChangesGuard();
 	if (m_groupId == groupId) { return; }
 	addJournalCheckPoint();
 	m_groupId = groupId;
@@ -612,11 +616,11 @@ void Track::setGroupId(const QString& groupId)
 void Track::setMuteGroup(int group)
 {
 	const int clamped = std::clamp(group, 0, MaxMuteGroups);
-	if (m_muteGroup == clamped) { return; }
-	const auto guard = audioChangesGuard();
-	if (m_muteGroup == clamped) { return; }
+	if (muteGroup() == clamped) { return; }
+	const auto guard = AudioEngine::modelChangesGuard();
+	if (muteGroup() == clamped) { return; }
 	addJournalCheckPoint();
-	m_muteGroup = clamped;
+	m_muteGroup.store(clamped, std::memory_order_relaxed);
 	notifyOrganizationChanged();
 }
 

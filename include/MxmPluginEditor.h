@@ -25,6 +25,7 @@
 #ifndef MXM_GUI_MXM_PLUGIN_EDITOR_H
 #define MXM_GUI_MXM_PLUGIN_EDITOR_H
 
+#include <vector>
 #include <QWidget>
 
 #include "MxmBridge.h"
@@ -75,13 +76,19 @@ protected:
 private:
 	void attach();
 	void detach();
+	[[maybe_unused]] bool embedEditor();
 
 	bridge::IPlugin* m_plugin;
 	QWidget* m_editorHost = nullptr;
-	bool m_attached = false;
-	bool m_resizingFromPlugin = false;
-	std::function<void()> m_idleSyncCallback;
 	QTimer* m_syncTimer = nullptr;
+	[[maybe_unused]] QTimer* m_x11Timer = nullptr;
+	[[maybe_unused]] std::vector<WId> m_embedBefore;
+	std::function<void()> m_idleSyncCallback;
+	[[maybe_unused]] int m_x11Tick = 0;
+	bool m_attached = false;
+	bool m_detachPending = false;
+	[[maybe_unused]] bool m_embedDone = false;
+	bool m_resizingFromPlugin = false;
 };
 
 } // namespace gui

@@ -37,6 +37,38 @@ namespace mxm
 namespace
 {
 
+struct PluginFormatInfo
+{
+	PluginFormat format;
+	const char* label;
+	const char* effectFilterLabel;
+	const char* categoryKey;
+	std::optional<LibraryCategory> category;
+};
+
+constexpr PluginFormatInfo kPluginFormatInfo[] = {
+	{ PluginFormat::Native, "MXM", "MXM", nullptr, std::nullopt },
+	{ PluginFormat::Ladspa, "LADSPA", "LADSPA", nullptr, std::nullopt },
+	{ PluginFormat::Lv2, "LV2", "LV2", "lv2", LibraryCategory::Lv2 },
+	{ PluginFormat::Vst2, "VST2", "VST", "vst2", LibraryCategory::Vst2 },
+	{ PluginFormat::Vst3, "VST3", "VST3", "vst3", LibraryCategory::Vst3 },
+	{ PluginFormat::Clap, "CLAP", nullptr, "clap", LibraryCategory::Clap },
+};
+
+const PluginFormatInfo* findPluginFormatInfo(PluginFormat format)
+{
+	for (const auto& info : kPluginFormatInfo)
+		if (info.format == format) { return &info; }
+	return nullptr;
+}
+
+const PluginFormatInfo* findPluginCategoryInfo(LibraryCategory category)
+{
+	for (const auto& info : kPluginFormatInfo)
+		if (info.category && *info.category == category) { return &info; }
+	return nullptr;
+}
+
 QStringList splitEnvPaths(const char* envName)
 {
 	const char* raw = std::getenv(envName);
@@ -83,48 +115,62 @@ WorkstationPaths::WorkstationPaths(QObject* parent)
 {
 }
 
+QList<PluginFormat> WorkstationPaths::pluginFormats()
+{
+	QList<PluginFormat> formats;
+	for (const auto& info : kPluginFormatInfo) { formats.append(info.format); }
+	return formats;
+}
+
+QString WorkstationPaths::formatLabel(PluginFormat format)
+{
+	const auto* info = findPluginFormatInfo(format);
+	return info ? QString::fromLatin1(info->label) : QStringLiteral("Unknown");
+}
+
+QString WorkstationPaths::effectFilterLabel(PluginFormat format)
+{
+	const auto* info = findPluginFormatInfo(format);
+	return (info && info->effectFilterLabel)
+		? QString::fromLatin1(info->effectFilterLabel) : QString();
+}
+
+std::optional<PluginFormat> WorkstationPaths::formatForLibraryCategory(LibraryCategory category)
+{
+	const auto* info = findPluginCategoryInfo(category);
+	return info ? std::optional<PluginFormat>(info->format) : std::nullopt;
+}
+
 QString WorkstationPaths::categoryKey(LibraryCategory category)
 {
+	if (const auto* info = findPluginCategoryInfo(category))
+	{
+		return QString::fromLatin1(info->categoryKey);
+	}
 	switch (category)
 	{
 		case LibraryCategory::Samples: return QStringLiteral("samples");
 		case LibraryCategory::Presets: return QStringLiteral("presets");
 		case LibraryCategory::Projects: return QStringLiteral("projects");
-		case LibraryCategory::Vst2: return QStringLiteral("vst2");
-		case LibraryCategory::Vst3: return QStringLiteral("vst3");
-		case LibraryCategory::Lv2: return QStringLiteral("lv2");
-		case LibraryCategory::Clap: return QStringLiteral("clap");
+		default: return QStringLiteral("samples");
 	}
-	return QStringLiteral("samples");
 }
 
 QString WorkstationPaths::categoryLabel(LibraryCategory category)
 {
+	if (const auto* info = findPluginCategoryInfo(category)) { return tr(info->label); }
 	switch (category)
 	{
 		case LibraryCategory::Samples: return tr("Samples");
 		case LibraryCategory::Presets: return tr("Presets");
 		case LibraryCategory::Projects: return tr("Projects");
-		case LibraryCategory::Vst2: return tr("VST2");
-		case LibraryCategory::Vst3: return tr("VST3");
-		case LibraryCategory::Lv2: return tr("LV2");
-		case LibraryCategory::Clap: return tr("CLAP");
+		default: return tr("Library");
 	}
-	return tr("Library");
 }
 
 bool WorkstationPaths::isPluginCategory(LibraryCategory category)
 {
-	switch (category)
-	{
-		case LibraryCategory::Vst2:
-		case LibraryCategory::Vst3:
-		case LibraryCategory::Lv2:
-		case LibraryCategory::Clap:
-			return true;
-		default:
-			return false;
-	}
+	return findPluginCategoryInfo(category) != nullptr;
 }
 
 QString WorkstationPaths::configItemName(LibraryCategory category)

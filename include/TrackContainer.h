@@ -26,6 +26,10 @@
 #ifndef MXM_TRACK_CONTAINER_H
 #define MXM_TRACK_CONTAINER_H
 
+#include <array>
+#include <atomic>
+#include <cstdint>
+
 #include <QReadWriteLock>
 
 #include "Track.h"
@@ -146,6 +150,11 @@ public:
 
 	//! Chokes all other tracks in the same mute group when @p sourceTrack triggers.
 	void triggerMuteGroup(Track* sourceTrack);
+	//! Lock-free group trigger counter for the render-path choke check.
+	const std::atomic<std::uint32_t>* muteGroupTriggerCounter(int muteGroup) const
+	{
+		return &m_muteGroupTriggers[muteGroup];
+	}
 	//! Mutes or unmutes every track assigned to @p muteGroup (1..16).
 	void setMuteGroupMuted(int muteGroup, bool muted);
 	//! Clears all organizational folders and track groups.
@@ -178,6 +187,7 @@ private:
 	TrackList m_tracks;
 	std::vector<TrackFolder> m_folders;
 	std::vector<TrackGroup> m_trackGroups;
+	std::array<std::atomic<std::uint32_t>, Track::MaxMuteGroups + 1> m_muteGroupTriggers{};
 
 	Type m_TrackContainerType;
 

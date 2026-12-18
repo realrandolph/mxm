@@ -22,7 +22,6 @@
  *
  */
 
-
 #include <QCheckBox>
 #include <QComboBox>
 #include <QFileInfo>
@@ -49,7 +48,7 @@
 #include "TabBar.h"
 #include "TabButton.h"
 #include "TimeLineWidget.h"
-
+#include "UiTheme.h"
 
 // Platform-specific audio-interface classes.
 #include "AudioAlsa.h"
@@ -70,10 +69,8 @@
 #include "MidiSndio.h"
 #include "MidiWinMM.h"
 
-
 namespace mxm::gui
 {
-
 
 constexpr int BUFFERSIZE_RESOLUTION = 32;
 
@@ -94,9 +91,6 @@ inline void labelWidget(QWidget * w, const QString & txt)
 
 	boxLayout->addWidget(title);
 }
-
-
-
 
 SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 	m_tooltips(!settingInt("tooltips", "disabled")),
@@ -147,7 +141,6 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 	setModal(true);
 
 	Engine::projectJournal()->setJournalling(false);
-
 
 	// Main widget.
 	auto main_w = new QWidget(this);
@@ -319,8 +312,6 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 	generalScroll->setWidgetResizable(true);
 	general_layout->addWidget(generalScroll, 1);
 
-
-
 	// Performance widget.
 	auto performance_w = new QWidget(settings_w);
 	auto performance_layout = new QVBoxLayout(performance_w);
@@ -328,7 +319,6 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 	performance_layout->setContentsMargins(0, 0, 0, 0);
 	labelWidget(performance_w,
 			tr("Performance"));
-
 
 	// Autosave tab.
 	QGroupBox * autoSaveBox = new QGroupBox(tr("Autosave"), performance_w);
@@ -368,14 +358,12 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 	m_saveIntervalSlider->setEnabled(m_enableAutoSave);
 	m_runningAutoSave->setVisible(m_enableAutoSave);
 
-
 	// UI effect vs. performance tab.
 	QGroupBox * uiFxBox = new QGroupBox(tr("User interface (UI) effects vs. performance"), performance_w);
 	QVBoxLayout * uiFxLayout = new QVBoxLayout(uiFxBox);
 
 	addCheckBox(tr("Smooth scroll in song editor"), uiFxBox, uiFxLayout, &m_smoothScroll, false);
 	addCheckBox(tr("Display playback cursor in AudioFileProcessor"), uiFxBox, uiFxLayout, &m_animateAFP, false);
-
 
 	// Plugins group
 	QGroupBox * pluginsBox = new QGroupBox(tr("Plugins"), performance_w);
@@ -384,14 +372,11 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 	addCheckBox(tr("Keep plugin windows on top"), pluginsBox, pluginsLayout, &m_vstAlwaysOnTop, false);
 	addCheckBox(tr("Keep effects running even without input"), pluginsBox, pluginsLayout, &m_disableAutoQuit, false);
 
-
 	// Performance layout ordering.
 	performance_layout->addWidget(autoSaveBox);
 	performance_layout->addWidget(uiFxBox);
 	performance_layout->addWidget(pluginsBox);
 	performance_layout->addStretch();
-
-
 
 	// Audio widget.
 	auto audio_w = new QWidget(settings_w);
@@ -457,7 +442,6 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 
 	m_audioIfaceSetupWidgets[AudioDummy::name()] =
 			new AudioDummy::setupWidget(as_w);
-
 
 	for(AswMap::iterator it = m_audioIfaceSetupWidgets.begin();
 		it != m_audioIfaceSetupWidgets.end(); ++it)
@@ -609,8 +593,6 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 	audioScroll->setWidgetResizable(true);
 	audio_layout->addWidget(audioScroll, 1);
 
-
-
 	// MIDI widget.
 	auto midi_w = new QWidget(settings_w);
 	auto midi_layout = new QVBoxLayout(midi_w);
@@ -661,7 +643,6 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 
 	m_midiIfaceSetupWidgets[MidiDummy::name()] =
 			MidiSetupWidget::create<MidiDummy>(ms_w);
-
 
 	for(MswMap::iterator it = m_midiIfaceSetupWidgets.begin();
 		it != m_midiIfaceSetupWidgets.end(); ++it)
@@ -727,8 +708,6 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 	midi_layout->addWidget(midiRecordingTab);
 	midi_layout->addStretch();
 
-
-
 	// Paths widget.
 	auto paths_w = new QWidget(settings_w);
 
@@ -737,7 +716,6 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 	paths_layout->setContentsMargins(0, 0, 0, 0);
 
 	labelWidget(paths_w, tr("Paths"));
-
 
 	// Paths scroll area.
 	auto pathsScroll = new QScrollArea(paths_w);
@@ -871,7 +849,8 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 					: tr("Standard: %1").arg(builtIns.join(QStringLiteral(", "))),
 				sectionBox);
 			standardLbl->setWordWrap(true);
-			standardLbl->setStyleSheet(QStringLiteral("color: #8f9db2; font-size: 10px;"));
+			standardLbl->setStyleSheet(
+				QStringLiteral("color: %1; font-size: 10px;").arg(theme::textSecondary().name()));
 			catLayout->addWidget(standardLbl);
 
 			auto* listWidget = new QListWidget(sectionBox);
@@ -885,7 +864,7 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 				if (!QFileInfo(p).isDir())
 				{
 					item->setToolTip(tr("Directory currently unavailable on disk"));
-					item->setForeground(QColor(0xf5, 0xa6, 0x23));
+					item->setForeground(theme::bebopAmber());
 				}
 			}
 			m_additionalPathLists.insert(cat, listWidget);
@@ -1024,16 +1003,10 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 	show();
 }
 
-
-
-
 SetupDialog::~SetupDialog()
 {
 	Engine::projectJournal()->setJournalling(true);
 }
-
-
-
 
 void SetupDialog::accept()
 {
@@ -1123,9 +1096,6 @@ void SetupDialog::accept()
 	ConfigManager::inst()->saveConfigFile();
 }
 
-
-
-
 // Performance settings slots.
 
 void SetupDialog::setAutoSaveInterval(int value)
@@ -1139,7 +1109,6 @@ void SetupDialog::setAutoSaveInterval(int value)
 		tr("Autosave interval: %1").arg(minutes));
 }
 
-
 void SetupDialog::toggleAutoSave(bool enabled)
 {
 	m_enableAutoSave = enabled;
@@ -1148,14 +1117,12 @@ void SetupDialog::toggleAutoSave(bool enabled)
 	setAutoSaveInterval(m_saveIntervalSlider->value());
 }
 
-
 void SetupDialog::resetAutoSave()
 {
 	setAutoSaveInterval(MainWindow::DEFAULT_SAVE_INTERVAL_MINUTES);
 	m_autoSave->setChecked(true);
 	m_runningAutoSave->setChecked(false);
 }
-
 
 void SetupDialog::audioInterfaceChanged(const QString & iface)
 {
@@ -1177,7 +1144,6 @@ void SetupDialog::audioInterfaceChanged(const QString & iface)
 #endif
 	if (widget) { widget->show(); }
 }
-
 
 void SetupDialog::updateBufferSizeWarning(int value)
 {
@@ -1208,7 +1174,6 @@ void SetupDialog::updateBufferSizeWarning(int value)
 	}
 }
 
-
 void SetupDialog::setBufferSize(int value)
 {
 	const int step = DEFAULT_BUFFER_SIZE / BUFFERSIZE_RESOLUTION;
@@ -1237,12 +1202,10 @@ void SetupDialog::setBufferSize(int value)
 	updateBufferSizeWarning(m_bufferSize);
 }
 
-
 void SetupDialog::resetBufferSize()
 {
 	setBufferSize(DEFAULT_BUFFER_SIZE / BUFFERSIZE_RESOLUTION);
 }
-
 
 // MIDI settings slots.
 
@@ -1261,6 +1224,5 @@ void SetupDialog::showRestartWarning()
 {
 	restartWarningLbl->show();
 }
-
 
 } // namespace mxm::gui

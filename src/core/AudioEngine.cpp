@@ -1208,6 +1208,12 @@ void AudioEngine::setRenderingThread(bool rendering)
 	s_renderingThread = rendering;
 }
 
+auto AudioEngine::modelChangesGuard() -> RequestChangesGuard
+{
+	auto* audioEngine = Engine::audioEngine();
+	return audioEngine ? audioEngine->requestChangesGuard() : RequestChangesGuard{};
+}
+
 void AudioEngine::requestChangeInModel()
 {
 	if (s_renderingThread) { return; }

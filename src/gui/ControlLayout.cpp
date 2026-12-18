@@ -70,7 +70,6 @@
 **
 ****************************************************************************/
 
-
 #include "ControlLayout.h"
 
 #include <algorithm>
@@ -87,7 +86,6 @@
 #include <QWidget>
 
 #include "UiTheme.h"
-
 
 namespace mxm::gui
 {
@@ -285,16 +283,17 @@ QLabel* ControlLayout::ensureGroupHeader(const QString& key, const QString& titl
 		{
 			label->setFont(theme::microLegendFont(pw->font(), 9, true));
 			label->setStyleSheet(QStringLiteral(
-				"color: #2ee6d6; background: transparent; "
-				"border: none; border-bottom: 1px solid #242e3e; "
-				"padding: 2px 2px 2px 2px;"));
+				"color: %1; background: transparent; "
+				"border: none; border-bottom: 1px solid %2; "
+				"padding: 2px 2px 2px 2px;")
+				.arg(theme::neonCyan().name(), theme::hairline().name()));
 		}
 		else
 		{
 			label->setFont(theme::microLegendFont(pw->font(), 9, false));
 			label->setStyleSheet(QStringLiteral(
-				"color: #8f9db2; background: transparent; "
-				"border: none; padding: 1px 2px 1px 2px;"));
+				"color: %1; background: transparent; "
+				"border: none; padding: 1px 2px 1px 2px;").arg(theme::textSecondary().name()));
 		}
 	}
 	return label;
@@ -564,7 +563,6 @@ int ControlLayout::smartSpacing(QStyle::PixelMetric pm) const
 	return static_cast<QLayout *>(parent)->spacing();
 }
 
-
 ControlScrollArea::ControlScrollArea(QWidget* parent) :
 	QScrollArea(parent)
 {
@@ -602,6 +600,5 @@ QSize ControlScrollArea::minimumSizeHint() const
 	const int contentH = contentHeightForWidth(DefaultPreferredWidth) + frameWidth() * 2 + 2;
 	return QSize(ControlLayout::MinWidth, std::min(contentH, MinViewportHeight));
 }
-
 
 } // namespace mxm::gui

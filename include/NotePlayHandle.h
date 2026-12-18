@@ -119,7 +119,7 @@ public:
 	/*! Returns whether playback of note is finished and thus handle can be deleted */
 	bool isFinished() const override
 	{
-		return m_released && framesLeft() <= 0;
+		return m_muted || (m_released && framesLeft() <= 0);
 	}
 
 	/*! Returns number of frames left for playback */
@@ -334,6 +334,7 @@ private:
 	Origin m_origin;
 
 	bool m_frequencyNeedsUpdate;				// used to update pitch
+	Track::MuteGroupChoke m_choke;				// mute-group choke snapshot
 } ;
 
 

@@ -26,8 +26,12 @@
 
 #include "BufferManager.h"
 
-#include <mutex>
-#include <vector>
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <new>
+#include <thread>
 
 #include "SampleFrame.h"
 
@@ -38,22 +42,129 @@ namespace mxm
 namespace
 {
 
+constexpr std::size_t PoolCapacity = 256;
 constexpr std::size_t PrewarmPooledBuffers = 32;
-constexpr std::size_t MaxPooledBuffers = 256;
+constexpr std::size_t InvalidSlot = 0xFFFF;
+
+static_assert(PoolCapacity < InvalidSlot);
+
+struct alignas(SampleFrame) BufferHeader
+{
+	f_cnt_t frames;
+};
+
+SampleFrame* allocateBuffer(f_cnt_t frames)
+{
+	const auto count = static_cast<std::size_t>(frames);
+	const auto capacity = count > 0 ? count : 1;
+	void* memory = ::operator new(sizeof(BufferHeader) + capacity * sizeof(SampleFrame),
+		std::align_val_t{alignof(SampleFrame)});
+	auto* header = new (memory) BufferHeader{frames};
+	auto* data = reinterpret_cast<SampleFrame*>(header + 1);
+	for (std::size_t i = 0; i < count; ++i)
+	{
+		new (data + i) SampleFrame();
+	}
+	return data;
+}
+
+f_cnt_t bufferFrames(const SampleFrame* buffer)
+{
+	return (reinterpret_cast<const BufferHeader*>(buffer) - 1)->frames;
+}
+
+void freeBuffer(SampleFrame* buffer)
+{
+	auto* header = reinterpret_cast<BufferHeader*>(buffer) - 1;
+	auto* data = reinterpret_cast<SampleFrame*>(header + 1);
+	std::destroy_n(data, static_cast<std::size_t>(header->frames));
+	::operator delete(header, std::align_val_t{alignof(SampleFrame)});
+}
+
+// Bounded lock-free LIFO index stack using a tagged index head to avoid ABA.
+template<std::size_t Capacity>
+class IndexStack
+{
+	static constexpr std::size_t IndexBits = 16;
+	static constexpr std::uint64_t IndexMask = (std::uint64_t{1} << IndexBits) - 1;
+	static_assert(Capacity < IndexMask);
+
+public:
+	void push(std::size_t index)
+	{
+		std::uint64_t head = m_head.load(std::memory_order_relaxed);
+		for (;;)
+		{
+			m_next[index].store(static_cast<std::uint32_t>(head & IndexMask), std::memory_order_relaxed);
+			const std::uint64_t desired =
+				(((head >> IndexBits) + 1) << IndexBits) | static_cast<std::uint64_t>(index);
+			if (m_head.compare_exchange_weak(head, desired, std::memory_order_release, std::memory_order_relaxed))
+			{
+				return;
+			}
+		}
+	}
+
+	bool pop(std::size_t& index)
+	{
+		std::uint64_t head = m_head.load(std::memory_order_acquire);
+		for (;;)
+		{
+			const auto top = static_cast<std::size_t>(head & IndexMask);
+			if (top >= Capacity)
+			{
+				return false;
+			}
+			const std::uint64_t next = m_next[top].load(std::memory_order_relaxed);
+			const std::uint64_t desired = (((head >> IndexBits) + 1) << IndexBits) | next;
+			if (m_head.compare_exchange_weak(head, desired, std::memory_order_acquire, std::memory_order_relaxed))
+			{
+				index = top;
+				return true;
+			}
+		}
+	}
+
+private:
+	std::array<std::atomic<std::uint32_t>, Capacity> m_next{};
+	alignas(64) std::atomic<std::uint64_t> m_head{IndexMask};
+};
 
 struct BufferPool
 {
-	std::mutex mutex;
-	std::vector<SampleFrame*> freeList;
-	f_cnt_t bufferFrames = 0;
+	IndexStack<PoolCapacity> availableBuffers;
+	IndexStack<PoolCapacity> freeSlots;
+	std::array<SampleFrame*, PoolCapacity> buffers{};
+	std::atomic<f_cnt_t> framesPerPeriod{0};
+	std::atomic<std::uint32_t> activeUsers{0};
+	std::atomic<bool> resetting{false};
+
+	BufferPool()
+	{
+		for (std::size_t i = 0; i < PoolCapacity; ++i)
+		{
+			freeSlots.push(i);
+		}
+	}
 
 	~BufferPool()
 	{
-		for (SampleFrame* buf : freeList)
+		drainAvailableBuffers();
+	}
+
+	void drainAvailableBuffers()
+	{
+		std::size_t index = 0;
+		while (availableBuffers.pop(index))
 		{
-			delete[] buf;
+			SampleFrame* buffer = buffers[index];
+			buffers[index] = nullptr;
+			freeSlots.push(index);
+			if (buffer)
+			{
+				freeBuffer(buffer);
+			}
 		}
-		freeList.clear();
 	}
 };
 
@@ -65,48 +176,63 @@ BufferPool& pool()
 
 } // namespace
 
-f_cnt_t BufferManager::s_framesPerPeriod;
-
 void BufferManager::init( f_cnt_t fpp )
 {
 	auto& p = pool();
-	std::lock_guard lock(p.mutex);
-	s_framesPerPeriod = fpp;
-	if (p.bufferFrames != fpp)
+	p.framesPerPeriod.store(fpp, std::memory_order_release);
+	p.resetting.store(true, std::memory_order_seq_cst);
+	while (p.activeUsers.load(std::memory_order_seq_cst) != 0)
 	{
-		for (SampleFrame* buf : p.freeList)
-		{
-			delete[] buf;
-		}
-		p.freeList.clear();
-		p.bufferFrames = fpp;
+		std::this_thread::yield();
 	}
+	p.drainAvailableBuffers();
 	if (fpp > 0)
 	{
-		p.freeList.reserve(MaxPooledBuffers);
-		while (p.freeList.size() < PrewarmPooledBuffers)
+		for (std::size_t i = 0; i < PrewarmPooledBuffers; ++i)
 		{
-			p.freeList.push_back(new SampleFrame[fpp]);
+			std::size_t index = 0;
+			if (!p.freeSlots.pop(index))
+			{
+				break;
+			}
+			p.buffers[index] = allocateBuffer(fpp);
+			p.availableBuffers.push(index);
 		}
 	}
+	p.resetting.store(false, std::memory_order_seq_cst);
 }
 
 
 SampleFrame* BufferManager::acquire()
 {
-	f_cnt_t fpp = 0;
+	auto& p = pool();
+	p.activeUsers.fetch_add(1, std::memory_order_seq_cst);
+	const bool resetting = p.resetting.load(std::memory_order_seq_cst);
+	const f_cnt_t fpp = p.framesPerPeriod.load(std::memory_order_acquire);
+
+	SampleFrame* buffer = nullptr;
+	if (!resetting)
 	{
-		auto& p = pool();
-		std::lock_guard lock(p.mutex);
-		if (!p.freeList.empty())
+		std::size_t index = 0;
+		if (p.availableBuffers.pop(index))
 		{
-			SampleFrame* buf = p.freeList.back();
-			p.freeList.pop_back();
-			return buf;
+			buffer = p.buffers[index];
+			p.buffers[index] = nullptr;
+			p.freeSlots.push(index);
 		}
-		fpp = s_framesPerPeriod;
 	}
-	return new SampleFrame[fpp];
+	p.activeUsers.fetch_sub(1, std::memory_order_seq_cst);
+
+	if (!buffer)
+	{
+		return allocateBuffer(fpp);
+	}
+	if (bufferFrames(buffer) == fpp)
+	{
+		return buffer;
+	}
+	freeBuffer(buffer);
+	return allocateBuffer(fpp);
 }
 
 
@@ -114,16 +240,29 @@ SampleFrame* BufferManager::acquire()
 void BufferManager::release( SampleFrame* buf )
 {
 	if (!buf) { return; }
+
+	auto& p = pool();
+	p.activeUsers.fetch_add(1, std::memory_order_seq_cst);
+	const bool resetting = p.resetting.load(std::memory_order_seq_cst);
+	const f_cnt_t fpp = p.framesPerPeriod.load(std::memory_order_acquire);
+
+	bool pooled = false;
+	if (!resetting && bufferFrames(buf) == fpp)
 	{
-		auto& p = pool();
-		std::lock_guard lock(p.mutex);
-		if (p.bufferFrames == s_framesPerPeriod && p.freeList.size() < MaxPooledBuffers)
+		std::size_t index = 0;
+		if (p.freeSlots.pop(index))
 		{
-			p.freeList.push_back(buf);
-			return;
+			p.buffers[index] = buf;
+			p.availableBuffers.push(index);
+			pooled = true;
 		}
 	}
-	delete[] buf;
+	p.activeUsers.fetch_sub(1, std::memory_order_seq_cst);
+
+	if (!pooled)
+	{
+		freeBuffer(buf);
+	}
 }
 
 } // namespace mxm

@@ -81,7 +81,8 @@ NotePlayHandle::NotePlayHandle( InstrumentTrack* instrumentTrack,
 		? n.midiChannel() : parent != nullptr
 		? parent->midiChannel() : instrumentTrack->midiPort()->realOutputChannel()),
 	m_origin( origin ),
-	m_frequencyNeedsUpdate( false )
+	m_frequencyNeedsUpdate( false ),
+	m_choke( instrumentTrack->muteGroupChoke() )
 {
 	lock();
 	if( hasParent() == false )
@@ -191,6 +192,15 @@ void NotePlayHandle::play( SampleFrame* _working_buffer )
 {
 	if (m_muted)
 	{
+		return;
+	}
+
+	// Mute-group choke: a sibling track triggered since this voice started.
+	// Muting finishes the voice without locking or deleting anything on the
+	// render thread; the engine's regular finished-handle stage reaps it.
+	if (m_choke.isRequested(m_instrumentTrack))
+	{
+		mute();
 		return;
 	}
 

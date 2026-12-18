@@ -40,6 +40,7 @@
 #include <QItemSelectionModel>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPair>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QScrollArea>
@@ -48,7 +49,6 @@
 #include <QVBoxLayout>
 #include <algorithm>
 #include <functional>
-
 
 namespace mxm::gui
 {
@@ -79,21 +79,23 @@ EffectSelectDialog::EffectSelectDialog(QWidget* parent) :
 
 	QVBoxLayout* leftSectionLayout = new QVBoxLayout();
 
-	QStringList buttonLabels = { tr("All"), "MXM", "LADSPA", "LV2", "VST", "VST3" };
-	QStringList buttonSearchString = { "", "MXM", "LADSPA", "LV2", "VST", "VST3" };
-
-	for (int i = 0; i < buttonLabels.size(); ++i)
+	QVector<QPair<QString, QString>> filters;
+	filters.append({ tr("All"), QString() });
+	for (PluginFormat format : WorkstationPaths::pluginFormats())
 	{
-		const QString& label = buttonLabels[i];
-		const QString& searchString = buttonSearchString[i];
+		const QString filter = WorkstationPaths::effectFilterLabel(format);
+		if (!filter.isEmpty()) { filters.append({ filter, filter }); }
+	}
 
-		QPushButton* button = new QPushButton(label, this);
+	for (const auto& filter : filters)
+	{
+		QPushButton* button = new QPushButton(filter.first, this);
 		button->setFixedSize(56, 44);
 		button->setFocusPolicy(Qt::NoFocus);
-		button->setAccessibleName(tr("Filter effects by %1").arg(label));
+		button->setAccessibleName(tr("Filter effects by %1").arg(filter.first));
 		leftSectionLayout->addWidget(button);
 
-		connect(button, &QPushButton::clicked, this, [this, searchString] {
+		connect(button, &QPushButton::clicked, this, [this, searchString = filter.second] {
 			m_model.setEffectTypeFilter(searchString);
 			if (!searchString.isEmpty() || !m_filterEdit->text().isEmpty())
 			{
@@ -216,16 +218,14 @@ void EffectSelectDialog::populateEffects()
 	QHash<QString, QString> vendorById;
 	for (const PluginCatalogEntry& entry : PluginCatalog::instance().query())
 	{
-		if (!entry.id.isEmpty() && !entry.vendor.isEmpty())
-		{
-			vendorById.insert(entry.id, entry.vendor);
-		}
+		if (!entry.id.isEmpty() && !entry.vendor.isEmpty()) { vendorById.insert(entry.id, entry.vendor); }
 	}
 
 	m_sourceModel.setColumnCount(2);
 	m_sourceModel.setHorizontalHeaderItem(0, new QStandardItem(tr("Name")));
 	m_sourceModel.setHorizontalHeaderItem(1, new QStandardItem(tr("Type")));
 
+	const QString nativeLabel = PluginCatalog::formatLabel(PluginFormat::Native);
 	QVector<EffectKey> candidateKeys;
 	QVector<PluginGroupEntry> entries;
 	for (const auto desc : getPluginFactory()->descriptors(Plugin::Type::Effect))
@@ -234,8 +234,7 @@ void EffectSelectDialog::populateEffects()
 		{
 			const EffectKey key(desc, desc->name);
 			candidateKeys.push_back(key);
-			entries.push_back({key.displayName(), QStringLiteral("MXM"),
-				QStringLiteral("MXM")});
+			entries.push_back({key.displayName(), nativeLabel, nativeLabel});
 			continue;
 		}
 
@@ -250,7 +249,7 @@ void EffectSelectDialog::populateEffects()
 		}
 	}
 
-	const auto appendPluginRow = [this, &candidateKeys](QStandardItem* parent,
+	const auto appendPluginRow = [this, &candidateKeys, &nativeLabel](QStandardItem* parent,
 		const PluginTreeNode& node)
 	{
 		const EffectKey& key = candidateKeys[node.entryIndex];
@@ -267,7 +266,7 @@ void EffectSelectDialog::populateEffects()
 		else
 		{
 			name = key.desc->displayName;
-			type = QStringLiteral("MXM");
+			type = nativeLabel;
 		}
 
 		auto* nameItem = new QStandardItem(name);
@@ -324,7 +323,6 @@ void EffectSelectDialog::populateEffects()
 	};
 	renderNodes(renderNodes, nullptr, tree);
 }
-
 
 Effect* EffectSelectDialog::instantiateSelectedPlugin(EffectChain* parent)
 {

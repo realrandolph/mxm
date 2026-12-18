@@ -62,16 +62,7 @@ PluginCatalog::PluginCatalog(QObject* parent)
 
 QString PluginCatalog::formatLabel(PluginFormat format)
 {
-	switch (format)
-	{
-		case PluginFormat::Native: return QStringLiteral("MXM");
-		case PluginFormat::Ladspa: return QStringLiteral("LADSPA");
-		case PluginFormat::Lv2: return QStringLiteral("LV2");
-		case PluginFormat::Vst2: return QStringLiteral("VST2");
-		case PluginFormat::Vst3: return QStringLiteral("VST3");
-		case PluginFormat::Clap: return QStringLiteral("CLAP");
-	}
-	return QStringLiteral("Unknown");
+	return WorkstationPaths::formatLabel(format);
 }
 
 QString PluginCatalog::statusLabel(PluginStatus status)
@@ -88,14 +79,7 @@ QString PluginCatalog::statusLabel(PluginStatus status)
 
 std::optional<PluginFormat> PluginCatalog::formatForLibraryCategory(LibraryCategory category)
 {
-	switch (category)
-	{
-		case LibraryCategory::Vst2: return PluginFormat::Vst2;
-		case LibraryCategory::Vst3: return PluginFormat::Vst3;
-		case LibraryCategory::Lv2: return PluginFormat::Lv2;
-		case LibraryCategory::Clap: return PluginFormat::Clap;
-		default: return std::nullopt;
-	}
+	return WorkstationPaths::formatForLibraryCategory(category);
 }
 
 void PluginCatalog::registerFormatProvider(PluginFormat format, FormatProvider provider)

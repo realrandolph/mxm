@@ -23,6 +23,8 @@
  */
 
 #include "AudioBuffer.h"
+#include "BufferManager.h"
+#include "SampleFrame.h"
 
 #include <QtTest>
 #include <numeric>
@@ -728,6 +730,28 @@ private slots:
 		QCOMPARE(ab.silenceFlags()[1], false); // not selected, remains non-silent
 		QCOMPARE(ab.silenceFlags()[2], true);  // updated!
 		QCOMPARE(ab.silenceFlags()[3], true);  // updated!
+	}
+
+	//! Verifies BufferManager recycles same-sized buffers and discards stale-sized ones
+	void BufferManager_RecyclesAndValidatesBufferSize()
+	{
+		mxm::BufferManager::init(64);
+		mxm::SampleFrame* first = mxm::BufferManager::acquire();
+		QVERIFY(first != nullptr);
+		mxm::BufferManager::release(first);
+		mxm::SampleFrame* second = mxm::BufferManager::acquire();
+		QCOMPARE(second, first);
+
+		// Changing the period size while "second" is outstanding must not pool it
+		mxm::BufferManager::init(128);
+		mxm::BufferManager::release(second);
+		mxm::SampleFrame* third = mxm::BufferManager::acquire();
+		QVERIFY(third != nullptr);
+		QVERIFY(third != second);
+		third[127] = mxm::SampleFrame(1.f, -1.f);
+		QCOMPARE(third[127].left(), 1.f);
+		QCOMPARE(third[127].right(), -1.f);
+		mxm::BufferManager::release(third);
 	}
 };
 

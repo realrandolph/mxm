@@ -27,7 +27,6 @@
 #include <algorithm>
 #include <cstdint>
 #include <functional>
-#include <memory>
 #include <vector>
 
 #include <QCloseEvent>
@@ -240,6 +239,23 @@ MxmPluginEditor::MxmPluginEditor(bridge::IPlugin* plugin, QWidget* parent)
 	{
 		if (m_idleSyncCallback) { m_idleSyncCallback(); }
 	});
+
+#ifdef MXM_HAVE_PLUGIN_EDITOR_X11
+	m_x11Timer = new QTimer(this);
+	m_x11Timer->setInterval(50);
+	connect(m_x11Timer, &QTimer::timeout, this, [this]()
+	{
+		if (!m_attached) { m_x11Timer->stop(); return; }
+		++m_x11Tick;
+		if (!m_embedDone && m_x11Tick <= 60) { m_embedDone = embedEditor(); }
+		if (m_x11Tick % 2 == 0)
+		{
+			mapEditorWindow(m_editorHost);
+			synchronizeEditorSize(this, m_editorHost, m_plugin);
+		}
+		if (m_x11Tick >= 100) { m_x11Timer->stop(); }
+	});
+#endif // MXM_HAVE_PLUGIN_EDITOR_X11
 }
 
 void MxmPluginEditor::setIdleSyncCallback(std::function<void()> callback)
@@ -265,6 +281,8 @@ MxmPluginEditor::~MxmPluginEditor()
 
 void MxmPluginEditor::open()
 {
+	if (m_detachPending) { detach(); }
+
 	m_editorHost->createWinId();
 
 	// Show (and therefore map) the window and its native host before attaching
@@ -295,70 +313,39 @@ void MxmPluginEditor::open()
 	synchronizeEditorSize(this, m_editorHost, m_plugin);
 
 	// Some plugins create their editor as a top-level window instead of a child
-	// of the host. Reparent any such window into the host. Retry briefly for
-	// plugins that create their window asynchronously.
-	auto embedded = std::make_shared<bool>(false);
-	auto embedAttempt = std::make_shared<std::function<void(int)>>();
-	*embedAttempt = [this, before, embedded, embedAttempt](int attempt)
-	{
-		if (!m_attached) { return; }
-
-		if (!*embedded)
-		{
-			// A conforming plugin has already embedded its editor directly.
-			// Stop the top-level fallback before a plugin-owned popup appears and
-			// is mistaken for an editor that needs reparenting.
-			if (editorChildWindow(m_editorHost))
-			{
-				*embedded = true;
-				return;
-			}
-
-			for (WId w : topLevelWindows())
-			{
-				if (std::find(before.begin(), before.end(), w) != before.end())
-				{
-					continue;
-				}
-				if (isAncestorFrame(w, before))
-				{
-					continue;
-				}
-				XReparentWindow(x11Display(), w, m_editorHost->winId(), 0, 0);
-				XMapRaised(x11Display(), w);
-				XFlush(x11Display());
-				*embedded = true;
-				return;
-			}
-		}
-
-		if (attempt < 60)
-		{
-			QTimer::singleShot(50, this, [embedAttempt, attempt]()
-			{
-				(*embedAttempt)(attempt + 1);
-			});
-		}
-	};
-	(*embedAttempt)(0);
-
-	// Some plugins resize their window asynchronously after embedding. Poll the
-	// child's geometry briefly and keep the editor window matched to it.
-	auto pollCount = std::make_shared<int>(0);
-	auto poll = std::make_shared<std::function<void()>>();
-	*poll = [this, pollCount, poll]()
-	{
-		if (!m_attached) { return; }
-		mapEditorWindow(m_editorHost);
-		synchronizeEditorSize(this, m_editorHost, m_plugin);
-		if (++(*pollCount) < 50)
-		{
-			QTimer::singleShot(100, this, [poll]() { (*poll)(); });
-		}
-	};
-	QTimer::singleShot(100, this, [poll]() { (*poll)(); });
+	// of the host. Reparent any such window into the host, retrying briefly for
+	// plugins that create their window asynchronously, and poll for asynchronous
+	// resizes.
+	m_embedBefore = before;
+	m_embedDone = m_attached && embedEditor();
+	m_x11Tick = 0;
+	if (m_attached) { m_x11Timer->start(); }
 #endif // MXM_HAVE_PLUGIN_EDITOR_X11
 }
+
+#ifdef MXM_HAVE_PLUGIN_EDITOR_X11
+bool MxmPluginEditor::embedEditor()
+{
+	// A conforming plugin has already embedded its editor directly. Stop the
+	// top-level fallback before a plugin-owned popup appears and is mistaken for
+	// an editor that needs reparenting.
+	if (editorChildWindow(m_editorHost)) { return true; }
+
+	for (WId w : topLevelWindows())
+	{
+		if (std::find(m_embedBefore.begin(), m_embedBefore.end(), w) != m_embedBefore.end()
+			|| isAncestorFrame(w, m_embedBefore))
+		{
+			continue;
+		}
+		XReparentWindow(x11Display(), w, m_editorHost->winId(), 0, 0);
+		XMapRaised(x11Display(), w);
+		XFlush(x11Display());
+		return true;
+	}
+	return false;
+}
+#endif // MXM_HAVE_PLUGIN_EDITOR_X11
 
 void MxmPluginEditor::attach()
 {
@@ -416,11 +403,10 @@ void MxmPluginEditor::attach()
 
 void MxmPluginEditor::detach()
 {
-	if (m_attached && m_plugin)
-	{
-		m_plugin->closeEditor();
-	}
+	const bool needClose = (m_attached || m_detachPending) && m_plugin;
 	m_attached = false;
+	m_detachPending = false;
+	if (needClose) { m_plugin->closeEditor(); }
 }
 
 void MxmPluginEditor::showEvent(QShowEvent* event)
@@ -445,8 +431,11 @@ void MxmPluginEditor::closeEvent(QCloseEvent* event)
 	if (m_attached && m_plugin)
 	{
 		m_attached = false;
-		auto* plugin = m_plugin;
-		QTimer::singleShot(0, this, [plugin]() { plugin->closeEditor(); });
+		m_detachPending = true;
+		QTimer::singleShot(0, this, [this]()
+		{
+			if (m_detachPending) { detach(); }
+		});
 	}
 }
 

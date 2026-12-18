@@ -25,6 +25,9 @@
 #ifndef MXM_TRACK_H
 #define MXM_TRACK_H
 
+#include <atomic>
+#include <cstdint>
+#include <optional>
 #include <vector>
 
 #include <QColor>
@@ -32,7 +35,6 @@
 #include "AutomatableModel.h"
 #include "JournallingObject.h"
 #include "MxmTypes.h"
-#include <optional>
 
 
 namespace mxm
@@ -272,8 +274,26 @@ public:
 
 	//! Performance / drum mute-group ID (0 = none, 1..16 = exclusive choke group).
 	static constexpr int MaxMuteGroups = 16;
-	int muteGroup() const { return m_muteGroup; }
+	int muteGroup() const { return m_muteGroup.load(std::memory_order_relaxed); }
 	void setMuteGroup(int group);
+
+	//! Mute-group choke snapshot taken by a voice when it starts. Sibling
+	//! triggers advance the group counter alone; this track's own triggers
+	//! advance both counters equally, so isRequested() never self-chokes.
+	struct MuteGroupChoke
+	{
+		const std::atomic<std::uint32_t>* group = nullptr;
+		std::uint32_t groupTriggers = 0;
+		std::uint32_t trackTriggers = 0;
+
+		bool isRequested(const Track* track) const;
+	};
+	//! Captures the current mute-group choke counters (audio-thread safe).
+	MuteGroupChoke muteGroupChoke() const;
+	std::uint32_t muteGroupTriggerCount() const
+	{
+		return m_muteGroupTriggers.load(std::memory_order_relaxed);
+	}
 
 	//! Authoritative effective mute state taking track mute, ancestor folder
 	//! mute/solo, and track group mute/solo into account consistently across
@@ -356,7 +376,8 @@ private:
 	std::optional<QColor> m_color;
 	QString m_folderId;
 	QString m_groupId;
-	int m_muteGroup = 0;
+	std::atomic<int> m_muteGroup{0};
+	std::atomic<std::uint32_t> m_muteGroupTriggers{0};
 	bool m_beingDestroyed = false;
 
 	friend class gui::TrackView;

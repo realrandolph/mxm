@@ -52,6 +52,7 @@
 #include "MxmPluginBridge.h"
 #include "NeoMultiSwitch.h"
 #include "NeoSlider.h"
+#include "UiTheme.h"
 
 namespace mxm::gui
 {
@@ -208,69 +209,64 @@ QString shortDisplayLabel(const QString& name, const QString& familyPrefix,
 	return label.isEmpty() ? name : label;
 }
 
-QString humanizeSectionLabel(const QString& label)
+using TokenTable = QHash<QString, QString>;
+
+// Rewrites space-separated display tokens through phrase and single-token
+// lookup tables. Phrase keys are lowercase token runs ("amp eg"); a "%1" in a
+// phrase value expands to the matched tokens' original text. Longer phrases
+// win, contextual words override the shared table, and unmapped tokens are
+// copied verbatim.
+QStringList humanizeTokens(const QStringList& tokens, const TokenTable& phrases,
+	const TokenTable& words, int maxPhraseTokens, const TokenTable* contextual = nullptr)
 {
-	QStringList tokens = displayTokens(label);
+	const int tokenCount = static_cast<int>(tokens.size());
+	QStringList lower;
+	lower.reserve(tokens.size());
+	for (const QString& token : tokens) { lower.append(token.toLower()); }
+
 	QStringList humanized;
-	for (int i = 0; i < tokens.size();)
+	humanized.reserve(tokens.size() + 2);
+	for (int i = 0; i < tokenCount;)
 	{
-		const QString a = tokens[i].toLower();
-		const QString b = i + 1 < tokens.size() ? tokens[i + 1].toLower() : QString();
-		if (i + 1 < tokens.size() && a == QStringLiteral("amp") && b == QStringLiteral("eg"))
+		int consumed = 0;
+		for (int length = std::min(maxPhraseTokens, tokenCount - i); length >= 2 && consumed == 0; --length)
 		{
-			humanized << QStringLiteral("Amplitude") << QStringLiteral("Envelope");
-			i += 2;
+			const auto it = phrases.constFind(lower.mid(i, length).join(QLatin1Char(' ')));
+			if (it == phrases.cend()) { continue; }
+			humanized.append(it->contains(QLatin1String("%1")) ? it->arg(tokens[i]) : *it);
+			consumed = length;
+		}
+		if (consumed > 0)
+		{
+			i += consumed;
 			continue;
 		}
-		if (i + 1 < tokens.size() && a == QStringLiteral("filter") && b == QStringLiteral("eg"))
-		{
-			humanized << QStringLiteral("Filter") << QStringLiteral("Envelope");
-			i += 2;
-			continue;
-		}
-		if (a == QStringLiteral("osc"))
-		{
-			humanized << QStringLiteral("Oscillator");
-		}
-		else if (a == QStringLiteral("lfos"))
-		{
-			humanized << QStringLiteral("Low-Frequency") << QStringLiteral("Oscillators");
-		}
-		else if (a == QStringLiteral("lfo"))
-		{
-			humanized << QStringLiteral("Low-Frequency") << QStringLiteral("Oscillator");
-		}
-		else if (a == QStringLiteral("feg"))
-		{
-			humanized << QStringLiteral("Filter") << QStringLiteral("Envelope");
-		}
-		else if (a == QStringLiteral("eg"))
-		{
-			humanized << QStringLiteral("Envelope");
-		}
-		else if (a == QStringLiteral("amp"))
-		{
-			humanized << QStringLiteral("Amplitude");
-		}
-		else if (a == QStringLiteral("fx"))
-		{
-			humanized << QStringLiteral("Effects");
-		}
-		else if (a == QStringLiteral("param"))
-		{
-			humanized << QStringLiteral("Parameter");
-		}
-		else if (a == QStringLiteral("mod"))
-		{
-			humanized << QStringLiteral("Modulation");
-		}
-		else
-		{
-			humanized << tokens[i];
-		}
+		QString replacement = contextual ? contextual->value(lower[i]) : QString();
+		if (replacement.isEmpty()) { replacement = words.value(lower[i], tokens[i]); }
+		humanized.append(replacement);
 		++i;
 	}
-	const QString result = humanized.join(QLatin1Char(' '));
+	return humanized;
+}
+
+QString humanizeSectionLabel(const QString& label)
+{
+	static const TokenTable phrases = {
+		{QStringLiteral("amp eg"), QStringLiteral("Amplitude Envelope")},
+		{QStringLiteral("filter eg"), QStringLiteral("Filter Envelope")}
+	};
+	static const TokenTable words = {
+		{QStringLiteral("osc"), QStringLiteral("Oscillator")},
+		{QStringLiteral("lfos"), QStringLiteral("Low-Frequency Oscillators")},
+		{QStringLiteral("lfo"), QStringLiteral("Low-Frequency Oscillator")},
+		{QStringLiteral("feg"), QStringLiteral("Filter Envelope")},
+		{QStringLiteral("eg"), QStringLiteral("Envelope")},
+		{QStringLiteral("amp"), QStringLiteral("Amplitude")},
+		{QStringLiteral("fx"), QStringLiteral("Effects")},
+		{QStringLiteral("param"), QStringLiteral("Parameter")},
+		{QStringLiteral("mod"), QStringLiteral("Modulation")}
+	};
+	const QString result = humanizeTokens(displayTokens(label), phrases, words, 2).join(QLatin1Char(' '));
 	return result.isEmpty() ? label : result;
 }
 
@@ -291,7 +287,7 @@ QString humanizeGroupPath(const QString& path)
 QString humanizeControlLabel(const QString& label, const QString& fullName,
 	const QString& groupPath, const QString& topGroup)
 {
-	QStringList tokens = displayTokens(label);
+	const QStringList tokens = displayTokens(label);
 	if (tokens.isEmpty())
 	{
 		return label;
@@ -333,289 +329,103 @@ QString humanizeControlLabel(const QString& label, const QString& fullName,
 	const bool envelopeContext = contextHas({"eg", "envelope", "envelopes"});
 	const bool globalContext = contextHas({"global", "master"});
 
-	const auto lowerAt = [&tokens](int index)
-	{
-		return tokens[index].toLower();
+	static const TokenTable phrases = {
+		{QStringLiteral("feg mod amount"), QStringLiteral("Filter Envelope Amount")},
+		{QStringLiteral("fx chain bypass"), QStringLiteral("Effects Chain Bypass")},
+		{QStringLiteral("amp eg"), QStringLiteral("Amplitude Envelope")},
+		{QStringLiteral("filter eg"), QStringLiteral("Filter Envelope")},
+		{QStringLiteral("midi cc"), QStringLiteral("MIDI Control Change")},
+		{QStringLiteral("attack shape"), QStringLiteral("%1 Curve")},
+		{QStringLiteral("decay shape"), QStringLiteral("%1 Curve")},
+		{QStringLiteral("release shape"), QStringLiteral("%1 Curve")},
+		{QStringLiteral("unison detune"), QStringLiteral("Unison Detuning")},
+		{QStringLiteral("sub mix"), QStringLiteral("Sub Oscillator Mix")},
+		{QStringLiteral("fx type"), QStringLiteral("Effect Type")},
+		{QStringLiteral("fx disable"), QStringLiteral("Disable Effects")},
+		{QStringLiteral("global volume"), QStringLiteral("Master Volume")},
+		{QStringLiteral("send fx"), QStringLiteral("Send Effects")},
+		{QStringLiteral("fm routing"), QStringLiteral("Frequency Modulation Routing")},
+		{QStringLiteral("fm depth"), QStringLiteral("Frequency Modulation Depth")}
+	};
+	static const TokenTable words = {
+		{QStringLiteral("param"), QStringLiteral("Parameter")},
+		{QStringLiteral("params"), QStringLiteral("Parameters")},
+		{QStringLiteral("osc"), QStringLiteral("Oscillator")},
+		{QStringLiteral("lfos"), QStringLiteral("Low Frequency Oscillators")},
+		{QStringLiteral("lfo"), QStringLiteral("Low Frequency Oscillator")},
+		{QStringLiteral("feg"), QStringLiteral("Filter Envelope")},
+		{QStringLiteral("eg"), QStringLiteral("Envelope")},
+		{QStringLiteral("env"), QStringLiteral("Envelope")},
+		{QStringLiteral("mod"), QStringLiteral("Modulation")},
+		{QStringLiteral("fx"), QStringLiteral("Effects")},
+		{QStringLiteral("freq"), QStringLiteral("Frequency")},
+		{QStringLiteral("vol"), QStringLiteral("Volume")},
+		{QStringLiteral("eq"), QStringLiteral("Equalizer")},
+		{QStringLiteral("sync"), QStringLiteral("Synchronization")},
+		{QStringLiteral("keytrack"), QStringLiteral("Keyboard Tracking")},
+		{QStringLiteral("unipolar"), QStringLiteral("Positive Only")},
+		{QStringLiteral("deform"), QStringLiteral("Wave Shape")},
+		{QStringLiteral("highpass"), QStringLiteral("High-Pass Filter")},
+		{QStringLiteral("lowpass"), QStringLiteral("Low-Pass Filter")},
+		{QStringLiteral("bandpass"), QStringLiteral("Band-Pass Filter")},
+		{QStringLiteral("hpf"), QStringLiteral("High-Pass Filter")},
+		{QStringLiteral("lpf"), QStringLiteral("Low-Pass Filter")},
+		{QStringLiteral("bpf"), QStringLiteral("Band-Pass Filter")},
+		{QStringLiteral("detune"), QStringLiteral("Detuning")},
+		{QStringLiteral("cutoff"), QStringLiteral("Cutoff Frequency")},
+		{QStringLiteral("amp"), QStringLiteral("Amplitude")},
+		{QStringLiteral("fm"), QStringLiteral("Frequency Modulation")},
+		{QStringLiteral("pan"), QStringLiteral("Stereo Panning")}
 	};
 
-	QStringList humanized;
-	for (int i = 0; i < tokens.size();)
+	// "Route" and "voices" only gain meaning from their surrounding context.
+	TokenTable contextual;
+	if (contextHas({"mixer", "mix"}))
 	{
-		const int remaining = tokens.size() - i;
-		if (remaining >= 3 && lowerAt(i) == QStringLiteral("feg")
-			&& lowerAt(i + 1) == QStringLiteral("mod")
-			&& lowerAt(i + 2) == QStringLiteral("amount"))
-		{
-			humanized << QStringLiteral("Filter") << QStringLiteral("Envelope") << QStringLiteral("Amount");
-			i += 3;
-			continue;
-		}
-		if (remaining >= 3 && lowerAt(i) == QStringLiteral("fx")
-			&& lowerAt(i + 1) == QStringLiteral("chain")
-			&& lowerAt(i + 2) == QStringLiteral("bypass"))
-		{
-			humanized << QStringLiteral("Effects") << QStringLiteral("Chain") << QStringLiteral("Bypass");
-			i += 3;
-			continue;
-		}
-		if (remaining >= 2)
-		{
-			const QString a = lowerAt(i);
-			const QString b = lowerAt(i + 1);
-			if (a == QStringLiteral("amp") && b == QStringLiteral("eg"))
-			{
-				humanized << QStringLiteral("Amplitude") << QStringLiteral("Envelope");
-				i += 2;
-				continue;
-			}
-			if (a == QStringLiteral("filter") && b == QStringLiteral("eg"))
-			{
-				humanized << QStringLiteral("Filter") << QStringLiteral("Envelope");
-				i += 2;
-				continue;
-			}
-			if (a == QStringLiteral("midi") && b == QStringLiteral("cc"))
-			{
-				humanized << QStringLiteral("MIDI") << QStringLiteral("Control") << QStringLiteral("Change");
-				i += 2;
-				continue;
-			}
-			if ((a == QStringLiteral("attack") || a == QStringLiteral("decay")
-					|| a == QStringLiteral("release")) && b == QStringLiteral("shape"))
-			{
-				humanized << tokens[i] << QStringLiteral("Curve");
-				i += 2;
-				continue;
-			}
-			if (a == QStringLiteral("unison") && b == QStringLiteral("detune"))
-			{
-				humanized << QStringLiteral("Unison") << QStringLiteral("Detuning");
-				i += 2;
-				continue;
-			}
-			if (a == QStringLiteral("sub") && b == QStringLiteral("mix"))
-			{
-				humanized << QStringLiteral("Sub") << QStringLiteral("Oscillator") << QStringLiteral("Mix");
-				i += 2;
-				continue;
-			}
-			if (a == QStringLiteral("fx") && b == QStringLiteral("type"))
-			{
-				humanized << QStringLiteral("Effect") << QStringLiteral("Type");
-				i += 2;
-				continue;
-			}
-			if (a == QStringLiteral("fx") && b == QStringLiteral("disable"))
-			{
-				humanized << QStringLiteral("Disable") << QStringLiteral("Effects");
-				i += 2;
-				continue;
-			}
-			if (a == QStringLiteral("global") && b == QStringLiteral("volume"))
-			{
-				humanized << QStringLiteral("Master") << QStringLiteral("Volume");
-				i += 2;
-				continue;
-			}
-			if (a == QStringLiteral("send") && b == QStringLiteral("fx"))
-			{
-				humanized << QStringLiteral("Send") << QStringLiteral("Effects");
-				i += 2;
-				continue;
-			}
-			if (a == QStringLiteral("fm") && b == QStringLiteral("routing"))
-			{
-				humanized << QStringLiteral("Frequency") << QStringLiteral("Modulation") << QStringLiteral("Routing");
-				i += 2;
-				continue;
-			}
-			if (a == QStringLiteral("fm") && b == QStringLiteral("depth"))
-			{
-				humanized << QStringLiteral("Frequency") << QStringLiteral("Modulation") << QStringLiteral("Depth");
-				i += 2;
-				continue;
-			}
-		}
-
-		const QString token = lowerAt(i);
-		if (token == QStringLiteral("param"))
-		{
-			humanized << QStringLiteral("Parameter");
-		}
-		else if (token == QStringLiteral("params"))
-		{
-			humanized << QStringLiteral("Parameters");
-		}
-		else if (token == QStringLiteral("osc"))
-		{
-			humanized << QStringLiteral("Oscillator");
-		}
-		else if (token == QStringLiteral("lfos"))
-		{
-			humanized << QStringLiteral("Low") << QStringLiteral("Frequency") << QStringLiteral("Oscillators");
-		}
-		else if (token == QStringLiteral("lfo"))
-		{
-			humanized << QStringLiteral("Low") << QStringLiteral("Frequency") << QStringLiteral("Oscillator");
-		}
-		else if (token == QStringLiteral("feg"))
-		{
-			humanized << QStringLiteral("Filter") << QStringLiteral("Envelope");
-		}
-		else if (token == QStringLiteral("eg"))
-		{
-			humanized << QStringLiteral("Envelope");
-		}
-		else if (token == QStringLiteral("env"))
-		{
-			humanized << QStringLiteral("Envelope");
-		}
-		else if (token == QStringLiteral("mod"))
-		{
-			humanized << QStringLiteral("Modulation");
-		}
-		else if (token == QStringLiteral("fx"))
-		{
-			humanized << QStringLiteral("Effects");
-		}
-		else if (token == QStringLiteral("freq"))
-		{
-			humanized << QStringLiteral("Frequency");
-		}
-		else if (token == QStringLiteral("vol"))
-		{
-			humanized << QStringLiteral("Volume");
-		}
-		else if (token == QStringLiteral("eq"))
-		{
-			humanized << QStringLiteral("Equalizer");
-		}
-		else if (token == QStringLiteral("sync"))
-		{
-			humanized << QStringLiteral("Synchronization");
-		}
-		else if (token == QStringLiteral("keytrack"))
-		{
-			humanized << QStringLiteral("Keyboard") << QStringLiteral("Tracking");
-		}
-		else if (token == QStringLiteral("unipolar"))
-		{
-			humanized << QStringLiteral("Positive") << QStringLiteral("Only");
-		}
-		else if (token == QStringLiteral("deform"))
-		{
-			humanized << QStringLiteral("Wave") << QStringLiteral("Shape");
-		}
-		else if (token == QStringLiteral("highpass"))
-		{
-			humanized << QStringLiteral("High-Pass") << QStringLiteral("Filter");
-		}
-		else if (token == QStringLiteral("lowpass"))
-		{
-			humanized << QStringLiteral("Low-Pass") << QStringLiteral("Filter");
-		}
-		else if (token == QStringLiteral("bandpass"))
-		{
-			humanized << QStringLiteral("Band-Pass") << QStringLiteral("Filter");
-		}
-		else if (token == QStringLiteral("hpf"))
-		{
-			humanized << QStringLiteral("High-Pass") << QStringLiteral("Filter");
-		}
-		else if (token == QStringLiteral("lpf"))
-		{
-			humanized << QStringLiteral("Low-Pass") << QStringLiteral("Filter");
-		}
-		else if (token == QStringLiteral("bpf"))
-		{
-			humanized << QStringLiteral("Band-Pass") << QStringLiteral("Filter");
-		}
-		else if (token == QStringLiteral("detune"))
-		{
-			humanized << QStringLiteral("Detuning");
-		}
-		else if (token == QStringLiteral("cutoff"))
-		{
-			humanized << QStringLiteral("Cutoff") << QStringLiteral("Frequency");
-		}
-		else if (token == QStringLiteral("amp"))
-		{
-			humanized << QStringLiteral("Amplitude");
-		}
-		else if (token == QStringLiteral("fm"))
-		{
-			humanized << QStringLiteral("Frequency") << QStringLiteral("Modulation");
-		}
-		else if (token == QStringLiteral("pan"))
-		{
-			humanized << QStringLiteral("Stereo") << QStringLiteral("Panning");
-		}
-		else if (token == QStringLiteral("route") && contextHas({"mixer", "mix"}))
-		{
-			humanized << QStringLiteral("Output") << QStringLiteral("Routing");
-		}
-		else if (token == QStringLiteral("voices") && tokens.size() == 2
-			&& lowerAt(0) == QStringLiteral("unison"))
-		{
-			humanized << QStringLiteral("Voice") << QStringLiteral("Count");
-		}
-		else
-		{
-			humanized << tokens[i];
-		}
-		++i;
+		contextual.insert(QStringLiteral("route"), QStringLiteral("Output Routing"));
+	}
+	if (tokens.size() == 2 && tokens.front().compare(QStringLiteral("unison"), Qt::CaseInsensitive) == 0)
+	{
+		contextual.insert(QStringLiteral("voices"), QStringLiteral("Voice Count"));
 	}
 
-	if (tokens.size() == 1 && tokens.front().compare(QStringLiteral("type"), Qt::CaseInsensitive) == 0)
+	QStringList humanized = humanizeTokens(tokens, phrases, words, 3,
+		contextual.isEmpty() ? nullptr : &contextual);
+
+	if (tokens.size() == 1)
 	{
-		if (filterContext)
+		const QString token = tokens.front().toLower();
+		if (token == QStringLiteral("type"))
 		{
-			return QStringLiteral("Filter Type");
+			if (filterContext) { return QStringLiteral("Filter Type"); }
+			if (oscillatorContext) { return QStringLiteral("Waveform Type"); }
+			if (lfoContext) { return QStringLiteral("Waveform"); }
+			if (effectContext) { return QStringLiteral("Effect Type"); }
+			if (envelopeContext) { return QStringLiteral("Envelope Type"); }
 		}
-		if (oscillatorContext)
+		else if (token == QStringLiteral("subtype") && filterContext)
 		{
-			return QStringLiteral("Waveform Type");
+			return QStringLiteral("Filter Subtype");
 		}
-		if (lfoContext)
+		else if (token == QStringLiteral("shape") && oscillatorContext)
 		{
-			return QStringLiteral("Waveform");
+			return QStringLiteral("Wave Shape");
 		}
-		if (effectContext)
+		else if (token == QStringLiteral("width"))
 		{
-			return QStringLiteral("Effect Type");
+			return QStringLiteral("Stereo Width");
 		}
-		if (envelopeContext)
+		else if (token == QStringLiteral("volume") && globalContext
+			&& fullName.contains(QStringLiteral("global volume"), Qt::CaseInsensitive))
 		{
-			return QStringLiteral("Envelope Type");
+			return QStringLiteral("Master Volume");
 		}
 	}
-	if (tokens.size() == 1 && tokens.front().compare(QStringLiteral("subtype"), Qt::CaseInsensitive) == 0
-		&& filterContext)
+	else if (oscillatorContext && tokens.front().compare(QStringLiteral("width"), Qt::CaseInsensitive) == 0)
 	{
-		return QStringLiteral("Filter Subtype");
+		humanized = QStringList{QStringLiteral("Pulse"), QStringLiteral("Width")} + humanized.mid(1);
 	}
-	if (tokens.size() == 1 && tokens.front().compare(QStringLiteral("shape"), Qt::CaseInsensitive) == 0
-		&& oscillatorContext)
-	{
-		return QStringLiteral("Wave Shape");
-	}
-	if (tokens.size() >= 2 && tokens.front().compare(QStringLiteral("width"), Qt::CaseInsensitive) == 0
-		&& oscillatorContext)
-	{
-		humanized = QStringList{QStringLiteral("Pulse"), QStringLiteral("Width")}
-			+ humanized.mid(1);
-	}
-	else if (tokens.size() == 1 && tokens.front().compare(QStringLiteral("width"), Qt::CaseInsensitive) == 0)
-	{
-		return QStringLiteral("Stereo Width");
-	}
-	if (tokens.size() == 1 && tokens.front().compare(QStringLiteral("volume"), Qt::CaseInsensitive) == 0
-		&& globalContext && fullName.contains(QStringLiteral("global volume"), Qt::CaseInsensitive))
-	{
-		return QStringLiteral("Master Volume");
-	}
-	if (tokens.size() >= 2 && tokens.front().compare(QStringLiteral("return"), Qt::CaseInsensitive) == 0
-		&& contextHas({"send"}))
+	else if (contextHas({"send"}) && tokens.front().compare(QStringLiteral("return"), Qt::CaseInsensitive) == 0)
 	{
 		humanized = QStringList{QStringLiteral("Send")} + humanized;
 	}
@@ -624,58 +434,44 @@ QString humanizeControlLabel(const QString& label, const QString& fullName,
 	return result.isEmpty() ? label : result;
 }
 
+QStringList splitWords(const char* text)
+{
+	return QString::fromLatin1(text).split(QLatin1Char(' '), Qt::SkipEmptyParts);
+}
+
 QString semanticCategoryFor(const QString& name, const QString& unit)
 {
-	const QStringList words = lowercaseWords(name + QLatin1Char(' ') + unit);
-	const auto hasAny = [&words](std::initializer_list<const char*> candidates)
+	struct Category
 	{
-		for (const char* candidate : candidates)
-		{
-			if (words.contains(QString::fromLatin1(candidate)))
-			{
-				return true;
-			}
-		}
-		return false;
+		QString label;
+		QStringList keywords;
 	};
-
-	if (hasAny({"midi", "cc", "program", "bank"}))
+	// Category order is the priority used when a parameter name matches
+	// keywords from several categories.
+	static const std::vector<Category> categories = {
+		{QStringLiteral("MIDI & Mapping"), splitWords("midi cc program bank")},
+		{QStringLiteral("Global & Controls"),
+			splitWords("bypass global master polyphony scene split character")},
+		{QStringLiteral("Envelope"), splitWords("attack decay sustain release envelope adsr eg")},
+		{QStringLiteral("Filter"),
+			splitWords("filter cutoff resonance resonant lpf hpf bpf lowpass highpass bandpass notch")},
+		{QStringLiteral("Oscillator"),
+			splitWords("osc oscillator pitch octave tune detune wave waveform wavetable fm sync noise unison sub")},
+		{QStringLiteral("Mixer & Levels"),
+			splitWords("volume gain level pan balance width mix send return mute solo route routing")},
+		{QStringLiteral("Modulation & LFO"),
+			splitWords("lfo modulation modulator tremolo vibrato rate phase trigger unipolar")},
+		{QStringLiteral("Effects"),
+			splitWords("fx effect reverb delay chorus flanger phaser distortion drive "
+				"compressor threshold ratio eq band wet dry")}
+	};
+	const QStringList words = lowercaseWords(name + QLatin1Char(' ') + unit);
+	for (const Category& category : categories)
 	{
-		return QStringLiteral("MIDI & Mapping");
-	}
-	if (hasAny({"bypass", "global", "master", "polyphony", "scene", "split", "character"}))
-	{
-		return QStringLiteral("Global & Controls");
-	}
-	if (hasAny({"attack", "decay", "sustain", "release", "envelope", "adsr", "eg"}))
-	{
-		return QStringLiteral("Envelope");
-	}
-	if (hasAny({"filter", "cutoff", "resonance", "resonant", "lpf", "hpf", "bpf",
-		"lowpass", "highpass", "bandpass", "notch"}))
-	{
-		return QStringLiteral("Filter");
-	}
-	if (hasAny({"osc", "oscillator", "pitch", "octave", "tune", "detune", "wave",
-		"waveform", "wavetable", "fm", "sync", "noise", "unison", "sub"}))
-	{
-		return QStringLiteral("Oscillator");
-	}
-	if (hasAny({"volume", "gain", "level", "pan", "balance", "width", "mix", "send",
-		"return", "mute", "solo", "route", "routing"}))
-	{
-		return QStringLiteral("Mixer & Levels");
-	}
-	if (hasAny({"lfo", "modulation", "modulator", "tremolo", "vibrato", "rate",
-		"phase", "trigger", "unipolar"}))
-	{
-		return QStringLiteral("Modulation & LFO");
-	}
-	if (hasAny({"fx", "effect", "reverb", "delay", "chorus", "flanger", "phaser",
-		"distortion", "drive", "compressor", "threshold", "ratio", "eq", "band",
-		"wet", "dry"}))
-	{
-		return QStringLiteral("Effects");
+		for (const QString& keyword : category.keywords)
+		{
+			if (words.contains(keyword)) { return category.label; }
+		}
 	}
 	return QStringLiteral("General");
 }
@@ -731,7 +527,8 @@ PluginParameterPanel::PluginParameterPanel(QWidget* parent)
 	m_emptyLabel->setAlignment(Qt::AlignCenter);
 	m_emptyLabel->setWordWrap(true);
 	m_emptyLabel->setFont(adjustedToPixelSize(m_emptyLabel->font(), SMALL_FONT_SIZE));
-	m_emptyLabel->setStyleSheet(QStringLiteral("color: #9aa6b8; padding: 14px 8px;"));
+	m_emptyLabel->setStyleSheet(QStringLiteral("color: %1; padding: 14px 8px;")
+		.arg(theme::semanticColor(theme::SemanticState::Muted).name()));
 	m_emptyLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 	m_emptyLabel->hide();
 	rootLayout->addWidget(m_emptyLabel, 1);
@@ -743,7 +540,8 @@ PluginParameterPanel::PluginParameterPanel(QWidget* parent)
 
 	m_moreLabel = new QLabel(m_moreBar);
 	m_moreLabel->setFont(adjustedToPixelSize(m_moreLabel->font(), SMALL_FONT_SIZE));
-	m_moreLabel->setStyleSheet(QStringLiteral("color: #9aa6b8;"));
+	m_moreLabel->setStyleSheet(QStringLiteral("color: %1;")
+		.arg(theme::semanticColor(theme::SemanticState::Muted).name()));
 
 	m_moreButton = createHeaderButton(tr("Show more"), m_moreBar,
 		tr("Display additional plugin parameters"), tr("Show more plugin controls"));
@@ -830,28 +628,14 @@ void PluginParameterPanel::setBridge(MxmPluginBridge* bridge, const QString& emp
 			const QString unit = m_bridge->parameterUnit(i);
 			const QString normalized = normalizeGroupPath(m_bridge->parameterGroup(i));
 			const bool inferred = isGenericGroupName(normalized);
-			const QString topGroup = inferred
-				? semanticCategoryFor(name, unit)
-				: normalized;
-			if (inferred)
-			{
-				if (!inferredGroupOrder.contains(topGroup))
-				{
-					inferredGroupOrder.append(topGroup);
-				}
-			}
-			else if (!pluginGroupOrder.contains(topGroup))
-			{
-				pluginGroupOrder.append(topGroup);
-			}
+			const QString topGroup = inferred ? semanticCategoryFor(name, unit) : normalized;
+			QStringList& groupOrder = inferred ? inferredGroupOrder : pluginGroupOrder;
+			if (!groupOrder.contains(topGroup)) { groupOrder.append(topGroup); }
 			Entry entry;
 			entry.paramIndex = i;
 			entry.name = name;
-			entry.label = name;
 			entry.unit = unit;
 			entry.topGroup = topGroup;
-			entry.group = topGroup;
-			entry.searchKey = (name + QLatin1Char(' ') + unit + QLatin1Char(' ') + topGroup).toLower();
 			entry.verticalSlider = m_bridge->parameterControlStyle(i)
 				== MxmPluginBridge::ParameterControlStyle::VerticalSlider;
 			rawEntries.push_back(std::move(entry));
@@ -862,16 +646,12 @@ void PluginParameterPanel::setBridge(MxmPluginBridge* bridge, const QString& emp
 			{
 				const int rankA = semanticCategoryRank(a);
 				const int rankB = semanticCategoryRank(b);
-				if (rankA != rankB) { return rankA < rankB; }
-				return a < b;
+				return rankA != rankB ? rankA < rankB : a < b;
 			});
 		QStringList topGroupOrder = pluginGroupOrder;
 		for (const QString& group : inferredGroupOrder)
 		{
-			if (!topGroupOrder.contains(group))
-			{
-				topGroupOrder.append(group);
-			}
+			if (!topGroupOrder.contains(group)) { topGroupOrder.append(group); }
 		}
 
 		QHash<QString, std::vector<int>> entriesByTopGroup;
@@ -880,6 +660,11 @@ void PluginParameterPanel::setBridge(MxmPluginBridge* bridge, const QString& emp
 			entriesByTopGroup[rawEntries[static_cast<std::size_t>(i)].topGroup].push_back(i);
 		}
 
+		const auto isVerticalSlider = [&rawEntries](int index)
+		{
+			return rawEntries[static_cast<std::size_t>(index)].verticalSlider;
+		};
+
 		const auto appendBucket = [&](const std::vector<int>& bucket,
 			const QString& groupPath, const QString& topGroup, const QString& familyPrefix)
 		{
@@ -887,76 +672,34 @@ void PluginParameterPanel::setBridge(MxmPluginBridge* bridge, const QString& emp
 			int minTokenCount = std::numeric_limits<int>::max();
 			for (std::size_t i = 0; i < bucket.size(); ++i)
 			{
-				const QStringList tokens = displayTokens(
-					rawEntries[static_cast<std::size_t>(bucket[i])].name);
-				if (i == 0)
-				{
-					commonPrefix = tokens;
-				}
+				const QStringList tokens = displayTokens(rawEntries[static_cast<std::size_t>(bucket[i])].name);
 				minTokenCount = std::min(minTokenCount, static_cast<int>(tokens.size()));
+				if (i == 0) { commonPrefix = tokens; }
 				int matching = 0;
 				while (matching < commonPrefix.size() && matching < tokens.size()
 					&& commonPrefix[matching].compare(tokens[matching], Qt::CaseInsensitive) == 0)
 				{
 					++matching;
 				}
-				if (matching < commonPrefix.size())
-				{
-					commonPrefix = commonPrefix.mid(0, matching);
-				}
+				if (matching < commonPrefix.size()) { commonPrefix = commonPrefix.mid(0, matching); }
 			}
-			if (bucket.size() < 2 || minTokenCount <= 1)
+			if (bucket.size() < 2 || minTokenCount <= 1) { commonPrefix.clear(); }
+			else if (commonPrefix.size() >= minTokenCount) { commonPrefix = commonPrefix.mid(0, minTokenCount - 1); }
+
+			// Gather contiguous vertical sliders at the first vertical slot.
+			std::vector<int> ordered = bucket;
+			const auto firstVertical = std::find_if(ordered.begin(), ordered.end(), isVerticalSlider);
+			if (firstVertical != ordered.end())
 			{
-				commonPrefix.clear();
-			}
-			else if (commonPrefix.size() >= minTokenCount)
-			{
-				commonPrefix = commonPrefix.mid(0, minTokenCount - 1);
+				std::stable_partition(firstVertical, ordered.end(), isVerticalSlider);
 			}
 
-			std::vector<int> ordered = bucket;
-			bool hasVertical = false;
-			for (const int index : ordered)
-			{
-				if (rawEntries[static_cast<std::size_t>(index)].verticalSlider)
-				{
-					hasVertical = true;
-					break;
-				}
-			}
-			if (hasVertical)
-			{
-				std::vector<int> reordered;
-				reordered.reserve(ordered.size());
-				bool inserted = false;
-				for (const int index : ordered)
-				{
-					if (rawEntries[static_cast<std::size_t>(index)].verticalSlider)
-					{
-						if (!inserted)
-						{
-							for (const int verticalIndex : ordered)
-							{
-								if (rawEntries[static_cast<std::size_t>(verticalIndex)].verticalSlider)
-								{
-									reordered.push_back(verticalIndex);
-								}
-							}
-							inserted = true;
-						}
-						continue;
-					}
-					reordered.push_back(index);
-				}
-				ordered = std::move(reordered);
-			}
 			for (const int index : ordered)
 			{
 				Entry entry = rawEntries[static_cast<std::size_t>(index)];
 				entry.group = groupPath;
 				entry.label = humanizeControlLabel(
-					shortDisplayLabel(entry.name, familyPrefix, groupPath,
-						commonPrefix, topGroup),
+					shortDisplayLabel(entry.name, familyPrefix, groupPath, commonPrefix, topGroup),
 					entry.name, groupPath, topGroup);
 				entry.searchKey = (entry.name + QLatin1Char(' ') + entry.unit
 					+ QLatin1Char(' ') + entry.group).toLower();
@@ -967,32 +710,30 @@ void PluginParameterPanel::setBridge(MxmPluginBridge* bridge, const QString& emp
 		for (const QString& topGroup : topGroupOrder)
 		{
 			const auto groupIt = entriesByTopGroup.constFind(topGroup);
-			if (groupIt == entriesByTopGroup.cend() || groupIt.value().empty())
-			{
-				continue;
-			}
+			if (groupIt == entriesByTopGroup.cend() || groupIt.value().empty()) { continue; }
 			const std::vector<int>& groupEntries = groupIt.value();
 			const int groupSize = static_cast<int>(groupEntries.size());
+			const QString groupPath = humanizeGroupPath(topGroup);
 
-			QHash<QString, QString> prefixDisplay;
 			QHash<QString, int> prefixCounts;
-			QHash<int, QStringList> entryPrefixes;
-			for (const int index : groupEntries)
+			QHash<QString, QString> prefixDisplay;
+			std::vector<QStringList> entryPrefixes(static_cast<std::size_t>(groupSize));
+			for (int position = 0; position < groupSize; ++position)
 			{
-				const QStringList tokens = lowercaseWords(rawEntries[static_cast<std::size_t>(index)].name);
-				const int maxPrefixTokens = std::min(5, static_cast<int>(tokens.size()) - 1);
+				const int index = groupEntries[static_cast<std::size_t>(position)];
+				const QString& name = rawEntries[static_cast<std::size_t>(index)].name;
+				const QStringList words = lowercaseWords(name);
+				const int maxPrefixTokens = std::min(5, static_cast<int>(words.size()) - 1);
+				const QStringList display = name.split(QLatin1Char(' '), Qt::SkipEmptyParts);
 				for (int length = 2; length <= maxPrefixTokens; ++length)
 				{
-					const QString key = tokens.mid(0, length).join(QLatin1Char(' '));
+					const QString key = words.mid(0, length).join(QLatin1Char(' '));
 					++prefixCounts[key];
 					if (!prefixDisplay.contains(key))
 					{
-						prefixDisplay.insert(key,
-							rawEntries[static_cast<std::size_t>(index)].name
-								.split(QLatin1Char(' '), Qt::SkipEmptyParts)
-								.mid(0, length).join(QLatin1Char(' ')));
+						prefixDisplay.insert(key, display.mid(0, length).join(QLatin1Char(' ')));
 					}
-					entryPrefixes[index].append(key);
+					entryPrefixes[static_cast<std::size_t>(position)].append(key);
 				}
 			}
 
@@ -1000,19 +741,16 @@ void PluginParameterPanel::setBridge(MxmPluginBridge* bridge, const QString& emp
 			QHash<QString, std::vector<int>> families;
 			QHash<QString, int> familyFirstIndex;
 			std::vector<int> leftovers;
-			int familyEntryCount = 0;
+			int firstLeftoverPosition = groupSize;
 			for (int position = 0; position < groupSize; ++position)
 			{
 				const int index = groupEntries[static_cast<std::size_t>(position)];
 				QString bestPrefix;
 				int bestScore = -1;
-				for (const QString& prefix : entryPrefixes.value(index))
+				for (const QString& prefix : entryPrefixes[static_cast<std::size_t>(position)])
 				{
 					const int count = prefixCounts.value(prefix);
-					if (count < 2 || count > maxFamilySize)
-					{
-						continue;
-					}
+					if (count < 2 || count > maxFamilySize) { continue; }
 					const int score = count * 100
 						+ static_cast<int>(prefix.count(QLatin1Char(' '))) + 1;
 					if (score > bestScore)
@@ -1023,86 +761,59 @@ void PluginParameterPanel::setBridge(MxmPluginBridge* bridge, const QString& emp
 				}
 				if (bestPrefix.isEmpty())
 				{
+					if (leftovers.empty()) { firstLeftoverPosition = position; }
 					leftovers.push_back(index);
+					continue;
 				}
-				else
-				{
-					if (!families.contains(bestPrefix))
-					{
-						familyFirstIndex.insert(bestPrefix, position);
-					}
-					families[bestPrefix].push_back(index);
-					++familyEntryCount;
-				}
+				if (!families.contains(bestPrefix)) { familyFirstIndex.insert(bestPrefix, position); }
+				families[bestPrefix].push_back(index);
 			}
 
 			const double coverage = groupSize > 0
-				? static_cast<double>(familyEntryCount) / groupSize
+				? static_cast<double>(groupSize - static_cast<int>(leftovers.size())) / groupSize
 				: 0.0;
-			const bool split = families.size() >= 2 && coverage >= 0.6;
-
-			if (split)
+			if (families.size() >= 2 && coverage >= 0.6)
 			{
 				struct Bucket
 				{
 					QString label;
-					QString prefix;
 					std::vector<int> indices;
 					int firstIndex = 0;
 				};
 				std::vector<Bucket> buckets;
-				for (auto familyIt = families.begin(); familyIt != families.end(); ++familyIt)
+				buckets.reserve(families.size() + 1);
+				for (auto familyIt = families.cbegin(); familyIt != families.cend(); ++familyIt)
 				{
-					Bucket bucket;
-					bucket.label = prefixDisplay.value(familyIt.key(), familyIt.key());
-					bucket.prefix = bucket.label;
-					bucket.indices = familyIt.value();
-					bucket.firstIndex = familyFirstIndex.value(familyIt.key(), groupSize);
-					buckets.push_back(std::move(bucket));
+					buckets.push_back({prefixDisplay.value(familyIt.key(), familyIt.key()),
+						familyIt.value(), familyFirstIndex.value(familyIt.key(), groupSize)});
 				}
 				if (!leftovers.empty())
 				{
-					Bucket bucket;
-					bucket.label = topGroup.contains(QStringLiteral("global"), Qt::CaseInsensitive)
+					const QString label = topGroup.contains(QStringLiteral("global"), Qt::CaseInsensitive)
 						? QStringLiteral("Global")
 						: QStringLiteral("General");
-					bucket.indices = leftovers;
-					bucket.firstIndex = groupSize;
-					for (int position = 0; position < groupSize; ++position)
-					{
-						const int index = groupEntries[static_cast<std::size_t>(position)];
-						if (std::find(leftovers.begin(), leftovers.end(), index) != leftovers.end())
-						{
-							bucket.firstIndex = position;
-							break;
-						}
-					}
-					buckets.push_back(std::move(bucket));
+					buckets.push_back({label, leftovers, firstLeftoverPosition});
 				}
 				std::stable_sort(buckets.begin(), buckets.end(),
-					[](const Bucket& a, const Bucket& b)
-					{
-						return a.firstIndex < b.firstIndex;
-					});
+					[](const Bucket& a, const Bucket& b) { return a.firstIndex < b.firstIndex; });
 				for (const Bucket& bucket : buckets)
 				{
 					appendBucket(bucket.indices,
-						humanizeGroupPath(topGroup) + QStringLiteral(" / ")
-							+ humanizeSectionLabel(bucket.label),
-						topGroup, bucket.prefix);
+						groupPath + QStringLiteral(" / ") + humanizeSectionLabel(bucket.label),
+						topGroup, bucket.label);
 				}
 			}
 			else
 			{
-				appendBucket(groupEntries, humanizeGroupPath(topGroup), topGroup, QString());
+				appendBucket(groupEntries, groupPath, topGroup, QString());
 			}
 			m_groupOrder.append(topGroup);
 		}
 
-		for (int i = 0; i < static_cast<int>(m_entries.size()); ++i)
+		int sortIndex = 0;
+		for (auto& entry : m_entries)
 		{
-			m_entries[static_cast<std::size_t>(i)].sortKey =
-				QStringLiteral("%1").arg(i, 6, 10, QLatin1Char('0'));
+			entry.sortKey = QStringLiteral("%1").arg(sortIndex++, 6, 10, QLatin1Char('0'));
 		}
 	}
 
@@ -1148,18 +859,9 @@ void PluginParameterPanel::rebuildGroupCombo()
 	}
 
 	QHash<QString, int> counts;
-	int ungroupedCount = 0;
-	for (const auto& entry : m_entries)
-	{
-		if (entry.topGroup.isEmpty()) { ++ungroupedCount; }
-		else { ++counts[entry.topGroup]; }
-	}
+	for (const auto& entry : m_entries) { ++counts[entry.topGroup]; }
 
 	combo->addItem(tr("All groups (%1)").arg(m_entries.size()), QString());
-	if (ungroupedCount > 0)
-	{
-		combo->addItem(tr("General (%1)").arg(ungroupedCount), QStringLiteral("__general__"));
-	}
 	for (const QString& group : m_groupOrder)
 	{
 		combo->addItem(
@@ -1366,9 +1068,7 @@ void PluginParameterPanel::rebuildVisibleControls()
 	for (auto& entry : m_entries)
 	{
 		const bool groupMatch = m_activeGroupFilter.isEmpty()
-			|| (m_activeGroupFilter == QLatin1String("__general__")
-				? entry.topGroup.isEmpty()
-				: entry.topGroup == m_activeGroupFilter);
+			|| entry.topGroup == m_activeGroupFilter;
 		const bool textMatch = needle.isEmpty() || entry.searchKey.contains(needle);
 		if (!groupMatch || !textMatch) { continue; }
 		++m_matchedCount;

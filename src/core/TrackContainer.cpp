@@ -53,15 +53,6 @@ namespace mxm
 namespace
 {
 
-AudioEngine::RequestChangesGuard audioChangesGuard()
-{
-	if (auto* audioEngine = Engine::audioEngine())
-	{
-		return audioEngine->requestChangesGuard();
-	}
-	return AudioEngine::RequestChangesGuard{};
-}
-
 template <typename Container>
 auto findOrganizationEntry(Container& entries, const QString& id) -> decltype(entries.data())
 {
@@ -197,7 +188,7 @@ void TrackContainer::saveSettings( QDomDocument & _doc, QDomElement & _this )
 
 void TrackContainer::loadSettings( const QDomElement & _this )
 {
-	const auto guard = audioChangesGuard();
+	const auto guard = AudioEngine::modelChangesGuard();
 	const bool journalRestore = _this.parentNode().nodeName() == "journaldata";
 	// Journal restoration of organization metadata keeps existing Track objects
 	// alive (and their views valid); their membership is restored from the
@@ -400,7 +391,7 @@ void TrackContainer::clearAllTracks()
 void TrackContainer::clearOrganization()
 {
 	if (m_folders.empty() && m_trackGroups.empty()) { return; }
-	const auto guard = audioChangesGuard();
+	const auto guard = AudioEngine::modelChangesGuard();
 	if (m_folders.empty() && m_trackGroups.empty()) { return; }
 	m_folders.clear();
 	m_trackGroups.clear();
@@ -411,7 +402,7 @@ template <typename Entry, typename Class>
 bool TrackContainer::setOrganizationFlag(std::vector<Entry>& entries, const QString& id,
 	bool Class::*member, bool value)
 {
-	const auto guard = audioChangesGuard();
+	const auto guard = AudioEngine::modelChangesGuard();
 	Entry* entry = findOrganizationEntry(entries, id);
 	if (!entry) { return false; }
 	if ((*entry).*member == value) { return true; }
@@ -422,7 +413,7 @@ bool TrackContainer::setOrganizationFlag(std::vector<Entry>& entries, const QStr
 template <typename Entry>
 bool TrackContainer::setOrganizationName(std::vector<Entry>& entries, const QString& id, const QString& name)
 {
-	const auto guard = audioChangesGuard();
+	const auto guard = AudioEngine::modelChangesGuard();
 	Entry* entry = findOrganizationEntry(entries, id);
 	const QString trimmed = name.trimmed();
 	if (!entry || trimmed.isEmpty()) { return false; }
@@ -435,7 +426,7 @@ template <typename Entry, typename Init>
 QString TrackContainer::createOrganizationEntry(std::vector<Entry>& entries, const QString& prefix,
 	const QString& defaultName, const QString& name, const QString& explicitId, Init&& init)
 {
-	const auto guard = audioChangesGuard();
+	const auto guard = AudioEngine::modelChangesGuard();
 	const QString id = (!explicitId.isEmpty() && !findOrganizationEntry(entries, explicitId))
 		? explicitId : allocateUniqueOrganizationId(entries, prefix);
 	Entry entry;
@@ -450,7 +441,7 @@ QString TrackContainer::createOrganizationEntry(std::vector<Entry>& entries, con
 template <typename Entry, typename OnRemoved>
 bool TrackContainer::removeOrganizationEntry(std::vector<Entry>& entries, const QString& id, OnRemoved&& onRemoved)
 {
-	const auto guard = audioChangesGuard();
+	const auto guard = AudioEngine::modelChangesGuard();
 	const auto it = std::find_if(entries.begin(), entries.end(),
 		[&](const Entry& entry) { return entry.id == id; });
 	if (it == entries.end()) { return false; }
@@ -524,7 +515,7 @@ bool TrackContainer::setFolderName(const QString& folderId, const QString& name)
 
 bool TrackContainer::setFolderParent(const QString& folderId, const QString& parentFolderId)
 {
-	const auto guard = audioChangesGuard();
+	const auto guard = AudioEngine::modelChangesGuard();
 	TrackFolder* folder = findOrganizationEntry(m_folders, folderId);
 	if (!folder) { return false; }
 	if (!parentFolderId.isEmpty() && (!findFolder(parentFolderId)
@@ -659,7 +650,14 @@ void TrackContainer::triggerMuteGroup(Track* sourceTrack)
 {
 	if (!sourceTrack) { return; }
 	const int mg = sourceTrack->muteGroup();
-	if (mg <= 0) { return; }
+	if (mg <= 0 || mg > Track::MaxMuteGroups) { return; }
+
+	// Lock-free broadcast: active voices capture both counters when they
+	// start and choke themselves when the group counter races ahead of their
+	// own track counter. Nothing is locked or deleted on the render thread.
+	sourceTrack->m_muteGroupTriggers.fetch_add(1, std::memory_order_relaxed);
+	m_muteGroupTriggers[mg].fetch_add(1, std::memory_order_release);
+	if (AudioEngine::isRenderingThread()) { return; }
 
 	m_tracksMutex.lockForRead();
 	for (Track* other : m_tracks)
