@@ -97,7 +97,7 @@ private slots:
 private:
 	void keyPressEvent( QKeyEvent * ke ) override;
 
-	void addItems(const QString & path);
+	void addItems(const QString & path, QTreeWidgetItem* parent = nullptr);
 
 	void saveDirectoriesStates();
 	void restoreDirectoriesStates();
@@ -133,6 +133,8 @@ private:
 	QBoxLayout *outerLayout = nullptr;
 	QString m_userDir;
 	QString m_factoryDir;
+	bool m_userGroupExpanded = true;
+	bool m_factoryGroupExpanded = true;
 	QList<QString> m_savedExpandedDirs;
 	QString m_previousFilterValue;
 } ;
@@ -245,8 +247,6 @@ private:
 	QStringList m_directories;
 	//! Filter as used in QDir::match()
 	QString m_filter;
-
-	int m_dirCount;
 } ;
 
 

@@ -40,6 +40,7 @@
 #include <QPushButton>
 #include <QShortcut>
 #include <QStringList>
+#include <algorithm>
 #include <cassert>
 
 #include "AudioEngine.h"
@@ -76,11 +77,70 @@ namespace mxm::gui
 {
 
 
+constexpr int GroupKindRole = Qt::UserRole + 1;
+
 enum TreeWidgetItemTypes
 {
 	TypeFileItem = QTreeWidgetItem::UserType,
-	TypeDirectoryItem
+	TypeDirectoryItem,
+	TypeGroupItem
 } ;
+
+namespace
+{
+
+auto compareItemNames(const QString& left, const QString& right) -> int
+{
+	const int localeCompare = QString::localeAwareCompare(
+		left.toLower(), right.toLower());
+	if (localeCompare != 0)
+	{
+		return localeCompare;
+	}
+	return QString::compare(left, right, Qt::CaseSensitive);
+}
+
+auto itemLessThan(const QTreeWidgetItem* left, const QTreeWidgetItem* right) -> bool
+{
+	const bool leftDirectory = left->type() == TypeDirectoryItem;
+	const bool rightDirectory = right->type() == TypeDirectoryItem;
+	if (leftDirectory != rightDirectory)
+	{
+		return leftDirectory;
+	}
+	return compareItemNames(left->text(0), right->text(0)) < 0;
+}
+
+auto sortContainerChildren(QTreeWidgetItem* parent) -> void
+{
+	if (parent == nullptr)
+	{
+		return;
+	}
+	QList<QTreeWidgetItem*> children = parent->takeChildren();
+	std::stable_sort(children.begin(), children.end(), itemLessThan);
+	parent->addChildren(children);
+}
+
+auto sortTopLevelItems(QTreeWidget* tree) -> void
+{
+	if (tree == nullptr)
+	{
+		return;
+	}
+	QList<QTreeWidgetItem*> children;
+	while (tree->topLevelItemCount() > 0)
+	{
+		children.append(tree->takeTopLevelItem(0));
+	}
+	std::stable_sort(children.begin(), children.end(), itemLessThan);
+	for (QTreeWidgetItem* child : children)
+	{
+		tree->addTopLevelItem(child);
+	}
+}
+
+} // namespace
 
 FileBrowser::FileBrowser(Type type, const QString& directories, const QString& filter, const QString& title, const QPixmap& pm,
 	QWidget* parent, bool dirs_as_items, const QString& userDir, const QString& factoryDir,
@@ -227,6 +287,23 @@ void FileBrowser::addContentCheckBox()
 void FileBrowser::saveDirectoriesStates()
 {	
 	m_savedExpandedDirs = m_fileBrowserTreeWidget->expandedDirs();
+	for (int i = 0; i < m_fileBrowserTreeWidget->topLevelItemCount(); ++i)
+	{
+		const QTreeWidgetItem* item = m_fileBrowserTreeWidget->topLevelItem(i);
+		if (item->type() != TypeGroupItem)
+		{
+			continue;
+		}
+		const QString kind = item->data(0, GroupKindRole).toString();
+		if (kind == QStringLiteral("user"))
+		{
+			m_userGroupExpanded = item->isExpanded();
+		}
+		else if (kind == QStringLiteral("factory"))
+		{
+			m_factoryGroupExpanded = item->isExpanded();
+		}
+	}
 }
 	
 void FileBrowser::restoreDirectoriesStates()
@@ -334,35 +411,132 @@ void FileBrowser::reloadTree()
 		}
 		break;
 	case Type::Normal:
-		for (const auto& path : paths)
+	{
+		const auto addExtraRoot = [&](QTreeWidgetItem* parent,
+			const QString& extraPath)
 		{
-			addItems(path);
-		}
-		if (m_libraryCategory.has_value() && (!m_showUserContent || m_showUserContent->isChecked()))
-		{
-			const QStringList extraRoots = WorkstationPaths::instance().additionalPaths(*m_libraryCategory);
-			for (const QString& extraPath : extraRoots)
+			const QFileInfo fi(extraPath);
+			const QString label = fi.fileName().isEmpty()
+				? extraPath : fi.fileName();
+			Directory* rootDir = nullptr;
+			if (fi.exists() && fi.isDir())
 			{
-				const QFileInfo fi(extraPath);
-				const QString label = fi.fileName().isEmpty() ? extraPath : fi.fileName();
-				if (fi.exists() && fi.isDir())
+				rootDir = new Directory(label, fi.absolutePath(), m_filter);
+				rootDir->setData(0, Qt::UserRole, extraPath);
+				rootDir->setToolTip(0, tr("%1 (Custom library folder — right-click to remove)")
+					.arg(extraPath));
+				rootDir->update();
+			}
+			else
+			{
+				rootDir = new Directory(label + tr(" (missing)"),
+					fi.absolutePath(), m_filter);
+				rootDir->setData(0, Qt::UserRole, extraPath);
+				rootDir->setToolTip(0, tr("%1 (Unavailable folder — right-click to remove)")
+					.arg(extraPath));
+			}
+			if (parent != nullptr)
+			{
+				parent->addChild(rootDir);
+			}
+			else
+			{
+				m_fileBrowserTreeWidget->addTopLevelItem(rootDir);
+			}
+		};
+
+		const bool groupedContent = !m_userDir.isEmpty()
+			&& !m_factoryDir.isEmpty();
+		if (groupedContent)
+		{
+			const bool showUser = m_showUserContent == nullptr
+				|| m_showUserContent->isChecked();
+			const bool showFactory = m_showFactoryContent == nullptr
+				|| m_showFactoryContent->isChecked();
+			const auto makeGroup = [&](const QString& label, const QString& kind,
+				const QPixmap& icon, bool expanded)
+			{
+				auto* group = new QTreeWidgetItem(m_fileBrowserTreeWidget,
+					QStringList{label}, TypeGroupItem);
+				group->setIcon(0, icon);
+				group->setData(0, GroupKindRole, kind);
+				group->setChildIndicatorPolicy(QTreeWidgetItem::ShowIndicator);
+				group->setExpanded(expanded);
+				return group;
+			};
+
+			QTreeWidgetItem* userGroup = nullptr;
+			QTreeWidgetItem* factoryGroup = nullptr;
+			if (showUser)
+			{
+				userGroup = makeGroup(tr("User %1").arg(title()),
+					QStringLiteral("user"), embed::getIconPixmap("folder"),
+					m_userGroupExpanded);
+			}
+			if (showFactory)
+			{
+				factoryGroup = makeGroup(tr("Factory %1").arg(title()),
+					QStringLiteral("factory"),
+					embed::getIconPixmap("factory_files"),
+					m_factoryGroupExpanded);
+			}
+
+			const QString factoryPath = QDir::cleanPath(m_factoryDir);
+			for (const auto& path : paths)
+			{
+				QTreeWidgetItem* target = (QDir::cleanPath(path) == factoryPath)
+					? factoryGroup : userGroup;
+				if (target == nullptr)
 				{
-					auto* rootDir = new Directory(label, fi.absolutePath(), m_filter);
-					rootDir->setData(0, Qt::UserRole, extraPath);
-					rootDir->setToolTip(0, tr("%1 (Custom library folder — right-click to remove)").arg(extraPath));
-					rootDir->update();
-					m_fileBrowserTreeWidget->addTopLevelItem(rootDir);
+					target = factoryGroup != nullptr ? factoryGroup : userGroup;
 				}
-				else
+				if (target != nullptr)
 				{
-					auto* missingItem = new Directory(label + tr(" (missing)"), fi.absolutePath(), m_filter);
-					missingItem->setData(0, Qt::UserRole, extraPath);
-					missingItem->setToolTip(0, tr("%1 (Unavailable folder — right-click to remove)").arg(extraPath));
-					m_fileBrowserTreeWidget->addTopLevelItem(missingItem);
+					addItems(path, target);
 				}
+			}
+
+			if (m_libraryCategory.has_value() && showUser)
+			{
+				const QStringList extraRoots =
+					WorkstationPaths::instance().additionalPaths(*m_libraryCategory);
+				for (const QString& extraPath : extraRoots)
+				{
+					addExtraRoot(userGroup, extraPath);
+				}
+			}
+			if (userGroup != nullptr)
+			{
+				sortContainerChildren(userGroup);
+			}
+			if (factoryGroup != nullptr)
+			{
+				sortContainerChildren(factoryGroup);
+			}
+		}
+		else
+		{
+			for (const auto& path : paths)
+			{
+				addItems(path);
+			}
+			if (m_libraryCategory.has_value()
+				&& (!m_showUserContent || m_showUserContent->isChecked()))
+			{
+				const QStringList extraRoots =
+					WorkstationPaths::instance().additionalPaths(*m_libraryCategory);
+				for (const QString& extraPath : extraRoots)
+				{
+					addExtraRoot(nullptr, extraPath);
+				}
+			}
+			if (!m_dirsAsItems)
+			{
+				sortTopLevelItems(m_fileBrowserTreeWidget);
 			}
 		}
 		break;
+	}
 	}
 
 	if (m_filterEdit->text().isEmpty())
@@ -385,16 +559,14 @@ void FileBrowser::expandItems(const QList<QString>& expandedDirs, QTreeWidgetIte
 	for (int i = 0; i < numChildren; ++i)
 	{
 		auto it = item ? item->child(i) : m_fileBrowserTreeWidget->topLevelItem(i);
-		auto d = dynamic_cast<Directory*>(it);
-		if (d)
+		if (auto d = dynamic_cast<Directory*>(it))
 		{
 			d->setExpanded(expandedDirs.contains(d->fullName()));
-			if (it->childCount() > 0)
-			{
-				expandItems(expandedDirs, it);
-			}
 		}
-		
+		if (it->childCount() > 0)
+		{
+			expandItems(expandedDirs, it);
+		}
 		it->setHidden(false);		
 	}
 }
@@ -427,11 +599,44 @@ void FileBrowser::giveFocusToFilter()
 
 
 
-void FileBrowser::addItems(const QString & path )
+void FileBrowser::addItems(const QString & path, QTreeWidgetItem* parent )
 {
+	const auto appendChild = [&](QTreeWidgetItem* item)
+	{
+		if (parent != nullptr)
+		{
+			parent->addChild(item);
+		}
+		else
+		{
+			m_fileBrowserTreeWidget->addTopLevelItem(item);
+		}
+	};
+	const auto insertChild = [&](int index, QTreeWidgetItem* item)
+	{
+		if (parent != nullptr)
+		{
+			parent->insertChild(index, item);
+		}
+		else
+		{
+			m_fileBrowserTreeWidget->insertTopLevelItem(index, item);
+		}
+	};
+	const auto childCount = [&]()
+	{
+		return parent != nullptr ? parent->childCount()
+			: m_fileBrowserTreeWidget->topLevelItemCount();
+	};
+	const auto childAt = [&](int index)
+	{
+		return parent != nullptr ? parent->child(index)
+			: m_fileBrowserTreeWidget->topLevelItem(index);
+	};
+
 	if( m_dirsAsItems )
 	{
-		m_fileBrowserTreeWidget->addTopLevelItem( new Directory( path, QString(), m_filter ) );
+		appendChild( new Directory( path, QString(), m_filter ) );
 		return;
 	}
 
@@ -450,19 +655,20 @@ void FileBrowser::addItems(const QString & path )
 		{
 			// Merge dir's together
 			bool orphan = true;
-			for (int i = 0; i < m_fileBrowserTreeWidget->topLevelItemCount(); ++i)
+			for (int i = 0; i < childCount(); ++i)
 			{
-				auto d = dynamic_cast<Directory*>(m_fileBrowserTreeWidget->topLevelItem(i));
-				if (d == nullptr || fileName < d->text(0))
+				auto d = dynamic_cast<Directory*>(childAt(i));
+				const QString existingName = childAt(i)->text(0);
+				if (d == nullptr || compareItemNames(fileName, existingName) < 0)
 				{
 					// insert before item, we're done
 					auto dd = new Directory(fileName, path, m_filter);
-					m_fileBrowserTreeWidget->insertTopLevelItem(i,dd);
+					insertChild(i, dd);
 					dd->update(); // add files to the directory
 					orphan = false;
 					break;
 				}
-				else if (fileName == d->text(0))
+				else if (fileName == existingName)
 				{
 					// imagine we have subdirs named "TripleOscillator/xyz" in
 					// two directories from m_directories
@@ -481,24 +687,25 @@ void FileBrowser::addItems(const QString & path )
 				// larger than all other dirs => append it at the bottom
 				auto d = new Directory(fileName, path, m_filter);
 				d->update();
-				m_fileBrowserTreeWidget->addTopLevelItem(d);
+				appendChild(d);
 			}
 		}
 		else if (entry.isFile())
 		{
-			// TODO: don't insert instead of removing, order changed
-			// remove existing file-items
-			QList<QTreeWidgetItem *> existing = m_fileBrowserTreeWidget->findItems(fileName, Qt::MatchFixedString);
-			if (!existing.empty())
+			// Remove an existing file with the same name before adding the new one.
+			for (int i = 0; i < childCount(); ++i)
 			{
-				delete existing.front();
+				QTreeWidgetItem* existing = childAt(i);
+				if (existing->type() == TypeFileItem && existing->text(0) == fileName)
+				{
+					delete existing;
+					break;
+				}
 			}
-			(void) new FileItem(m_fileBrowserTreeWidget, fileName, path);
+			appendChild(new FileItem(fileName, path));
 		}
 	}
 }
-
-
 
 
 void FileBrowser::keyPressEvent(QKeyEvent * ke )
@@ -1171,7 +1378,6 @@ Directory::Directory(const QString& filename, const QString& path, const QString
 	: FileBrowserWidgetItem(QStringList{filename}, TypeDirectoryItem)
 	, m_directories(path)
 	, m_filter(filter)
-	, m_dirCount(0)
 {
 	setIcon(0, !QDir{fullName()}.isReadable() ? m_folderLockedPixmap : m_folderPixmap);
 	setChildIndicatorPolicy( QTreeWidgetItem::ShowIndicator );
@@ -1188,28 +1394,10 @@ void Directory::update()
 	setIcon(0, m_folderOpenedPixmap);
 	if (!childCount())
 	{
-		m_dirCount = 0;
-		// for all paths leading here, add their items
+		// For all paths leading here, add their items.
 		for (const auto& directory : m_directories)
 		{
-			int filesBeforeAdd = childCount() - m_dirCount;
-			if(addItems(fullName(directory)) && directory.contains(ConfigManager::inst()->dataDir()))
-			{
-				// factory file directory is added
-				// note: those are always added last
-				int filesNow = childCount() - m_dirCount;
-				if(filesNow > filesBeforeAdd) // any file appended?
-				{
-					auto sep = new QTreeWidgetItem;
-					sep->setText( 0,
-						FileBrowserTreeWidget::tr(
-							"--- Factory files ---" ) );
-					sep->setIcon( 0, embed::getIconPixmap(
-								"factory_files" ) );
-					// add delimiter after last file before appending our files
-					insertChild( filesBeforeAdd + m_dirCount, sep );
-				}
-			}
+			addItems(fullName(directory));
 		}
 	}
 }
@@ -1233,7 +1421,6 @@ bool Directory::addItems(const QString& path)
 		{
 			auto dir = new Directory(fileName, path, m_filter);
 			addChild(dir);
-			m_dirCount++;
 		}
 		else if (entry.isFile())
 		{

@@ -57,6 +57,7 @@
 #include "LcdWidget.h"
 #include "LedCheckBox.h"
 #include "MxmBridge.h"
+#include "FileBrowser.h"
 #include "MultiFolderDialog.h"
 #include "MxmPluginBridge.h"
 #include "NeoMultiSwitch.h"
@@ -861,6 +862,65 @@ private slots:
 		QVERIFY(selected.contains(QDir::cleanPath(temp.path())));
 		QVERIFY(selected.contains(expected.at(0)));
 		QVERIFY(selected.contains(expected.at(1)));
+	}
+
+	void fileBrowserGroupsUserAndFactoryFoldersAlphabetically()
+	{
+		QTemporaryDir temp;
+		QVERIFY(temp.isValid());
+		const QString userDir = temp.filePath(QStringLiteral("user"));
+		const QString factoryDir = temp.filePath(QStringLiteral("factory"));
+		for (const QString& path : {
+			userDir + QStringLiteral("/Zebra"),
+			userDir + QStringLiteral("/alpha"),
+			userDir + QStringLiteral("/shared"),
+			factoryDir + QStringLiteral("/Beta"),
+			factoryDir + QStringLiteral("/shared"),
+			factoryDir + QStringLiteral("/Zygote")
+		})
+		{
+			QVERIFY(QDir().mkpath(path));
+		}
+
+		auto& paths = WorkstationPaths::instance();
+		const QStringList oldSamples = paths.additionalPaths(LibraryCategory::Samples);
+		paths.setAdditionalPaths(LibraryCategory::Samples, {});
+
+		FileBrowser browser(FileBrowser::Type::Normal,
+			QDir::cleanPath(userDir) + QStringLiteral("*")
+				+ QDir::cleanPath(factoryDir),
+			FileItem::defaultFilters(), QStringLiteral("Samples"),
+			QPixmap(), nullptr, false,
+			QDir::cleanPath(userDir), QDir::cleanPath(factoryDir),
+			LibraryCategory::Samples);
+		auto* tree = browser.findChild<FileBrowserTreeWidget*>();
+		QVERIFY(tree != nullptr);
+		QCOMPARE(tree->topLevelItemCount(), 2);
+
+		QTreeWidgetItem* userGroup = tree->topLevelItem(0);
+		QTreeWidgetItem* factoryGroup = tree->topLevelItem(1);
+		QCOMPARE(userGroup->text(0), QStringLiteral("User Samples"));
+		QCOMPARE(factoryGroup->text(0), QStringLiteral("Factory Samples"));
+		QVERIFY(userGroup->isExpanded());
+		QVERIFY(factoryGroup->isExpanded());
+
+		QStringList userChildren;
+		for (int i = 0; i < userGroup->childCount(); ++i)
+		{
+			userChildren.append(userGroup->child(i)->text(0));
+		}
+		QCOMPARE(userChildren, QStringList({ QStringLiteral("alpha"),
+			QStringLiteral("shared"), QStringLiteral("Zebra") }));
+
+		QStringList factoryChildren;
+		for (int i = 0; i < factoryGroup->childCount(); ++i)
+		{
+			factoryChildren.append(factoryGroup->child(i)->text(0));
+		}
+		QCOMPARE(factoryChildren, QStringList({ QStringLiteral("Beta"),
+			QStringLiteral("shared"), QStringLiteral("Zygote") }));
+
+		paths.setAdditionalPaths(LibraryCategory::Samples, oldSamples);
 	}
 };
 
