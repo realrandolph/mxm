@@ -81,6 +81,43 @@ MXM_EXPORT QVector<PluginPublisherInfo> assignPluginPublishers(
 MXM_EXPORT QString catalogLookupIdForSubPlugin(const Plugin::Descriptor* desc,
 	const Plugin::Descriptor::SubPluginFeatures::Key& key);
 
+//! One plugin candidate fed into the grouped tree builder.
+struct PluginGroupEntry
+{
+	QString displayName;
+	QString format;
+	QString vendor;
+};
+
+struct PluginTreeNode
+{
+	enum class Kind
+	{
+		Item,
+		Family,
+		Publisher
+	};
+
+	Kind kind = Kind::Item;
+	QString label;
+	QString toolTip;
+	int pluginCount = 1;
+	//! Index into the builder's input entries for Kind::Item nodes.
+	int entryIndex = -1;
+	//! Unique format labels of the node's entries, sorted case-insensitively.
+	QStringList formats;
+	QVector<PluginTreeNode> children;
+};
+
+//! Builds the publisher -> family -> item hierarchy for plugin entries.
+//! Single-entry families and single-family publishers are flattened. When
+//! groupAcrossFormats is false, families are scoped by vendor (as in the
+//! per-format instrument browser); when true, families are matched across
+//! formats by normalized family name (as in the effect chooser).
+MXM_EXPORT QVector<PluginTreeNode> buildPluginGroupTree(
+	const QVector<PluginGroupEntry>& entries,
+	bool groupAcrossFormats = false);
+
 } // namespace mxm
 
 #endif // MXM_PLUGIN_GROUPING_H

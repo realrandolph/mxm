@@ -25,12 +25,10 @@
  */
 
 
-#include <QAction>
 #include <QFontMetrics>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
-#include <QLineEdit>
 #include <QSpacerItem>
 #include <QVBoxLayout>
 
@@ -43,8 +41,8 @@
 #include "LadspaMatrixControlDialog.h"
 #include "LadspaWidgetFactory.h"
 #include "LedCheckBox.h"
+#include "ParameterPanelScaffold.h"
 #include "TempoSyncKnob.h"
-#include "embed.h"
 
 
 namespace mxm::gui
@@ -52,38 +50,16 @@ namespace mxm::gui
 
 namespace
 {
-constexpr int SearchThreshold = 6;
 constexpr int MaxLabelWidthPx = 80;
 }
 
 LadspaMatrixControlDialog::LadspaMatrixControlDialog(LadspaControls* ladspaControls) :
 	EffectControlDialog(ladspaControls)
 {
-	auto* mainLayout = new QVBoxLayout(this);
-	mainLayout->setContentsMargins(6, 6, 6, 4);
-	mainLayout->setSpacing(6);
-
-	auto* headerLayout = new QHBoxLayout();
-	headerLayout->setContentsMargins(0, 0, 0, 0);
-	headerLayout->setSpacing(6);
-
-	m_searchEdit = new QLineEdit(this);
-	m_searchEdit->setPlaceholderText(tr("Filter controls..."));
-	m_searchEdit->setClearButtonEnabled(true);
-	m_searchEdit->addAction(embed::getIconPixmap("zoom"), QLineEdit::LeadingPosition);
-	m_searchEdit->setFont(adjustedToPixelSize(m_searchEdit->font(), SMALL_FONT_SIZE));
-	m_searchEdit->setMinimumWidth(110);
-	m_searchEdit->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-	m_searchEdit->setToolTip(tr("Filter visible plugin parameters by name"));
-	m_searchEdit->setAccessibleName(tr("Filter plugin controls"));
-	connect(m_searchEdit, &QLineEdit::textChanged, this, &LadspaMatrixControlDialog::applyFilter);
-
-	m_headerSpacer = new QWidget(this);
-	m_headerSpacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Ignored);
-	m_headerSpacer->setFixedHeight(0);
-
-	headerLayout->addWidget(m_searchEdit, 1);
-	headerLayout->addWidget(m_headerSpacer, 1);
+	m_scaffold = new ParameterPanelScaffold(this,
+		tr("Filter visible plugin parameters by name"),
+		[this] { applyFilter(m_scaffold->filterText()); });
+	auto* headerLayout = m_scaffold->headerLayout();
 
 	if (getChannelCount() > 1)
 	{
@@ -94,11 +70,7 @@ LadspaMatrixControlDialog::LadspaMatrixControlDialog(LadspaControls* ladspaContr
 		headerLayout->addWidget(m_stereoLink, 0, Qt::AlignVCenter);
 	}
 
-	mainLayout->addLayout(headerLayout, 0);
-
-	m_scrollArea = new ControlScrollArea(this);
-	mainLayout->addWidget(m_scrollArea, 1);
-
+	m_scrollArea = m_scaffold->scrollArea();
 	updateEffectView(ladspaControls);
 }
 
@@ -327,10 +299,7 @@ void LadspaMatrixControlDialog::applyFilter(const QString& text)
 			}
 		}
 	}
-	if (m_scrollArea)
-	{
-		m_scrollArea->updateGeometry();
-	}
+	m_scrollArea->updateGeometry();
 }
 
 void LadspaMatrixControlDialog::updateEffectView(LadspaControls* ladspaControls)
@@ -343,17 +312,13 @@ void LadspaMatrixControlDialog::updateEffectView(LadspaControls* ladspaControls)
 	const int perChannelControls = (channels > 0 && !ladspaControls->m_controls.isEmpty())
 		? ladspaControls->m_controls[0].size()
 		: 0;
-	const bool showSearch = perChannelControls >= SearchThreshold;
-	if (m_searchEdit) { m_searchEdit->setVisible(showSearch); }
-	if (m_headerSpacer) { m_headerSpacer->setVisible(!showSearch); }
+	m_scaffold->setSearchVisible(perChannelControls >= ParameterPanelScaffold::SearchThreshold);
 
 	QWidget* content = (channels <= 1) ? createSingleChannelGridWidget() : createMatrixWidget();
 	m_scrollArea->setWidget(content);
 
-	if (m_searchEdit && !m_searchEdit->text().isEmpty())
-	{
-		applyFilter(m_searchEdit->text());
-	}
+	const QString filter = m_scaffold->filterText();
+	if (!filter.isEmpty()) { applyFilter(filter); }
 
 	if (channels > 1 && m_stereoLink != nullptr)
 	{

@@ -59,7 +59,7 @@ class MidiCCRackView;
 } // namespace gui
 
 
-class MXM_EXPORT InstrumentTrack : public Track, public MidiEventProcessor
+class MXM_EXPORT InstrumentTrack : public Track, public MidiEventProcessor, public TrackBusState
 {
 	Q_OBJECT
 	mapPropertyFromModel(int,getVolume,setVolume,m_volumeModel);
@@ -338,20 +338,10 @@ private:
 
 	NotePlayHandleList m_processHandles;
 
-	FloatModel m_volumeModel;
-	FloatModel m_panningModel;
-	FloatModel m_surroundFrontBackModel;
-	FloatModel m_lfeSendModel;
-	FloatModel m_surroundHeightModel;
-
 	Instrument * m_instrument = nullptr;
-	AudioBusHandle m_audioBusHandle;
 
 	FloatModel m_pitchModel;
 	IntModel m_pitchRangeModel;
-	IntModel m_mixerChannelModel;
-	ComboBoxModel m_channelLayoutModel;
-	std::vector<AudioChannelLayout> m_layoutChoices;
 	BoolModel m_useMasterPitchModel;
 
 	InstrumentSoundShaping m_soundShaping;

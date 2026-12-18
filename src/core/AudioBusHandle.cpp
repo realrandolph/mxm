@@ -25,17 +25,23 @@
 
 #include "AudioBusHandle.h"
 
+#include <QCoreApplication>
+#include <QDomDocument>
+#include <QDomElement>
 #include <QMutexLocker>
 
 #include "AudioChannelBuffer.h"
 #include "AudioDevice.h"
 #include "AudioEngine.h"
 #include "AudioEngineWorkerThread.h"
+#include "ChannelLayoutModel.h"
 #include "EffectChain.h"
 #include "Mixer.h"
 #include "Engine.h"
 #include "Track.h"
+#include "Song.h"
 #include "MixHelpers.h"
+#include "panning.h"
 
 namespace mxm
 {
@@ -45,7 +51,8 @@ AudioBusHandle::AudioBusHandle(const QString& name, bool hasEffectChain,
 	BoolModel* mutedModel,
 	FloatModel* surroundFrontBackModel,
 	FloatModel* lfeSendModel,
-	FloatModel* surroundHeightModel) :
+	FloatModel* surroundHeightModel,
+	bool attach) :
 	m_bufferUsage(false),
 	m_channelLayout(AudioChannelLayout::stereo()),
 	m_buffer(nullptr),
@@ -63,6 +70,14 @@ AudioBusHandle::AudioBusHandle(const QString& name, bool hasEffectChain,
 {
 	m_buffer = createChannelBuffer(Engine::audioEngine()->framesPerPeriod(), m_channelLayout);
 
+	if (attach) { attachToEngine(); }
+}
+
+
+void AudioBusHandle::attachToEngine()
+{
+	if (m_engineAttached) { return; }
+	m_engineAttached = true;
 	Engine::audioEngine()->addAudioBusHandle(this);
 	setExtOutputEnabled(true);
 }
@@ -74,8 +89,79 @@ AudioBusHandle::~AudioBusHandle()
 {
 	setExtOutputEnabled(false);
 	if (m_effects) { m_effects->clear(); }
-	Engine::audioEngine()->removeAudioBusHandle(this);
+	if (m_engineAttached) { Engine::audioEngine()->removeAudioBusHandle(this); }
 	if (auto* mixer = Engine::mixer()) { mixer->refreshPluginBusRoutes(); }
+}
+
+
+TrackBusState::TrackBusState(Track* owner, BoolModel* mutedModel,
+	const QString& busName, const char* translationContext) :
+	m_volumeModel(DefaultVolume, MinVolume, MaxVolume, 0.1f, owner, QCoreApplication::translate(translationContext, "Volume")),
+	m_panningModel(DefaultPanning, PanningLeft, PanningRight, 0.1f, owner, QCoreApplication::translate(translationContext, "Panning")),
+	m_surroundFrontBackModel(0.0f, -100.0f, 100.0f, 0.1f, owner, QCoreApplication::translate(translationContext, "Front/Back")),
+	m_lfeSendModel(0.0f, 0.0f, 100.0f, 0.1f, owner, QCoreApplication::translate(translationContext, "LFE send")),
+	m_surroundHeightModel(0.0f, 0.0f, 100.0f, 0.1f, owner, QCoreApplication::translate(translationContext, "Elevation")),
+	m_mixerChannelModel(0, 0, 0, owner, QCoreApplication::translate(translationContext, "Mixer channel")),
+	m_channelLayoutModel(owner),
+	m_layoutChoices(),
+	m_audioBusHandle(busName, true, &m_volumeModel, &m_panningModel, mutedModel,
+		&m_surroundFrontBackModel, &m_lfeSendModel, &m_surroundHeightModel, false)
+{
+	m_audioBusHandle.setTrack(owner);
+	m_panningModel.setCenterValue(DefaultPanning);
+	m_surroundFrontBackModel.setCenterValue(0.0f);
+	m_mixerChannelModel.setRange(0, Engine::mixer()->numChannels() - 1, 1);
+	populateChannelLayoutModel(m_channelLayoutModel, m_layoutChoices, m_audioBusHandle.channelLayout());
+}
+
+
+void TrackBusState::saveChannelSettings(QDomDocument& doc, QDomElement& element)
+{
+	m_volumeModel.saveSettings(doc, element, "vol");
+	m_panningModel.saveSettings(doc, element, "pan");
+	if (m_surroundFrontBackModel.value() != 0.f || m_surroundFrontBackModel.isAutomatedOrControlled())
+	{
+		m_surroundFrontBackModel.saveSettings(doc, element, "pan_y");
+	}
+	if (m_lfeSendModel.value() != 0.f || m_lfeSendModel.isAutomatedOrControlled())
+	{
+		m_lfeSendModel.saveSettings(doc, element, "lfe");
+	}
+	if (m_surroundHeightModel.value() != 0.f || m_surroundHeightModel.isAutomatedOrControlled())
+	{
+		m_surroundHeightModel.saveSettings(doc, element, "pan_z");
+	}
+	m_mixerChannelModel.saveSettings(doc, element, "mixch");
+	element.setAttribute("channel_layout", m_audioBusHandle.channelLayout().toString());
+}
+
+
+void TrackBusState::loadChannelSettings(const QDomElement& element, bool loadMixerChannel)
+{
+	m_volumeModel.loadSettings(element, "vol");
+	m_panningModel.loadSettings(element, "pan");
+	m_surroundFrontBackModel.setInitValue(0.f); m_surroundFrontBackModel.loadSettings(element, "pan_y");
+	m_lfeSendModel.setInitValue(0.f); m_lfeSendModel.loadSettings(element, "lfe");
+	m_surroundHeightModel.setInitValue(0.f); m_surroundHeightModel.loadSettings(element, "pan_z");
+	const auto layout = AudioChannelLayout::fromString(element.attribute("channel_layout"), DEFAULT_CHANNELS);
+	populateChannelLayoutModel(m_channelLayoutModel, m_layoutChoices, layout);
+	m_audioBusHandle.setChannelLayout(layout);
+	m_mixerChannelModel.setRange(0, Engine::mixer()->numChannels() - 1);
+	if (loadMixerChannel) { m_mixerChannelModel.loadSettings(element, "mixch"); }
+}
+
+
+void TrackBusState::applyMixerChannel()
+{
+	m_audioBusHandle.setNextMixerChannel(m_mixerChannelModel.value());
+}
+
+
+void TrackBusState::applyChannelLayout()
+{
+	m_audioBusHandle.setChannelLayout(
+		channelLayoutAt(m_layoutChoices, m_channelLayoutModel.value()));
+	Engine::getSong()->setModified();
 }
 
 

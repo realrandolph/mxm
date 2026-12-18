@@ -157,7 +157,6 @@ signals:
 public slots:
 	void resetWindowTitle();
 
-	void emptySlot();
 	void createNewProject();
 	void openProject();
 	bool saveProject();
@@ -166,7 +165,6 @@ public slots:
 	void saveProjectAsDefaultTemplate();
 	void showSettingsDialog();
 	void aboutMXM();
-	void help();
 	void toggleAutomationEditorWin();
 	void togglePatternEditorWin(bool forceShow = false);
 	void toggleSongEditorWin();
@@ -199,7 +197,6 @@ protected:
 
 private:
 	MainWindow();
-	MainWindow( const MainWindow & );
 	~MainWindow() override;
 
 	void finalize();
@@ -255,7 +252,6 @@ private:
 
 	QBasicTimer m_updateTimer;
 	QTimer m_autoSaveTimer;
-	int m_autoSaveInterval;
 
 	friend class GuiApplication;
 
@@ -277,8 +273,6 @@ private slots:
 	void onExportProject();
 	void onExportProjectTracks();
 	void onImportProject();
-	void onSongModified();
-	void onProjectFileNameChanged();
 	void updateRecordingStatus();
 
 signals:

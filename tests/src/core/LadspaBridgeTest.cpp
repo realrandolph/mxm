@@ -328,13 +328,14 @@ private slots:
 		FakeDefinition definition(2, 2, 1);
 		LadspaBridge adapter(&definition.descriptor);
 		QVERIFY(adapter.initialize(44100.0, 8));
-		adapter.setControl(0, 0.75f);
+		auto* port = adapter.portControls().front();
+		port->value = 0.75f;
 		QByteArray state;
 		QVERIFY(adapter.saveState(state));
 
-		adapter.setControl(0, 0.25f);
+		port->value = 0.25f;
 		QVERIFY(adapter.loadState(state));
-		QCOMPARE(adapter.controlValue(0), 0.75f);
+		QCOMPARE(port->value, 0.75f);
 	}
 
 	void SampleRateDependentControlsAreScaled()

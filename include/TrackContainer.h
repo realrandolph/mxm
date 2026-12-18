@@ -49,27 +49,25 @@ class MXM_EXPORT TrackContainer : public Model, public JournallingObject
 {
 	Q_OBJECT
 public:
-	//! Collapsible organizational track folder (strictly independent of audio buses).
-	struct TrackFolder
+	//! Shared metadata for folders and organizational track groups.
+	struct OrganizationEntry
 	{
 		QString id;
 		QString name;
-		QString parentFolderId;
-		bool collapsed = false;
 		bool muted = false;
 		bool solo = false;
 		std::optional<QColor> color;
 	};
 
-	//! Organizational track group with shared mute/solo controls (strictly independent of audio buses).
-	struct TrackGroup
+	//! Collapsible organizational track folder (strictly independent of audio buses).
+	struct TrackFolder : OrganizationEntry
 	{
-		QString id;
-		QString name;
-		bool muted = false;
-		bool solo = false;
-		std::optional<QColor> color;
+		QString parentFolderId;
+		bool collapsed = false;
 	};
+
+	//! Organizational track group with shared mute/solo controls (strictly independent of audio buses).
+	struct TrackGroup : OrganizationEntry {};
 
 	using TrackList = std::vector<Track*>;
 	enum class Type
@@ -165,11 +163,17 @@ protected:
 	mutable QReadWriteLock m_tracksMutex;
 
 private:
-	TrackFolder* findFolderMutable(const QString& folderId);
-	TrackGroup* findTrackGroupMutable(const QString& groupId);
-	bool wouldCreateFolderCycle(const QString& folderId, const QString& candidateParentId) const;
-	QString allocateUniqueFolderId() const;
-	QString allocateUniqueGroupId() const;
+	template <typename Entry, typename Class>
+	bool setOrganizationFlag(std::vector<Entry>& entries, const QString& id, bool Class::*member, bool value);
+	template <typename Entry>
+	bool setOrganizationName(std::vector<Entry>& entries, const QString& id, const QString& name);
+	template <typename Entry, typename Init>
+	QString createOrganizationEntry(std::vector<Entry>& entries, const QString& prefix,
+		const QString& defaultName, const QString& name, const QString& explicitId, Init&& init);
+	template <typename Entry, typename OnRemoved>
+	bool removeOrganizationEntry(std::vector<Entry>& entries, const QString& id, OnRemoved&& onRemoved);
+	template <typename Fn>
+	void commitOrganizationChange(Fn&& mutate);
 
 	TrackList m_tracks;
 	std::vector<TrackFolder> m_folders;

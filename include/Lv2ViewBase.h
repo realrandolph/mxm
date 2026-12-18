@@ -36,9 +36,7 @@
 #include <memory>
 
 
-class QComboBox;
 class QHBoxLayout;
-class QLineEdit;
 class QPushButton;
 class QScrollArea;
 class QMdiSubWindow;
@@ -52,6 +50,8 @@ class Lv2ControlBase;
 
 namespace gui
 {
+
+class ParameterPanelScaffold;
 
 #ifdef MXM_HAVE_LV2_UI
 class Lv2UiHost;
@@ -118,8 +118,7 @@ private:
 
 	Lv2ViewProc* m_procView = nullptr;
 	QScrollArea* m_scrollArea = nullptr;
-	QLineEdit* m_searchEdit = nullptr;
-	QComboBox* m_groupCombo = nullptr;
+	ParameterPanelScaffold* m_scaffold = nullptr;
 	QWidget* m_pluginWidget = nullptr;
 	Lv2ControlBase* m_ctrlBase = nullptr;
 #ifdef MXM_HAVE_LV2_UI

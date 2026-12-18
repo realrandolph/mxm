@@ -221,27 +221,19 @@ MainWindow::MainWindow() :
 
 	m_updateTimer.start( 1000 / 60, this );  // 60 fps
 
-	if( ConfigManager::inst()->value( "ui", "enableautosave" ).toInt() )
+	if (ConfigManager::inst()->value("ui", "enableautosave").toInt())
 	{
-		// connect auto save
+		// The auto save timer is started once a project exists; see autoSaveTimerReset().
 		connect(&m_autoSaveTimer, SIGNAL(timeout()), this, SLOT(autoSave()));
-		m_autoSaveInterval = ConfigManager::inst()->value(
-					"ui", "saveinterval" ).toInt() < 1 ?
-						DEFAULT_AUTO_SAVE_INTERVAL :
-				ConfigManager::inst()->value(
-					"ui", "saveinterval" ).toInt();
-
-		// The auto save function mustn't run until there is a project
-		// to save or it will run over recover.mmp if you hesitate at the
-		// recover messagebox for a minute. It is now started in main.
-		// See autoSaveTimerReset() in MainWindow.h
 	}
 
 	connect( Engine::getSong(), SIGNAL(playbackStateChanged()),
 				this, SLOT(updatePlayPauseIcons()));
 
-	connect(Engine::getSong(), SIGNAL(modified()), SLOT(onSongModified()));
-	connect(Engine::getSong(), SIGNAL(projectFileNameChanged()), SLOT(onProjectFileNameChanged()));
+	connect(Engine::getSong(), &Song::modified, this, [this] {
+		if (QThread::currentThread() == thread()) { resetWindowTitle(); }
+	});
+	connect(Engine::getSong(), &Song::projectFileNameChanged, this, &MainWindow::resetWindowTitle);
 	connect(Engine::getSong(), &Song::recordingStateChanged, this, &MainWindow::updateRecordingStatus);
 	connect(this, &MainWindow::periodicUpdate, this, &MainWindow::updateRecordingStatus);
 
@@ -297,78 +289,50 @@ void MainWindow::finalize()
 	setWindowIcon( embed::getIconPixmap( "icon_small" ) );
 
 	auto addAction = [this](QMenu* menu, std::string_view icon, const QString& text,
-		const QKeySequence& shortcut, auto(MainWindow::* slot)()) -> QAction*
+		auto slot, const QKeySequence& shortcut = {}) -> QAction*
 	{
-#if (QT_VERSION >= QT_VERSION_CHECK(6, 3, 0))
-		return menu->addAction(embed::getIconPixmap(icon), text, shortcut, this, slot);
-#else
-		return menu->addAction(embed::getIconPixmap(icon), text, this, slot, shortcut);
-#endif
+		QAction* action = menu->addAction(embed::getIconPixmap(icon), text, this, slot);
+		if (!shortcut.isEmpty()) { action->setShortcut(shortcut); }
+		return action;
 	};
 
 	// project-popup-menu
 	auto project_menu = new QMenu(this);
-	menuBar()->addMenu( project_menu )->setText( tr( "&File" ) );
+	menuBar()->addMenu(project_menu)->setText(tr("&File"));
 
-	addAction(project_menu, "project_new", tr("&New"),
-		QKeySequence::New, &MainWindow::createNewProject);
-
-	auto templates_menu = new TemplatesMenu( this );
+	addAction(project_menu, "project_new", tr("&New"), &MainWindow::createNewProject, QKeySequence::New);
+	auto templates_menu = new TemplatesMenu(this);
 	project_menu->addMenu(templates_menu);
-
-	addAction(project_menu, "project_open", tr("&Open..."),
-		QKeySequence::Open, &MainWindow::openProject);
-
+	addAction(project_menu, "project_open", tr("&Open..."), &MainWindow::openProject, QKeySequence::Open);
 	project_menu->addMenu(new RecentProjectsMenu(this));
-
-	addAction(project_menu, "project_save", tr("&Save"),
-		QKeySequence::Save, &MainWindow::saveProject);
-
-	addAction(project_menu, "project_save", tr("Save &As..."),
-		keySequence(Qt::CTRL, Qt::SHIFT, Qt::Key_S), &MainWindow::saveProjectAs);
-
-	addAction(project_menu, "project_save", tr("Save as New &Version"),
-		keySequence(Qt::CTRL, Qt::ALT, Qt::Key_S), &MainWindow::saveProjectAsNewVersion);
-
-	project_menu->addAction(embed::getIconPixmap("project_save"), tr("Save as default template"),
-		this, &MainWindow::saveProjectAsDefaultTemplate);
-
+	addAction(project_menu, "project_save", tr("&Save"), &MainWindow::saveProject, QKeySequence::Save);
+	addAction(project_menu, "project_save", tr("Save &As..."), &MainWindow::saveProjectAs,
+		keySequence(Qt::CTRL, Qt::SHIFT, Qt::Key_S));
+	addAction(project_menu, "project_save", tr("Save as New &Version"), &MainWindow::saveProjectAsNewVersion,
+		keySequence(Qt::CTRL, Qt::ALT, Qt::Key_S));
+	addAction(project_menu, "project_save", tr("Save as default template"), &MainWindow::saveProjectAsDefaultTemplate);
 	project_menu->addSeparator();
-
-	project_menu->addAction(embed::getIconPixmap("project_import"), tr("Import..."),
-		this, &MainWindow::onImportProject);
-
-	addAction(project_menu, "project_export", tr("E&xport..."),
-		keySequence(Qt::CTRL, Qt::Key_E), &MainWindow::onExportProject);
-
-	addAction(project_menu, "project_export", tr("Export &Tracks..."),
-		keySequence(Qt::CTRL, Qt::SHIFT, Qt::Key_E), &MainWindow::onExportProjectTracks);
-
-	addAction(project_menu, "midi_file", tr("Export &MIDI..."),
-		keySequence(Qt::CTRL, Qt::Key_M), &MainWindow::onExportProjectMidi);
-
+	addAction(project_menu, "project_import", tr("Import..."), &MainWindow::onImportProject);
+	addAction(project_menu, "project_export", tr("E&xport..."), &MainWindow::onExportProject,
+		keySequence(Qt::CTRL, Qt::Key_E));
+	addAction(project_menu, "project_export", tr("Export &Tracks..."), &MainWindow::onExportProjectTracks,
+		keySequence(Qt::CTRL, Qt::SHIFT, Qt::Key_E));
+	addAction(project_menu, "midi_file", tr("Export &MIDI..."), &MainWindow::onExportProjectMidi,
+		keySequence(Qt::CTRL, Qt::Key_M));
 	project_menu->addSeparator();
-
 	project_menu->addAction(embed::getIconPixmap("exit"), tr("&Quit"),
 		qApp, SLOT(closeAllWindows()))->setShortcut(keySequence(Qt::CTRL, Qt::Key_Q));
 
 	auto edit_menu = new QMenu(this);
 	menuBar()->addMenu( edit_menu )->setText( tr( "&Edit" ) );
 
-	m_undoAction = addAction(edit_menu, "edit_undo", tr("Undo"),
-		QKeySequence::Undo, &MainWindow::undo);
-
-	m_redoAction = addAction(edit_menu, "edit_redo", tr("Redo"),
-		QKeySequence::Redo, &MainWindow::redo);
-
+	m_undoAction = addAction(edit_menu, "edit_undo", tr("Undo"), &MainWindow::undo, QKeySequence::Undo);
+	m_redoAction = addAction(edit_menu, "edit_redo", tr("Redo"), &MainWindow::redo, QKeySequence::Redo);
 	m_undoAction->setShortcutContext(Qt::ApplicationShortcut);
 	m_redoAction->setShortcutContext(Qt::ApplicationShortcut);
-
 	edit_menu->addSeparator();
-	edit_menu->addAction(embed::getIconPixmap("microtuner"), tr("Scales and keymaps"),
-		this, SLOT(toggleMicrotunerWin()));
-	edit_menu->addAction(embed::getIconPixmap("setup_general"), tr("Settings"),
-		this, SLOT(showSettingsDialog()));
+	addAction(edit_menu, "microtuner", tr("Scales and keymaps"), &MainWindow::toggleMicrotunerWin);
+	addAction(edit_menu, "setup_general", tr("Settings"), &MainWindow::showSettingsDialog);
 
 	connect(edit_menu, SIGNAL(aboutToShow()), this, SLOT(updateUndoRedoButtons()));
 
@@ -386,103 +350,56 @@ void MainWindow::finalize()
 
 	// help-popup-menu
 	auto help_menu = new QMenu(this);
-	menuBar()->addMenu( help_menu )->setText( tr( "&Help" ) );
-	// May use offline help
-	if( true )
-	{
-		help_menu->addAction( embed::getIconPixmap( "help" ),
-						tr( "Online Help" ),
-						this, SLOT(browseHelp()));
-	}
-	else
-	{
-		help_menu->addAction( embed::getIconPixmap( "help" ),
-							tr( "Help" ),
-							this, SLOT(help()));
-	}
-
+	menuBar()->addMenu(help_menu)->setText(tr("&Help"));
+	addAction(help_menu, "help", tr("Online Help"), &MainWindow::browseHelp);
 	help_menu->addSeparator();
-	help_menu->addAction( embed::getIconPixmap( "icon_small" ), tr( "About" ),
-				  this, SLOT(aboutMXM()));
+	addAction(help_menu, "icon_small", tr("About"), &MainWindow::aboutMXM);
 
 	// create tool-buttons
-	auto project_new = new ToolButton(
-		embed::getIconPixmap("project_new"), tr("Create new project"), this, SLOT(createNewProject()), m_toolBar);
-
-	auto project_new_from_template = new ToolButton(embed::getIconPixmap("project_new_from_template"),
-		tr("Create new project from template"), this, SLOT(emptySlot()), m_toolBar);
-	project_new_from_template->setMenu( templates_menu );
-	project_new_from_template->setPopupMode( ToolButton::InstantPopup );
-
-	auto project_open = new ToolButton(
-		embed::getIconPixmap("project_open"), tr("Open existing project"), this, SLOT(openProject()), m_toolBar);
-
-	auto project_open_recent = new ToolButton(embed::getIconPixmap("project_open_recent"),
-		tr("Recently opened projects"), this, SLOT(emptySlot()), m_toolBar);
-	project_open_recent->setMenu( new RecentProjectsMenu(this) );
-	project_open_recent->setPopupMode( ToolButton::InstantPopup );
-
-	auto project_save = new ToolButton(
-		embed::getIconPixmap("project_save"), tr("Save current project"), this, SLOT(saveProject()), m_toolBar);
-
-	auto project_export = new ToolButton(
-		embed::getIconPixmap("project_export"), tr("Export current project"), this, SLOT(onExportProject()), m_toolBar);
-
-	m_metronomeToggle = new ToolButton(
-				embed::getIconPixmap( "metronome" ),
-				tr( "Metronome" ),
-				this, SLOT(onToggleMetronome()),
-							m_toolBar );
+	auto makeTool = [this](std::string_view icon, const QString& tooltip, const char* slot) {
+		return new ToolButton(embed::getIconPixmap(icon), tooltip, this, slot, m_toolBar);
+	};
+	auto project_new = makeTool("project_new", tr("Create new project"), SLOT(createNewProject()));
+	auto project_new_from_template = makeTool("project_new_from_template",
+		tr("Create new project from template"), nullptr);
+	project_new_from_template->setMenu(templates_menu);
+	project_new_from_template->setPopupMode(ToolButton::InstantPopup);
+	auto project_open = makeTool("project_open", tr("Open existing project"), SLOT(openProject()));
+	auto project_open_recent = makeTool("project_open_recent", tr("Recently opened projects"), nullptr);
+	project_open_recent->setMenu(new RecentProjectsMenu(this));
+	project_open_recent->setPopupMode(ToolButton::InstantPopup);
+	auto project_save = makeTool("project_save", tr("Save current project"), SLOT(saveProject()));
+	auto project_export = makeTool("project_export", tr("Export current project"), SLOT(onExportProject()));
+	m_metronomeToggle = makeTool("metronome", tr("Metronome"), SLOT(onToggleMetronome()));
 	m_metronomeToggle->setCheckable(true);
 	m_metronomeToggle->setChecked(Engine::getSong()->metronome().active());
 
-	m_toolBarLayout->setColumnMinimumWidth( 0, 5 );
-	m_toolBarLayout->addWidget( project_new, 0, 1 );
-	m_toolBarLayout->addWidget( project_new_from_template, 0, 2 );
-	m_toolBarLayout->addWidget( project_open, 0, 3 );
-	m_toolBarLayout->addWidget( project_open_recent, 0, 4 );
-	m_toolBarLayout->addWidget( project_save, 0, 5 );
-	m_toolBarLayout->addWidget( project_export, 0, 6 );
-	m_toolBarLayout->addWidget( m_metronomeToggle, 0, 7 );
-
+	m_toolBarLayout->setColumnMinimumWidth(0, 5);
+	int toolbarCol = 1;
+	for (ToolButton* button : {project_new, project_new_from_template, project_open,
+			project_open_recent, project_save, project_export, m_metronomeToggle})
+	{
+		m_toolBarLayout->addWidget(button, 0, toolbarCol++);
+	}
 
 	// window-toolbar
-	auto song_editor_window = new ToolButton(embed::getIconPixmap("songeditor"), tr("Song Editor") + " (Ctrl+1)", this,
-		SLOT(toggleSongEditorWin()), m_toolBar);
-	song_editor_window->setShortcut(keySequence(Qt::CTRL, Qt::Key_1));
-
-	auto pattern_editor_window = new ToolButton(embed::getIconPixmap("pattern_track_btn"),
-		tr("Pattern Editor") + " (Ctrl+2)", this, SLOT(togglePatternEditorWin()), m_toolBar);
-	pattern_editor_window->setShortcut(keySequence(Qt::CTRL, Qt::Key_2));
-
-	auto piano_roll_window = new ToolButton(
-		embed::getIconPixmap("piano"), tr("Piano Roll") + " (Ctrl+3)", this, SLOT(togglePianoRollWin()), m_toolBar);
-	piano_roll_window->setShortcut(keySequence(Qt::CTRL, Qt::Key_3));
-
-	auto automation_editor_window = new ToolButton(embed::getIconPixmap("automation"),
-		tr("Automation Editor") + " (Ctrl+4)", this, SLOT(toggleAutomationEditorWin()), m_toolBar);
-	automation_editor_window->setShortcut(keySequence(Qt::CTRL, Qt::Key_4));
-
-	auto mixer_window = new ToolButton(
-		embed::getIconPixmap("mixer"), tr("Mixer") + " (Ctrl+5)", this, SLOT(toggleMixerWin()), m_toolBar);
-	mixer_window->setShortcut(keySequence(Qt::CTRL, Qt::Key_5));
-
-	auto controllers_window = new ToolButton(embed::getIconPixmap("controller"),
-		tr("Show/hide controller rack") + " (Ctrl+6)", this, SLOT(toggleControllerRack()), m_toolBar);
-	controllers_window->setShortcut(keySequence(Qt::CTRL, Qt::Key_6));
-
-	auto project_notes_window = new ToolButton(embed::getIconPixmap("project_notes"),
-		tr("Show/hide project notes") + " (Ctrl+7)", this, SLOT(toggleProjectNotesWin()), m_toolBar);
-	project_notes_window->setShortcut(keySequence(Qt::CTRL, Qt::Key_7));
-
-	m_toolBarLayout->addWidget( song_editor_window, 1, 1 );
-	m_toolBarLayout->addWidget( pattern_editor_window, 1, 2 );
-	m_toolBarLayout->addWidget( piano_roll_window, 1, 3 );
-	m_toolBarLayout->addWidget( automation_editor_window, 1, 4 );
-	m_toolBarLayout->addWidget( mixer_window, 1, 5 );
-	m_toolBarLayout->addWidget( controllers_window, 1, 6 );
-	m_toolBarLayout->addWidget( project_notes_window, 1, 7 );
-	m_toolBarLayout->setColumnStretch( 100, 1 );
+	const struct WindowTool { const char* icon; QString label; const char* slot; Qt::Key key; } windowTools[] = {
+		{"songeditor", tr("Song Editor"), SLOT(toggleSongEditorWin()), Qt::Key_1},
+		{"pattern_track_btn", tr("Pattern Editor"), SLOT(togglePatternEditorWin()), Qt::Key_2},
+		{"piano", tr("Piano Roll"), SLOT(togglePianoRollWin()), Qt::Key_3},
+		{"automation", tr("Automation Editor"), SLOT(toggleAutomationEditorWin()), Qt::Key_4},
+		{"mixer", tr("Mixer"), SLOT(toggleMixerWin()), Qt::Key_5},
+		{"controller", tr("Show/hide controller rack"), SLOT(toggleControllerRack()), Qt::Key_6},
+		{"project_notes", tr("Show/hide project notes"), SLOT(toggleProjectNotesWin()), Qt::Key_7},
+	};
+	toolbarCol = 1;
+	for (const auto& tool : windowTools)
+	{
+		auto* button = makeTool(tool.icon, tool.label + QString(" (Ctrl+%1)").arg(toolbarCol), tool.slot);
+		button->setShortcut(keySequence(Qt::CTRL, tool.key));
+		m_toolBarLayout->addWidget(button, 1, toolbarCol++);
+	}
+	m_toolBarLayout->setColumnStretch(100, 1);
 
 	// Record that the application has initialized, but use the detected defaults on first launch.
 	if( !ConfigManager::inst()->value( "app", "configured" ).toInt() )
@@ -885,12 +802,6 @@ void MainWindow::restoreWidgetState(QWidget* w, const QDomElement& de)
 	}
 }
 
-void MainWindow::emptySlot()
-{
-}
-
-
-
 void MainWindow::createNewProject()
 {
 	if( mayChangeProject(true) )
@@ -1012,8 +923,8 @@ bool MainWindow::saveProjectAsNewVersion()
 	}
 	else
 	{
-		do 		VersionedSaveDialog::changeFileNameVersion( fileName, true );
-		while 	( QFile( fileName ).exists() );
+		do { VersionedSaveDialog::changeFileNameVersion(fileName, true); }
+		while (QFile(fileName).exists());
 
 		return this->guiSaveProjectAs( fileName );
 	}
@@ -1057,20 +968,6 @@ void MainWindow::showSettingsDialog()
 void MainWindow::aboutMXM()
 {
 	AboutDialog(this).exec();
-}
-
-
-
-
-void MainWindow::help()
-{
-	QMessageBox::information( this, tr( "Help not available" ),
-				  tr( "Currently there's no help "
-						  "available in MXM.\n"
-						  "Please visit "
-						  "https://github.com/realrandolph/mxm "
-						  "for documentation on MXM." ),
-				  QMessageBox::Ok );
 }
 
 
@@ -1201,45 +1098,24 @@ void MainWindow::updateViewMenu()
 {
 	m_viewMenu->clear();
 	// TODO: get current visibility for these and indicate in menu?
-	// Not that it's straight visible <-> invisible, more like
-	// not on top -> top <-> invisible
-	m_viewMenu->addAction(embed::getIconPixmap( "songeditor" ),
-			      tr( "Song Editor" ) + "\tCtrl+1",
-			      this, SLOT(toggleSongEditorWin())
-		);
-	m_viewMenu->addAction(embed::getIconPixmap("pattern_track"),
-					tr("Pattern Editor") + "\tCtrl+2",
-					this, SLOT(togglePatternEditorWin())
-		);
-	m_viewMenu->addAction(embed::getIconPixmap( "piano" ),
-			      tr( "Piano Roll" ) + "\tCtrl+3",
-			      this, SLOT(togglePianoRollWin())
-		);
-	m_viewMenu->addAction(embed::getIconPixmap( "automation" ),
-			      tr( "Automation Editor" ) + "\tCtrl+4",
-			      this,
-			      SLOT(toggleAutomationEditorWin())
-		);
-	m_viewMenu->addAction(embed::getIconPixmap( "mixer" ),
-			      tr( "Mixer" ) + "\tCtrl+5",
-			      this, SLOT(toggleMixerWin())
-		);
-	m_viewMenu->addAction(embed::getIconPixmap( "controller" ),
-			      tr( "Controller Rack" ) + "\tCtrl+6",
-			      this, SLOT(toggleControllerRack())
-		);
-	m_viewMenu->addAction(embed::getIconPixmap( "project_notes" ),
-			      tr( "Project Notes" ) + "\tCtrl+7",
-			      this, SLOT(toggleProjectNotesWin())
-		);
+	const struct ViewTool { const char* icon; QString label; const char* slot; int index; } viewTools[] = {
+		{"songeditor", tr("Song Editor"), SLOT(toggleSongEditorWin()), 1},
+		{"pattern_track", tr("Pattern Editor"), SLOT(togglePatternEditorWin()), 2},
+		{"piano", tr("Piano Roll"), SLOT(togglePianoRollWin()), 3},
+		{"automation", tr("Automation Editor"), SLOT(toggleAutomationEditorWin()), 4},
+		{"mixer", tr("Mixer"), SLOT(toggleMixerWin()), 5},
+		{"controller", tr("Controller Rack"), SLOT(toggleControllerRack()), 6},
+		{"project_notes", tr("Project Notes"), SLOT(toggleProjectNotesWin()), 7},
+	};
+	for (const auto& tool : viewTools)
+	{
+		m_viewMenu->addAction(embed::getIconPixmap(tool.icon),
+			tool.label + QString("\tCtrl+%1").arg(tool.index), this, tool.slot);
+	}
 
 	m_viewMenu->addSeparator();
-	
-	m_viewMenu->addAction(embed::getIconPixmap( "fullscreen" ),
-				tr( "Fullscreen" ) + "\tF11",
-				this, SLOT(toggleFullscreen())
-		);
-
+	m_viewMenu->addAction(embed::getIconPixmap("fullscreen"),
+		tr("Fullscreen") + "\tF11", this, SLOT(toggleFullscreen()));
 	m_viewMenu->addSeparator();
 
 	auto resetLayoutAction = m_viewMenu->addAction(embed::getIconPixmap("restore"),
@@ -1265,29 +1141,16 @@ void MainWindow::updateViewMenu()
 
 	m_viewMenu->addSeparator();
 
-	// Here we should put all look&feel -stuff from configmanager
-	// that is safe to change on the fly. There is probably some
-	// more elegant way to do this.
-	auto qa = new QAction(tr("Smooth scroll"), this);
-	qa->setData("smoothscroll");
-	qa->setCheckable( true );
-	qa->setChecked( ConfigManager::inst()->value( "ui", "smoothscroll" ).toInt() );
-	m_viewMenu->addAction(qa);
-
-	// Not yet.
-	/* qa = new QAction(tr( "One instrument track window" ), this);
-	qa->setData("oneinstrument");
-	qa->setCheckable( true );
-	qa->setChecked( ConfigManager::inst()->value( "ui", "oneinstrumenttrackwindow" ).toInt() );
-	m_viewMenu->addAction(qa);
-	*/
-
-	qa = new QAction(tr( "Enable note labels in piano roll" ), this);
-	qa->setData("printnotelabels");
-	qa->setCheckable( true );
-	qa->setChecked( ConfigManager::inst()->value( "ui", "printnotelabels" ).toInt() );
-	m_viewMenu->addAction(qa);
-
+	// Look & feel options that are safe to toggle at runtime.
+	auto addUiToggle = [this](const QString& text, const char* key) {
+		auto* action = new QAction(text, this);
+		action->setData(key);
+		action->setCheckable(true);
+		action->setChecked(ConfigManager::inst()->value("ui", key).toInt());
+		m_viewMenu->addAction(action);
+	};
+	addUiToggle(tr("Smooth scroll"), "smoothscroll");
+	addUiToggle(tr("Enable note labels in piano roll"), "printnotelabels");
 }
 
 
@@ -1822,12 +1685,12 @@ bool MainWindow::guiSaveProjectAs( const QString & filename )
 
 void MainWindow::onExportProject()
 {
-	this->exportProject();
+	exportProject();
 }
 
 void MainWindow::onExportProjectTracks()
 {
-	this->exportProject(true);
+	exportProject(true);
 }
 
 void MainWindow::onImportProject()
@@ -1854,24 +1717,6 @@ void MainWindow::onImportProject()
 		song->setLoadOnLaunch(false);
 	}
 }
-
-void MainWindow::onSongModified()
-{
-	// Only update the window title if the code is executed from the GUI main thread.
-	// The assumption seems to be that the Song can also be set as modified from other
-	// threads. This is not a good design! Copied from the original implementation of
-	// Song::setModified.
-	if(QThread::currentThread() == this->thread())
-	{
-		this->resetWindowTitle();
-	}
-}
-
-void MainWindow::onProjectFileNameChanged()
-{
-	this->resetWindowTitle();
-}
-
 
 MainWindow::MovableQMdiArea::MovableQMdiArea(QWidget* parent) :
 	QMdiArea(parent),

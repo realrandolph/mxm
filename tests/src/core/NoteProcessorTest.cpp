@@ -99,6 +99,25 @@ private slots:
 		QCOMPARE(n1.length().getTicks(), 46);
 	}
 
+	void articulationUsesNextDistinctOnsetAndGap()
+	{
+		Note a(TimePos(12), TimePos(0), 60, 100);
+		Note b(TimePos(12), TimePos(0), 64, 100);
+		Note c(TimePos(24), TimePos(48), 67, 100);
+		NoteVector notes = { &c, &a, &b };
+
+		NoteProcessor::applyArticulation(notes, NoteProcessor::ArticulationMode::Legato, 1.0f, 4);
+		QCOMPARE(a.length().getTicks(), 44);
+		QCOMPARE(b.length().getTicks(), 44);
+		QCOMPARE(c.length().getTicks(), 24);
+
+		b.setLength(TimePos(4));
+		a.setLength(TimePos(60));
+		NoteProcessor::applyArticulation(notes, NoteProcessor::ArticulationMode::TrimOverlaps, 1.0f, 0);
+		QCOMPARE(a.length().getTicks(), 48);
+		QCOMPARE(b.length().getTicks(), 4);
+	}
+
 	void velocityRampScaleCompressAndScaleSnapInvert()
 	{
 		Note n1(TimePos(24), TimePos(0), 61, 80);   // C#4 (out of C major)

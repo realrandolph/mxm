@@ -111,6 +111,11 @@ auto itemLessThan(const QTreeWidgetItem* left, const QTreeWidgetItem* right) -> 
 	return compareItemNames(left->text(0), right->text(0)) < 0;
 }
 
+auto sortItems(QList<QTreeWidgetItem*>& items) -> void
+{
+	std::stable_sort(items.begin(), items.end(), itemLessThan);
+}
+
 auto sortContainerChildren(QTreeWidgetItem* parent) -> void
 {
 	if (parent == nullptr)
@@ -118,7 +123,7 @@ auto sortContainerChildren(QTreeWidgetItem* parent) -> void
 		return;
 	}
 	QList<QTreeWidgetItem*> children = parent->takeChildren();
-	std::stable_sort(children.begin(), children.end(), itemLessThan);
+	sortItems(children);
 	parent->addChildren(children);
 }
 
@@ -128,28 +133,28 @@ auto sortTopLevelItems(QTreeWidget* tree) -> void
 	{
 		return;
 	}
-	QList<QTreeWidgetItem*> children;
-	while (tree->topLevelItemCount() > 0)
+	QList<QTreeWidgetItem*> items;
+	const int count = tree->topLevelItemCount();
+	for (int i = 0; i < count; ++i)
 	{
-		children.append(tree->takeTopLevelItem(0));
+		items.append(tree->takeTopLevelItem(0));
 	}
-	std::stable_sort(children.begin(), children.end(), itemLessThan);
-	for (QTreeWidgetItem* child : children)
+	sortItems(items);
+	for (QTreeWidgetItem* item : items)
 	{
-		tree->addTopLevelItem(child);
+		tree->addTopLevelItem(item);
 	}
 }
 
 } // namespace
 
 FileBrowser::FileBrowser(Type type, const QString& directories, const QString& filter, const QString& title, const QPixmap& pm,
-	QWidget* parent, bool dirs_as_items, const QString& userDir, const QString& factoryDir,
+	QWidget* parent, bool, const QString& userDir, const QString& factoryDir,
 	std::optional<LibraryCategory> libraryCategory)
 	: SideBarWidget(title, pm, parent)
 	, m_type(type)
 	, m_directories(directories)
 	, m_filter(filter)
-	, m_dirsAsItems(dirs_as_items)
 	, m_libraryCategory(libraryCategory)
 	, m_userDir(userDir)
 	, m_factoryDir(factoryDir)
@@ -208,8 +213,6 @@ FileBrowser::FileBrowser(Type type, const QString& directories, const QString& f
 	auto filterFocusShortcut = new QShortcut(QKeySequence(QKeySequence::Find), this, SLOT(giveFocusToFilter()));
 	filterFocusShortcut->setContext(Qt::WidgetWithChildrenShortcut);
 
-	m_previousFilterValue = "";
-
 	if (m_type == Type::Favorites)
 	{
 		connect(ConfigManager::inst(), &ConfigManager::favoritesChanged, [this] {
@@ -238,9 +241,10 @@ void FileBrowser::addContentCheckBox()
 
 	auto filterWidget = new QWidget(contentParent());
 
-	outerLayout = new QBoxLayout(QBoxLayout::Direction::TopToBottom, filterWidget);
+	auto* outerLayout = new QBoxLayout(QBoxLayout::Direction::TopToBottom, filterWidget);
 	outerLayout->setSpacing(0);
 
+	QBoxLayout* filterWidgetLayout = nullptr;
 	if (user_checkbox || factory){
 		filterWidgetLayout = new QBoxLayout(QBoxLayout::Direction::LeftToRight);
 		filterWidgetLayout->setContentsMargins(0, 0, 0, 0);
@@ -249,7 +253,7 @@ void FileBrowser::addContentCheckBox()
 		outerLayout->addLayout(filterWidgetLayout);
 	}
 
-	hiddenWidgetLayout = new QBoxLayout(QBoxLayout::Direction::LeftToRight);
+	auto* hiddenWidgetLayout = new QBoxLayout(QBoxLayout::Direction::LeftToRight);
 	hiddenWidgetLayout->setContentsMargins(0, 0, 0, 0);
 	hiddenWidgetLayout->setSpacing(0);
 
@@ -306,11 +310,6 @@ void FileBrowser::saveDirectoriesStates()
 	}
 }
 	
-void FileBrowser::restoreDirectoriesStates()
-{
-	expandItems(m_savedExpandedDirs);
-}
-
 void FileBrowser::onSearch(const QString& filter)
 {
 	if (filter.isEmpty())
@@ -418,23 +417,14 @@ void FileBrowser::reloadTree()
 			const QFileInfo fi(extraPath);
 			const QString label = fi.fileName().isEmpty()
 				? extraPath : fi.fileName();
-			Directory* rootDir = nullptr;
-			if (fi.exists() && fi.isDir())
-			{
-				rootDir = new Directory(label, fi.absolutePath(), m_filter);
-				rootDir->setData(0, Qt::UserRole, extraPath);
-				rootDir->setToolTip(0, tr("%1 (Custom library folder — right-click to remove)")
-					.arg(extraPath));
-				rootDir->update();
-			}
-			else
-			{
-				rootDir = new Directory(label + tr(" (missing)"),
-					fi.absolutePath(), m_filter);
-				rootDir->setData(0, Qt::UserRole, extraPath);
-				rootDir->setToolTip(0, tr("%1 (Unavailable folder — right-click to remove)")
-					.arg(extraPath));
-			}
+			const bool available = fi.exists() && fi.isDir();
+			auto* rootDir = new Directory(label + (available ? QString() : tr(" (missing)")),
+				fi.absolutePath(), m_filter);
+			rootDir->setData(0, Qt::UserRole, extraPath);
+			rootDir->setToolTip(0, available
+				? tr("%1 (Custom library folder — right-click to remove)").arg(extraPath)
+				: tr("%1 (Unavailable folder — right-click to remove)").arg(extraPath));
+			if (available) { rootDir->update(); }
 			if (parent != nullptr)
 			{
 				parent->addChild(rootDir);
@@ -445,14 +435,21 @@ void FileBrowser::reloadTree()
 			}
 		};
 
-		const bool groupedContent = !m_userDir.isEmpty()
-			&& !m_factoryDir.isEmpty();
-		if (groupedContent)
+		const bool showUser = m_showUserContent == nullptr
+			|| m_showUserContent->isChecked();
+		const bool showFactory = m_showFactoryContent == nullptr
+			|| m_showFactoryContent->isChecked();
+		const auto addExtraRoots = [&](QTreeWidgetItem* parent) {
+			if (!m_libraryCategory.has_value()) { return; }
+			for (const QString& extraPath :
+				WorkstationPaths::instance().additionalPaths(*m_libraryCategory))
+			{
+				addExtraRoot(parent, extraPath);
+			}
+		};
+
+		if (!m_userDir.isEmpty() && !m_factoryDir.isEmpty())
 		{
-			const bool showUser = m_showUserContent == nullptr
-				|| m_showUserContent->isChecked();
-			const bool showFactory = m_showFactoryContent == nullptr
-				|| m_showFactoryContent->isChecked();
 			const auto makeGroup = [&](const QString& label, const QString& kind,
 				const QPixmap& icon, bool expanded)
 			{
@@ -496,23 +493,9 @@ void FileBrowser::reloadTree()
 				}
 			}
 
-			if (m_libraryCategory.has_value() && showUser)
-			{
-				const QStringList extraRoots =
-					WorkstationPaths::instance().additionalPaths(*m_libraryCategory);
-				for (const QString& extraPath : extraRoots)
-				{
-					addExtraRoot(userGroup, extraPath);
-				}
-			}
-			if (userGroup != nullptr)
-			{
-				sortContainerChildren(userGroup);
-			}
-			if (factoryGroup != nullptr)
-			{
-				sortContainerChildren(factoryGroup);
-			}
+			if (showUser) { addExtraRoots(userGroup); }
+			if (userGroup != nullptr) { sortContainerChildren(userGroup); }
+			if (factoryGroup != nullptr) { sortContainerChildren(factoryGroup); }
 		}
 		else
 		{
@@ -520,20 +503,8 @@ void FileBrowser::reloadTree()
 			{
 				addItems(path);
 			}
-			if (m_libraryCategory.has_value()
-				&& (!m_showUserContent || m_showUserContent->isChecked()))
-			{
-				const QStringList extraRoots =
-					WorkstationPaths::instance().additionalPaths(*m_libraryCategory);
-				for (const QString& extraPath : extraRoots)
-				{
-					addExtraRoot(nullptr, extraPath);
-				}
-			}
-			if (!m_dirsAsItems)
-			{
-				sortTopLevelItems(m_fileBrowserTreeWidget);
-			}
+			if (showUser) { addExtraRoots(nullptr); }
+			sortTopLevelItems(m_fileBrowserTreeWidget);
 		}
 		break;
 	}
@@ -541,7 +512,7 @@ void FileBrowser::reloadTree()
 
 	if (m_filterEdit->text().isEmpty())
 	{
-		restoreDirectoriesStates();
+		expandItems(m_savedExpandedDirs);
 	}
 	else
 	{
@@ -601,52 +572,26 @@ void FileBrowser::giveFocusToFilter()
 
 void FileBrowser::addItems(const QString & path, QTreeWidgetItem* parent )
 {
-	const auto appendChild = [&](QTreeWidgetItem* item)
-	{
-		if (parent != nullptr)
-		{
-			parent->addChild(item);
-		}
-		else
-		{
-			m_fileBrowserTreeWidget->addTopLevelItem(item);
-		}
+	const auto appendChild = [&](QTreeWidgetItem* item) {
+		if (parent) { parent->addChild(item); }
+		else { m_fileBrowserTreeWidget->addTopLevelItem(item); }
 	};
-	const auto insertChild = [&](int index, QTreeWidgetItem* item)
-	{
-		if (parent != nullptr)
-		{
-			parent->insertChild(index, item);
-		}
-		else
-		{
-			m_fileBrowserTreeWidget->insertTopLevelItem(index, item);
-		}
+	const auto insertChild = [&](int index, QTreeWidgetItem* item) {
+		if (parent) { parent->insertChild(index, item); }
+		else { m_fileBrowserTreeWidget->insertTopLevelItem(index, item); }
 	};
-	const auto childCount = [&]()
-	{
-		return parent != nullptr ? parent->childCount()
-			: m_fileBrowserTreeWidget->topLevelItemCount();
+	const auto childCount = [&]() {
+		return parent ? parent->childCount() : m_fileBrowserTreeWidget->topLevelItemCount();
 	};
-	const auto childAt = [&](int index)
-	{
-		return parent != nullptr ? parent->child(index)
-			: m_fileBrowserTreeWidget->topLevelItem(index);
+	const auto childAt = [&](int index) {
+		return parent ? parent->child(index) : m_fileBrowserTreeWidget->topLevelItem(index);
 	};
-
-	if( m_dirsAsItems )
-	{
-		appendChild( new Directory( path, QString(), m_filter ) );
-		return;
-	}
 
 	// try to add all directories from file system alphabetically into the tree
 	QDir cdir(path);
 	if (!cdir.isReadable()) { return; }
 	QFileInfoList entries = cdir.entryInfoList(
-		m_filter.split(' '),
-		dirFilters(),
-		QDir::LocaleAware | QDir::DirsFirst | QDir::Name | QDir::IgnoreCase);
+		m_filter.split(' '), dirFilters(), sortFlags());
 	for (const auto& entry : entries)
 	{
 		QString fileName = entry.fileName();
@@ -817,7 +762,7 @@ void FileBrowserTreeWidget::keyPressEvent(QKeyEvent * ke )
 
 	// Try to get the currently selected item as a FileItem
 	auto file = dynamic_cast<FileItem*>(currentItem());
-	// If it's null (folder, separator, etc.), there's nothing left for us to do
+	// If it's null (folder, etc.), there's nothing left for us to do
 	if (file == nullptr) { return; }
 
 	// When moving to a new sound, preview it. Skip presets, they can play forever

@@ -200,6 +200,100 @@ private slots:
 		const auto multiband = classifyPluginFamily(QStringLiteral("Multiband Compressor Mono"));
 		QVERIFY(compressor.familyKey != multiband.familyKey);
 	}
+
+	void buildsFlattenedSingleFamilyGroups()
+	{
+		const QVector<PluginGroupEntry> entries = {
+			{ QStringLiteral("LSP Compressor Stereo"), QStringLiteral("LV2"),
+				QStringLiteral("LSP LV2") },
+			{ QStringLiteral("LSP Compressor Mono"), QStringLiteral("LV2"),
+				QStringLiteral("LSP LV2") }
+		};
+		const QVector<PluginTreeNode> tree = buildPluginGroupTree(entries);
+		QCOMPARE(tree.size(), 1);
+		const PluginTreeNode& family = tree.first();
+		QVERIFY(family.kind == PluginTreeNode::Kind::Family);
+		QCOMPARE(family.label, QStringLiteral("LSP Compressor (2)"));
+		QCOMPARE(family.toolTip, QStringLiteral("Expand to show 2 related variants"));
+		QCOMPARE(family.pluginCount, 2);
+		QCOMPARE(family.formats, QStringList{QStringLiteral("LV2")});
+		QCOMPARE(family.children.size(), 2);
+		QCOMPARE(family.children[0].label, QStringLiteral("LSP Compressor Mono"));
+		QCOMPARE(family.children[0].entryIndex, 1);
+		QCOMPARE(family.children[1].label, QStringLiteral("LSP Compressor Stereo"));
+		QCOMPARE(family.children[1].entryIndex, 0);
+	}
+
+	void buildsPublisherGroupsAcrossFamilies()
+	{
+		const QVector<PluginGroupEntry> entries = {
+			{ QStringLiteral("Calf Compressor"), QStringLiteral("LV2"),
+				QStringLiteral("Calf Studio Gear") },
+			{ QStringLiteral("Calf Analyzer"), QStringLiteral("LV2"),
+				QStringLiteral("Calf Studio Gear") }
+		};
+		const QVector<PluginTreeNode> tree = buildPluginGroupTree(entries);
+		QCOMPARE(tree.size(), 1);
+		const PluginTreeNode& publisher = tree.first();
+		QVERIFY(publisher.kind == PluginTreeNode::Kind::Publisher);
+		QCOMPARE(publisher.label, QStringLiteral("Calf (2)"));
+		QCOMPARE(publisher.toolTip,
+			QStringLiteral("Expand to show 2 plugins from this publisher"));
+		QCOMPARE(publisher.pluginCount, 2);
+		QCOMPARE(publisher.formats, QStringList{QStringLiteral("LV2")});
+		QCOMPARE(publisher.children.size(), 2);
+		QCOMPARE(publisher.children[0].label, QStringLiteral("Calf Analyzer"));
+		QCOMPARE(publisher.children[0].entryIndex, 1);
+		QCOMPARE(publisher.children[1].label, QStringLiteral("Calf Compressor"));
+		QCOMPARE(publisher.children[1].entryIndex, 0);
+	}
+
+	void groupsAcrossFormatsOnlyWhenRequested()
+	{
+		const QVector<PluginGroupEntry> entries = {
+			{ QStringLiteral("Calf Analyzer"), QStringLiteral("LV2"),
+				QStringLiteral("Calf Studio Gear") },
+			{ QStringLiteral("Calf Analyzer LADSPA"), QStringLiteral("LADSPA"),
+				QStringLiteral("Krzysztof Foltman") }
+		};
+
+		const QVector<PluginTreeNode> merged = buildPluginGroupTree(entries, true);
+		QCOMPARE(merged.size(), 1);
+		const PluginTreeNode& family = merged.first();
+		QVERIFY(family.kind == PluginTreeNode::Kind::Family);
+		QCOMPARE(family.label, QStringLiteral("Calf Analyzer (2)"));
+		QCOMPARE(family.formats,
+			(QStringList{QStringLiteral("LADSPA"), QStringLiteral("LV2")}));
+		QCOMPARE(family.children.size(), 2);
+		QCOMPARE(family.children[0].label, QStringLiteral("Calf Analyzer"));
+		QCOMPARE(family.children[1].label, QStringLiteral("Calf Analyzer LADSPA"));
+
+		const QVector<PluginTreeNode> perVendor = buildPluginGroupTree(entries, false);
+		QCOMPARE(perVendor.size(), 1);
+		QVERIFY(perVendor.first().kind == PluginTreeNode::Kind::Publisher);
+		QCOMPARE(perVendor.first().label, QStringLiteral("Calf (2)"));
+		QCOMPARE(perVendor.first().children.size(), 2);
+		QCOMPARE(perVendor.first().children[0].label, QStringLiteral("Calf Analyzer"));
+		QCOMPARE(perVendor.first().children[1].label, QStringLiteral("Calf Analyzer LADSPA"));
+	}
+
+	void flattensSinglePluginToItem()
+	{
+		const QVector<PluginGroupEntry> entries = {
+			{ QStringLiteral("LSP Latency Meter"), QStringLiteral("LV2"),
+				QStringLiteral("LSP LV2") }
+		};
+		const QVector<PluginTreeNode> tree = buildPluginGroupTree(entries);
+		QCOMPARE(tree.size(), 1);
+		const PluginTreeNode& item = tree.first();
+		QVERIFY(item.kind == PluginTreeNode::Kind::Item);
+		QCOMPARE(item.label, QStringLiteral("LSP Latency Meter"));
+		QCOMPARE(item.entryIndex, 0);
+		QCOMPARE(item.pluginCount, 1);
+		QCOMPARE(item.formats, QStringList{QStringLiteral("LV2")});
+		QVERIFY(item.toolTip.isEmpty());
+		QVERIFY(item.children.isEmpty());
+	}
 };
 
 QTEST_GUILESS_MAIN(PluginGroupingTest)

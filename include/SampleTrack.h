@@ -54,7 +54,7 @@ class SampleTrackWindow;
 } // namespace gui
 
 
-class SampleTrack : public Track
+class SampleTrack : public Track, public TrackBusState
 {
 	Q_OBJECT
 public:
@@ -164,17 +164,10 @@ public slots:
 	void updateChannelLayout();
 
 private:
-	auto lookupAssignedInput(QString& id) const -> std::optional<AudioInputSource>;
+	auto lookupAssignedInput(QString& id, bool* anyInputs = nullptr) const
+		-> std::optional<AudioInputSource>;
+	auto inputState(float* peak) const -> QString;
 
-	FloatModel m_volumeModel;
-	FloatModel m_panningModel;
-	FloatModel m_surroundFrontBackModel;
-	FloatModel m_lfeSendModel;
-	FloatModel m_surroundHeightModel;
-	IntModel m_mixerChannelModel;
-	ComboBoxModel m_channelLayoutModel;
-	std::vector<AudioChannelLayout> m_layoutChoices;
-	AudioBusHandle m_audioBusHandle;
 	bool m_isPlaying;
 	std::atomic_bool m_recording{false};
 	std::atomic_int m_recordChannel{0};

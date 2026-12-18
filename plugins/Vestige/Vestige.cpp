@@ -25,7 +25,6 @@
 
 #include "Vestige.h"
 
-#include <QAction>
 #include <QDomDocument>
 #include <QDomElement>
 #include <QDropEvent>
@@ -34,12 +33,8 @@
 #include <QLabel>
 #include <QMenu>
 #include <QPushButton>
-#include <QSharedPointer>
 #include <QStringList>
-#include <QThread>
 #include <QVBoxLayout>
-#include <QVector>
-#include <QtGlobal>
 #include <memory>
 #include <utility>
 
@@ -51,19 +46,14 @@
 #include "Mixer.h"
 #include "FileDialog.h"
 #include "FontHelper.h"
-#include "GuiApplication.h"
 #include "InstrumentPlayHandle.h"
 #include "InstrumentTrack.h"
-#include "MainWindow.h"
 #include "MxmPluginBridge.h"
 #include "PathUtil.h"
-#include "PluginBusRouting.h"
 #include "PluginBusRoutingView.h"
 #include "PluginParameterPanel.h"
 #include "Song.h"
 #include "StringPairDrag.h"
-#include "SubWindow.h"
-#include "TextFloat.h"
 #include "Vst2ParameterView.h"
 #include "Vst2Plugin.h"
 #include "VstPlugin.h"
@@ -260,47 +250,21 @@ void VestigeInstrument::loadFile( const QString & _file )
 	closePlugin();
 	m_pluginDLL = relative;
 
-	gui::TextFloat * tf = nullptr;
-	if( gui::getGUI() != nullptr
-		&& QThread::currentThread() == gui::getGUI()->thread() )
-	{
-		tf = gui::TextFloat::displayMessage(
-				tr( "Loading plugin" ),
-				tr( "Please wait while loading the VST plugin..." ),
-				PLUGIN_NAME::getIconPixmap( "logo", 24, 24 ), 0 );
-	}
-
 	{
 		QMutexLocker lock( &m_pluginMutex );
-		auto plugin = QSharedPointer<VstPlugin>( new VstPlugin( m_pluginDLL ) );
-		if( plugin->failed() )
+		const Vst2LoadOptions options{ tr( "Loading plugin" ),
+			tr( "Please wait while loading the VST plugin..." ) };
+		const Vst2LoadStatus status = loadVst2Bridge( this, m_pluginDLL,
+			m_bridge, m_vst2, options );
+		if( status != Vst2LoadStatus::Loaded )
 		{
-			collectErrorForUI( VstPlugin::tr( "The VST plugin %1 could not be loaded." )
-				.arg( m_pluginDLL ) );
 			m_pluginDLL.clear();
 			lock.unlock();
-			delete tf;
 			emit dataChanged();
 			return;
 		}
 
-		m_bridge = std::make_unique<MxmPluginBridge>( this,
-			std::make_unique<Vst2Plugin>( plugin ) );
-		m_vst2 = static_cast<Vst2Plugin*>( m_bridge->plugin() );
-		m_bridge->init();
-		if( !m_bridge->isValid() )
-		{
-			m_bridge.reset();
-			m_vst2 = nullptr;
-			collectErrorForUI( VstPlugin::tr( "The VST plugin %1 could not be loaded." )
-				.arg( m_pluginDLL ) );
-			m_pluginDLL.clear();
-			lock.unlock();
-			delete tf;
-			emit dataChanged();
-			return;
-		}
-
+		VstPlugin* plugin = vstPlugin();
 		if( !( instrumentTrack() != nullptr && instrumentTrack()->isPreviewMode() )
 			&& !s_suppressNativeEditorShow )
 		{
@@ -324,7 +288,6 @@ void VestigeInstrument::loadFile( const QString & _file )
 		mixer->refreshPluginBusRoutes();
 	}
 	emit dataChanged();
-	delete tf;
 }
 
 
@@ -392,30 +355,6 @@ void VestigeInstrument::closePlugin( void )
 	{
 		emit dataChanged();
 	}
-}
-
-
-
-
-VstPlugin* VestigeInstrument::vstPlugin() const
-{
-	return m_vst2 != nullptr ? m_vst2->vstPlugin() : nullptr;
-}
-
-
-
-
-auto VestigeInstrument::pluginBridge() -> MxmPluginBridge*
-{
-	return m_bridge.get();
-}
-
-
-
-
-auto VestigeInstrument::pluginBridge() const -> const MxmPluginBridge*
-{
-	return m_bridge.get();
 }
 
 

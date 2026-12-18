@@ -25,9 +25,9 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 #include <iostream>
 #include <memory>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -77,62 +77,86 @@ auto deviceName(const PaDeviceInfo* info) -> QString
 }
 
 //! Distinguishes otherwise identical devices that a host API exposes twice.
-auto duplicateIndex(PaDeviceIndex index, const PaDeviceInfo* info) -> int
+class DeviceDuplicateCounter
 {
-	auto duplicates = 0;
-	for (PaDeviceIndex other = 0; other < index; ++other)
+public:
+	auto next(const PaDeviceInfo* info) -> int
 	{
-		const auto* otherInfo = Pa_GetDeviceInfo(other);
-		if (otherInfo && otherInfo->hostApi == info->hostApi
-			&& otherInfo->name && info->name
-			&& std::strcmp(otherInfo->name, info->name) == 0)
-		{
-			++duplicates;
-		}
+		if (!info || !info->name) { return 0; }
+		auto key = std::to_string(static_cast<int>(info->hostApi));
+		key += ':';
+		key += info->name;
+		return m_counts[key]++;
 	}
-	return duplicates;
-}
+
+private:
+	std::unordered_map<std::string, int> m_counts;
+};
 
 //! Stable identity independent of PortAudio's device enumeration order.
-auto inputSourceId(PaDeviceIndex index) -> QString
+auto inputSourceId(const PaDeviceInfo* info, int duplicate, QString* label = nullptr) -> QString
 {
-	const auto* info = Pa_GetDeviceInfo(index);
-	if (!info) { return {}; }
-
-	auto id = QStringLiteral("portaudio:%1:%2").arg(
-		hostApiName(info->hostApi), deviceName(info));
-	const auto duplicate = duplicateIndex(index, info);
+	const auto name = deviceName(info);
+	const auto host = hostApiName(info->hostApi);
+	auto id = QStringLiteral("portaudio:%1:%2").arg(host, name);
 	if (duplicate > 0) { id += QStringLiteral("#%1").arg(duplicate + 1); }
+	if (label)
+	{
+		*label = QStringLiteral("%1 (%2)").arg(name, host);
+		if (duplicate > 0) { *label += QStringLiteral(" #%1").arg(duplicate + 1); }
+	}
 	return id;
 }
 
-auto inputSourceLabel(PaDeviceIndex index) -> QString
-{
-	const auto* info = Pa_GetDeviceInfo(index);
-	if (!info) { return {}; }
+constexpr auto MaxTrackInputChannels = mxm::ch_cnt_t{8};
 
-	auto label = QStringLiteral("%1 (%2)").arg(
-		deviceName(info), hostApiName(info->hostApi));
-	const auto duplicate = duplicateIndex(index, info);
-	if (duplicate > 0) { label += QStringLiteral(" #%1").arg(duplicate + 1); }
-	return label;
+//! Appends an endpoint plus all mono and stereo pair variants for one device.
+void appendDeviceInputSources(std::vector<mxm::AudioInputSource>& sources,
+	const QString& endpointId, const QString& variantBaseId, const QString& label,
+	int maxInputChannels, bool systemDefault)
+{
+	const auto channels = static_cast<mxm::ch_cnt_t>(std::min(maxInputChannels, 2));
+	sources.push_back(mxm::makeAudioInputSource(
+		endpointId, label, channels, {endpointId}));
+	const auto available = std::min(maxInputChannels, static_cast<int>(MaxTrackInputChannels));
+	for (auto channel = 0; channel < available; ++channel)
+	{
+		const auto firstPort = QString::number(channel + 1);
+		const auto monoLabel = systemDefault
+			? QObject::tr("System Default — Input %1").arg(channel + 1)
+			: QStringLiteral("%1 — Input %2").arg(label).arg(channel + 1);
+		sources.push_back(mxm::makeAudioInputSource(
+			variantBaseId + QStringLiteral(":mono:%1").arg(channel + 1),
+			monoLabel, 1, {endpointId, firstPort}));
+		for (auto second = channel + 1; second < available; ++second)
+		{
+			const auto pairLabel = systemDefault
+				? QObject::tr("System Default — Inputs %1 / %2").arg(channel + 1).arg(second + 1)
+				: QStringLiteral("%1 — Inputs %2 / %3")
+					.arg(label).arg(channel + 1).arg(second + 1);
+			sources.push_back(mxm::makeAudioInputSource(
+				variantBaseId + QStringLiteral(":pair:%1:%2").arg(channel + 1).arg(second + 1),
+				pairLabel, 2,
+				{endpointId, firstPort, QString::number(second + 1)}));
+		}
+	}
 }
 
 auto findInputDevice(const QString& id) -> PaDeviceIndex
 {
 	const auto deviceCount = Pa_GetDeviceCount();
+	auto duplicates = DeviceDuplicateCounter{};
 	for (PaDeviceIndex index = 0; index < deviceCount; ++index)
 	{
 		const auto* info = Pa_GetDeviceInfo(index);
-		if (info && info->maxInputChannels > 0 && inputSourceId(index) == id)
+		const auto duplicate = duplicates.next(info);
+		if (info && info->maxInputChannels > 0 && inputSourceId(info, duplicate) == id)
 		{
 			return index;
 		}
 	}
 	return paNoDevice;
 }
-
-constexpr auto MaxTrackInputChannels = mxm::ch_cnt_t{8};
 
 } // namespace
 
@@ -342,59 +366,22 @@ auto AudioPortAudio::inputSources() const -> std::vector<AudioInputSource>
 		const auto* info = Pa_GetDeviceInfo(defaultInput);
 		if (info && info->maxInputChannels > 0)
 		{
-			const auto channels = static_cast<ch_cnt_t>(
-				std::min(info->maxInputChannels, 2));
-			sources.push_back(makeAudioInputSource(
-				QString::fromLatin1(SystemDefaultInputSourceId), QObject::tr("System Default"), channels,
-				{QString::fromLatin1(SystemDefaultInputSourceId)}));
-			const auto available = std::min(info->maxInputChannels, static_cast<int>(MaxTrackInputChannels));
-			for (auto channel = 0; channel < available; ++channel)
-			{
-				const auto endpoint = QString::number(channel + 1);
-				sources.push_back(makeAudioInputSource(
-					QStringLiteral("portaudio:system:mono:%1").arg(channel + 1),
-					QObject::tr("System Default — Input %1").arg(channel + 1), 1,
-					{QString::fromLatin1(SystemDefaultInputSourceId), endpoint}));
-				for (auto second = channel + 1; second < available; ++second)
-				{
-					sources.push_back(makeAudioInputSource(
-						QStringLiteral("portaudio:system:pair:%1:%2").arg(channel + 1).arg(second + 1),
-						QObject::tr("System Default — Inputs %1 / %2").arg(channel + 1).arg(second + 1), 2,
-						{QString::fromLatin1(SystemDefaultInputSourceId), QString::number(channel + 1),
-							QString::number(second + 1)}));
-				}
-			}
+			appendDeviceInputSources(sources, QString::fromLatin1(SystemDefaultInputSourceId),
+				QStringLiteral("portaudio:system"), QObject::tr("System Default"),
+				info->maxInputChannels, true);
 		}
 	}
 	const auto deviceCount = Pa_GetDeviceCount();
+	auto duplicates = DeviceDuplicateCounter{};
 	for (PaDeviceIndex index = 0; index < deviceCount; ++index)
 	{
 		const auto* info = Pa_GetDeviceInfo(index);
+		const auto duplicate = duplicates.next(info);
 		if (!info || info->maxInputChannels <= 0) { continue; }
 
-		const auto channels = static_cast<ch_cnt_t>(std::min(info->maxInputChannels, 2));
-		const auto id = inputSourceId(index);
-		const auto label = inputSourceLabel(index);
-		sources.push_back(makeAudioInputSource(
-			id,
-			label,
-			channels,
-			{id}));
-		const auto available = std::min(info->maxInputChannels, static_cast<int>(MaxTrackInputChannels));
-		for (auto channel = 0; channel < available; ++channel)
-		{
-			sources.push_back(makeAudioInputSource(
-				id + QStringLiteral(":mono:%1").arg(channel + 1),
-				QStringLiteral("%1 — Input %2").arg(label).arg(channel + 1), 1,
-				{id, QString::number(channel + 1)}));
-			for (auto second = channel + 1; second < available; ++second)
-			{
-				sources.push_back(makeAudioInputSource(
-					id + QStringLiteral(":pair:%1:%2").arg(channel + 1).arg(second + 1),
-					QStringLiteral("%1 — Inputs %2 / %3").arg(label).arg(channel + 1).arg(second + 1), 2,
-					{id, QString::number(channel + 1), QString::number(second + 1)}));
-			}
-		}
+		auto label = QString{};
+		const auto id = inputSourceId(info, duplicate, &label);
+		appendDeviceInputSources(sources, id, id, label, info->maxInputChannels, false);
 	}
 	return sources;
 }

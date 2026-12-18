@@ -120,6 +120,27 @@ private:
 	Kind m_kind;
 };
 
+const QString kBadgeSurroundStyle = QStringLiteral(
+	"QToolButton { background: #14281f; color: #3be88c; border: 1px solid #0ad45c;"
+	" border-radius: 3px; font-size: 10px; font-weight: bold; padding: 0px 6px; }"
+	"QToolButton:hover { background: #1b382a; }");
+const QString kBadgeMonoStyle = QStringLiteral(
+	"QToolButton { background: #1c2430; color: #8ab4f8; border: 1px solid #446491;"
+	" border-radius: 3px; font-size: 10px; font-weight: bold; padding: 0px 6px; }"
+	"QToolButton:hover { background: #253040; }");
+const QString kBadgeStereoStyle = QStringLiteral(
+	"QToolButton { background: #1c2330; color: #c4d2e5; border: 1px solid #35455e;"
+	" border-radius: 3px; font-size: 10px; font-weight: bold; padding: 0px 6px; }"
+	"QToolButton:hover { background: #263143; color: #e2eaf5; border-color: #2ee6d6; }");
+const QString kHrtfOnStyle = QStringLiteral(
+	"QToolButton { background: #132836; color: #56ccf2; border: 1px solid #38bdf8;"
+	" border-radius: 3px; font-size: 9px; font-weight: bold; padding: 0px 5px; }"
+	"QToolButton:hover { background: #1a374a; }");
+const QString kHrtfOffStyle = QStringLiteral(
+	"QToolButton { background: #1c2330; color: #c4d2e5; border: 1px solid #35455e;"
+	" border-radius: 3px; font-size: 9px; font-weight: bold; padding: 0px 5px; }"
+	"QToolButton:hover { background: #263143; color: #e2eaf5; border-color: #2ee6d6; }");
+
 } // namespace
 
 MixerChannelView::MixerChannelView(QWidget* parent, MixerView* mixerView, int channelIndex)
@@ -643,27 +664,8 @@ void MixerChannelView::updateChannelLayoutUi()
 
 	const bool surround = layout.channels() > DEFAULT_CHANNELS;
 	const bool mono = layout.channels() == 1;
-	if (surround)
-	{
-		m_layoutBadge->setStyleSheet(QStringLiteral(
-			"QToolButton { background: #14281f; color: #3be88c; border: 1px solid #0ad45c;"
-			" border-radius: 3px; font-size: 10px; font-weight: bold; padding: 0px 6px; }"
-			"QToolButton:hover { background: #1b382a; }"));
-	}
-	else if (mono)
-	{
-		m_layoutBadge->setStyleSheet(QStringLiteral(
-			"QToolButton { background: #1c2430; color: #8ab4f8; border: 1px solid #446491;"
-			" border-radius: 3px; font-size: 10px; font-weight: bold; padding: 0px 6px; }"
-			"QToolButton:hover { background: #253040; }"));
-	}
-	else
-	{
-		m_layoutBadge->setStyleSheet(QStringLiteral(
-			"QToolButton { background: #1c2330; color: #c4d2e5; border: 1px solid #35455e;"
-			" border-radius: 3px; font-size: 10px; font-weight: bold; padding: 0px 6px; }"
-			"QToolButton:hover { background: #263143; color: #e2eaf5; border-color: #2ee6d6; }"));
-	}
+	m_layoutBadge->setStyleSheet(surround ? kBadgeSurroundStyle
+		: (mono ? kBadgeMonoStyle : kBadgeStereoStyle));
 
 	updateHrtfUi();
 	updateGeometry();
@@ -683,10 +685,7 @@ void MixerChannelView::updateHrtfUi()
 	}
 	if (enabled)
 	{
-		m_hrtfButton->setStyleSheet(QStringLiteral(
-			"QToolButton { background: #132836; color: #56ccf2; border: 1px solid #38bdf8;"
-			" border-radius: 3px; font-size: 9px; font-weight: bold; padding: 0px 5px; }"
-			"QToolButton:hover { background: #1a374a; }"));
+		m_hrtfButton->setStyleSheet(kHrtfOnStyle);
 		m_hrtfButton->setToolTip(tr("HRTF Binaural Monitoring: ON\n"
 			"Spatializing %1 surround output for stereo headphones.\n"
 			"Does not affect native surround project export.")
@@ -694,10 +693,7 @@ void MixerChannelView::updateHrtfUi()
 	}
 	else
 	{
-		m_hrtfButton->setStyleSheet(QStringLiteral(
-			"QToolButton { background: #1c2330; color: #c4d2e5; border: 1px solid #35455e;"
-			" border-radius: 3px; font-size: 9px; font-weight: bold; padding: 0px 5px; }"
-			"QToolButton:hover { background: #263143; color: #e2eaf5; border-color: #2ee6d6; }"));
+		m_hrtfButton->setStyleSheet(kHrtfOffStyle);
 		m_hrtfButton->setToolTip(tr("HRTF Binaural Monitoring: OFF\n"
 			"Enable for headphone-accurate surround spatialization during playback."));
 	}

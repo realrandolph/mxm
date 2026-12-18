@@ -305,11 +305,12 @@ void SampleTrackView::updateRecordingControls()
 	track->updateRecordingClipLength();
 	const auto audioDevice = Engine::audioEngine()->audioDev();
 	const bool captureAvailable = audioDevice && audioDevice->supportsCapture();
-	const auto assignmentStatus = track->inputAssignmentStatus();
+	auto peak = 0.f;
+	const auto assignmentStatus = track->inputState(&peak);
 	updateRecordButton(m_recordButton, track, track->isRecording(), true,
 		!assignmentStatus.isEmpty() && captureAvailable ? assignmentStatus : QString{});
 
-	const auto inputLevel = std::clamp(track->inputPeak(), 0.f, 1.f);
+	const auto inputLevel = std::clamp(peak, 0.f, 1.f);
 	m_inputLevelMeter->setValue(static_cast<int>(std::round(inputLevel * 100.f)));
 }
 

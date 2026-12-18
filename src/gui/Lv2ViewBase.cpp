@@ -26,14 +26,10 @@
 
 #ifdef MXM_HAVE_LV2
 
-#include <QAction>
-#include <QComboBox>
 #include <QHBoxLayout>
 #include <QLabel>
-#include <QLineEdit>
 #include <QPushButton>
 #include <QSignalBlocker>
-#include <QVBoxLayout>
 #include <lilv/lilv.h>
 #include <lv2/core/lv2.h>
 #include <lv2/port-groups/port-groups.h>
@@ -51,6 +47,7 @@
 #include "Lv2Manager.h"
 #include "Lv2Proc.h"
 #include "Lv2Ports.h"
+#include "ParameterPanelScaffold.h"
 #ifdef MXM_HAVE_LV2_UI
 #include "Lv2UiHost.h"
 #endif
@@ -175,79 +172,20 @@ Lv2ViewBase::Lv2ViewBase(QWidget* meAsWidget, Lv2ControlBase *ctrlBase) :
 	m_ctrlBase(ctrlBase),
 	m_helpWindowEventFilter(this)
 {
-	auto rootLayout = new QVBoxLayout(meAsWidget);
-	rootLayout->setContentsMargins(6, 6, 6, 4);
-	rootLayout->setSpacing(6);
-
-	auto btnBox = new QHBoxLayout();
-	btnBox->setContentsMargins(0, 0, 0, 0);
-	btnBox->setSpacing(6);
-
 	m_procView = new Lv2ViewProc(meAsWidget, ctrlBase->control(0), ctrlBase->world(), m_colNum);
-	m_scrollArea = new ControlScrollArea(meAsWidget);
+	auto refresh = [this]
+	{
+		m_procView->setFilterText(m_scaffold->filterText());
+		m_procView->setGroupFilter(m_scaffold->groupFilter());
+		m_scrollArea->updateGeometry();
+	};
+	m_scaffold = new ParameterPanelScaffold(meAsWidget,
+		QObject::tr("Filter visible plugin parameters by name"), refresh, refresh, true);
+	m_scrollArea = m_scaffold->scrollArea();
 	m_scrollArea->setWidget(m_procView);
-
-	if (m_procView->controlCount() >= 6)
-	{
-		m_searchEdit = new QLineEdit(meAsWidget);
-		m_searchEdit->setPlaceholderText(QObject::tr("Filter controls..."));
-		m_searchEdit->setClearButtonEnabled(true);
-		m_searchEdit->addAction(embed::getIconPixmap("zoom"), QLineEdit::LeadingPosition);
-		m_searchEdit->setFont(adjustedToPixelSize(m_searchEdit->font(), SMALL_FONT_SIZE));
-		m_searchEdit->setMinimumWidth(110);
-		m_searchEdit->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-		m_searchEdit->setToolTip(QObject::tr("Filter visible plugin parameters by name"));
-		m_searchEdit->setAccessibleName(QObject::tr("Filter plugin controls"));
-		QObject::connect(m_searchEdit, &QLineEdit::textChanged, m_procView,
-			[this](const QString& text)
-			{
-				m_procView->setFilterText(text);
-				if (m_scrollArea)
-				{
-					m_scrollArea->updateGeometry();
-				}
-			});
-		btnBox->addWidget(m_searchEdit, 1);
-	}
-	else
-	{
-		btnBox->addStretch(1);
-	}
-
-	const QStringList portGroups = m_procView->groups();
-	if (portGroups.size() >= 2)
-	{
-		m_groupCombo = new QComboBox(meAsWidget);
-		m_groupCombo->setFont(adjustedToPixelSize(m_groupCombo->font(), SMALL_FONT_SIZE));
-		m_groupCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-		m_groupCombo->setMinimumContentsLength(10);
-		m_groupCombo->setMaximumWidth(145);
-		m_groupCombo->setToolTip(QObject::tr("Jump to or filter by plugin parameter group"));
-		m_groupCombo->setAccessibleName(QObject::tr("Parameter group filter"));
-		m_groupCombo->addItem(QObject::tr("All groups"), QString());
-		for (const QString& grp : portGroups)
-		{
-			m_groupCombo->addItem(grp, grp);
-		}
-		QObject::connect(m_groupCombo, qOverload<int>(&QComboBox::currentIndexChanged), m_procView,
-			[this](int idx)
-			{
-				const QString selected = (idx >= 0) ? m_groupCombo->itemData(idx).toString() : QString();
-				m_procView->setGroupFilter(selected);
-				if (m_scrollArea)
-				{
-					m_scrollArea->updateGeometry();
-				}
-			});
-		btnBox->addWidget(m_groupCombo, 0);
-	}
-
-	if (/* DISABLES CODE */ (false))
-	{
-		m_reloadPluginButton = new QPushButton(QObject::tr("Reload Plugin"),
-			meAsWidget);
-		btnBox->addWidget(m_reloadPluginButton, 0);
-	}
+	m_scaffold->setSearchVisible(m_procView->controlCount() >= ParameterPanelScaffold::SearchThreshold);
+	m_scaffold->setGroups(m_procView->groups(), QObject::tr("All groups"));
+	auto btnBox = m_scaffold->headerLayout();
 
 #ifdef MXM_HAVE_LV2_UI
 	// Native LV2 UIs stay synchronized across all backing DSP instances,
@@ -299,8 +237,6 @@ Lv2ViewBase::Lv2ViewBase(QWidget* meAsWidget, Lv2ControlBase *ctrlBase) :
 	}
 
 	m_buttonLayout = btnBox;
-	rootLayout->addLayout(btnBox, 0);
-	rootLayout->addWidget(m_scrollArea, 1);
 
 	ctrlBase->setUiCloseCallback([this]() { closeNativeUi(); });
 }

@@ -171,6 +171,7 @@ private:
 	};
 
 	bool updateChannelPeak(ChannelMeter& meter, float fPeak);
+	void updatePeak(int channel, float fPeak);
 	void updateToolTipText();
 	int minimumWidthForLayout() const;
 

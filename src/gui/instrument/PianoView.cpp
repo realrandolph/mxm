@@ -115,138 +115,65 @@ PianoView::PianoView(QWidget *parent)
 
 static int getKeyOffsetFromKeyEvent( QKeyEvent * _ke )
 {
-	// TODO: check the scan codes for ',' = c, 'L' = c#, '.' = d, ':' = d#,
-	// '/' = d, '[' = f', '=' = f'#, ']' = g' - Paul's additions
 #ifdef MXM_BUILD_APPLE
 	const int k = _ke->nativeVirtualKey();
 #else
 	const int k = _ke->nativeScanCode();
 #endif
 
+	// Each entry maps a platform scan/key code to a semitone offset from C.
 #ifdef MXM_BUILD_WIN32
-	switch( k )
+	constexpr std::array winKeyMap{
+		std::pair{44, 0}, std::pair{31, 1}, std::pair{45, 2}, std::pair{32, 3},
+		std::pair{46, 4}, std::pair{47, 5}, std::pair{34, 6}, std::pair{48, 7},
+		std::pair{35, 8}, std::pair{49, 9}, std::pair{36, 10}, std::pair{50, 11},
+		std::pair{51, 12}, std::pair{38, 13}, std::pair{52, 14}, std::pair{39, 15},
+		std::pair{53, 16}, std::pair{16, 12}, std::pair{3, 13}, std::pair{17, 14},
+		std::pair{4, 15}, std::pair{18, 16}, std::pair{19, 17}, std::pair{6, 18},
+		std::pair{20, 19}, std::pair{7, 20}, std::pair{21, 21}, std::pair{8, 22},
+		std::pair{22, 23}, std::pair{23, 24}, std::pair{10, 25}, std::pair{24, 26},
+		std::pair{11, 27}, std::pair{25, 28}, std::pair{26, 29}, std::pair{13, 30},
+		std::pair{27, 31}
+	};
+	for (const auto& [scanCode, offset] : winKeyMap)
 	{
-		case 44: return 0; // Z  = C
-		case 31: return 1; // S  = C#
-		case 45: return 2; // X  = D
-		case 32: return 3; // D  = D#
-		case 46: return 4; // C  = E
-		case 47: return 5; // V  = F
-		case 34: return 6; // G  = F#
-		case 48: return 7; // B  = G
-		case 35: return 8; // H  = G#
-		case 49: return 9; // N  = A
-		case 36: return 10; // J = A#
-		case 50: return 11; // M = B
-		case 51: return 12; // , = c
-		case 38: return 13; // L = c#
-		case 52: return 14; // . = d
-		case 39: return 15; // ; = d#
-		//case 86: return 16; // / = e
-		case 53: return 16; // / = e
-		case 16: return 12; // Q = c
-		case 3: return 13; // 2 = c#
-		case 17: return 14; // W = d
-		case 4: return 15; // 3 = d#
-		case 18: return 16; // E = e
-		case 19: return 17; // R = f
-		case 6: return 18; // 5 = f#
-		case 20: return 19; // T = g
-		case 7: return 20; // 6 = g#
-		case 21: return 21; // Y = a
-		case 8: return 22; // 7 = a#
-		case 22: return 23; // U = b
-		case 23: return 24; // I = c'
-		case 10: return 25; // 9 = c'#
-		case 24: return 26; // O = d'
-		case 11: return 27; // 0 = d'#
-		case 25: return 28; // P = e'
-		case 26: return 29; // [
-		case 13: return 30; // =
-		case 27: return 31; // ]
+		if (k == scanCode) { return offset; }
 	}
 #endif // MXM_BUILD_WIN32
 
-// TODO: Simplify by moving remaining platforms into else block or split into dedicated headers
 #if defined(MXM_BUILD_LINUX) || defined(MXM_BUILD_OPENBSD) || defined(MXM_BUILD_FREEBSD) || defined(MXM_BUILD_CYGWIN)
-	switch( k )
+	constexpr std::array linuxKeyMap{
+		std::pair{52, 0}, std::pair{39, 1}, std::pair{53, 2}, std::pair{40, 3},
+		std::pair{54, 4}, std::pair{55, 5}, std::pair{42, 6}, std::pair{56, 7},
+		std::pair{43, 8}, std::pair{57, 9}, std::pair{44, 10}, std::pair{58, 11},
+		std::pair{59, 12}, std::pair{46, 13}, std::pair{60, 14}, std::pair{47, 15},
+		std::pair{61, 16}, std::pair{24, 12}, std::pair{11, 13}, std::pair{25, 14},
+		std::pair{12, 15}, std::pair{26, 16}, std::pair{27, 17}, std::pair{14, 18},
+		std::pair{28, 19}, std::pair{15, 20}, std::pair{29, 21}, std::pair{16, 22},
+		std::pair{30, 23}, std::pair{31, 24}, std::pair{18, 25}, std::pair{32, 26},
+		std::pair{19, 27}, std::pair{33, 28}, std::pair{34, 29}, std::pair{21, 30},
+		std::pair{35, 31}
+	};
+	for (const auto& [scanCode, offset] : linuxKeyMap)
 	{
-		case 52: return 0; // Z  = C
-		case 39: return 1; // S  = C#
-		case 53: return 2; // X  = D
-		case 40: return 3; // D  = D#
-		case 54: return 4; // C  = E
-		case 55: return 5; // V  = F
-		case 42: return 6; // G  = F#
-		case 56: return 7; // B  = G
-		case 43: return 8; // H  = G#
-		case 57: return 9; // N  = A
-		case 44: return 10; // J = A#
-		case 58: return 11; // M = B
-		case 59: return 12; // , = c
-		case 46: return 13; // L = c#
-		case 60: return 14; // . = d
-		case 47: return 15; // ; = d#
-		case 61: return 16; // / = e
-		case 24: return 12; // Q = c
-		case 11: return 13; // 2 = c#
-		case 25: return 14; // W = d
-		case 12: return 15; // 3 = d#
-		case 26: return 16; // E = e
-		case 27: return 17; // R = f
-		case 14: return 18; // 5 = f#
-		case 28: return 19; // T = g
-		case 15: return 20; // 6 = g#
-		case 29: return 21; // Y = a
-		case 16: return 22; // 7 = a#
-		case 30: return 23; // U = b
-		case 31: return 24; // I = c'
-		case 18: return 25; // 9 = c'#
-		case 32: return 26; // O = d'
-		case 19: return 27; // 0 = d'#
-		case 33: return 28; // P = e'
-		case 34: return 29; // [
-		case 21: return 30; // =
-		case 35: return 31; // ]
+		if (k == scanCode) { return offset; }
 	}
 #endif
 #ifdef MXM_BUILD_APPLE
-	switch( k )
+	constexpr std::array appleKeyMap{
+		std::pair{6, 0}, std::pair{1, 1}, std::pair{7, 2}, std::pair{2, 3},
+		std::pair{8, 4}, std::pair{9, 5}, std::pair{5, 6}, std::pair{11, 7},
+		std::pair{4, 8}, std::pair{45, 9}, std::pair{38, 10}, std::pair{46, 11},
+		std::pair{43, 12}, std::pair{37, 13}, std::pair{47, 14}, std::pair{41, 15},
+		std::pair{44, 16}, std::pair{12, 12}, std::pair{19, 13}, std::pair{13, 14},
+		std::pair{20, 15}, std::pair{14, 16}, std::pair{15, 17}, std::pair{23, 18},
+		std::pair{17, 19}, std::pair{22, 20}, std::pair{16, 21}, std::pair{26, 22},
+		std::pair{32, 23}, std::pair{34, 24}, std::pair{25, 25}, std::pair{31, 26},
+		std::pair{29, 27}, std::pair{35, 28}
+	};
+	for (const auto& [keyCode, offset] : appleKeyMap)
 	{
-		case 6: return 0; // Z  = C
-		case 1: return 1; // S  = C#
-		case 7: return 2; // X  = D
-		case 2: return 3; // D  = D#
-		case 8: return 4; // C  = E
-		case 9: return 5; // V  = F
-		case 5: return 6; // G  = F#
-		case 11: return 7; // B  = G
-		case 4: return 8; // H  = G#
-		case 45: return 9; // N  = A
-		case 38: return 10; // J = A#
-		case 46: return 11; // M = B
-		case 43: return 12; // , = c
-		case 37: return 13; // L = c#
-		case 47: return 14; // . = d
-		case 41: return 15; // ; = d#
-		case 44: return 16; // / = e
-		case 12: return 12; // Q = c
-		case 19: return 13; // 2 = c#
-		case 13: return 14; // W = d
-		case 20: return 15; // 3 = d#
-		case 14: return 16; // E = e
-		case 15: return 17; // R = f
-		case 23: return 18; // 5 = f#
-		case 17: return 19; // T = g
-		case 22: return 20; // 6 = g#
-		case 16: return 21; // Y = a
-		case 26: return 22; // 7 = a#
-		case 32: return 23; // U = b
-		case 34: return 24; // I = c'
-		case 25: return 25; // 9 = c'#
-		case 31: return 26; // O = d'
-		case 29: return 27; // 0 = d'#
-		case 35: return 28; // P = e'
+		if (k == keyCode) { return offset; }
 	}
 #endif // MXM_BUILD_APPLE
 
@@ -378,18 +305,7 @@ void PianoView::mousePressEvent(QMouseEvent *me)
 		int key_num = getKeyFromMouse(pos);
 		if (pos.y() > PIANO_BASE)
 		{
-			int y_diff = pos.y() - PIANO_BASE;
-			int velocity = static_cast<int>(
-				static_cast<float>(y_diff) / getKeyHeight(key_num) *
-				m_piano->instrumentTrack()->midiPort()->baseVelocity());
-			if (y_diff < 0)
-			{
-				velocity = 0;
-			}
-			else if (y_diff > getKeyHeight(key_num))
-			{
-				velocity = m_piano->instrumentTrack()->midiPort()->baseVelocity();
-			}
+			const int velocity = velocityAt(pos.y(), key_num);
 			// set note on
 			m_piano->midiEventProcessor()->processInEvent(MidiEvent(MidiNoteOn, -1, key_num, velocity));
 			m_piano->setKeyState(key_num, true);
@@ -459,24 +375,7 @@ void PianoView::mouseMoveEvent( QMouseEvent * _me )
 	const auto pos = position(_me);
 
 	int key_num = getKeyFromMouse(pos);
-	int y_diff = pos.y() - PIANO_BASE;
-	int velocity = (int)( (float) y_diff /
-		( Piano::isWhiteKey( key_num ) ?
-			PW_WHITE_KEY_HEIGHT : PW_BLACK_KEY_HEIGHT ) *
-						(float) m_piano->instrumentTrack()->midiPort()->baseVelocity() );
-	// maybe the user moved the mouse-cursor above or under the
-	// piano-widget while holding left button so check that and
-	// correct volume if necessary
-	if( y_diff < 0 )
-	{
-		velocity = 0;
-	}
-	else if( y_diff >
-		( Piano::isWhiteKey( key_num ) ?
-				PW_WHITE_KEY_HEIGHT : PW_BLACK_KEY_HEIGHT ) )
-	{
-		velocity = m_piano->instrumentTrack()->midiPort()->baseVelocity();
-	}
+	const int velocity = velocityAt(pos.y(), key_num);
 
 	// is the calculated key different from current key? (could be the
 	// user just moved the cursor one pixel left but on the same key)
@@ -693,6 +592,16 @@ int PianoView::getKeyHeight(int key_num) const
 	return Piano::isWhiteKey(key_num) ? PW_WHITE_KEY_HEIGHT : PW_BLACK_KEY_HEIGHT;
 }
 
+int PianoView::velocityAt(int y, int key_num) const
+{
+	const int yDiff = y - PIANO_BASE;
+	if (yDiff < 0) { return 0; }
+	const int maxVelocity = m_piano->instrumentTrack()->midiPort()->baseVelocity();
+	const int keyHeight = getKeyHeight(key_num);
+	if (yDiff > keyHeight) { return maxVelocity; }
+	return static_cast<int>(static_cast<float>(yDiff) / keyHeight * maxVelocity);
+}
+
 
 IntModel* PianoView::getNearestMarker(int key, QString* title)
 {
@@ -773,6 +682,23 @@ void PianoView::paintEvent( QPaintEvent * )
 		p.restore();
 	};
 
+	auto paintKey = [&](int key, int x, bool black) {
+		const bool mapped = m_piano && m_piano->instrumentTrack()->isKeyMapped(key);
+		const bool pressed = mapped && m_piano->isKeyPressed(key);
+		const QPixmap& pm = !mapped
+			? (black ? m_blackKeyDisabledPm : m_whiteKeyDisabledPm)
+			: pressed
+				? (black ? m_blackKeyPressedPm : m_whiteKeyPressedPm)
+				: (black ? m_blackKeyPm : m_whiteKeyPm);
+		p.drawPixmap(x, PIANO_BASE, pm);
+		if (pressed)
+		{
+			paintPressedGlow(QRect(x, PIANO_BASE,
+				black ? PW_BLACK_KEY_WIDTH : PW_WHITE_KEY_WIDTH,
+				black ? PW_BLACK_KEY_HEIGHT : PW_WHITE_KEY_HEIGHT), black);
+		}
+	};
+
 	int cur_key = m_startKey;
 
 	// draw all white keys...
@@ -783,23 +709,7 @@ void PianoView::paintEvent( QPaintEvent * )
 			++cur_key;
 		}
 
-		// draw normal, pressed or disabled key, depending on state and position of current key
-		if (m_piano && m_piano->instrumentTrack()->isKeyMapped(cur_key))
-		{
-			if (m_piano && m_piano->isKeyPressed(cur_key))
-			{
-				p.drawPixmap(x, PIANO_BASE, m_whiteKeyPressedPm);
-				paintPressedGlow(QRect(x, PIANO_BASE, PW_WHITE_KEY_WIDTH, PW_WHITE_KEY_HEIGHT), false);
-			}
-			else
-			{
-				p.drawPixmap(x, PIANO_BASE, m_whiteKeyPm);
-			}
-		}
-		else
-		{
-			p.drawPixmap(x, PIANO_BASE, m_whiteKeyDisabledPm);
-		}
+		paintKey(cur_key, x, false);
 
 		x += PW_WHITE_KEY_WIDTH;
 
@@ -820,22 +730,7 @@ void PianoView::paintEvent( QPaintEvent * )
 	int startKey = m_startKey;
 	if (startKey > 0 && Piano::isBlackKey(--startKey))
 	{
-		if (m_piano && m_piano->instrumentTrack()->isKeyMapped(startKey))
-		{
-			if (m_piano && m_piano->isKeyPressed(startKey))
-			{
-				p.drawPixmap(0 - PW_WHITE_KEY_WIDTH / 2, PIANO_BASE, m_blackKeyPressedPm);
-				paintPressedGlow(QRect(0 - PW_WHITE_KEY_WIDTH / 2, PIANO_BASE, PW_BLACK_KEY_WIDTH, PW_BLACK_KEY_HEIGHT), true);
-			}
-			else
-			{
-				p.drawPixmap(0 - PW_WHITE_KEY_WIDTH / 2, PIANO_BASE, m_blackKeyPm);
-			}
-		}
-		else
-		{
-			p.drawPixmap(0 - PW_WHITE_KEY_WIDTH / 2, PIANO_BASE, m_blackKeyDisabledPm);
-		}
+		paintKey(startKey, 0 - PW_WHITE_KEY_WIDTH / 2, true);
 	}
 
 	// now draw all black keys...
@@ -843,23 +738,7 @@ void PianoView::paintEvent( QPaintEvent * )
 	{
 		if (Piano::isBlackKey(cur_key))
 		{
-			// draw normal, pressed or disabled key, depending on state and position of current key
-			if (m_piano && m_piano->instrumentTrack()->isKeyMapped(cur_key))
-			{
-				if (m_piano && m_piano->isKeyPressed(cur_key))
-				{
-					p.drawPixmap(x + PW_WHITE_KEY_WIDTH / 2, PIANO_BASE, m_blackKeyPressedPm);
-					paintPressedGlow(QRect(x + PW_WHITE_KEY_WIDTH / 2, PIANO_BASE, PW_BLACK_KEY_WIDTH, PW_BLACK_KEY_HEIGHT), true);
-				}
-				else
-				{
-					p.drawPixmap(x + PW_WHITE_KEY_WIDTH / 2, PIANO_BASE, m_blackKeyPm);
-				}
-			}
-			else
-			{
-				p.drawPixmap(x + PW_WHITE_KEY_WIDTH / 2, PIANO_BASE, m_blackKeyDisabledPm);
-			}
+			paintKey(cur_key, x + PW_WHITE_KEY_WIDTH / 2, true);
 			x += PW_WHITE_KEY_WIDTH;
 			white_cnt = 0;
 		}

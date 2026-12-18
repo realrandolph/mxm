@@ -32,6 +32,7 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QMdiArea>
+#include <QMdiSubWindow>
 #include <QPainter>
 #include <QScrollBar>
 #include <QSlider>
@@ -56,7 +57,6 @@
 #include "Oscilloscope.h"
 #include "PianoRoll.h"
 #include "PositionLine.h"
-#include "SubWindow.h"
 #include "TextFloat.h"
 #include "TimeDisplayWidget.h"
 #include "TimeLineWidget.h"
@@ -224,9 +224,9 @@ SongEditor::SongEditor( Song * song ) :
 
 
 	// Unified Neo-Machina Transport Clock & Meter Bay (TEMPO | TIME | TIME SIG side-by-side)
-	QWidget* tb = getGUI()->mainWindow()->toolBar();
-
-	getGUI()->mainWindow()->addSpacingToToolBar(12);
+	MainWindow* mainWindow = getGUI()->mainWindow();
+	QWidget* tb = mainWindow->toolBar();
+	mainWindow->addSpacingToToolBar(12);
 
 	auto* clockBay = new QFrame(tb);
 	clockBay->setObjectName(QStringLiteral("consoleBay"));
@@ -259,72 +259,48 @@ SongEditor::SongEditor( Song * song ) :
 	m_timeSigDisplay->setModel(&m_song->m_timeSigModel);
 	clockLayout->addWidget(m_timeSigDisplay, 0, Qt::AlignVCenter);
 
-	getGUI()->mainWindow()->addWidgetToToolBar(clockBay);
+	mainWindow->addWidgetToToolBar(clockBay);
+	mainWindow->addSpacingToToolBar(10);
 
-	getGUI()->mainWindow()->addSpacingToToolBar(10);
+	auto addMasterControl = [&](const char* icon, const QString& title, IntModel* model, int tickInterval,
+		void (SongEditor::* valueSlot)(int), void (SongEditor::* pressSlot)(),
+		void (SongEditor::* moveSlot)(int), void (SongEditor::* releaseSlot)(),
+		AutomatableSlider*& slider, TextFloat*& status) {
+		auto* label = new QLabel(tb);
+		label->setPixmap(embed::getIconPixmap(icon));
+		slider = new AutomatableSlider(tb, title);
+		slider->setModel(model);
+		slider->setOrientation(Qt::Vertical);
+		slider->setPageStep(1);
+		slider->setTickPosition(QSlider::TicksLeft);
+		slider->setFixedWidth(26);
+		slider->setMinimumHeight(48);
+		slider->setTickInterval(tickInterval);
+		slider->setToolTip(title);
+		connect(slider, &AutomatableSlider::logicValueChanged, this, valueSlot);
+		connect(slider, &QAbstractSlider::sliderPressed, this, pressSlot);
+		connect(slider, &AutomatableSlider::logicSliderMoved, this, moveSlot);
+		connect(slider, &QAbstractSlider::sliderReleased, this, releaseSlot);
+		mainWindow->addWidgetToToolBar(label);
+		mainWindow->addWidgetToToolBar(slider);
+		status = new TextFloat;
+		status->setTitle(title);
+		status->setPixmap(embed::getIconPixmap(icon));
+	};
 
-	auto master_vol_lbl = new QLabel(tb);
-	master_vol_lbl->setPixmap( embed::getIconPixmap( "master_volume" ) );
+	addMasterControl("master_volume", tr("Master volume"), &m_song->m_masterVolumeModel, 50,
+		&SongEditor::setMasterVolume, &SongEditor::showMasterVolumeFloat,
+		&SongEditor::updateMasterVolumeFloat, &SongEditor::hideMasterVolumeFloat,
+		m_masterVolumeSlider, m_mvsStatus);
 
-	m_masterVolumeSlider = new AutomatableSlider( tb,
-							tr( "Master volume" ) );
-	m_masterVolumeSlider->setModel( &m_song->m_masterVolumeModel );
-	m_masterVolumeSlider->setOrientation( Qt::Vertical );
-	m_masterVolumeSlider->setPageStep( 1 );
-	m_masterVolumeSlider->setTickPosition(QSlider::TicksLeft);
-	m_masterVolumeSlider->setFixedWidth(26);
-	m_masterVolumeSlider->setMinimumHeight(48);
-	m_masterVolumeSlider->setTickInterval(50);
-	m_masterVolumeSlider->setToolTip(tr("Master volume"));
+	mainWindow->addSpacingToToolBar(10);
 
-	connect( m_masterVolumeSlider, SIGNAL(logicValueChanged(int)), this,
-			SLOT(setMasterVolume(int)));
-	connect( m_masterVolumeSlider, SIGNAL(sliderPressed()), this,
-			SLOT(showMasterVolumeFloat()));
-	connect( m_masterVolumeSlider, SIGNAL(logicSliderMoved(int)), this,
-			SLOT(updateMasterVolumeFloat(int)));
-	connect( m_masterVolumeSlider, SIGNAL(sliderReleased()), this,
-			SLOT(hideMasterVolumeFloat()));
+	addMasterControl("master_pitch", tr("Global transposition"), &m_song->m_masterPitchModel, 12,
+		&SongEditor::setMasterPitch, &SongEditor::showMasterPitchFloat,
+		&SongEditor::updateMasterPitchFloat, &SongEditor::hideMasterPitchFloat,
+		m_masterPitchSlider, m_mpsStatus);
 
-	m_mvsStatus = new TextFloat;
-	m_mvsStatus->setTitle(tr("Master volume"));
-	m_mvsStatus->setPixmap(embed::getIconPixmap("master_volume"));
-
-	getGUI()->mainWindow()->addWidgetToToolBar( master_vol_lbl );
-	getGUI()->mainWindow()->addWidgetToToolBar( m_masterVolumeSlider );
-
-
-	getGUI()->mainWindow()->addSpacingToToolBar( 10 );
-
-	auto master_pitch_lbl = new QLabel(tb);
-	master_pitch_lbl->setPixmap(embed::getIconPixmap("master_pitch"));
-
-	m_masterPitchSlider = new AutomatableSlider(tb, tr("Global transposition"));
-	m_masterPitchSlider->setModel(&m_song->m_masterPitchModel);
-	m_masterPitchSlider->setOrientation(Qt::Vertical);
-	m_masterPitchSlider->setPageStep(1);
-	m_masterPitchSlider->setTickPosition(QSlider::TicksLeft);
-	m_masterPitchSlider->setFixedWidth(26);
-	m_masterPitchSlider->setMinimumHeight(48);
-	m_masterPitchSlider->setTickInterval(12);
-	m_masterPitchSlider->setToolTip(tr("Global transposition"));
-	connect( m_masterPitchSlider, SIGNAL(logicValueChanged(int)), this,
-			SLOT(setMasterPitch(int)));
-	connect( m_masterPitchSlider, SIGNAL(sliderPressed()), this,
-			SLOT(showMasterPitchFloat()));
-	connect( m_masterPitchSlider, SIGNAL(logicSliderMoved(int)), this,
-			SLOT(updateMasterPitchFloat(int)));
-	connect( m_masterPitchSlider, SIGNAL(sliderReleased()), this,
-			SLOT(hideMasterPitchFloat()));
-
-	m_mpsStatus = new TextFloat;
-	m_mpsStatus->setTitle( tr( "Global transposition" ) );
-	m_mpsStatus->setPixmap( embed::getIconPixmap( "master_pitch" ) );
-
-	getGUI()->mainWindow()->addWidgetToToolBar( master_pitch_lbl );
-	getGUI()->mainWindow()->addWidgetToToolBar( m_masterPitchSlider );
-
-	getGUI()->mainWindow()->addSpacingToToolBar( 10 );
+	mainWindow->addSpacingToToolBar(10);
 
 	// Side-by-side Neo-Machina telemetry bay for live Oscilloscope & DSP Load
 	auto telemetryBay = new QFrame(tb);
@@ -335,15 +311,13 @@ SongEditor::SongEditor( Song * song ) :
 	telemetryLayout->addWidget(new Oscilloscope(telemetryBay));
 	telemetryLayout->addWidget(new CPULoadWidget(telemetryBay));
 
-	getGUI()->mainWindow()->addWidgetToToolBar(telemetryBay);
-
-	getGUI()->mainWindow()->addSpacingToToolBar(8);
+	mainWindow->addWidgetToToolBar(telemetryBay);
+	mainWindow->addSpacingToToolBar(8);
 
 	auto* resetLayoutBtn = new WorkspaceLayoutButton(tb);
 	connect(resetLayoutBtn, &QAbstractButton::clicked,
-		getGUI()->mainWindow(), &MainWindow::resetDefaultWorkspaceLayout);
-
-	getGUI()->mainWindow()->addWidgetToToolBar(resetLayoutBtn);
+		mainWindow, &MainWindow::resetDefaultWorkspaceLayout);
+	mainWindow->addWidgetToToolBar(resetLayoutBtn);
 
 	static_cast<QVBoxLayout *>( layout() )->insertWidget( 0, m_timeLine );
 
@@ -553,21 +527,6 @@ void SongEditor::updateRubberband()
 void SongEditor::setEditMode( EditMode mode )
 {
 	m_mode = mode;
-}
-
-void SongEditor::setEditModeDraw()
-{
-	setEditMode(EditMode::Draw);
-}
-
-void SongEditor::setEditModeKnife()
-{
-	setEditMode(EditMode::Knife);
-}
-
-void SongEditor::setEditModeSelect()
-{
-	setEditMode(EditMode::Select);
 }
 
 void SongEditor::toggleProportionalSnap()
@@ -1035,7 +994,6 @@ ComboBoxModel *SongEditor::snappingModel() const
 SongEditorWindow::SongEditorWindow(Song* song) :
 	Editor(false, false),
 	m_editor(new SongEditor(song)),
-	m_crtlAction( nullptr ),
 	m_snapSizeLabel( new QLabel( m_toolBar ) )
 {
 	setWindowTitle( tr( "Song-Editor" ) );
@@ -1101,64 +1059,59 @@ SongEditorWindow::SongEditorWindow(Song* song) :
 
 	// Track actions
 	DropToolBar *trackActionsToolBar = addDropToolBarToTop(tr("Track actions"));
-
-	m_addPatternTrackAction = new QAction(embed::getIconPixmap("add_pattern_track"),
-									 tr("Add pattern-track"), this);
-
-	m_addSampleTrackAction = new QAction(embed::getIconPixmap("add_sample_track"),
-										 tr("Add sample-track"), this);
-
-	m_addAutomationTrackAction = new QAction(embed::getIconPixmap("add_automation"),
-											 tr("Add automation-track"), this);
-
-	connect(m_addPatternTrackAction, SIGNAL(triggered()), m_editor->m_song, SLOT(addPatternTrack()));
-	connect(m_addSampleTrackAction, SIGNAL(triggered()), m_editor->m_song, SLOT(addSampleTrack()));
-	connect(m_addAutomationTrackAction, SIGNAL(triggered()), m_editor->m_song, SLOT(addAutomationTrack()));
-
-	trackActionsToolBar->addAction( m_addPatternTrackAction );
-	trackActionsToolBar->addAction( m_addSampleTrackAction );
-	trackActionsToolBar->addAction( m_addAutomationTrackAction );
-
+	auto addTrackAction = [&](const char* icon, const QString& text, const char* slot) {
+		auto* action = new QAction(embed::getIconPixmap(icon), text, this);
+		connect(action, SIGNAL(triggered()), m_editor->m_song, slot);
+		trackActionsToolBar->addAction(action);
+	};
+	addTrackAction("add_pattern_track", tr("Add pattern-track"), SLOT(addPatternTrack()));
+	addTrackAction("add_sample_track", tr("Add sample-track"), SLOT(addSampleTrack()));
+	addTrackAction("add_automation", tr("Add automation-track"), SLOT(addAutomationTrack()));
 
 	// Edit actions
 	DropToolBar *editActionsToolBar = addDropToolBarToTop(tr("Edit actions"));
-
 	m_editModeGroup = new ActionGroup(this);
-	m_drawModeAction = m_editModeGroup->addAction(embed::getIconPixmap("edit_draw"), tr("Draw mode"));
-	m_knifeModeAction = m_editModeGroup->addAction(embed::getIconPixmap("edit_knife"), tr("Knife mode (split clips)"));
-	m_selectModeAction = m_editModeGroup->addAction(embed::getIconPixmap("edit_select"), tr("Edit mode (select and move)"));
-	m_drawModeAction->setChecked(true);
-
-	connect(m_drawModeAction, SIGNAL(triggered()), m_editor, SLOT(setEditModeDraw()));
-	connect(m_knifeModeAction, SIGNAL(triggered()), m_editor, SLOT(setEditModeKnife()));
-	connect(m_selectModeAction, SIGNAL(triggered()), m_editor, SLOT(setEditModeSelect()));
-
-	editActionsToolBar->addAction( m_drawModeAction );
-	editActionsToolBar->addAction( m_knifeModeAction );
-	editActionsToolBar->addAction( m_selectModeAction );
+	const struct EditModeAction { const char* icon; QString text; SongEditor::EditMode mode; } editModeActions[] = {
+		{"edit_draw", tr("Draw mode"), SongEditor::EditMode::Draw},
+		{"edit_knife", tr("Knife mode (split clips)"), SongEditor::EditMode::Knife},
+		{"edit_select", tr("Edit mode (select and move)"), SongEditor::EditMode::Select},
+	};
+	for (const auto& item : editModeActions)
+	{
+		auto* action = m_editModeGroup->addAction(embed::getIconPixmap(item.icon), item.text);
+		if (item.mode == SongEditor::EditMode::Draw) { action->setChecked(true); }
+		connect(action, &QAction::triggered, m_editor, [editor = m_editor, mode = item.mode] {
+			editor->setEditMode(mode);
+		});
+		editActionsToolBar->addAction(action);
+	}
 
 	DropToolBar *timeLineToolBar = addDropToolBarToTop(tr("Timeline controls"));
 	m_editor->m_timeLine->addToolButtons(timeLineToolBar);
 
 	DropToolBar *insertActionsToolBar = addDropToolBarToTop(tr("Bar insert controls"));
-	m_insertBarAction = new QAction(embed::getIconPixmap("insert_bar"), tr("Insert bar"), this);
-	m_removeBarAction = new QAction(embed::getIconPixmap("remove_bar"), tr("Remove bar"), this);
-	insertActionsToolBar->addAction( m_insertBarAction );
-	insertActionsToolBar->addAction( m_removeBarAction );
-	connect(m_insertBarAction, SIGNAL(triggered()), song, SLOT(insertBar()));
-	connect(m_removeBarAction, SIGNAL(triggered()), song, SLOT(removeBar()));
+	auto addBarAction = [&](const char* icon, const QString& text, const char* slot) {
+		auto* action = new QAction(embed::getIconPixmap(icon), text, this);
+		insertActionsToolBar->addAction(action);
+		connect(action, SIGNAL(triggered()), song, slot);
+	};
+	addBarAction("insert_bar", tr("Insert bar"), SLOT(insertBar()));
+	addBarAction("remove_bar", tr("Remove bar"), SLOT(removeBar()));
 
 	const int toolbarButtonHeight = (m_toolBar && m_playAction && m_toolBar->widgetForAction(m_playAction))
 		? m_toolBar->widgetForAction(m_playAction)->sizeHint().height()
 		: 36;
 
-	DropToolBar *zoomToolBar = addDropToolBarToTop(tr("Zoom controls"));
+	auto makeToolLabel = [&](const char* icon) {
+		auto* label = new QLabel(m_toolBar);
+		label->setPixmap(embed::getIconPixmap(icon));
+		label->setAlignment(Qt::AlignCenter);
+		label->setFixedHeight(toolbarButtonHeight);
+		label->setContentsMargins(2, 0, 2, 0);
+		return label;
+	};
 
-	auto zoom_lbl = new QLabel(m_toolBar);
-	zoom_lbl->setPixmap( embed::getIconPixmap( "zoom" ) );
-	zoom_lbl->setAlignment(Qt::AlignCenter);
-	zoom_lbl->setFixedHeight(toolbarButtonHeight);
-	zoom_lbl->setContentsMargins(2, 0, 2, 0);
+	DropToolBar *zoomToolBar = addDropToolBarToTop(tr("Zoom controls"));
 
 	// Set slider zoom
 	m_zoomingSlider = new AutomatableSlider(m_toolBar, tr("Zoom"));
@@ -1171,15 +1124,10 @@ SongEditorWindow::SongEditorWindow(Song* song) :
 	m_zoomingSlider->setContextMenuPolicy(Qt::NoContextMenu);
 	connect(m_editor->m_zoomingModel, SIGNAL(dataChanged()), this, SLOT(updateSnapLabel()));
 
-	zoomToolBar->addWidget( zoom_lbl );
+	zoomToolBar->addWidget(makeToolLabel("zoom"));
 	zoomToolBar->addWidget(m_zoomingSlider);
 
 	DropToolBar *snapToolBar = addDropToolBarToTop(tr("Snap controls"));
-	auto snap_lbl = new QLabel(m_toolBar);
-	snap_lbl->setPixmap( embed::getIconPixmap( "quantize" ) );
-	snap_lbl->setAlignment(Qt::AlignCenter);
-	snap_lbl->setFixedHeight(toolbarButtonHeight);
-	snap_lbl->setContentsMargins(2, 0, 2, 0);
 
 	//Set up quantization/snapping selector
 	m_snappingComboBox = new ComboBox( m_toolBar );
@@ -1195,7 +1143,7 @@ SongEditorWindow::SongEditorWindow(Song* song) :
 	connect(m_setProportionalSnapAction, SIGNAL(triggered()), m_editor, SLOT(toggleProportionalSnap()));
 	connect(m_setProportionalSnapAction, SIGNAL(triggered()), this, SLOT(updateSnapLabel()));
 
-	snapToolBar->addWidget( snap_lbl );
+	snapToolBar->addWidget(makeToolLabel("quantize"));
 	snapToolBar->addWidget( m_snappingComboBox );
 	snapToolBar->addSeparator();
 	snapToolBar->addAction( m_setProportionalSnapAction );
@@ -1315,18 +1263,6 @@ void SongEditorWindow::updateRecordingStatus()
 
 
 
-void SongEditorWindow::lostFocus()
-{
-	if( m_crtlAction )
-	{
-		m_crtlAction->setChecked( true );
-		m_crtlAction->trigger();
-	}
-}
-
-
-
-
 void SongEditorWindow::adjustUiAfterProjectLoad()
 {
 	// make sure to bring us to front as the song editor is the central
@@ -1334,7 +1270,6 @@ void SongEditorWindow::adjustUiAfterProjectLoad()
 	// it, it's very annoying to manually bring up the song editor each time
 	getGUI()->mainWindow()->workspace()->setActiveSubWindow(
 			qobject_cast<QMdiSubWindow *>( parentWidget() ) );
-	connect( qobject_cast<SubWindow *>( parentWidget() ), SIGNAL(focusLost()), this, SLOT(lostFocus()));
 	m_editor->scrolled(0);
 }
 

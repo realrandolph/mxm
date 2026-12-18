@@ -29,20 +29,24 @@
 #include <memory>
 #include <atomic>
 #include <cstddef>
+#include <vector>
 #include <QString>
 #include <QMutex>
 
 #include "AudioBuffer.h"
 #include "AudioChannelLayout.h"
 #include "AudioDelayLine.h"
+#include "AutomatableModel.h"
+#include "ComboBoxModel.h"
 #include "PlayHandle.h"
+
+class QDomDocument;
+class QDomElement;
 
 namespace mxm
 {
 
 class EffectChain;
-class FloatModel;
-class BoolModel;
 class Track;
 
 /**
@@ -64,8 +68,10 @@ public:
 		BoolModel* mutedModel = nullptr,
 		FloatModel* surroundFrontBackModel = nullptr,
 		FloatModel* lfeSendModel = nullptr,
-		FloatModel* surroundHeightModel = nullptr);
+		FloatModel* surroundHeightModel = nullptr,
+		bool attachToEngine = true);
 	virtual ~AudioBusHandle();
+	void attachToEngine();
 
 	// indicate whether JACK & Co should provide output-buffer at ext. port
 	bool extOutputEnabled() const { return m_extOutputEnabled; }
@@ -149,6 +155,7 @@ private:
 	std::unique_ptr<AudioBuffer> m_buffer;
 
 	bool m_extOutputEnabled;
+	bool m_engineAttached = false;
 	mix_ch_t m_nextMixerChannel;
 
 	QString m_name;
@@ -181,6 +188,34 @@ private:
 
 	friend class AudioEngine;
 	friend class AudioEngineWorkerThread;
+};
+
+/**
+ * @brief Shared volume, panning, surround, mixer-channel and layout state for tracks.
+ */
+class TrackBusState
+{
+public:
+	TrackBusState(Track* owner, BoolModel* mutedModel, const QString& busName,
+		const char* translationContext);
+
+	void saveChannelSettings(QDomDocument& doc, QDomElement& element);
+	void loadChannelSettings(const QDomElement& element, bool loadMixerChannel = true);
+	void applyMixerChannel();
+	void applyChannelLayout();
+
+protected:
+	void attachAudioBusToEngine() { m_audioBusHandle.attachToEngine(); }
+
+	FloatModel m_volumeModel;
+	FloatModel m_panningModel;
+	FloatModel m_surroundFrontBackModel;
+	FloatModel m_lfeSendModel;
+	FloatModel m_surroundHeightModel;
+	IntModel m_mixerChannelModel;
+	ComboBoxModel m_channelLayoutModel;
+	std::vector<AudioChannelLayout> m_layoutChoices;
+	AudioBusHandle m_audioBusHandle;
 };
 
 } // namespace mxm

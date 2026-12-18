@@ -64,7 +64,7 @@ public:
 	Vst3Plugin& operator=(const Vst3Plugin&) = delete;
 
 	// --- bridge::IPlugin ---
-	void setHost(bridge::IHost* host) override;
+	void setHost(bridge::IHost* host) override { m_host = host; }
 
 	//! Host callbacks (used by the internal host classes).
 	bridge::IHost* host() const { return m_host; }
@@ -84,7 +84,7 @@ public:
 	QString vendor() const override { return m_vendor; }
 	QString version() const override { return m_version; }
 	QString subCategories() const override { return m_subCategories; }
-	bool hasEditor() const override;
+	bool hasEditor() const override { return m_controller != nullptr; }
 
 	bool initialize(double sampleRate, int32_t blockSize) override;
 	void setActive(bool active) override;
@@ -161,14 +161,12 @@ private:
 	int32_t m_numOutputChannels = 0;
 	bool m_hasEventInput = false;
 	bool m_active = false;
-	bool m_processing = false;
 	std::atomic<uint32_t> m_latencySamples{0};
 
 	bridge::IHost* m_host = nullptr;
 
 	std::function<void(int32_t, int32_t)> m_editorResizeCallback;
 
-	mutable std::vector<Steinberg::Vst::ParameterInfo> m_parameterInfos;
 	mutable bool m_unitPathsLoaded = false;
 	mutable std::unordered_map<Steinberg::Vst::UnitID, QString> m_unitPaths;
 

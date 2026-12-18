@@ -26,18 +26,11 @@
 #include "VstEffect.h"
 
 #include <QFileInfo>
-#include <QSharedPointer>
 
-#include "AudioChannelBuffer.h"
-#include "Engine.h"
-#include "GuiApplication.h"
-#include "Mixer.h"
 #include "MxmPluginBridge.h"
-#include "TextFloat.h"
 #include "Vst2Plugin.h"
 #include "VstPlugin.h"
 #include "VstSubPluginFeatures.h"
-
 #include "embed.h"
 #include "plugin_export.h"
 
@@ -99,48 +92,14 @@ VstEffect::~VstEffect() = default;
 
 bool VstEffect::openPlugin(const QString& plugin)
 {
-	gui::TextFloat* tf = nullptr;
-	if( gui::getGUI() != nullptr )
-	{
-		tf = gui::TextFloat::displayMessage(
-			VstPlugin::tr( "Loading plugin" ),
-			VstPlugin::tr( "Please wait while loading VST plugin..." ),
-				PLUGIN_NAME::getIconPixmap( "logo", 24, 24 ), 0 );
-	}
-
-	auto vst = QSharedPointer<VstPlugin>(new VstPlugin(plugin));
-	if( vst->failed() )
-	{
-		delete tf;
-		collectErrorForUI(VstPlugin::tr("The VST plugin %1 could not be loaded.").arg(plugin));
-		return false;
-	}
-
-	m_bridge = std::make_unique<MxmPluginBridge>(this,
-		std::make_unique<Vst2Plugin>(vst));
-	m_vst2 = static_cast<Vst2Plugin*>(m_bridge->plugin());
-	m_bridge->init();
-
-	delete tf;
-	return m_bridge->isValid();
-}
-
-
-
-
-VstPlugin* VstEffect::vstPlugin() const
-{
-	return m_vst2 != nullptr ? m_vst2->vstPlugin() : nullptr;
-}
-
-auto VstEffect::pluginBridge() -> MxmPluginBridge*
-{
-	return m_bridge.get();
-}
-
-auto VstEffect::pluginBridge() const -> const MxmPluginBridge*
-{
-	return m_bridge.get();
+	Vst2LoadOptions options;
+	options.title = VstPlugin::tr( "Loading plugin" );
+	options.message = VstPlugin::tr( "Please wait while loading VST plugin..." );
+	options.guiThreadOnly = false;
+	options.keepInvalidBridge = true;
+	options.reportInvalidBridgeError = false;
+	return loadVst2Bridge( this, plugin, m_bridge, m_vst2, options )
+		== Vst2LoadStatus::Loaded;
 }
 
 

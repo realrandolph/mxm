@@ -288,92 +288,71 @@ void TrackOperationsWidget::updateMenu()
 		TrackContainer* tc = track->trackContainer();
 		QMenu* orgMenu = toMenu->addMenu(tr("Organize"));
 
-		// --- Folder submenu ---
-		QMenu* folderMenu = orgMenu->addMenu(tr("Folder"));
-		folderMenu->addAction(tr("New Folder..."), this, [this, tc, track]()
+		const auto addMembershipMenu = [this, track](QMenu* parent,
+			const QString& title, const QString& newActionText, const QString& dialogTitle,
+			const QString& prompt, const QString& defaultName, const QString& removeActionText,
+			const QString& currentId, const auto& entries,
+			void (Track::*assign)(const QString&), auto createEntry)
 		{
-			bool ok = false;
-			const QString name = QInputDialog::getText(
-				this, tr("New Track Folder"), tr("Folder name:"), QLineEdit::Normal, tr("Folder"), &ok);
-			if (ok && !name.trimmed().isEmpty())
-			{
-				// createFolder() snapshots the pre-edit state, including this
-				// track's membership, so avoid a second intermediate checkpoint.
-				const QString id = tc->createFolder(name.trimmed(), track->folderId());
-				track->saveJournallingState(false);
-				track->setFolderId(id);
-				track->restoreJournallingState();
-			}
-		});
-		if (!track->folderId().isEmpty())
-		{
-			folderMenu->addAction(tr("Remove from Folder"), this, [track]() { track->setFolderId({}); });
-		}
-		if (!tc->folders().empty())
-		{
-			folderMenu->addSeparator();
-			for (const auto& folder : tc->folders())
-			{
-				const QString fid = folder.id;
-				QAction* act = folderMenu->addAction(folder.name, this, [track, fid]()
+			QMenu* menu = parent->addMenu(title);
+			menu->addAction(newActionText, this,
+				[this, track, assign, createEntry, dialogTitle, prompt, defaultName]()
 				{
-					track->setFolderId(fid);
+					bool ok = false;
+					const QString name = QInputDialog::getText(
+						this, dialogTitle, prompt, QLineEdit::Normal, defaultName, &ok);
+					if (!ok || name.trimmed().isEmpty()) { return; }
+					// create*() snapshots the pre-edit state, including this
+					// track's membership, so avoid a second intermediate checkpoint.
+					const QString id = createEntry(name.trimmed());
+					track->saveJournallingState(false);
+					(track->*assign)(id);
+					track->restoreJournallingState();
 				});
-				act->setCheckable(true);
-				act->setChecked(track->folderId() == fid);
+			if (!currentId.isEmpty())
+			{
+				menu->addAction(removeActionText, this,
+					[track, assign]() { (track->*assign)({}); });
 			}
-		}
+			if (!entries.empty())
+			{
+				menu->addSeparator();
+				for (const auto& entry : entries)
+				{
+					const QString id = entry.id;
+					QAction* act = menu->addAction(entry.name, this,
+						[track, assign, id]() { (track->*assign)(id); });
+					act->setCheckable(true);
+					act->setChecked(currentId == id);
+				}
+			}
+		};
 
-		// --- Track Group submenu ---
-		QMenu* groupMenu = orgMenu->addMenu(tr("Track Group"));
-		groupMenu->addAction(tr("New Group..."), this, [this, tc, track]()
-		{
-			bool ok = false;
-			const QString name = QInputDialog::getText(
-				this, tr("New Track Group"), tr("Group name:"), QLineEdit::Normal, tr("Group"), &ok);
-			if (ok && !name.trimmed().isEmpty())
-			{
-				// createTrackGroup() snapshots the pre-edit state, including this
-				// track's membership, so avoid a second intermediate checkpoint.
-				const QString id = tc->createTrackGroup(name.trimmed());
-				track->saveJournallingState(false);
-				track->setGroupId(id);
-				track->restoreJournallingState();
-			}
-		});
-		if (!track->groupId().isEmpty())
-		{
-			groupMenu->addAction(tr("Remove from Group"), this, [track]() { track->setGroupId({}); });
-		}
-		if (!tc->trackGroups().empty())
-		{
-			groupMenu->addSeparator();
-			for (const auto& group : tc->trackGroups())
-			{
-				const QString gid = group.id;
-				QAction* act = groupMenu->addAction(group.name, this, [track, gid]()
-				{
-					track->setGroupId(gid);
-				});
-				act->setCheckable(true);
-				act->setChecked(track->groupId() == gid);
-			}
-		}
+		addMembershipMenu(orgMenu, tr("Folder"), tr("New Folder..."),
+			tr("New Track Folder"), tr("Folder name:"), tr("Folder"),
+			tr("Remove from Folder"), track->folderId(), tc->folders(),
+			&Track::setFolderId,
+			[tc, track](const QString& name) { return tc->createFolder(name, track->folderId()); });
+		addMembershipMenu(orgMenu, tr("Track Group"), tr("New Group..."),
+			tr("New Track Group"), tr("Group name:"), tr("Group"),
+			tr("Remove from Group"), track->groupId(), tc->trackGroups(),
+			&Track::setGroupId,
+			[tc](const QString& name) { return tc->createTrackGroup(name); });
 
 		// --- Mute Group submenu (1..16) ---
 		QMenu* muteGroupMenu = orgMenu->addMenu(tr("Mute Group (Choke)"));
-		QAction* noneAct = muteGroupMenu->addAction(tr("None"), this, [track]() { track->setMuteGroup(0); });
-		noneAct->setCheckable(true);
-		noneAct->setChecked(track->muteGroup() == 0);
+		const auto addMuteGroupAction = [this, track, muteGroupMenu](const QString& text, int group)
+		{
+			QAction* act = muteGroupMenu->addAction(text, this,
+				[track, group]() { track->setMuteGroup(group); });
+			act->setCheckable(true);
+			act->setChecked(track->muteGroup() == group);
+		};
+		addMuteGroupAction(tr("None"), 0);
 		muteGroupMenu->addSeparator();
 		for (int g = 1; g <= Track::MaxMuteGroups; ++g)
 		{
-			QAction* act = muteGroupMenu->addAction(tr("Mute Group %1").arg(g), this, [track, g]()
-			{
-				track->setMuteGroup(g);
-			});
-			act->setCheckable(true);
-			act->setChecked(track->muteGroup() == g);
+			addMuteGroupAction(tr("Mute Group %1").arg(g), g);
 		}
 	}
 }

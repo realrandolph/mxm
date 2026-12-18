@@ -37,7 +37,6 @@
 
 
 class QGridLayout;
-class QLineEdit;
 class QWidget;
 
 namespace mxm
@@ -52,6 +51,7 @@ namespace gui
 class ControlLayout;
 class ControlScrollArea;
 class LedCheckBox;
+class ParameterPanelScaffold;
 
 
 class LadspaMatrixControlDialog : public EffectControlDialog
@@ -80,8 +80,7 @@ private:
 	LadspaControls* getLadspaControls() const;
 	ch_cnt_t getChannelCount() const;
 
-	QLineEdit* m_searchEdit = nullptr;
-	QWidget* m_headerSpacer = nullptr;
+	ParameterPanelScaffold* m_scaffold = nullptr;
 	ControlScrollArea* m_scrollArea = nullptr;
 	ControlLayout* m_singleChannelLayout = nullptr;
 	LedCheckBox* m_stereoLink = nullptr;

@@ -32,6 +32,7 @@
 #include <deque>
 #include <functional>
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include <QMetaObject>
@@ -101,16 +102,16 @@ public:
 
 	//! Number of exposed (non-hidden, automatable) parameters.
 	int parameterModelCount() const { return static_cast<int>(m_parameters.size()); }
-	AutomatableModel* parameterModel(int index) const;
-	QString parameterName(int index) const;
-	QString parameterUnit(int index) const;
-	QString parameterGroup(int index) const;
-	int32_t parameterStepCount(int index) const;
-	int32_t parameterFlags(int index) const;
-	ParameterControlStyle parameterControlStyle(int index) const;
-	QStringList parameterChoices(int index) const;
+	AutomatableModel* parameterModel(int index) const { return m_parameters[static_cast<std::size_t>(index)].model; }
+	QString parameterName(int index) const { return m_parameters[static_cast<std::size_t>(index)].model->displayName(); }
+	QString parameterUnit(int index) const { return m_parameters[static_cast<std::size_t>(index)].unit; }
+	QString parameterGroup(int index) const { return m_parameters[static_cast<std::size_t>(index)].group; }
+	int32_t parameterStepCount(int index) const { return m_parameters[static_cast<std::size_t>(index)].stepCount; }
+	int32_t parameterFlags(int index) const { return m_parameters[static_cast<std::size_t>(index)].flags; }
+	ParameterControlStyle parameterControlStyle(int index) const { return m_parameters[static_cast<std::size_t>(index)].controlStyle; }
+	QStringList parameterChoices(int index) const { return m_parameters[static_cast<std::size_t>(index)].choices; }
 	QString parameterDisplayText(int index) const;
-	uint32_t parameterId(int index) const;
+	uint32_t parameterId(int index) const { return m_parameters[static_cast<std::size_t>(index)].id; }
 
 	//! Synchronizes host/automation changes to the plugin controller and drains
 	//! audio-thread output parameter changes back to host models. Call on the GUI thread.
@@ -156,7 +157,10 @@ public:
 
 	// --- audio buses ---
 	//! Number of audio buses reported by the adapter.
-	int audioBusCount(bridge::BusDirection direction) const;
+	int audioBusCount(bridge::BusDirection direction) const
+	{
+		return m_plugin ? m_plugin->audioBusCount(direction) : 0;
+	}
 	//! Identity of one audio bus. Returns false past the reported bus count.
 	bool audioBusInfo(bridge::BusDirection direction, int index,
 		bridge::AudioBusInfo& out) const;
@@ -179,7 +183,7 @@ public:
 	//! Planar view of one plugin output bus (busIndex -1 = main bus).
 	PlanarBufferView<const float> audioOutputBus(int busIndex = -1) const;
 	//! Describes bus layouts or channel counts this bridge cannot represent.
-	QStringList audioBusLimitations() const;
+	QStringList audioBusLimitations() const { return m_busLimitations; }
 	//! Current processing latency reported by the underlying adapter, in samples.
 	f_cnt_t latencySamples() const
 	{
@@ -191,16 +195,19 @@ public:
 	void loadSettings(const QDomElement& that);
 
 	// --- editor (GUI thread) ---
-	void openEditor(void* windowHandle);
-	void closeEditor();
-	QSize editorSize() const;
-	bool editorIsResizable() const;
-	void setEditorResizeCallback(std::function<void(int32_t, int32_t)> cb);
+	void openEditor(void* windowHandle) { if (m_plugin) { m_plugin->openEditor(windowHandle); } }
+	void closeEditor() { if (m_plugin) { m_plugin->closeEditor(); } }
+	QSize editorSize() const { return m_plugin ? m_plugin->editorSize() : QSize(0, 0); }
+	bool editorIsResizable() const { return m_plugin && m_plugin->editorIsResizable(); }
+	void setEditorResizeCallback(std::function<void(int32_t, int32_t)> cb)
+	{
+		if (m_plugin) { m_plugin->setEditorResizeCallback(std::move(cb)); }
+	}
 
 	// --- bridge::IHost (called from plugin UI, audio, or IPC thread) ---
 	void parameterEdited(uint32_t id, float valueNormalized) override;
 	void queueOutputParameterChange(uint32_t id, float valueNormalized) override;
-	void restartRequested(int32_t flags) override;
+	void restartRequested(int32_t /*flags*/) override {}
 	void latencyChanged() override;
 
 	//! Refreshes pending plugin latency on the model thread under requestChangesGuard().
@@ -213,6 +220,8 @@ private:
 	void onParameterModelChanged(int index);
 	void queueAllPendingParameters();
 	void syncModelsFromPlugin();
+	int parameterIndex(uint32_t id) const;
+	void applyPluginValue(int index, float normalized);
 	float normalizedValue(int index) const;
 	float fromModelValue(int index, float modelValue) const;
 	void setModelFromNormalized(int index, float normalized);

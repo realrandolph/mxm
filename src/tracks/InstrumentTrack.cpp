@@ -26,7 +26,6 @@
 #include "AudioEngine.h"
 #include "AutomationClip.h"
 #include "ConfigManager.h"
-#include "ChannelLayoutModel.h"
 #include "ControllerConnection.h"
 #include "DataFile.h"
 #include "GuiApplication.h"
@@ -51,6 +50,7 @@ namespace mxm
 InstrumentTrack::InstrumentTrack(TrackContainer* tc) :
 	Track(Track::Type::Instrument, tc),
 	MidiEventProcessor(),
+	TrackBusState(this, &m_mutedModel, tr("unnamed_track"), "mxm::InstrumentTrack"),
 	m_midiPort(tr("unnamed_track"), Engine::audioEngine()->midiClient(), this, this),
 	m_notes(),
 	m_sustainPedalPressed(false),
@@ -60,19 +60,9 @@ InstrumentTrack::InstrumentTrack(TrackContainer* tc) :
 	m_firstKeyModel(0, 0, NumKeys - 1, this, tr("First note")),
 	m_lastKeyModel(0, 0, NumKeys - 1, this, tr("Last note")),
 	m_hasAutoMidiDev(false),
-	m_volumeModel(DefaultVolume, MinVolume, MaxVolume, 0.1f, this, tr("Volume")),
-	m_panningModel(DefaultPanning, PanningLeft, PanningRight, 0.1f, this, tr("Panning")),
-	m_surroundFrontBackModel(0.0f, -100.0f, 100.0f, 0.1f, this, tr("Front/Back")),
-	m_lfeSendModel(0.0f, 0.0f, 100.0f, 0.1f, this, tr("LFE send")),
-	m_surroundHeightModel(0.0f, 0.0f, 100.0f, 0.1f, this, tr("Elevation")),
 	m_instrument(nullptr),
-	m_audioBusHandle(tr("unnamed_track"), true, &m_volumeModel, &m_panningModel, &m_mutedModel,
-		&m_surroundFrontBackModel, &m_lfeSendModel, &m_surroundHeightModel),
 	m_pitchModel(0, MinPitchDefault, MaxPitchDefault, 1, this, tr("Pitch")),
 	m_pitchRangeModel(1, 1, 60, this, tr("Pitch range")),
-	m_mixerChannelModel(0, 0, 0, this, tr("Mixer channel")),
-	m_channelLayoutModel(this),
-	m_layoutChoices(),
 	m_useMasterPitchModel(true, this, tr("Master pitch")),
 	m_soundShaping(this),
 	m_arpeggio(this),
@@ -80,18 +70,13 @@ InstrumentTrack::InstrumentTrack(TrackContainer* tc) :
 	m_piano(this),
 	m_microtuner()
 {
-	m_audioBusHandle.setTrack(this);
+	attachAudioBusToEngine();
 	m_midiPort.setOutputChannel(0);
 	m_pitchModel.setCenterValue( 0 );
 	m_pitchModel.setStrictStepSize(true);
-	m_panningModel.setCenterValue( DefaultPanning );
-	m_surroundFrontBackModel.setCenterValue(0.0f);
 	m_baseNoteModel.setInitValue( DefaultKey );
 	m_firstKeyModel.setInitValue(0);
 	m_lastKeyModel.setInitValue(NumKeys - 1);
-
-	m_mixerChannelModel.setRange( 0, Engine::mixer()->numChannels()-1, 1);
-	populateChannelLayoutModel(m_channelLayoutModel, m_layoutChoices, m_audioBusHandle.channelLayout());
 
 	for( int i = 0; i < NumKeys; ++i )
 	{
@@ -783,7 +768,7 @@ void InstrumentTrack::updatePitchRange()
 
 void InstrumentTrack::updateMixerChannel()
 {
-	m_audioBusHandle.setNextMixerChannel(m_mixerChannelModel.value());
+	TrackBusState::applyMixerChannel();
 }
 
 
@@ -791,9 +776,7 @@ void InstrumentTrack::updateMixerChannel()
 
 void InstrumentTrack::updateChannelLayout()
 {
-	m_audioBusHandle.setChannelLayout(
-		channelLayoutAt(m_layoutChoices, m_channelLayoutModel.value()));
-	Engine::getSong()->setModified();
+	TrackBusState::applyChannelLayout();
 }
 
 
@@ -959,25 +942,9 @@ gui::TrackView* InstrumentTrack::createView( gui::TrackContainerView* tcv )
 
 void InstrumentTrack::saveTrackSpecificSettings(QDomDocument& doc, QDomElement& thisElement, bool presetMode)
 {
-	m_volumeModel.saveSettings( doc, thisElement, "vol" );
-	m_panningModel.saveSettings( doc, thisElement, "pan" );
-	if (m_surroundFrontBackModel.value() != 0.f || m_surroundFrontBackModel.isAutomatedOrControlled())
-	{
-		m_surroundFrontBackModel.saveSettings(doc, thisElement, "pan_y");
-	}
-	if (m_lfeSendModel.value() != 0.f || m_lfeSendModel.isAutomatedOrControlled())
-	{
-		m_lfeSendModel.saveSettings(doc, thisElement, "lfe");
-	}
-	if (m_surroundHeightModel.value() != 0.f || m_surroundHeightModel.isAutomatedOrControlled())
-	{
-		m_surroundHeightModel.saveSettings(doc, thisElement, "pan_z");
-	}
+	TrackBusState::saveChannelSettings(doc, thisElement);
 	m_pitchModel.saveSettings( doc, thisElement, "pitch" );
 	m_pitchRangeModel.saveSettings( doc, thisElement, "pitchrange" );
-
-	m_mixerChannelModel.saveSettings( doc, thisElement, "mixch" );
-	thisElement.setAttribute("channel_layout", m_audioBusHandle.channelLayout().toString());
 	m_baseNoteModel.saveSettings( doc, thisElement, "basenote" );
 	m_firstKeyModel.saveSettings(doc, thisElement, "firstkey");
 	m_lastKeyModel.saveSettings(doc, thisElement, "lastkey");
@@ -1042,25 +1009,9 @@ void InstrumentTrack::loadTrackSpecificSettings( const QDomElement & thisElement
 
 	lock();
 
-	m_volumeModel.loadSettings( thisElement, "vol" );
-	m_panningModel.loadSettings( thisElement, "pan" );
-	m_surroundFrontBackModel.setInitValue(0.f);
-	m_surroundFrontBackModel.loadSettings(thisElement, "pan_y");
-	m_lfeSendModel.setInitValue(0.f);
-	m_lfeSendModel.loadSettings(thisElement, "lfe");
-	m_surroundHeightModel.setInitValue(0.f);
-	m_surroundHeightModel.loadSettings(thisElement, "pan_z");
+	TrackBusState::loadChannelSettings(thisElement, !m_previewMode);
 	m_pitchRangeModel.loadSettings( thisElement, "pitchrange" );
 	m_pitchModel.loadSettings( thisElement, "pitch" );
-	m_mixerChannelModel.setRange( 0, Engine::mixer()->numChannels()-1 );
-	if ( !m_previewMode )
-	{
-		m_mixerChannelModel.loadSettings( thisElement, "mixch" );
-	}
-	const auto layout = AudioChannelLayout::fromString(
-		thisElement.attribute("channel_layout"), DEFAULT_CHANNELS);
-	populateChannelLayoutModel(m_channelLayoutModel, m_layoutChoices, layout);
-	m_audioBusHandle.setChannelLayout(layout);
 	m_baseNoteModel.loadSettings( thisElement, "basenote" );
 	m_firstKeyModel.loadSettings(thisElement, "firstkey");
 	m_lastKeyModel.loadSettings(thisElement, "lastkey");

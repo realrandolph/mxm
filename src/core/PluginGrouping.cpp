@@ -25,6 +25,7 @@
 
 #include <algorithm>
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
 #include <QHash>
@@ -407,6 +408,233 @@ QVector<PluginPublisherInfo> assignPluginPublishers(
 		result.push_back({publisher,
 			QStringLiteral("pub:") + (publisherKey.isEmpty()
 				? publisher.toLower() : publisherKey)});
+	}
+	return result;
+}
+
+QVector<PluginTreeNode> buildPluginGroupTree(
+	const QVector<PluginGroupEntry>& entries, bool groupAcrossFormats)
+{
+	const auto tr = [](const char* text)
+	{
+		return QCoreApplication::translate("PluginGrouping", text);
+	};
+
+	struct FamilyBucket
+	{
+		QString label;
+		QList<int> entryIndices;
+		QStringList formats;
+	};
+	QVector<FamilyBucket> families;
+	QHash<QString, int> familyByKey;
+	for (int entryIndex = 0; entryIndex < entries.size(); ++entryIndex)
+	{
+		const PluginGroupEntry& entry = entries[entryIndex];
+		const PluginGroupInfo groupInfo = classifyPluginFamily(
+			entry.displayName, entry.vendor, entry.format);
+		const QString key = groupAcrossFormats
+			? groupInfo.familyNameKey : groupInfo.familyKey;
+		int familyIndex = familyByKey.value(key, -1);
+		if (familyIndex < 0)
+		{
+			familyIndex = static_cast<int>(families.size());
+			familyByKey.insert(key, familyIndex);
+			families.push_back({groupInfo.familyName, {}, {}});
+		}
+		families[familyIndex].entryIndices.append(entryIndex);
+	}
+
+	for (FamilyBucket& family : families)
+	{
+		std::sort(family.entryIndices.begin(), family.entryIndices.end(),
+			[&](int l, int r)
+			{
+				const PluginGroupEntry& left = entries[l];
+				const PluginGroupEntry& right = entries[r];
+				const int cmp = QString::compare(left.displayName, right.displayName,
+					Qt::CaseInsensitive);
+				if (cmp != 0) { return cmp < 0; }
+				return QString::compare(left.format, right.format,
+					Qt::CaseInsensitive) < 0;
+			});
+		for (const int entryIndex : family.entryIndices)
+		{
+			const QString& format = entries[entryIndex].format;
+			if (!family.formats.contains(format))
+			{
+				family.formats.append(format);
+			}
+		}
+		family.formats.sort(Qt::CaseInsensitive);
+	}
+
+	QVector<PluginPublisherCandidate> publisherCandidates;
+	publisherCandidates.reserve(families.size());
+	for (const FamilyBucket& family : families)
+	{
+		QStringList vendors;
+		for (const int entryIndex : family.entryIndices)
+		{
+			const QString& vendor = entries[entryIndex].vendor;
+			if (!vendor.isEmpty() && !vendors.contains(vendor))
+			{
+				vendors.append(vendor);
+			}
+		}
+		publisherCandidates.push_back({family.label, vendors});
+	}
+	const QVector<PluginPublisherInfo> publisherAssignments =
+		assignPluginPublishers(publisherCandidates);
+
+	struct PublisherBucket
+	{
+		QString label;
+		QString key;
+		QList<int> familyIndices;
+		int pluginCount = 0;
+		QStringList formats;
+	};
+	QVector<PublisherBucket> publishers;
+	QHash<QString, int> publisherByKey;
+	for (int familyIndex = 0; familyIndex < families.size(); ++familyIndex)
+	{
+		const PluginPublisherInfo& publisher = publisherAssignments[familyIndex];
+		int publisherIndex = publisherByKey.value(publisher.key, -1);
+		if (publisherIndex < 0)
+		{
+			publisherIndex = static_cast<int>(publishers.size());
+			publisherByKey.insert(publisher.key, publisherIndex);
+			publishers.push_back({publisher.label, publisher.key, {}, 0, {}});
+		}
+		PublisherBucket& bucket = publishers[publisherIndex];
+		bucket.familyIndices.append(familyIndex);
+		bucket.pluginCount += families[familyIndex].entryIndices.size();
+		for (const QString& format : families[familyIndex].formats)
+		{
+			if (!bucket.formats.contains(format))
+			{
+				bucket.formats.append(format);
+			}
+		}
+	}
+	for (PublisherBucket& publisher : publishers)
+	{
+		publisher.formats.sort(Qt::CaseInsensitive);
+	}
+
+	const auto familyLabel = [&](int familyIndex)
+	{
+		const FamilyBucket& family = families[familyIndex];
+		return family.entryIndices.size() > 1
+			? tr("%1 (%2)").arg(family.label).arg(family.entryIndices.size())
+			: entries[family.entryIndices.first()].displayName;
+	};
+	for (PublisherBucket& publisher : publishers)
+	{
+		std::sort(publisher.familyIndices.begin(),
+			publisher.familyIndices.end(),
+			[&](int l, int r)
+			{
+				return QString::compare(familyLabel(l), familyLabel(r),
+					Qt::CaseInsensitive) < 0;
+			});
+	}
+	std::sort(publishers.begin(), publishers.end(),
+		[](const PublisherBucket& l, const PublisherBucket& r)
+		{
+			return QString::compare(l.label, r.label, Qt::CaseInsensitive) < 0;
+		});
+
+	const auto itemNode = [&](int entryIndex)
+	{
+		PluginTreeNode node;
+		node.kind = PluginTreeNode::Kind::Item;
+		node.label = entries[entryIndex].displayName;
+		node.pluginCount = 1;
+		node.entryIndex = entryIndex;
+		node.formats = {entries[entryIndex].format};
+		return node;
+	};
+	const auto addFamily = [&](QVector<PluginTreeNode>& parentChildren,
+		int familyIndex)
+	{
+		const FamilyBucket& family = families[familyIndex];
+		if (family.entryIndices.size() > 1)
+		{
+			PluginTreeNode node;
+			node.kind = PluginTreeNode::Kind::Family;
+			node.label = tr("%1 (%2)").arg(family.label)
+				.arg(family.entryIndices.size());
+			node.toolTip = tr("Expand to show %1 related variants")
+				.arg(family.entryIndices.size());
+			node.pluginCount = family.entryIndices.size();
+			node.formats = family.formats;
+			node.children.reserve(family.entryIndices.size());
+			for (const int entryIndex : family.entryIndices)
+			{
+				node.children.push_back(itemNode(entryIndex));
+			}
+			parentChildren.push_back(std::move(node));
+		}
+		else if (!family.entryIndices.isEmpty())
+		{
+			parentChildren.push_back(itemNode(family.entryIndices.first()));
+		}
+	};
+
+	struct TopEntry
+	{
+		QString label;
+		int publisherIndex = -1;
+		int familyIndex = -1;
+	};
+	QVector<TopEntry> topEntries;
+	for (int publisherIndex = 0; publisherIndex < publishers.size();
+		++publisherIndex)
+	{
+		const PublisherBucket& publisher = publishers[publisherIndex];
+		if (publisher.familyIndices.size() > 1)
+		{
+			topEntries.push_back({tr("%1 (%2)").arg(publisher.label)
+				.arg(publisher.pluginCount), publisherIndex, -1});
+		}
+		else if (!publisher.familyIndices.isEmpty())
+		{
+			const int familyIndex = publisher.familyIndices.first();
+			topEntries.push_back({familyLabel(familyIndex), -1, familyIndex});
+		}
+	}
+	std::sort(topEntries.begin(), topEntries.end(),
+		[](const TopEntry& l, const TopEntry& r)
+		{
+			return QString::compare(l.label, r.label, Qt::CaseInsensitive) < 0;
+		});
+
+	QVector<PluginTreeNode> result;
+	result.reserve(topEntries.size());
+	for (const TopEntry& top : topEntries)
+	{
+		if (top.publisherIndex >= 0)
+		{
+			const PublisherBucket& publisher = publishers[top.publisherIndex];
+			PluginTreeNode node;
+			node.kind = PluginTreeNode::Kind::Publisher;
+			node.label = top.label;
+			node.toolTip = tr("Expand to show %1 plugins from this publisher")
+				.arg(publisher.pluginCount);
+			node.pluginCount = publisher.pluginCount;
+			node.formats = publisher.formats;
+			for (const int familyIndex : publisher.familyIndices)
+			{
+				addFamily(node.children, familyIndex);
+			}
+			result.push_back(std::move(node));
+		}
+		else if (top.familyIndex >= 0)
+		{
+			addFamily(result, top.familyIndex);
+		}
 	}
 	return result;
 }

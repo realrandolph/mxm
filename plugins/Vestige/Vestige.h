@@ -34,16 +34,13 @@
 
 #include "Instrument.h"
 #include "InstrumentView.h"
+#include "Vst2Plugin.h"
 
 class QLabel;
 class QPushButton;
 
 namespace mxm
 {
-
-class MxmPluginBridge;
-class Vst2Plugin;
-class VstPlugin;
 
 namespace gui
 {
@@ -73,11 +70,11 @@ public:
 
 	gui::PluginView* instantiateView( QWidget * _parent ) override;
 
-	auto pluginBridge() -> MxmPluginBridge* override;
-	auto pluginBridge() const -> const MxmPluginBridge* override;
+	auto pluginBridge() -> MxmPluginBridge* override { return m_bridge.get(); }
+	auto pluginBridge() const -> const MxmPluginBridge* override { return m_bridge.get(); }
 	auto bridge() -> std::unique_ptr<MxmPluginBridge>& { return m_bridge; }
 	auto bridge() const -> const std::unique_ptr<MxmPluginBridge>& { return m_bridge; }
-	VstPlugin* vstPlugin() const;
+	VstPlugin* vstPlugin() const { return m_vst2 != nullptr ? m_vst2->vstPlugin() : nullptr; }
 	Vst2Plugin* vst2Plugin() const { return m_vst2; }
 
 private:

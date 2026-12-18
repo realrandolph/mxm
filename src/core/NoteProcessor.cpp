@@ -31,6 +31,21 @@
 namespace mxm
 {
 
+namespace
+{
+NoteVector sortedNotes(const NoteVector& notes)
+{
+	NoteVector ordered;
+	ordered.reserve(notes.size());
+	for (Note* note : notes)
+	{
+		if (note) { ordered.push_back(note); }
+	}
+	std::sort(ordered.begin(), ordered.end(), Note::lessThan);
+	return ordered;
+}
+}
+
 void NoteProcessor::quantize(NoteVector& notes, const QuantizeOptions& opts)
 {
 	const int grid = std::max(1, opts.gridTicks);
@@ -70,18 +85,13 @@ void NoteProcessor::quantize(NoteVector& notes, const QuantizeOptions& opts)
 
 void NoteProcessor::humanize(NoteVector& notes, const HumanizeOptions& opts)
 {
-	if (notes.empty()) { return; }
-
 	std::mt19937 rng(opts.seed);
 	std::uniform_int_distribution<int> timeDist(-std::abs(opts.maxTimingTicks), std::abs(opts.maxTimingTicks));
 	std::uniform_int_distribution<int> velDist(-std::abs(opts.maxVelocityDelta), std::abs(opts.maxVelocityDelta));
 
-	NoteVector ordered = notes;
-	std::sort(ordered.begin(), ordered.end(), Note::lessThan);
-
+	const NoteVector ordered = sortedNotes(notes);
 	for (Note* note : ordered)
 	{
-		if (!note) { continue; }
 		if (opts.maxTimingTicks != 0)
 		{
 			const tick_t shifted = std::max<tick_t>(0, note->pos().getTicks() + timeDist(rng));
@@ -101,11 +111,7 @@ void NoteProcessor::humanize(NoteVector& notes, const HumanizeOptions& opts)
 void NoteProcessor::applyArticulation(
 	NoteVector& notes, ArticulationMode mode, float factor, int gapTicks)
 {
-	if (notes.empty()) { return; }
-
-	NoteVector ordered = notes;
-	ordered.erase(std::remove(ordered.begin(), ordered.end(), nullptr), ordered.end());
-	std::sort(ordered.begin(), ordered.end(), Note::lessThan);
+	const NoteVector ordered = sortedNotes(notes);
 	if (ordered.empty()) { return; }
 
 	switch (mode)
@@ -124,43 +130,27 @@ void NoteProcessor::applyArticulation(
 		break;
 	}
 	case ArticulationMode::Legato:
-	{
-		const int gap = std::max(0, gapTicks);
-		for (std::size_t i = 0; i < ordered.size(); ++i)
-		{
-			Note* cur = ordered[i];
-			if (cur->length() <= 0) { continue; }
-			// Find the next note starting strictly after cur->pos().
-			for (std::size_t j = i + 1; j < ordered.size(); ++j)
-			{
-				const tick_t nextStart = ordered[j]->pos().getTicks();
-				if (nextStart > cur->pos().getTicks())
-				{
-					const tick_t targetLen = std::max<tick_t>(1, nextStart - cur->pos().getTicks() - gap);
-					cur->setLength(TimePos(targetLen));
-					break;
-				}
-			}
-		}
-		break;
-	}
 	case ArticulationMode::TrimOverlaps:
 	{
 		const int gap = std::max(0, gapTicks);
+		const bool trimOverlaps = mode == ArticulationMode::TrimOverlaps;
+		const tick_t noNext = std::numeric_limits<tick_t>::max();
+		std::vector<tick_t> nextOnset(ordered.size(), noNext);
+		for (std::size_t i = ordered.size() - 1; i > 0; --i)
+		{
+			const tick_t pos = ordered[i - 1]->pos().getTicks();
+			const tick_t next = ordered[i]->pos().getTicks();
+			nextOnset[i - 1] = next > pos ? next : nextOnset[i];
+		}
 		for (std::size_t i = 0; i < ordered.size(); ++i)
 		{
 			Note* cur = ordered[i];
-			if (cur->length() <= 0) { continue; }
-			const tick_t curEnd = cur->pos().getTicks() + cur->length().getTicks();
-			for (std::size_t j = i + 1; j < ordered.size(); ++j)
+			if (cur->length() <= 0 || nextOnset[i] == noNext) { continue; }
+			const tick_t curPos = cur->pos().getTicks();
+			const tick_t targetLen = std::max<tick_t>(1, nextOnset[i] - curPos - gap);
+			if (!trimOverlaps || nextOnset[i] - gap < curPos + cur->length().getTicks())
 			{
-				const tick_t nextStart = ordered[j]->pos().getTicks();
-				if (nextStart > cur->pos().getTicks() && nextStart - gap < curEnd)
-				{
-					const tick_t trimmed = std::max<tick_t>(1, nextStart - cur->pos().getTicks() - gap);
-					cur->setLength(TimePos(trimmed));
-					break;
-				}
+				cur->setLength(TimePos(targetLen));
 			}
 		}
 		break;
@@ -170,11 +160,7 @@ void NoteProcessor::applyArticulation(
 
 void NoteProcessor::transformVelocity(NoteVector& notes, const VelocityTransformOptions& opts)
 {
-	if (notes.empty()) { return; }
-
-	NoteVector ordered = notes;
-	ordered.erase(std::remove(ordered.begin(), ordered.end(), nullptr), ordered.end());
-	std::sort(ordered.begin(), ordered.end(), Note::lessThan);
+	const NoteVector ordered = sortedNotes(notes);
 	if (ordered.empty()) { return; }
 
 	const tick_t minTick = ordered.front()->pos().getTicks();

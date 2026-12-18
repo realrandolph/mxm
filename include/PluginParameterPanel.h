@@ -30,15 +30,12 @@
 #include <QStringList>
 #include <QWidget>
 
+#include "ParameterPanelScaffold.h"
 #include "mxm_export.h"
 
-class QComboBox;
-class QHBoxLayout;
 class QLabel;
-class QLineEdit;
 class QPushButton;
 class QTimer;
-class QVBoxLayout;
 
 namespace mxm
 {
@@ -47,9 +44,6 @@ class MxmPluginBridge;
 
 namespace gui
 {
-
-class ControlLayout;
-class ControlScrollArea;
 
 /**
 	Unified embedded parameter control surface for any MxmPluginBridge plugin
@@ -65,7 +59,7 @@ class MXM_EXPORT PluginParameterPanel : public QWidget
 {
 	Q_OBJECT
 public:
-	static constexpr int SearchThreshold = 6;
+	static constexpr int SearchThreshold = ParameterPanelScaffold::SearchThreshold;
 	static constexpr int DefaultBatchSize = 120;
 
 	explicit PluginParameterPanel(QWidget* parent = nullptr);
@@ -77,13 +71,13 @@ public:
 	void setBridge(MxmPluginBridge* bridge, const QString& emptyText = {});
 
 	//! Pinned top bar where host views append compact buttons (Show GUI, Routing..., etc.).
-	QHBoxLayout* headerLayout() const { return m_headerLayout; }
+	QHBoxLayout* headerLayout() const { return m_scaffold->headerLayout(); }
 
 	//! Insert an optional compact bar directly beneath the pinned header row.
 	void addSubHeaderWidget(QWidget* widget);
 
-	void setFilterText(const QString& text);
-	QString filterText() const;
+	void setFilterText(const QString& text) { m_scaffold->setFilterText(text); }
+	QString filterText() const { return m_scaffold->filterText(); }
 	void setGroupFilter(const QString& group);
 	QStringList groups() const { return m_groupOrder; }
 
@@ -93,9 +87,9 @@ public:
 	int matchedParameterCount() const { return m_matchedCount; }
 	int renderedParameterCount() const { return m_renderedCount; }
 
-	ControlScrollArea* scrollArea() const { return m_scrollArea; }
-	QLineEdit* searchEdit() const { return m_searchEdit; }
-	QComboBox* groupCombo() const { return m_groupCombo; }
+	ControlScrollArea* scrollArea() const { return m_scaffold->scrollArea(); }
+	QLineEdit* searchEdit() const { return m_scaffold->searchEdit(); }
+	QComboBox* groupCombo() const { return m_scaffold->groupCombo(); }
 
 	//! Creates a standard compact header button matching the unified plugin chrome.
 	static QPushButton* createHeaderButton(const QString& text, QWidget* parent,
@@ -123,7 +117,6 @@ private:
 	void clearEntries();
 	void rebuildVisibleControls();
 	QWidget* createControlCell(Entry& entry);
-	void updateHeaderSearchVisibility();
 	void rebuildGroupCombo();
 	void syncBridge();
 
@@ -135,11 +128,8 @@ private:
 	int m_matchedCount = 0;
 	int m_renderedCount = 0;
 
-	QHBoxLayout* m_headerLayout = nullptr;
+	ParameterPanelScaffold* m_scaffold = nullptr;
 	QVBoxLayout* m_subHeaderLayout = nullptr;
-	QLineEdit* m_searchEdit = nullptr;
-	QComboBox* m_groupCombo = nullptr;
-	QWidget* m_headerSpacer = nullptr;
 	ControlScrollArea* m_scrollArea = nullptr;
 	QWidget* m_gridContainer = nullptr;
 	ControlLayout* m_gridLayout = nullptr;

@@ -29,7 +29,6 @@
 #include <utility>
 #include <vector>
 
-#include <QAction>
 #include <QComboBox>
 #include <QFontMetrics>
 #include <QHash>
@@ -53,7 +52,6 @@
 #include "MxmPluginBridge.h"
 #include "NeoMultiSwitch.h"
 #include "NeoSlider.h"
-#include "embed.h"
 
 namespace mxm::gui
 {
@@ -706,66 +704,28 @@ PluginParameterPanel::PluginParameterPanel(QWidget* parent)
 {
 	setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 
-	auto* rootLayout = new QVBoxLayout(this);
-	rootLayout->setContentsMargins(6, 6, 6, 4);
-	rootLayout->setSpacing(6);
-
-	m_headerLayout = new QHBoxLayout();
-	m_headerLayout->setContentsMargins(0, 0, 0, 0);
-	m_headerLayout->setSpacing(6);
-
-	m_searchEdit = new QLineEdit(this);
-	m_searchEdit->setPlaceholderText(tr("Filter controls..."));
-	m_searchEdit->setClearButtonEnabled(true);
-	m_searchEdit->addAction(embed::getIconPixmap("zoom"), QLineEdit::LeadingPosition);
-	m_searchEdit->setFont(adjustedToPixelSize(m_searchEdit->font(), SMALL_FONT_SIZE));
-	m_searchEdit->setMinimumWidth(110);
-	m_searchEdit->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-	m_searchEdit->setToolTip(tr("Filter visible plugin parameters by name or unit"));
-	m_searchEdit->setAccessibleName(tr("Filter plugin controls"));
-	connect(m_searchEdit, &QLineEdit::textChanged, this, [this](const QString&)
-	{
-		m_displayLimit = DefaultBatchSize;
-		rebuildVisibleControls();
-	});
-
-	m_headerSpacer = new QWidget(this);
-	m_headerSpacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Ignored);
-	m_headerSpacer->setFixedHeight(0);
-
-	m_groupCombo = new QComboBox(this);
-	m_groupCombo->setFont(adjustedToPixelSize(m_groupCombo->font(), SMALL_FONT_SIZE));
-	m_groupCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-	m_groupCombo->setMinimumContentsLength(10);
-	m_groupCombo->setMaximumWidth(145);
-	m_groupCombo->setToolTip(tr("Jump to or filter by plugin parameter group"));
-	m_groupCombo->setAccessibleName(tr("Parameter group filter"));
-	m_groupCombo->hide();
-	connect(m_groupCombo, qOverload<int>(&QComboBox::currentIndexChanged), this,
-		[this](int idx)
+	m_scaffold = new ParameterPanelScaffold(this,
+		tr("Filter visible plugin parameters by name or unit"),
+		[this] { m_displayLimit = DefaultBatchSize; rebuildVisibleControls(); },
+		[this]
 		{
-			m_activeGroupFilter = (idx >= 0) ? m_groupCombo->itemData(idx).toString() : QString();
+			m_activeGroupFilter = m_scaffold->groupFilter();
 			m_displayLimit = DefaultBatchSize;
 			rebuildVisibleControls();
 		});
-
-	m_headerLayout->addWidget(m_searchEdit, 1);
-	m_headerLayout->addWidget(m_groupCombo, 0);
-	m_headerLayout->addWidget(m_headerSpacer, 1);
-	rootLayout->addLayout(m_headerLayout, 0);
+	auto* rootLayout = m_scaffold->rootLayout();
 
 	m_subHeaderLayout = new QVBoxLayout();
 	m_subHeaderLayout->setContentsMargins(0, 0, 0, 0);
 	m_subHeaderLayout->setSpacing(4);
-	rootLayout->addLayout(m_subHeaderLayout, 0);
+	rootLayout->insertLayout(1, m_subHeaderLayout, 0);
 
 	m_gridContainer = new QWidget(this);
 	m_gridContainer->setFocusPolicy(Qt::StrongFocus);
 	m_gridLayout = new ControlLayout(m_gridContainer);
 
-	m_scrollArea = new ControlScrollArea(this);
+	m_scrollArea = m_scaffold->scrollArea();
 	m_scrollArea->setWidget(m_gridContainer);
-	rootLayout->addWidget(m_scrollArea, 1);
 
 	m_emptyLabel = new QLabel(this);
 	m_emptyLabel->setAlignment(Qt::AlignCenter);
@@ -798,7 +758,7 @@ PluginParameterPanel::PluginParameterPanel(QWidget* parent)
 	m_syncTimer->setInterval(50);
 	connect(m_syncTimer, &QTimer::timeout, this, &PluginParameterPanel::syncBridge);
 
-	updateHeaderSearchVisibility();
+	m_scaffold->setSearchVisible(false);
 }
 
 PluginParameterPanel::PluginParameterPanel(
@@ -827,28 +787,13 @@ void PluginParameterPanel::addSubHeaderWidget(QWidget* widget)
 	}
 }
 
-void PluginParameterPanel::setFilterText(const QString& text)
-{
-	if (m_searchEdit)
-	{
-		m_searchEdit->setText(text);
-	}
-}
-
-QString PluginParameterPanel::filterText() const
-{
-	return m_searchEdit ? m_searchEdit->text() : QString();
-}
-
 void PluginParameterPanel::setGroupFilter(const QString& group)
 {
 	m_activeGroupFilter = group.trimmed();
-	if (m_groupCombo)
-	{
-		const QSignalBlocker blocker(m_groupCombo);
-		const int idx = m_groupCombo->findData(m_activeGroupFilter);
-		m_groupCombo->setCurrentIndex(idx >= 0 ? idx : 0);
-	}
+	auto* combo = m_scaffold->groupCombo();
+	const QSignalBlocker blocker(combo);
+	const int idx = combo->findData(m_activeGroupFilter);
+	combo->setCurrentIndex(idx >= 0 ? idx : 0);
 	m_displayLimit = DefaultBatchSize;
 	rebuildVisibleControls();
 }
@@ -866,11 +811,9 @@ void PluginParameterPanel::setBridge(MxmPluginBridge* bridge, const QString& emp
 	m_emptyText = emptyText;
 	m_displayLimit = DefaultBatchSize;
 
-	if (m_searchEdit)
-	{
-		const QSignalBlocker blocker(m_searchEdit);
-		m_searchEdit->clear();
-	}
+	auto* searchEdit = m_scaffold->searchEdit();
+	const QSignalBlocker blocker(searchEdit);
+	searchEdit->clear();
 
 	if (m_bridge)
 	{
@@ -1164,13 +1107,10 @@ void PluginParameterPanel::setBridge(MxmPluginBridge* bridge, const QString& emp
 	}
 
 	rebuildGroupCombo();
-	updateHeaderSearchVisibility();
+	m_scaffold->setSearchVisible(static_cast<int>(m_entries.size()) >= SearchThreshold);
 	rebuildVisibleControls();
-	if (m_syncTimer)
-	{
-		if (m_bridge && isVisible()) { m_syncTimer->start(); }
-		else { m_syncTimer->stop(); }
-	}
+	if (m_bridge && isVisible()) { m_syncTimer->start(); }
+	else { m_syncTimer->stop(); }
 	updateGeometry();
 }
 
@@ -1197,13 +1137,13 @@ void PluginParameterPanel::clearEntries()
 
 void PluginParameterPanel::rebuildGroupCombo()
 {
-	if (!m_groupCombo) { return; }
-	const QSignalBlocker blocker(m_groupCombo);
-	m_groupCombo->clear();
+	auto* combo = m_scaffold->groupCombo();
+	const QSignalBlocker blocker(combo);
+	combo->clear();
 
 	if (m_groupOrder.size() < 2)
 	{
-		m_groupCombo->hide();
+		combo->hide();
 		return;
 	}
 
@@ -1215,26 +1155,19 @@ void PluginParameterPanel::rebuildGroupCombo()
 		else { ++counts[entry.topGroup]; }
 	}
 
-	m_groupCombo->addItem(tr("All groups (%1)").arg(m_entries.size()), QString());
+	combo->addItem(tr("All groups (%1)").arg(m_entries.size()), QString());
 	if (ungroupedCount > 0)
 	{
-		m_groupCombo->addItem(tr("General (%1)").arg(ungroupedCount), QStringLiteral("__general__"));
+		combo->addItem(tr("General (%1)").arg(ungroupedCount), QStringLiteral("__general__"));
 	}
 	for (const QString& group : m_groupOrder)
 	{
-		m_groupCombo->addItem(
+		combo->addItem(
 			QStringLiteral("%1 (%2)").arg(humanizeGroupPath(group)).arg(counts.value(group)),
 			group);
 	}
-	m_groupCombo->setCurrentIndex(0);
-	m_groupCombo->show();
-}
-
-void PluginParameterPanel::updateHeaderSearchVisibility()
-{
-	const bool showSearch = static_cast<int>(m_entries.size()) >= SearchThreshold;
-	if (m_searchEdit) { m_searchEdit->setVisible(showSearch); }
-	if (m_headerSpacer) { m_headerSpacer->setVisible(!showSearch); }
+	combo->setCurrentIndex(0);
+	combo->show();
 }
 
 QWidget* PluginParameterPanel::createControlCell(Entry& entry)
@@ -1426,7 +1359,7 @@ void PluginParameterPanel::rebuildVisibleControls()
 		delete item;
 	}
 
-	const QString needle = m_searchEdit ? m_searchEdit->text().trimmed().toLower() : QString();
+	const QString needle = m_scaffold->filterText().trimmed().toLower();
 	m_matchedCount = 0;
 	m_renderedCount = 0;
 
@@ -1464,7 +1397,7 @@ void PluginParameterPanel::rebuildVisibleControls()
 		}
 		else
 		{
-			m_emptyLabel->setText(tr("No controls match \"%1\".").arg(m_searchEdit->text().trimmed()));
+			m_emptyLabel->setText(tr("No controls match \"%1\".").arg(m_scaffold->filterText().trimmed()));
 		}
 	}
 
@@ -1495,18 +1428,12 @@ void PluginParameterPanel::showEvent(QShowEvent* event)
 {
 	QWidget::showEvent(event);
 	syncBridge();
-	if (m_syncTimer && m_bridge)
-	{
-		m_syncTimer->start();
-	}
+	if (m_bridge) { m_syncTimer->start(); }
 }
 
 void PluginParameterPanel::hideEvent(QHideEvent* event)
 {
-	if (m_syncTimer)
-	{
-		m_syncTimer->stop();
-	}
+	m_syncTimer->stop();
 	QWidget::hideEvent(event);
 }
 

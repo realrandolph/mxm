@@ -29,9 +29,16 @@
 
 #include <QDomDocument>
 #include <QDomElement>
-#include <QMap>
+#include <QPixmap>
+#include <QThread>
 
+#include "Engine.h"
+#include "GuiApplication.h"
 #include "MxmPluginBridge.h"
+#include "Plugin.h"
+#include "Song.h"
+#include "embed.h"
+#include "TextFloat.h"
 #include "VstPlugin.h"
 
 namespace mxm
@@ -63,14 +70,14 @@ auto legacyVst2ParameterModels(const QDomElement& source, QDomDocument& doc) -> 
 		!element.isNull(); element = element.nextSiblingElement())
 	{
 		const QString tag = element.tagName();
-		if (tag != QStringLiteral("connection"))
+		bool parameter = tag.startsWith(QStringLiteral("param"));
+		if (parameter)
 		{
-			if (!tag.startsWith(QStringLiteral("param"))) { continue; }
 			bool ok = false;
 			tag.mid(5).toInt(&ok);
-			if (!ok) { continue; }
+			parameter = ok;
 		}
-
+		if (!parameter && tag != QStringLiteral("connection")) { continue; }
 		if (models.isNull()) { models = doc.createElement(QStringLiteral("models")); }
 		models.appendChild(doc.importNode(element, true));
 	}
@@ -81,8 +88,7 @@ auto dumpName(const QString& entry) -> QString
 {
 	const auto first = entry.indexOf(QLatin1Char(':'));
 	const auto last = entry.lastIndexOf(QLatin1Char(':'));
-	if (first < 0 || last <= first) { return {}; }
-	return entry.mid(first + 1, last - first - 1);
+	return first < 0 || last <= first ? QString{} : entry.mid(first + 1, last - first - 1);
 }
 
 auto dumpValue(const QString& entry, float fallback) -> float
@@ -94,7 +100,46 @@ auto dumpValue(const QString& entry, float fallback) -> float
 	return ok ? std::clamp(value, 0.0f, 1.0f) : fallback;
 }
 
+void reportLoadError(const QString& file)
+{
+	Engine::getSong()->collectError(
+		VstPlugin::tr("The VST plugin %1 could not be loaded.").arg(file));
+}
+
 } // namespace
+
+auto loadVst2Bridge(Plugin* owner, const QString& file,
+	std::unique_ptr<MxmPluginBridge>& bridge, Vst2Plugin*& vst2,
+	const Vst2LoadOptions& options) -> Vst2LoadStatus
+{
+	std::unique_ptr<gui::TextFloat> loading;
+	if (gui::getGUI() != nullptr
+		&& (!options.guiThreadOnly || QThread::currentThread() == gui::getGUI()->thread()))
+	{
+		const auto* logo = owner->logo();
+		loading.reset(gui::TextFloat::displayMessage(options.title, options.message,
+			logo != nullptr ? logo->pixmap(24, 24) : QPixmap(), 0));
+	}
+
+	auto plugin = QSharedPointer<VstPlugin>(new VstPlugin(file));
+	if (plugin->failed())
+	{
+		reportLoadError(file);
+		return Vst2LoadStatus::PluginFailed;
+	}
+
+	bridge = std::make_unique<MxmPluginBridge>(owner, std::make_unique<Vst2Plugin>(plugin));
+	vst2 = static_cast<Vst2Plugin*>(bridge->plugin());
+	bridge->init();
+	if (bridge->isValid()) { return Vst2LoadStatus::Loaded; }
+	if (!options.keepInvalidBridge)
+	{
+		bridge.reset();
+		vst2 = nullptr;
+	}
+	if (options.reportInvalidBridgeError) { reportLoadError(file); }
+	return Vst2LoadStatus::BridgeInvalid;
+}
 
 void loadVst2BridgeSettings(MxmPluginBridge* bridge, Vst2Plugin* vst2,
 	const QDomElement& element)
@@ -130,10 +175,7 @@ Vst2Plugin::Vst2Plugin(QSharedPointer<VstPlugin> plugin)
 	if (m_vst)
 	{
 		m_latencyConnection = QObject::connect(m_vst.data(), &VstPlugin::latencyChanged,
-			[this](int)
-			{
-				if (m_host) { m_host->latencyChanged(); }
-			});
+			[this](int) { if (m_host) { m_host->latencyChanged(); } });
 		m_geometryConnection = QObject::connect(m_vst.data(), &VstPlugin::editorGeometryChanged,
 			[this](const QSize& size)
 			{
@@ -156,40 +198,16 @@ uint32_t Vst2Plugin::latencySamples() const
 	return m_vst ? static_cast<uint32_t>(std::max(0, m_vst->latencySamples())) : 0;
 }
 
-bool Vst2Plugin::isValid() const
-{
-	return m_vst && !m_vst->failed();
-}
-
-QString Vst2Plugin::name() const
-{
-	return m_vst ? m_vst->name() : QString{};
-}
-
-QString Vst2Plugin::vendor() const
-{
-	return m_vst ? m_vst->vendorString() : QString{};
-}
-
-QString Vst2Plugin::version() const
-{
-	return m_vst ? QString::number(m_vst->version()) : QString{};
-}
-
-QString Vst2Plugin::subCategories() const
-{
-	return QStringLiteral("VST2");
-}
-
-bool Vst2Plugin::hasEditor() const
-{
-	return m_vst && m_vst->hasEditor();
-}
+bool Vst2Plugin::isValid() const { return m_vst && !m_vst->failed(); }
+QString Vst2Plugin::name() const { return m_vst ? m_vst->name() : QString{}; }
+QString Vst2Plugin::vendor() const { return m_vst ? m_vst->vendorString() : QString{}; }
+QString Vst2Plugin::version() const { return m_vst ? QString::number(m_vst->version()) : QString{}; }
+QString Vst2Plugin::subCategories() const { return QStringLiteral("VST2"); }
+bool Vst2Plugin::hasEditor() const { return m_vst && m_vst->hasEditor(); }
 
 bool Vst2Plugin::initialize(double sampleRate, int32_t /*blockSize*/)
 {
 	if (!isValid()) { return false; }
-
 	RemoteLock lock(m_vst.data());
 	if (sampleRate > 0.0 && sampleRate != m_sampleRate)
 	{
@@ -200,10 +218,7 @@ bool Vst2Plugin::initialize(double sampleRate, int32_t /*blockSize*/)
 	return true;
 }
 
-void Vst2Plugin::terminate()
-{
-	closeEditor();
-}
+void Vst2Plugin::terminate() { closeEditor(); }
 
 void Vst2Plugin::rebuildBuses()
 {
@@ -217,8 +232,7 @@ void Vst2Plugin::rebuildBuses()
 
 int32_t Vst2Plugin::audioBusCount(bridge::BusDirection direction) const
 {
-	const auto& buses = direction == bridge::BusDirection::Input
-		? m_inputBuses : m_outputBuses;
+	const auto& buses = direction == bridge::BusDirection::Input ? m_inputBuses : m_outputBuses;
 	return static_cast<int32_t>(buses.size());
 }
 
@@ -259,9 +273,7 @@ void Vst2Plugin::flushEvents()
 		m_eventScratch.swap(m_events);
 	}
 	for (const QueuedEvent& event : m_eventScratch)
-	{
 		m_vst->processMidiEvent(event.event, event.offset);
-	}
 }
 
 void Vst2Plugin::queueMidiEvent(const MidiEvent& event, f_cnt_t offset)
@@ -275,18 +287,16 @@ void Vst2Plugin::queueNoteEvent(MidiEventTypes type, int32_t sampleOffset,
 {
 	const auto midiVelocity = static_cast<int16_t>(
 		std::lround(std::clamp(velocity, 0.0f, 1.0f) * 127.0f));
-	queueMidiEvent(MidiEvent(type, static_cast<int8_t>(channel), pitch,
-		midiVelocity), static_cast<f_cnt_t>(std::max(0, sampleOffset)));
+	queueMidiEvent(MidiEvent(type, static_cast<int8_t>(channel), pitch, midiVelocity),
+		static_cast<f_cnt_t>(std::max(0, sampleOffset)));
 }
 
-void Vst2Plugin::noteOn(int32_t sampleOffset, int16_t channel, int16_t pitch,
-	float velocity)
+void Vst2Plugin::noteOn(int32_t sampleOffset, int16_t channel, int16_t pitch, float velocity)
 {
 	queueNoteEvent(MidiNoteOn, sampleOffset, channel, pitch, velocity);
 }
 
-void Vst2Plugin::noteOff(int32_t sampleOffset, int16_t channel, int16_t pitch,
-	float velocity)
+void Vst2Plugin::noteOff(int32_t sampleOffset, int16_t channel, int16_t pitch, float velocity)
 {
 	queueNoteEvent(MidiNoteOff, sampleOffset, channel, pitch, velocity);
 }
@@ -378,10 +388,7 @@ void Vst2Plugin::refreshParameters(bool notifyHost)
 	if (notifyHost && m_host)
 	{
 		for (std::size_t index = 0; index < m_parameters.size(); ++index)
-		{
-			m_host->parameterEdited(static_cast<uint32_t>(index),
-				m_parameters[index].value);
-		}
+			m_host->parameterEdited(static_cast<uint32_t>(index), m_parameters[index].value);
 	}
 }
 
@@ -400,8 +407,7 @@ void Vst2Plugin::openPreset()
 
 void Vst2Plugin::savePreset()
 {
-	if (!isValid()) { return; }
-	m_vst->savePreset();
+	if (isValid()) { m_vst->savePreset(); }
 }
 
 void Vst2Plugin::setProgram(int index)
@@ -444,9 +450,7 @@ void Vst2Plugin::loadLegacySettings(const QDomElement& element)
 	if (!isValid()) { return; }
 	m_savedEditorVisible.reset();
 	if (element.hasAttribute(QStringLiteral("guivisible")))
-	{
 		m_savedEditorVisible = element.attribute(QStringLiteral("guivisible")).toInt() != 0;
-	}
 	RemoteLock lock(m_vst.data());
 	m_vst->loadSettings(element);
 	refreshParameters(false);
@@ -459,15 +463,8 @@ bool Vst2Plugin::openEditor(void* /*parentWindowHandle*/)
 	return true;
 }
 
-void Vst2Plugin::closeEditor()
-{
-	if (m_vst) { m_vst->hideUI(); }
-}
-
-QSize Vst2Plugin::editorSize() const
-{
-	return m_vst ? m_vst->editorSize() : QSize{};
-}
+void Vst2Plugin::closeEditor() { if (m_vst) { m_vst->hideUI(); } }
+QSize Vst2Plugin::editorSize() const { return m_vst ? m_vst->editorSize() : QSize{}; }
 
 void Vst2Plugin::setEditorResizeCallback(std::function<void(int32_t, int32_t)> callback)
 {

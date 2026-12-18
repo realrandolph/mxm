@@ -481,25 +481,17 @@ bool Fader::updateChannelPeak(ChannelMeter& meter, float fPeak)
 
 
 
-void Fader::setPeak_L(float fPeak)
+void Fader::updatePeak(int channel, float fPeak)
 {
-	if (updateChannelPeak(m_meters[0], fPeak))
+	if (updateChannelPeak(m_meters[channel], fPeak))
 	{
 		emit peakChanged(std::max(m_meters[0].persistentPeak, m_meters[1].persistentPeak));
 		update();
 	}
 }
 
-
-
-void Fader::setPeak_R(float fPeak)
-{
-	if (updateChannelPeak(m_meters[1], fPeak))
-	{
-		emit peakChanged(std::max(m_meters[0].persistentPeak, m_meters[1].persistentPeak));
-		update();
-	}
-}
+void Fader::setPeak_L(float fPeak) { updatePeak(0, fPeak); }
+void Fader::setPeak_R(float fPeak) { updatePeak(1, fPeak); }
 
 
 

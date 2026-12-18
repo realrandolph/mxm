@@ -32,6 +32,8 @@
 #include <QScrollBar>
 #include <QWheelEvent>
 
+#include <utility>
+
 #include "TrackContainer.h"
 #include "AudioEngine.h"
 #include "DataFile.h"
@@ -290,13 +292,44 @@ void TrackContainerView::refreshOrganizationBar()
 		return;
 	}
 
-	for (const auto& folder : folders)
+	const auto makePill = [this]()
 	{
 		auto* pill = new QWidget(m_orgBar);
 		auto* row = new QHBoxLayout(pill);
 		row->setContentsMargins(4, 1, 4, 1);
 		row->setSpacing(2);
+		m_orgBarLayout->addWidget(pill);
+		return std::pair{pill, row};
+	};
 
+	const auto addMuteSolo = [this](QHBoxLayout* row, QWidget* parent,
+		const QString& muteTip, const QString& muteName,
+		const QString& soloTip, const QString& soloName,
+		bool muted, bool solo, auto setMuted, auto setSolo)
+	{
+		auto* muteBtn = new QPushButton(QStringLiteral("M"), parent);
+		muteBtn->setCheckable(true);
+		muteBtn->setChecked(muted);
+		muteBtn->setFixedWidth(22);
+		muteBtn->setToolTip(muteTip);
+		muteBtn->setAccessibleName(muteName);
+		connect(muteBtn, &QPushButton::toggled, this, [setMuted](bool on) { setMuted(on); });
+
+		auto* soloBtn = new QPushButton(QStringLiteral("S"), parent);
+		soloBtn->setCheckable(true);
+		soloBtn->setChecked(solo);
+		soloBtn->setFixedWidth(22);
+		soloBtn->setToolTip(soloTip);
+		soloBtn->setAccessibleName(soloName);
+		connect(soloBtn, &QPushButton::toggled, this, [setSolo](bool on) { setSolo(on); });
+
+		row->addWidget(muteBtn);
+		row->addWidget(soloBtn);
+	};
+
+	for (const auto& folder : folders)
+	{
+		auto [pill, row] = makePill();
 		const QString fid = folder.id;
 		auto* toggleBtn = new QPushButton(
 			QStringLiteral("%1 %2").arg(folder.collapsed ? QStringLiteral("▸") : QStringLiteral("▾"), folder.name),
@@ -309,72 +342,28 @@ void TrackContainerView::refreshOrganizationBar()
 		{
 			m_tc->setFolderCollapsed(fid, !collapsed);
 		});
-
-		auto* muteBtn = new QPushButton(QStringLiteral("M"), pill);
-		muteBtn->setCheckable(true);
-		muteBtn->setChecked(folder.muted);
-		muteBtn->setFixedWidth(22);
-		muteBtn->setToolTip(tr("Mute folder \"%1\"").arg(folder.name));
-		muteBtn->setAccessibleName(tr("Mute folder %1").arg(folder.name));
-		connect(muteBtn, &QPushButton::toggled, this, [this, fid](bool on)
-		{
-			m_tc->setFolderMuted(fid, on);
-		});
-
-		auto* soloBtn = new QPushButton(QStringLiteral("S"), pill);
-		soloBtn->setCheckable(true);
-		soloBtn->setChecked(folder.solo);
-		soloBtn->setFixedWidth(22);
-		soloBtn->setToolTip(tr("Solo folder \"%1\"").arg(folder.name));
-		soloBtn->setAccessibleName(tr("Solo folder %1").arg(folder.name));
-		connect(soloBtn, &QPushButton::toggled, this, [this, fid](bool on)
-		{
-			m_tc->setFolderSolo(fid, on);
-		});
-
 		row->addWidget(toggleBtn);
-		row->addWidget(muteBtn);
-		row->addWidget(soloBtn);
-		m_orgBarLayout->addWidget(pill);
+		addMuteSolo(row, pill,
+			tr("Mute folder \"%1\"").arg(folder.name), tr("Mute folder %1").arg(folder.name),
+			tr("Solo folder \"%1\"").arg(folder.name), tr("Solo folder %1").arg(folder.name),
+			folder.muted, folder.solo,
+			[this, fid](bool on) { m_tc->setFolderMuted(fid, on); },
+			[this, fid](bool on) { m_tc->setFolderSolo(fid, on); });
 	}
 
 	for (const auto& group : groups)
 	{
-		auto* pill = new QWidget(m_orgBar);
-		auto* row = new QHBoxLayout(pill);
-		row->setContentsMargins(4, 1, 4, 1);
-		row->setSpacing(2);
-
+		auto [pill, row] = makePill();
 		const QString gid = group.id;
 		auto* lbl = new QLabel(QStringLiteral("◆ %1").arg(group.name), pill);
 		lbl->setToolTip(tr("Track Group \"%1\" (organizational only; audio routing unchanged)").arg(group.name));
-
-		auto* muteBtn = new QPushButton(QStringLiteral("M"), pill);
-		muteBtn->setCheckable(true);
-		muteBtn->setChecked(group.muted);
-		muteBtn->setFixedWidth(22);
-		muteBtn->setToolTip(tr("Mute group \"%1\"").arg(group.name));
-		muteBtn->setAccessibleName(tr("Mute group %1").arg(group.name));
-		connect(muteBtn, &QPushButton::toggled, this, [this, gid](bool on)
-		{
-			m_tc->setTrackGroupMuted(gid, on);
-		});
-
-		auto* soloBtn = new QPushButton(QStringLiteral("S"), pill);
-		soloBtn->setCheckable(true);
-		soloBtn->setChecked(group.solo);
-		soloBtn->setFixedWidth(22);
-		soloBtn->setToolTip(tr("Solo group \"%1\"").arg(group.name));
-		soloBtn->setAccessibleName(tr("Solo group %1").arg(group.name));
-		connect(soloBtn, &QPushButton::toggled, this, [this, gid](bool on)
-		{
-			m_tc->setTrackGroupSolo(gid, on);
-		});
-
 		row->addWidget(lbl);
-		row->addWidget(muteBtn);
-		row->addWidget(soloBtn);
-		m_orgBarLayout->addWidget(pill);
+		addMuteSolo(row, pill,
+			tr("Mute group \"%1\"").arg(group.name), tr("Mute group %1").arg(group.name),
+			tr("Solo group \"%1\"").arg(group.name), tr("Solo group %1").arg(group.name),
+			group.muted, group.solo,
+			[this, gid](bool on) { m_tc->setTrackGroupMuted(gid, on); },
+			[this, gid](bool on) { m_tc->setTrackGroupSolo(gid, on); });
 	}
 
 	m_orgBarLayout->addStretch(1);

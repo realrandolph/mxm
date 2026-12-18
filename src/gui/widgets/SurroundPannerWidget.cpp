@@ -66,11 +66,6 @@ auto blendColor(const QColor& a, const QColor& b, float t) -> QColor
 		static_cast<int>(a.alpha() + (b.alpha() - a.alpha()) * c));
 }
 
-auto isOverheadRole(SpeakerRole role) -> bool
-{
-	return isHeightSpeakerRole(role);
-}
-
 } // namespace
 
 SurroundPannerWidget::SurroundPannerWidget(QWidget* parent)
@@ -363,7 +358,7 @@ void SurroundPannerWidget::paintEvent(QPaintEvent*)
 		const float g = std::clamp(gains[ch], 0.f, 1.f);
 		if (g < 0.04f) { continue; }
 		const QPointF sp = stagePointFor(pos.x, pos.y);
-		QColor rayCol = isOverheadRole(role) ? QColor(0xb0, 0x7c, 0xff) : QColor(0x0a, 0xd4, 0x5c);
+		QColor rayCol = isHeightSpeakerRole(role) ? QColor(0xb0, 0x7c, 0xff) : QColor(0x0a, 0xd4, 0x5c);
 		rayCol.setAlpha(static_cast<int>(g * 90.f));
 		p.setPen(QPen(rayCol, 1.2 + g * 1.4));
 		p.drawLine(puckPos, sp);
@@ -382,7 +377,7 @@ void SurroundPannerWidget::paintEvent(QPaintEvent*)
 		if (!pos.spatial) { continue; }
 		const float g = std::clamp(gains[ch], 0.f, 1.f);
 		const QPointF sp = stagePointFor(pos.x, pos.y);
-		const bool overhead = isOverheadRole(role);
+		const bool overhead = isHeightSpeakerRole(role);
 
 		const QColor activeAccent = overhead ? QColor(0xb8, 0x82, 0xff) : QColor(0x0a, 0xd4, 0x5c);
 		const QColor idleBorder(0x3a, 0x44, 0x52);

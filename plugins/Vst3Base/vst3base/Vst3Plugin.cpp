@@ -99,6 +99,33 @@ auto toMxmLayout(SpeakerArrangement arrangement) -> AudioChannelLayout
 	}
 	return AudioChannelLayout{static_cast<ch_cnt_t>(channels), roles};
 }
+
+void addNoteEvent(EventList& list, bool noteOn, int32_t sampleOffset,
+	int16_t channel, int16_t pitch, float velocity)
+{
+	Event event{};
+	event.busIndex = 0;
+	event.sampleOffset = sampleOffset;
+	event.ppqPosition = 0.0;
+	event.flags = Event::kIsLive;
+	if (noteOn)
+	{
+		event.type = Event::kNoteOnEvent;
+		event.noteOn.channel = channel;
+		event.noteOn.pitch = pitch;
+		event.noteOn.velocity = velocity;
+		event.noteOn.noteId = -1;
+	}
+	else
+	{
+		event.type = Event::kNoteOffEvent;
+		event.noteOff.channel = channel;
+		event.noteOff.pitch = pitch;
+		event.noteOff.velocity = velocity;
+		event.noteOff.noteId = -1;
+	}
+	list.addEvent(event);
+}
 } // namespace
 
 //------------------------------------------------------------------------
@@ -134,10 +161,7 @@ public:
 		if (auto* host = m_plugin->host())
 		{
 			host->restartRequested(flags);
-			if (flags & RestartFlags::kLatencyChanged)
-			{
-				host->latencyChanged();
-			}
+			if (flags & RestartFlags::kLatencyChanged) { host->latencyChanged(); }
 		}
 		return kResultOk;
 	}
@@ -225,10 +249,7 @@ public:
 	tresult PLUGIN_API registerEventHandler(
 		Linux::IEventHandler* handler, Linux::FileDescriptor fd) override
 	{
-		if (!handler || fd < 0)
-		{
-			return kInvalidArgument;
-		}
+		if (!handler || fd < 0) { return kInvalidArgument; }
 
 		auto [it, inserted] = m_eventHandlers.try_emplace(fd);
 		if (inserted)
@@ -245,11 +266,7 @@ public:
 					// while dispatching all handlers registered for this FD.
 					const auto handlers = registered->second.handlers;
 					for (auto* item : handlers) { item->addRef(); }
-					for (auto* item : handlers)
-					{
-						item->onFDIsSet(fd);
-						item->release();
-					}
+					for (auto* item : handlers) { item->onFDIsSet(fd); item->release(); }
 				});
 		}
 		handler->addRef();
@@ -281,10 +298,7 @@ public:
 	tresult PLUGIN_API registerTimer(
 		Linux::ITimerHandler* handler, Linux::TimerInterval milliseconds) override
 	{
-		if (!handler || milliseconds == 0)
-		{
-			return kInvalidArgument;
-		}
+		if (!handler || milliseconds == 0) { return kInvalidArgument; }
 
 		auto* timer = new QTimer;
 		const auto interval = std::min<uint64>(
@@ -366,33 +380,16 @@ Vst3Plugin::Vst3Plugin(const std::string& modulePath, const std::string& cid)
 {
 	std::string error;
 	m_module = VST3::Hosting::Module::create(modulePath, error);
-	if (!m_module)
-	{
-		return;
-	}
-
+	if (!m_module) { return; }
 	m_factory = m_module->getFactory();
 	m_hostContext = owned(new HostApplication());
 	m_componentHandler = std::make_unique<Vst3ComponentHandler>(this);
 	m_plugFrame = std::make_unique<Vst3PlugFrame>(this);
-
-	if (!instantiate(cid))
-	{
-		return;
-	}
-
+	if (!instantiate(cid)) { return; }
 	m_valid = true;
 }
 
-Vst3Plugin::~Vst3Plugin()
-{
-	terminate();
-}
-
-void Vst3Plugin::setHost(bridge::IHost* host)
-{
-	m_host = host;
-}
+Vst3Plugin::~Vst3Plugin() { terminate(); }
 
 bool Vst3Plugin::instantiate(const std::string& cid)
 {
@@ -414,24 +411,14 @@ bool Vst3Plugin::instantiate(const std::string& cid)
 	else
 	{
 		const auto uidOpt = VST3::UID::fromString(cid);
-		if (!uidOpt)
-		{
-			return false;
-		}
+		if (!uidOpt) { return false; }
 		uid = *uidOpt;
 		haveUid = true;
 	}
-
-	if (!haveUid)
-	{
-		return false;
-	}
+	if (!haveUid) { return false; }
 
 	m_component = m_factory.createInstance<IComponent>(uid);
-	if (!m_component)
-	{
-		return false;
-	}
+	if (!m_component) { return false; }
 
 	// Metadata.
 	for (auto& classInfo : m_factory.classInfos())
@@ -445,10 +432,7 @@ bool Vst3Plugin::instantiate(const std::string& cid)
 			break;
 		}
 	}
-	if (m_name.isEmpty())
-	{
-		m_name = QString::fromStdString(m_module->getName());
-	}
+	if (m_name.isEmpty()) { m_name = QString::fromStdString(m_module->getName()); }
 
 	// Initialize the component with our host context.
 	auto plugBase = U::cast<IPluginBase>(m_component);
@@ -490,21 +474,12 @@ bool Vst3Plugin::instantiate(const std::string& cid)
 		isSingleComponent = true;
 	}
 
-	if (!m_controller)
-	{
-		return false;
-	}
-
-	if (!isSingleComponent)
-	{
-		connectComponents();
-	}
-
+	if (!m_controller) { return false; }
+	if (!isSingleComponent) { connectComponents(); }
 	m_controller->setComponentHandler(m_componentHandler.get());
 
 	// Determine whether the plugin accepts MIDI/note input.
 	m_hasEventInput = m_component->getBusCount(MediaTypes::kEvent, BusDirections::kInput) > 0;
-
 	return true;
 }
 
@@ -512,56 +487,28 @@ bool Vst3Plugin::connectComponents()
 {
 	auto compICP = U::cast<IConnectionPoint>(m_component);
 	auto contrICP = U::cast<IConnectionPoint>(m_controller);
-	if (!compICP || !contrICP)
-	{
-		return false;
-	}
-
+	if (!compICP || !contrICP) { return false; }
 	m_componentCP = owned(new ConnectionProxy(compICP));
 	m_controllerCP = owned(new ConnectionProxy(contrICP));
-
 	return m_componentCP->connect(contrICP) == kResultTrue
 		&& m_controllerCP->connect(compICP) == kResultTrue;
 }
 
 void Vst3Plugin::disconnectComponents()
 {
-	if (m_componentCP)
-	{
-		m_componentCP->disconnect();
-		m_componentCP.reset();
-	}
-	if (m_controllerCP)
-	{
-		m_controllerCP->disconnect();
-		m_controllerCP.reset();
-	}
-}
-
-bool Vst3Plugin::hasEditor() const
-{
-	return m_controller != nullptr;
+	if (m_componentCP) { m_componentCP->disconnect(); m_componentCP.reset(); }
+	if (m_controllerCP) { m_controllerCP->disconnect(); m_controllerCP.reset(); }
 }
 
 //------------------------------------------------------------------------
 
 bool Vst3Plugin::initialize(double sampleRate, int32_t blockSize)
 {
-	if (!m_valid)
-	{
-		return false;
-	}
-
-	if (!setupBusLayout())
-	{
-		return false;
-	}
+	if (!m_valid) { return false; }
+	if (!setupBusLayout()) { return false; }
 
 	ProcessSetup setup{kRealtime, kSample32, blockSize, sampleRate};
-	if (m_processor->setupProcessing(setup) != kResultOk)
-	{
-		return false;
-	}
+	if (m_processor->setupProcessing(setup) != kResultOk) { return false; }
 
 	m_processData.prepare(*m_component, 0, kSample32);
 	m_processData.inputEvents = &m_eventList;
@@ -577,9 +524,6 @@ bool Vst3Plugin::initialize(double sampleRate, int32_t blockSize)
 
 bool Vst3Plugin::setupBusLayout()
 {
-	m_numInputChannels = 0;
-	m_numOutputChannels = 0;
-
 	const int inBusCount = m_component->getBusCount(MediaTypes::kAudio, BusDirections::kInput);
 	const int outBusCount = m_component->getBusCount(MediaTypes::kAudio, BusDirections::kOutput);
 
@@ -589,32 +533,25 @@ bool Vst3Plugin::setupBusLayout()
 	std::vector<SpeakerArrangement> inputArrangements(std::max(0, inBusCount), SpeakerArr::kEmpty);
 	std::vector<SpeakerArrangement> outputArrangements(std::max(0, outBusCount), SpeakerArr::kEmpty);
 	bool needArrangements = false;
-	for (int bus = 0; bus < inBusCount; ++bus)
+	const auto readArrangements = [&](BusDirection direction, int busCount,
+		std::vector<SpeakerArrangement>& arrangements)
 	{
-		SpeakerArrangement arrangement = SpeakerArr::kEmpty;
-		if (m_processor->getBusArrangement(BusDirections::kInput, bus, arrangement) == kResultOk)
+		for (int bus = 0; bus < busCount; ++bus)
 		{
-			inputArrangements[static_cast<std::size_t>(bus)] = arrangement;
+			SpeakerArrangement arrangement = SpeakerArr::kEmpty;
+			if (m_processor->getBusArrangement(direction, bus, arrangement) == kResultOk)
+			{
+				arrangements[static_cast<std::size_t>(bus)] = arrangement;
+			}
+			if (bus == 0 && SpeakerArr::getChannelCount(arrangement) < 2)
+			{
+				arrangements[0] = SpeakerArr::kStereo;
+				needArrangements = true;
+			}
 		}
-		if (bus == 0 && SpeakerArr::getChannelCount(arrangement) < 2)
-		{
-			inputArrangements[0] = SpeakerArr::kStereo;
-			needArrangements = true;
-		}
-	}
-	for (int bus = 0; bus < outBusCount; ++bus)
-	{
-		SpeakerArrangement arrangement = SpeakerArr::kEmpty;
-		if (m_processor->getBusArrangement(BusDirections::kOutput, bus, arrangement) == kResultOk)
-		{
-			outputArrangements[static_cast<std::size_t>(bus)] = arrangement;
-		}
-		if (bus == 0 && SpeakerArr::getChannelCount(arrangement) < 2)
-		{
-			outputArrangements[0] = SpeakerArr::kStereo;
-			needArrangements = true;
-		}
-	}
+	};
+	readArrangements(BusDirections::kInput, inBusCount, inputArrangements);
+	readArrangements(BusDirections::kOutput, outBusCount, outputArrangements);
 	if (needArrangements)
 	{
 		m_processor->setBusArrangements(
@@ -625,35 +562,28 @@ bool Vst3Plugin::setupBusLayout()
 	// Every reported bus is addressable by the bridge. The host routes main,
 	// auxiliary and sidechain buses through explicit bus indices.
 	for (int bus = 0; bus < inBusCount; ++bus)
-	{
 		m_component->activateBus(MediaTypes::kAudio, BusDirections::kInput, bus, true);
-	}
 	for (int bus = 0; bus < outBusCount; ++bus)
-	{
 		m_component->activateBus(MediaTypes::kAudio, BusDirections::kOutput, bus, true);
-	}
 	if (m_hasEventInput)
-	{
 		m_component->activateBus(MediaTypes::kEvent, BusDirections::kInput, 0, true);
-	}
 
 	// Channel counts may change after setBusArrangements, so re-read them.
-	for (int bus = 0; bus < inBusCount; ++bus)
+	const auto countChannels = [&](BusDirection direction, int busCount)
 	{
-		BusInfo info;
-		if (m_component->getBusInfo(MediaTypes::kAudio, BusDirections::kInput, bus, info) == kResultOk)
+		int channels = 0;
+		for (int bus = 0; bus < busCount; ++bus)
 		{
-			m_numInputChannels += info.channelCount;
+			BusInfo info;
+			if (m_component->getBusInfo(MediaTypes::kAudio, direction, bus, info) == kResultOk)
+			{
+				channels += info.channelCount;
+			}
 		}
-	}
-	for (int bus = 0; bus < outBusCount; ++bus)
-	{
-		BusInfo info;
-		if (m_component->getBusInfo(MediaTypes::kAudio, BusDirections::kOutput, bus, info) == kResultOk)
-		{
-			m_numOutputChannels += info.channelCount;
-		}
-	}
+		return channels;
+	};
+	m_numInputChannels = countChannels(BusDirections::kInput, inBusCount);
+	m_numOutputChannels = countChannels(BusDirections::kOutput, outBusCount);
 	return m_numOutputChannels > 0;
 }
 
@@ -700,11 +630,7 @@ bool Vst3Plugin::audioBusInfo(bridge::BusDirection direction, int32_t index,
 
 void Vst3Plugin::setActive(bool active)
 {
-	if (!m_valid)
-	{
-		return;
-	}
-
+	if (!m_valid) { return; }
 	if (active)
 	{
 		if (!m_active)
@@ -743,14 +669,7 @@ void Vst3Plugin::refreshLatency()
 void Vst3Plugin::terminate()
 {
 	closeEditor();
-
-	if (m_active)
-	{
-		m_processor->setProcessing(false);
-		m_component->setActive(false);
-		m_active = false;
-	}
-
+	setActive(false);
 	disconnectComponents();
 
 	// Detach the component handler before terminating the controller. Some
@@ -787,9 +706,6 @@ void Vst3Plugin::terminate()
 	m_controller.reset();
 	m_processor.reset();
 	m_component.reset();
-	m_componentCP.reset();
-	m_controllerCP.reset();
-	m_plugView.reset();
 	m_valid = false;
 }
 
@@ -808,67 +724,41 @@ void Vst3Plugin::process(float* const* inputs, float* const* outputs,
 	// Point the input/output bus buffers at the (deinterleaved) buffers passed
 	// by the bridge. The flat channel lists are ordered by bus, so every main,
 	// auxiliary and sidechain bus keeps its identity and channel order.
-	for (int32_t b = 0; b < m_processData.numInputs; ++b)
+	const auto wireBusChannels = [](int32_t busCount, AudioBusBuffers* buses,
+		int32_t totalChannels, float* const* source)
 	{
-		AudioBusBuffers& bus = m_processData.inputs[b];
-		bus.silenceFlags = 0;
-		for (int32_t ch = 0; ch < bus.numChannels; ++ch)
+		for (int32_t b = 0; b < busCount; ++b)
 		{
-			bus.channelBuffers32[ch] = nullptr;
+			AudioBusBuffers& bus = buses[b];
+			bus.silenceFlags = 0;
+			for (int32_t c = 0; c < bus.numChannels; ++c) { bus.channelBuffers32[c] = nullptr; }
 		}
-	}
-	int32_t ch = 0;
-	for (int32_t b = 0; b < m_processData.numInputs && ch < m_numInputChannels; ++b)
-	{
-		AudioBusBuffers& bus = m_processData.inputs[b];
-		for (int32_t c = 0; c < bus.numChannels && ch < m_numInputChannels; ++c, ++ch)
+		int32_t channel = 0;
+		for (int32_t b = 0; b < busCount && channel < totalChannels; ++b)
 		{
-			bus.channelBuffers32[c] = inputs ? inputs[ch] : nullptr;
+			AudioBusBuffers& bus = buses[b];
+			for (int32_t c = 0; c < bus.numChannels && channel < totalChannels; ++c, ++channel)
+				bus.channelBuffers32[c] = source ? source[channel] : nullptr;
 		}
-	}
-	ch = 0;
-	for (int32_t b = 0; b < m_processData.numOutputs; ++b)
-	{
-		AudioBusBuffers& bus = m_processData.outputs[b];
-		bus.silenceFlags = 0;
-		for (int32_t c = 0; c < bus.numChannels; ++c)
-		{
-			bus.channelBuffers32[c] = nullptr;
-		}
-	}
-	ch = 0;
-	for (int32_t b = 0; b < m_processData.numOutputs && ch < m_numOutputChannels; ++b)
-	{
-		AudioBusBuffers& bus = m_processData.outputs[b];
-		for (int32_t c = 0; c < bus.numChannels && ch < m_numOutputChannels; ++c, ++ch)
-		{
-			bus.channelBuffers32[c] = outputs ? outputs[ch] : nullptr;
-		}
-	}
+	};
+	wireBusChannels(m_processData.numInputs, m_processData.inputs, m_numInputChannels, inputs);
+	wireBusChannels(m_processData.numOutputs, m_processData.outputs, m_numOutputChannels, outputs);
 
 	// Fill the process context (transport/process information).
 	m_processContext = {};
 	m_processContext.sampleRate = ctx.sampleRate;
 	m_processContext.projectTimeSamples = ctx.projectTimeSamples;
 	m_processContext.continousTimeSamples = ctx.continousTimeSamples;
-	m_processContext.state |= ProcessContext::kContTimeValid;
 	m_processContext.projectTimeMusic = ctx.projectTimeMusic;
-	m_processContext.state |= ProcessContext::kProjectTimeMusicValid;
 	m_processContext.barPositionMusic = ctx.barPositionMusic;
-	m_processContext.state |= ProcessContext::kBarPositionValid;
 	m_processContext.tempo = ctx.tempo;
-	m_processContext.state |= ProcessContext::kTempoValid;
 	m_processContext.timeSigNumerator = ctx.timeSigNumerator;
 	m_processContext.timeSigDenominator = ctx.timeSigDenominator;
-	m_processContext.state |= ProcessContext::kTimeSigValid;
-	if (ctx.playing)
-	{
-		m_processContext.state |= ProcessContext::kPlaying;
-	}
-	if (ctx.recording)
-	{
-		m_processContext.state |= ProcessContext::kRecording;
-	}
+	m_processContext.state = ProcessContext::kContTimeValid | ProcessContext::kProjectTimeMusicValid
+		| ProcessContext::kBarPositionValid | ProcessContext::kTempoValid
+		| ProcessContext::kTimeSigValid;
+	if (ctx.playing) { m_processContext.state |= ProcessContext::kPlaying; }
+	if (ctx.recording) { m_processContext.state |= ProcessContext::kRecording; }
 	if (ctx.cycleActive)
 	{
 		m_processContext.cycleStartMusic = ctx.cycleStartMusic;
@@ -881,23 +771,16 @@ void Vst3Plugin::process(float* const* inputs, float* const* outputs,
 	// Forward processor-emitted output parameter changes to the host lock-free.
 	if (m_host)
 	{
-		const int32 outParamCount = m_outputParameterChanges.getParameterCount();
-		for (int32 i = 0; i < outParamCount; ++i)
+		for (int32 i = 0; i < m_outputParameterChanges.getParameterCount(); ++i)
 		{
-			if (auto* queue = m_outputParameterChanges.getParameterData(i))
+			auto* queue = m_outputParameterChanges.getParameterData(i);
+			int32 sampleOffset = 0;
+			ParamValue value = 0.0;
+			if (queue && queue->getPointCount() > 0
+				&& queue->getPoint(queue->getPointCount() - 1, sampleOffset, value) == kResultOk)
 			{
-				const int32 ptCount = queue->getPointCount();
-				if (ptCount > 0)
-				{
-					int32 sampleOffset = 0;
-					ParamValue val = 0.0;
-					if (queue->getPoint(ptCount - 1, sampleOffset, val) == kResultOk)
-					{
-						m_host->queueOutputParameterChange(
-							static_cast<uint32_t>(queue->getParameterId()),
-							static_cast<float>(val));
-					}
-				}
+				m_host->queueOutputParameterChange(
+					static_cast<uint32_t>(queue->getParameterId()), static_cast<float>(value));
 			}
 		}
 	}
@@ -911,54 +794,26 @@ void Vst3Plugin::process(float* const* inputs, float* const* outputs,
 
 void Vst3Plugin::noteOn(int32_t sampleOffset, int16_t channel, int16_t pitch, float velocity)
 {
-	Event e{};
-	e.busIndex = 0;
-	e.sampleOffset = sampleOffset;
-	e.ppqPosition = 0.0;
-	e.flags = Event::kIsLive;
-	e.type = Event::kNoteOnEvent;
-	e.noteOn.channel = channel;
-	e.noteOn.pitch = pitch;
-	e.noteOn.velocity = velocity;
-	e.noteOn.length = 0;
-	e.noteOn.tuning = 0.0f;
-	e.noteOn.noteId = -1;
-	m_eventList.addEvent(e);
+	addNoteEvent(m_eventList, true, sampleOffset, channel, pitch, velocity);
 }
 
 void Vst3Plugin::noteOff(int32_t sampleOffset, int16_t channel, int16_t pitch, float velocity)
 {
-	Event e{};
-	e.busIndex = 0;
-	e.sampleOffset = sampleOffset;
-	e.ppqPosition = 0.0;
-	e.flags = Event::kIsLive;
-	e.type = Event::kNoteOffEvent;
-	e.noteOff.channel = channel;
-	e.noteOff.pitch = pitch;
-	e.noteOff.velocity = velocity;
-	e.noteOff.noteId = -1;
-	m_eventList.addEvent(e);
+	addNoteEvent(m_eventList, false, sampleOffset, channel, pitch, velocity);
 }
 
 void Vst3Plugin::queueParameterChange(uint32_t id, float valueNormalized, int32_t sampleOffset)
 {
 	int32_t index = 0;
 	if (auto* queue = m_inputParameterChanges.addParameterData(id, index))
-	{
 		queue->addPoint(sampleOffset, valueNormalized, index);
-	}
 }
 
 //------------------------------------------------------------------------
 
 int32_t Vst3Plugin::parameterCount() const
 {
-	if (m_controller)
-	{
-		return m_controller->getParameterCount();
-	}
-	return 0;
+	return m_controller ? m_controller->getParameterCount() : 0;
 }
 
 QString Vst3Plugin::unitPathFor(Steinberg::Vst::UnitID unitId) const
@@ -982,44 +837,32 @@ QString Vst3Plugin::unitPathFor(Steinberg::Vst::UnitID unitId) const
 			for (int32 i = 0; i < unitCount; ++i)
 			{
 				UnitInfo ui{};
-				if (unitInfo->getUnitInfo(i, ui) == kResultOk)
-				{
-					byId[ui.id] = ui;
-				}
+				if (unitInfo->getUnitInfo(i, ui) == kResultOk) { byId[ui.id] = ui; }
 			}
 
 			for (const auto& [id, ui] : byId)
 			{
-				if (id == kRootUnitId || ui.parentUnitId == kNoParentUnitId)
-				{
-					continue;
-				}
+				if (id == kRootUnitId || ui.parentUnitId == kNoParentUnitId) { continue; }
 
 				QStringList parts;
 				UnitID cur = id;
 				for (int depth = 0; depth < 16; ++depth)
 				{
-					auto it = byId.find(cur);
-					if (it == byId.end()) { break; }
-					const UnitInfo& node = it->second;
-					if (node.id == kRootUnitId || node.parentUnitId == kNoParentUnitId)
+					const auto it = byId.find(cur);
+					if (it == byId.end() || it->second.id == kRootUnitId
+						|| it->second.parentUnitId == kNoParentUnitId)
 					{
 						break;
 					}
+					const UnitInfo& node = it->second;
 					const QString seg = QString::fromStdString(
 						Steinberg::Vst::StringConvert::convert(node.name)).trimmed();
-					if (!seg.isEmpty())
-					{
-						parts.prepend(seg);
-					}
+					if (!seg.isEmpty()) { parts.prepend(seg); }
 					if (node.parentUnitId == cur) { break; }
 					cur = node.parentUnitId;
 				}
 
-				if (!parts.isEmpty())
-				{
-					m_unitPaths[id] = parts.join(QStringLiteral(" / "));
-				}
+				if (!parts.isEmpty()) { m_unitPaths[id] = parts.join(QStringLiteral(" / ")); }
 			}
 		}
 	}
@@ -1030,16 +873,9 @@ QString Vst3Plugin::unitPathFor(Steinberg::Vst::UnitID unitId) const
 
 bool Vst3Plugin::parameterInfo(int32_t index, bridge::ParameterInfo& out) const
 {
-	if (!m_controller)
-	{
-		return false;
-	}
-
+	if (!m_controller) { return false; }
 	ParameterInfo info;
-	if (m_controller->getParameterInfo(index, info) != kResultOk)
-	{
-		return false;
-	}
+	if (m_controller->getParameterInfo(index, info) != kResultOk) { return false; }
 
 	out.id = info.id;
 	out.name = QString::fromStdString(Steinberg::Vst::StringConvert::convert(info.title));
@@ -1054,27 +890,17 @@ bool Vst3Plugin::parameterInfo(int32_t index, bridge::ParameterInfo& out) const
 
 float Vst3Plugin::parameterValue(uint32_t id) const
 {
-	if (m_controller)
-	{
-		return m_controller->getParamNormalized(id);
-	}
-	return 0.0f;
+	return m_controller ? m_controller->getParamNormalized(id) : 0.0f;
 }
 
 void Vst3Plugin::setParameterValue(uint32_t id, float valueNormalized)
 {
-	if (m_controller)
-	{
-		m_controller->setParamNormalized(id, valueNormalized);
-	}
+	if (m_controller) { m_controller->setParamNormalized(id, valueNormalized); }
 }
 
 QString Vst3Plugin::formatParameterValue(uint32_t id, float valueNormalized) const
 {
-	if (!m_controller)
-	{
-		return {};
-	}
+	if (!m_controller) { return {}; }
 	String128 str{};
 	if (m_controller->getParamStringByValue(id, valueNormalized, str) == kResultOk)
 	{
@@ -1087,46 +913,26 @@ QString Vst3Plugin::formatParameterValue(uint32_t id, float valueNormalized) con
 
 bool Vst3Plugin::saveState(QByteArray& out)
 {
-	if (!m_component)
-	{
-		return false;
-	}
-
+	if (!m_component) { return false; }
 	MemoryStream stream;
-	if (m_component->getState(&stream) != kResultOk)
-	{
-		return false;
-	}
-
+	if (m_component->getState(&stream) != kResultOk) { return false; }
 	const TSize size = stream.getSize();
-	if (size > 0)
-	{
-		out = QByteArray(stream.getData(), static_cast<int>(size));
-		return true;
-	}
-	return false;
+	if (size <= 0) { return false; }
+	out = QByteArray(stream.getData(), static_cast<int>(size));
+	return true;
 }
 
 bool Vst3Plugin::loadState(const QByteArray& in)
 {
-	if (!m_component || in.isEmpty())
-	{
-		return false;
-	}
-
+	if (!m_component || in.isEmpty()) { return false; }
 	MemoryStream stream(const_cast<char*>(in.constData()), in.size());
-	if (m_component->setState(&stream) != kResultOk)
-	{
-		return false;
-	}
-
+	if (m_component->setState(&stream) != kResultOk) { return false; }
 	// Sync the controller (and thus the GUI) with the restored state.
 	if (m_controller)
 	{
 		MemoryStream ctrlStream(const_cast<char*>(in.constData()), in.size());
 		m_controller->setComponentState(&ctrlStream);
 	}
-
 	return true;
 }
 
@@ -1134,42 +940,30 @@ bool Vst3Plugin::loadState(const QByteArray& in)
 
 bool Vst3Plugin::openEditor(void* parentWindowHandle)
 {
-	if (!m_controller)
-	{
-		return false;
-	}
-
+	if (!m_controller) { return false; }
 	if (!m_plugView)
 	{
 		m_plugView = owned(m_controller->createView(ViewType::kEditor));
-		if (!m_plugView)
-		{
-			return false;
-		}
+		if (!m_plugView) { return false; }
 	}
-
 	m_plugView->setFrame(m_plugFrame.get());
-
 	if (m_plugView->attached(parentWindowHandle, platformType()) != kResultTrue)
 	{
 		m_plugView->setFrame(nullptr);
 		return false;
 	}
-
 	return true;
 }
 
 void Vst3Plugin::closeEditor()
 {
-	if (m_plugView)
-	{
-		m_plugView->setFrame(nullptr);
-		m_plugView->removed();
+	if (!m_plugView) { return; }
+	m_plugView->setFrame(nullptr);
+	m_plugView->removed();
 #if SMTG_OS_LINUX
-		m_plugFrame->clearRunLoop();
+	m_plugFrame->clearRunLoop();
 #endif
-		m_plugView.reset();
-	}
+	m_plugView.reset();
 }
 
 QSize Vst3Plugin::editorSize() const
@@ -1178,34 +972,21 @@ QSize Vst3Plugin::editorSize() const
 	{
 		ViewRect rect{};
 		if (m_plugView->getSize(&rect) == kResultTrue)
-		{
 			return QSize(rect.getWidth(), rect.getHeight());
-		}
 	}
 	return QSize(0, 0);
 }
 
 bool Vst3Plugin::editorIsResizable() const
 {
-	if (m_plugView)
-	{
-		return m_plugView->canResize() == kResultTrue;
-	}
-	return false;
+	return m_plugView && m_plugView->canResize() == kResultTrue;
 }
 
 QSize Vst3Plugin::resizeEditor(const QSize& size)
 {
-	if (!m_plugView || size.width() <= 0 || size.height() <= 0)
-	{
-		return QSize();
-	}
-
+	if (!m_plugView || size.width() <= 0 || size.height() <= 0) { return QSize(); }
 	ViewRect rect(0, 0, size.width(), size.height());
-	if (m_plugView->canResize() == kResultTrue)
-	{
-		m_plugView->checkSizeConstraint(&rect);
-	}
+	if (m_plugView->canResize() == kResultTrue) { m_plugView->checkSizeConstraint(&rect); }
 	m_plugView->onSize(&rect);
 	return QSize(rect.getWidth(), rect.getHeight());
 }

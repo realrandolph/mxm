@@ -72,14 +72,10 @@ Display* x11Display()
 	return x11 ? x11->display() : nullptr;
 }
 
-void warnUi(const char* message)
+void warnUi(const char* message, const char* detail = nullptr)
 {
-	qWarning() << "LV2 UI:" << message;
-}
-
-void warnUi(const char* message, const char* detail)
-{
-	qWarning() << "LV2 UI:" << message << detail;
+	if (detail) { qWarning() << "LV2 UI:" << message << detail; }
+	else { qWarning() << "LV2 UI:" << message; }
 }
 
 
@@ -143,9 +139,7 @@ bool hasStatement(LilvWorld* world, const LilvNode* subject,
 	AutoLilvNode predicate(lilv_new_uri(world, predicateUri));
 	AutoLilvNode object = objectUri
 		? AutoLilvNode(lilv_new_uri(world, objectUri)) : AutoLilvNode{};
-	AutoLilvNodes values(lilv_world_find_nodes(
-		world, subject, predicate.get(), object.get()));
-	return values && lilv_nodes_size(values.get()) != 0;
+	return lilv_world_ask(world, subject, predicate.get(), object.get());
 }
 
 
@@ -199,14 +193,12 @@ template<typename Function>
 bool withBestUi(const LilvPlugin* plugin, LilvWorld* world,
 	const Function& function, bool diagnose)
 {
-	if (!plugin)
+	if (!plugin || !world)
 	{
-		if (diagnose) { warnUi("plugin descriptor is null"); }
-		return false;
-	}
-	if (!world)
-	{
-		if (diagnose) { warnUi("plugin world is null"); }
+		if (diagnose)
+		{
+			warnUi(plugin ? "plugin world is null" : "plugin descriptor is null");
+		}
 		return false;
 	}
 	if (QGuiApplication::platformName() != QStringLiteral("xcb"))
@@ -259,10 +251,9 @@ public:
 	Impl(QWidget* parent, const LilvPlugin* plugin, LilvWorld* world,
 		Lv2ControlBase* ctrlBase, std::function<void()> closed) :
 		m_plugin(plugin),
-		m_world(world ? world : (ctrlBase ? ctrlBase->world() : nullptr)),
+		m_world(world),
 		m_ctrlBase(ctrlBase),
-		m_proc(ctrlBase ? ctrlBase->control(0) : nullptr),
-		m_closed(std::move(closed))
+		m_proc(ctrlBase ? ctrlBase->control(0) : nullptr)
 	{
 		if (!m_proc || !m_proc->instanceHandle())
 		{
@@ -271,7 +262,7 @@ public:
 		}
 
 		AutoLilvNode pluginName(lilv_plugin_get_name(plugin));
-		m_window = new Lv2UiWindow(parent, m_closed);
+		m_window = new Lv2UiWindow(parent, std::move(closed));
 		m_window->setWindowTitle(QString::fromUtf8(
 			pluginName ? lilv_node_as_string(pluginName.get()) : "LV2 UI"));
 		m_window->setResizeCallback([this](const QSize& size)
@@ -367,7 +358,7 @@ public:
 private:
 	bool instantiate(const LilvUI* ui, const LilvNode* uiType)
 	{
-		auto manager = Engine::getLv2Manager();
+		auto& uridMap = Engine::getLv2Manager()->uridMap();
 		const LilvNode* uiUri = lilv_ui_get_uri(ui);
 		m_noUserResize = hasStatement(m_world, uiUri, LV2_CORE__extensionData, LV2_UI__noUserResize) ||
 			hasStatement(m_world, uiUri, LV2_CORE__extensionData, LV2_UI__fixedSize) ||
@@ -376,26 +367,23 @@ private:
 			hasStatement(m_world, uiUri, LV2_CORE__optionalFeature, LV2_UI__noUserResize) ||
 			hasStatement(m_world, uiUri, LV2_CORE__optionalFeature, LV2_UI__fixedSize);
 
-		if (hasStatement(m_world, uiUri, LV2_OPTIONS__supportedOption, LV2_UI__scaleFactor) ||
-			hasStatement(m_world, uiUri, LV2_OPTIONS__requiredOption, LV2_UI__scaleFactor))
+		const auto addOption = [&](const char* option, float* value)
 		{
-			m_options.push_back({LV2_OPTIONS_INSTANCE, 0,
-				manager->uridMap().map(LV2_UI__scaleFactor), sizeof(float),
-				manager->uridMap().map(LV2_ATOM__Float), &m_scaleFactor});
-		}
-		if (hasStatement(m_world, uiUri, LV2_OPTIONS__supportedOption, LV2_PARAMETERS__sampleRate) ||
-			hasStatement(m_world, uiUri, LV2_OPTIONS__requiredOption, LV2_PARAMETERS__sampleRate))
-		{
-			m_options.push_back({LV2_OPTIONS_INSTANCE, 0,
-				manager->uridMap().map(LV2_PARAMETERS__sampleRate), sizeof(float),
-				manager->uridMap().map(LV2_ATOM__Float), &m_sampleRate});
-		}
+			if (hasStatement(m_world, uiUri, LV2_OPTIONS__supportedOption, option)
+				|| hasStatement(m_world, uiUri, LV2_OPTIONS__requiredOption, option))
+			{
+				m_options.push_back({LV2_OPTIONS_INSTANCE, 0, uridMap.map(option),
+					sizeof(float), uridMap.map(LV2_ATOM__Float), value});
+			}
+		};
+		addOption(LV2_UI__scaleFactor, &m_scaleFactor);
+		addOption(LV2_PARAMETERS__sampleRate, &m_sampleRate);
 		m_options.push_back({});
 
 		m_features.push_back({LV2_UI__parent, reinterpret_cast<void*>(m_parentWindow)});
 		m_features.push_back({LV2_INSTANCE_ACCESS_URI, m_proc->instanceHandle()});
-		m_features.push_back({LV2_URID__map, manager->uridMap().mapFeature()});
-		m_features.push_back({LV2_URID__unmap, manager->uridMap().unmapFeature()});
+		m_features.push_back({LV2_URID__map, uridMap.mapFeature()});
+		m_features.push_back({LV2_URID__unmap, uridMap.unmapFeature()});
 		m_features.push_back({LV2_UI__resize, &m_resize});
 		m_features.push_back({LV2_UI__idleInterface, nullptr});
 		m_features.push_back({LV2_OPTIONS__options, m_options.data()});
@@ -437,12 +425,8 @@ private:
 			{
 				XMapRaised(display, m_childWindow);
 				Window root = 0;
-				int x = 0;
-				int y = 0;
-				unsigned width = 0;
-				unsigned height = 0;
-				unsigned border = 0;
-				unsigned depth = 0;
+				int x = 0, y = 0;
+				unsigned width = 0, height = 0, border = 0, depth = 0;
 				if (XGetGeometry(display, m_childWindow, &root, &x, &y,
 					&width, &height, &border, &depth) && width > 1 && height > 1)
 				{
@@ -528,9 +512,7 @@ private:
 		if (self->m_childWindow && self->m_childWindow != self->m_parentWindow)
 		{
 			if (Display* display = x11Display())
-			{
 				XResizeWindow(display, self->m_childWindow, width, height);
-			}
 		}
 		self->m_resizingFromUi = false;
 		return 0;
@@ -540,7 +522,6 @@ private:
 	LilvWorld* m_world = nullptr;
 	Lv2ControlBase* m_ctrlBase = nullptr;
 	Lv2Proc* m_proc = nullptr;
-	std::function<void()> m_closed;
 	Lv2UiWindow* m_window = nullptr;
 	QTimer* m_timer = nullptr;
 	SuilHost* m_host = nullptr;

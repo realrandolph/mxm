@@ -323,9 +323,7 @@ private:
 	TimePos newNoteLen() const;
 
 	void shiftPos(int amount);
-	void shiftPos(const NoteVector& notes, int amount);
 	void shiftSemiTone(int amount);
-	void shiftSemiTone(const NoteVector& notes, int amount);
 	bool isSelection() const;
 	int selectionCount() const;
 	void testPlayNote( Note * n );
@@ -410,7 +408,8 @@ private:
 	std::vector<int> activeScaleIntervals() const;
 	int activeScaleRoot() const;
 	int snapKeyIfScaleLocked(int key) const;
-	void applyNoteTransform(const std::function<void(NoteVector&)>& transform);
+	void applyNoteTransform(const std::function<void(NoteVector&)>& transform,
+		bool updateClipLength = true, bool markModified = true, bool allowEmpty = false);
 
 	TimePos m_currentPosition;
 	QTimer* m_selectAutoScrollTimer = nullptr;
@@ -487,7 +486,6 @@ private:
 	void copyToClipboard(const NoteVector & notes ) const;
 
 	void drawDetuningInfo( QPainter & _p, const Note * _n, int _x, int _y ) const;
-	bool mouseOverNote();
 	Note * noteUnderMouse();
 	//! Calculates the closest note to the mouse given their parameter automation curve
 	Note* parameterEditNoteUnderMouse(Note::ParameterType paramType);

@@ -159,6 +159,9 @@ private:
 	//! @brief Return the height of a given key
 	int getKeyHeight(int key_num) const;
 
+	//! @brief Return the MIDI velocity for a key at the given y coordinate
+	int velocityAt(int y, int key_num) const;
+
 	//! @brief Return model and title of the marker closest to the given key
 	IntModel *getNearestMarker(int key, QString* title = nullptr);
 
