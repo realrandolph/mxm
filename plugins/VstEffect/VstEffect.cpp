@@ -25,6 +25,7 @@
 
 #include "VstEffect.h"
 
+#include <QFileInfo>
 #include <QSharedPointer>
 
 #include "AudioChannelBuffer.h"
@@ -73,7 +74,17 @@ VstEffect::VstEffect( Model * _parent,
 	{
 		loaded = openPlugin(_key->attributes["file"]);
 	}
-	setDisplayName( _key->displayName() );
+	QString displayName = _key->name.trimmed();
+	if( displayName.isEmpty() )
+	{
+		displayName = QFileInfo( _key->attributes.value( QStringLiteral("file") ) )
+			.completeBaseName();
+	}
+	if( displayName.isEmpty() )
+	{
+		displayName = QStringLiteral( "VST" );
+	}
+	setDisplayName( displayName );
 
 	setDontRun(!loaded);
 }
