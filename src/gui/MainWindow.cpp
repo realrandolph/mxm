@@ -150,11 +150,11 @@ MainWindow::MainWindow() :
 
 	emit initProgress(tr("Preparing plugin browser"));
 	m_pluginBrowser = new PluginBrowser(splitter);
-	sideBar->appendTab(m_pluginBrowser);
 	emit initProgress(tr("Preparing file browsers"));
 
 	sideBar->appendTab(new FileBrowser(FileBrowser::Type::Favorites, ConfigManager::inst()->favoriteItems().join("*"), FileItem::defaultFilters(), tr("Favorites"),
 		embed::getIconPixmap("star"), splitter, false, "", ""));
+	sideBar->appendTab(m_pluginBrowser);
 
 	sideBar->appendTab(new FileBrowser(FileBrowser::Type::Normal,
 		confMgr->userProjectsDir() + "*" + confMgr->factoryProjectsDir(), "*.mmp *.mmpz *.xml *.mid *.mpt",
@@ -170,32 +170,6 @@ MainWindow::MainWindow() :
 		confMgr->userPresetsDir() + "*" + confMgr->factoryPresetsDir(), "*.xpf *.cs.xml *.xiz *.lv2", tr("Presets"),
 		embed::getIconPixmap("preset_file"), splitter, false,
 		confMgr->userPresetsDir(), confMgr->factoryPresetsDir(), LibraryCategory::Presets));
-
-	sideBar->appendTab(new FileBrowser(FileBrowser::Type::Normal, QDir::homePath(), FileItem::defaultFilters(),
-		tr("Home"), embed::getIconPixmap("home"), splitter, false));
-
-	QStringList root_paths;
-	QString title = tr("Root Directory");
-	bool dirs_as_items = false;
-
-#ifdef MXM_BUILD_APPLE
-	title = tr( "Volumes" );
-	root_paths += "/Volumes";
-#elif defined(MXM_BUILD_WIN32)
-	title = tr( "My Computer" );
-	dirs_as_items = true;
-#endif
-
-#if ! defined(MXM_BUILD_APPLE)
-	QFileInfoList drives = QDir::drives();
-	for( const QFileInfo & drive : drives )
-	{
-		root_paths += drive.absolutePath();
-	}
-#endif
-
-	sideBar->appendTab(new FileBrowser(FileBrowser::Type::Normal, root_paths.join("*"), FileItem::defaultFilters(), title,
-		embed::getIconPixmap("computer"), splitter, dirs_as_items));
 
 	m_workspace = new MovableQMdiArea(splitter);
 

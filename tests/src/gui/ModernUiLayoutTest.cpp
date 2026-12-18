@@ -109,8 +109,8 @@ private slots:
 		auto* splitter = new QSplitter(Qt::Horizontal, &host);
 
 		const QStringList titles = {
-			QStringLiteral("Instrument Plugins"),
 			QStringLiteral("Favorites"),
+			QStringLiteral("Instrument Plugins"),
 			QStringLiteral("Projects"),
 			QStringLiteral("Samples"),
 			QStringLiteral("Presets"),
