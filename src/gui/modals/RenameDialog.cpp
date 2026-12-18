@@ -38,7 +38,7 @@ RenameDialog::RenameDialog( QString & _string ) :
 	m_originalString( _string )
 {
 	setWindowTitle( tr("Rename...") );
-	setFixedHeight( 30 );
+	setMinimumHeight(34);
 	m_stringLE = new QLineEdit( this );
 	m_stringLE->setText( _string );
 	m_stringLE->setGeometry ( 10, 5, 220, 20 );

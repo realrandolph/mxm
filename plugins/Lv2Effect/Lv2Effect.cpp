@@ -67,16 +67,8 @@ Lv2Effect::Lv2Effect(Model* parent, const Descriptor::SubPluginFeatures::Key *ke
 	m_controls(this, key->attributes["uri"])
 {
 	m_bridge = m_controls.createBridge(this);
-	if (m_bridge)
-	{
-		m_bridge->init();
-		setDontRun(!m_bridge->isValid());
-	}
-	else
-	{
-		setDontRun(true);
-	}
-
+	if (m_bridge) { m_bridge->init(); }
+	setDontRun(!m_bridge || !m_bridge->isValid());
 	m_controls.setReloadCallback([this]()
 	{
 		if (m_bridge) { m_bridge->refresh(); }

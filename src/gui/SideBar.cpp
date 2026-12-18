@@ -1,7 +1,8 @@
 /*
- * SideBar.cpp - side-bar in MXM's MainWindow
+ * SideBar.cpp - stable fixed-position Neo-Machina navigation rail
  *
  * Copyright (c) 2004-2014 Tobias Doerffel <tobydox/at/users.sourceforge.net>
+ * Copyright (c) 2026 MXM contributors
  *
  * This file is part of MXM (Musica ex Machina), a fork of LMMS - https://lmms.io
  *
@@ -19,145 +20,204 @@
  * License along with this program (see COPYING); if not, write to the
  * Free Software Foundation, Inc., 51 Franklin Street, Fifth Floor,
  * Boston, MA 02110-1301 USA.
- *
  */
 
-#include <QStyleOptionToolButton>
-#include <QStylePainter>
+#include <algorithm>
+
+#include <QFontMetrics>
+#include <QLabel>
+#include <QPainter>
+#include <QStyleOption>
 #include <QToolButton>
+#include <QVBoxLayout>
 
 #include "SideBar.h"
 #include "SideBarWidget.h"
+#include "UiTheme.h"
+#include "embed.h"
 
 namespace mxm::gui
 {
 
+namespace
+{
 
-// internal helper class allowing to create QToolButtons with
-// vertical orientation
-class SideBarButton : public QToolButton
+class NavRailButton : public QToolButton
 {
 public:
-	SideBarButton( Qt::Orientation _orientation, QWidget * _parent ) :
-		QToolButton( _parent ),
-		m_orientation( _orientation )
+	NavRailButton(const QString& label, const QPixmap& icon, bool accentOnRight, QWidget* parent)
+		: QToolButton(parent)
+		, m_accentOnRight(accentOnRight)
 	{
-	}
-
-	~SideBarButton() override = default;
-
-	Qt::Orientation orientation() const
-	{
-		return m_orientation;
+		setText(label);
+		setIcon(QIcon(icon));
+		setIconSize(QSize(18, 18));
+		QFont f = font();
+		f.setPixelSize(13);
+		setFont(f);
+		setCheckable(true);
+		setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+		setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+		setCursor(Qt::PointingHandCursor);
+		setToolTip(label);
 	}
 
 	QSize sizeHint() const override
 	{
-		QSize s = QToolButton::sizeHint();
-		s.setWidth( s.width() + 8 );
-		if( orientation() == Qt::Horizontal )
-		{
-			return s;
-		}
-		return QSize( s.height(), s.width() );
+		const QFontMetrics fm(font());
+		const int h = std::max(36, fm.height() + 14);
+		const int w = 14 + iconSize().width() + 9 + fm.horizontalAdvance(text()) + 16;
+		return QSize(w, h);
 	}
 
+	QSize minimumSizeHint() const override
+	{
+		return sizeHint();
+	}
 
 protected:
-	void paintEvent( QPaintEvent * ) override
+	void paintEvent(QPaintEvent*) override
 	{
-		QStylePainter p( this );
-		QStyleOptionToolButton opt;
-		initStyleOption( &opt );
-		if( orientation() == Qt::Vertical )
+		QPainter p(this);
+		p.setRenderHint(QPainter::Antialiasing, true);
+		p.setRenderHint(QPainter::TextAntialiasing, true);
+
+		const bool checked = isChecked();
+		const bool hovered = underMouse();
+		const QRectF r = QRectF(rect()).adjusted(4.0, 2.0, -4.0, -2.0);
+
+		if (checked)
 		{
-			const QSize s = sizeHint();
-			p.rotate( 270 );
-			p.translate( -s.height(), 0 );
-			opt.rect = QRect( 0, 0, s.height(), s.width() );
+			// Luminous cyan ambient wash spilling from the active rail bar
+			QLinearGradient activeBg(
+				m_accentOnRight ? r.topRight() : r.topLeft(),
+				m_accentOnRight ? r.topLeft() : r.topRight());
+			activeBg.setColorAt(0.0, theme::withAlpha(theme::neonCyan(), 64));
+			activeBg.setColorAt(0.4, theme::withAlpha(theme::neonCyan(), 20));
+			activeBg.setColorAt(1.0, theme::elevatedBg());
+			theme::fillRoundedRect(p, r, 4.0, activeBg);
+
+			QPainterPath framePath;
+			framePath.addRoundedRect(r, 4.0, 4.0);
+			theme::drawNeonPath(p, framePath, theme::neonCyan(), 1.0, 0.85);
+
+			// Glowing vertical neon indicator strip anchored to outer rail edge
+			const qreal edgeX = m_accentOnRight ? (rect().right() - 2.0) : 2.0;
+			theme::drawNeonLine(p,
+				QLineF(edgeX, r.top() + 4.0, edgeX, r.bottom() - 4.0),
+				theme::neonCyan(), 2.6, 1.35);
 		}
-		p.drawComplexControl( QStyle::CC_ToolButton, opt );
+		else if (hovered)
+		{
+			theme::drawRoundedRect(p, r, 4.0, theme::surfaceBg(),
+				QPen(theme::hairlineBright(), 1.0));
+		}
+
+		// Draw upright icon
+		const QSize isz = iconSize();
+		const int iconX = static_cast<int>(r.left()) + 9;
+		const int iconY = (height() - isz.height()) / 2;
+		icon().paint(&p, QRect(iconX, iconY, isz.width(), isz.height()), Qt::AlignCenter,
+			checked ? QIcon::Active : QIcon::Normal,
+			checked ? QIcon::On : QIcon::Off);
+
+		// Draw persistently visible title
+		QFont f = font();
+		f.setWeight(checked ? QFont::DemiBold : QFont::Normal);
+		p.setFont(f);
+		p.setPen(checked ? theme::neonCyan().lighter(120)
+			: (hovered ? theme::textPrimary() : theme::textSecondary()));
+
+		const int textLeft = iconX + isz.width() + 8;
+		const QRect textRect(textLeft, 0, static_cast<int>(r.right()) - textLeft - 6, height());
+		const QString elided = p.fontMetrics().elidedText(text(), Qt::ElideRight, textRect.width());
+		p.drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter, elided);
 	}
 
-
 private:
-	Qt::Orientation m_orientation;
+	bool m_accentOnRight;
+};
 
-} ;
+} // namespace
 
-
-SideBar::SideBar( Qt::Orientation _orientation, QWidget * _parent ) :
-	QToolBar( _parent ),
-	m_btnGroup( this )
+SideBar::SideBar(Qt::Orientation /*orientation*/, QWidget* parent, bool onRight)
+	: QWidget(parent)
+	, m_onRight(onRight)
+	, m_layout(new QVBoxLayout(this))
+	, m_btnGroup(this)
 {
-	setOrientation( _orientation );
-	setIconSize( QSize( 16, 16 ) );
+	setAttribute(Qt::WA_StyledBackground, true);
+	setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
 
-	m_btnGroup.setExclusive( false );
-	connect( &m_btnGroup, SIGNAL(buttonClicked(QAbstractButton*)),
-				this, SLOT(toggleButton(QAbstractButton*)));
+	m_layout->setContentsMargins(0, 8, 0, 8);
+	m_layout->setSpacing(2);
+
+	auto* headerLabel = new QLabel(tr("LIBRARY"), this);
+	headerLabel->setFont(theme::microLegendFont(font(), 11, true));
+	headerLabel->setStyleSheet(QStringLiteral("color: %1; padding: 2px 12px 6px 12px;")
+		.arg(theme::textSecondary().name()));
+	m_layout->addWidget(headerLabel);
+
+	m_layout->addStretch(1);
+
+	m_btnGroup.setExclusive(false);
+	connect(&m_btnGroup, &QButtonGroup::buttonClicked, this, &SideBar::toggleButton);
 }
 
-
-
-
-void SideBar::appendTab( SideBarWidget *widget )
+void SideBar::appendTab(SideBarWidget* widget)
 {
-	auto button = new SideBarButton(orientation(), this);
-	button->setText( " " + widget->title() );
-	button->setIcon( widget->icon() );
-	button->setLayoutDirection( Qt::RightToLeft );
-	button->setCheckable( true );
+	auto* button = new NavRailButton(widget->title(), widget->icon(), m_onRight, this);
+	m_buttons.append(button);
 	m_widgets[button] = widget;
-	m_btnGroup.addButton( button );
-	addWidget( button );
+	m_btnGroup.addButton(button);
+
+	// Insert before the trailing stretch so every destination stays in a fixed vertical slot
+	m_layout->insertWidget(m_layout->count() - 1, button);
 
 	widget->hide();
-	widget->setMinimumWidth( 200 );
+	widget->setMinimumWidth(240);
 
-	button->setToolTip(widget->title());
+	connect(widget, &SideBarWidget::closeButtonClicked, this, [button]() {
+		if (button->isChecked()) { button->click(); }
+	});
 
-	connect(widget, &SideBarWidget::closeButtonClicked,
-		[=]() { button->click(); });
+	updateRailWidth();
 }
 
-
-
-
-void SideBar::toggleButton( QAbstractButton * button )
+void SideBar::updateRailWidth()
 {
-	QToolButton *toolButton = nullptr;
-	QWidget *activeWidget = nullptr;
-
-	for( auto it = m_widgets.begin(); it != m_widgets.end(); ++it )
+	int maxW = 158;
+	for (QToolButton* btn : m_buttons)
 	{
-		QToolButton *curBtn = it.key();
-		QWidget *curWidget = it.value();
+		maxW = std::max(maxW, btn->sizeHint().width() + 8);
+	}
+	setFixedWidth(std::clamp(maxW, 158, 244));
+}
 
-		if( curBtn == button )
+void SideBar::toggleButton(QAbstractButton* button)
+{
+	const bool wasVisible = m_activeWidget != nullptr;
+	SideBarWidget* nextActive = nullptr;
+	for (QToolButton* curBtn : m_buttons)
+	{
+		SideBarWidget* curWidget = m_widgets.value(curBtn, nullptr);
+		if (curBtn == button)
 		{
-			toolButton = curBtn;
-			activeWidget = curWidget;
+			if (curBtn->isChecked()) { nextActive = curWidget; }
 		}
 		else
 		{
-			curBtn->setChecked( false );
-			curBtn->setToolButtonStyle( Qt::ToolButtonIconOnly );
+			curBtn->setChecked(false);
 		}
-
-		if( curWidget )
-		{
-			curWidget->hide();
-		}
+		if (curWidget && curWidget != nextActive) { curWidget->hide(); }
 	}
 
-	if( toolButton && activeWidget )
+	m_activeWidget = nextActive;
+	if (m_activeWidget) { m_activeWidget->show(); }
+	if (wasVisible != (m_activeWidget != nullptr))
 	{
-		activeWidget->setVisible( button->isChecked() );
-		toolButton->setToolButtonStyle( button->isChecked() ?
-				Qt::ToolButtonTextBesideIcon : Qt::ToolButtonIconOnly );
+		emit panelVisibilityChanged(m_activeWidget != nullptr);
 	}
 }
-
 
 } // namespace mxm::gui

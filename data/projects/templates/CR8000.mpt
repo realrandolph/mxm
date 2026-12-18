@@ -223,7 +223,7 @@
         <send amount="1" channel="0"/>
       </mixerchannel>
     </mixer>
-    <ControllerRackView visible="1" width="258" height="142" x="608" y="307" maximized="0" minimized="0"/>
+    <ControllerRackView visible="0" width="258" height="142" x="608" y="307" maximized="0" minimized="0"/>
     <pianoroll visible="0" width="640" height="480" x="1" y="200" maximized="0" minimized="0"/>
     <automationeditor visible="0" width="640" height="400" x="56" y="255" maximized="0" minimized="0"/>
     <projectnotes visible="0" width="640" height="400" x="683" y="1" maximized="0" minimized="0"><![CDATA[<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.0//EN" "http://www.w3.org/TR/REC-html40/strict.dtd">

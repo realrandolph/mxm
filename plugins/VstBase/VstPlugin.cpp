@@ -33,19 +33,15 @@
 #include <QFileInfo>
 #include <QLocale>
 #include <QTemporaryFile>
+#include <QThread>
 #include <QTimerEvent>
 
-#if defined(MXM_BUILD_LINUX) && (QT_VERSION < QT_VERSION_CHECK(6,0,0))
-#	include <QX11Info>
-#	include <X11EmbedContainer.h>
+#ifdef MXM_BUILD_LINUX
+#	include <QGuiApplication>
 #endif
-
-#include <QWindow>
-
 
 #ifdef MXM_BUILD_WIN32
 #	include <windows.h>
-#	include <QLayout>
 #endif
 
 #include "AudioEngine.h"
@@ -124,12 +120,11 @@ enum class ExecutableType
 	Unknown, Win32, Win64, Linux64,
 };
 
-VstPlugin::VstPlugin( const QString & _plugin ) :
+VstPlugin::VstPlugin( const QString & _plugin, bool forceHeadless,
+	bool connectHostSignals ) :
 	m_plugin( PathUtil::toAbsolute(_plugin) ),
 	m_pluginWindowID( 0 ),
-	m_embedMethod( (gui::getGUI() != nullptr)
-			? ConfigManager::inst()->vstEmbedMethod()
-			: "headless" ),
+	m_headless( forceHeadless || gui::getGUI() == nullptr ),
 	m_version( 0 ),
 	m_currentProgram()
 {
@@ -181,33 +176,41 @@ VstPlugin::VstPlugin( const QString & _plugin ) :
 		return;
 	}
 
-	setTempo( Engine::getSong()->getTempo() );
+	if( m_failed )
+	{
+		return;
+	}
 
-	connect( Engine::getSong(), SIGNAL( tempoChanged( mxm::bpm_t ) ),
-			this, SLOT( setTempo( mxm::bpm_t ) ), Qt::DirectConnection );
-	connect( Engine::audioEngine(), SIGNAL( sampleRateChanged() ),
-				this, SLOT( updateSampleRate() ) );
+	if( connectHostSignals )
+	{
+		if( auto * song = Engine::getSong() )
+		{
+			setTempo( song->getTempo() );
 
-	// update once per second
-	m_idleTimer.start( 1000 );
-	connect( &m_idleTimer, SIGNAL( timeout() ),
-				this, SLOT( idleUpdate() ) );
+			connect( song, SIGNAL( tempoChanged( mxm::bpm_t ) ),
+					this, SLOT( setTempo( mxm::bpm_t ) ), Qt::DirectConnection );
+		}
+		if( auto * audioEngine = Engine::audioEngine() )
+		{
+			connect( audioEngine, SIGNAL( sampleRateChanged() ),
+						this, SLOT( updateSampleRate() ) );
+		}
+
+		// update once per second
+		m_idleTimer.start( 1000 );
+		connect( &m_idleTimer, SIGNAL( timeout() ),
+					this, SLOT( idleUpdate() ) );
+	}
 }
 
 
 
 
-VstPlugin::~VstPlugin()
-{
-	delete m_pluginWidget;
-}
-
-
-
+VstPlugin::~VstPlugin() = default;
 
 void VstPlugin::tryLoad( const QString &remoteVstPluginExecutable )
 {
-	init( remoteVstPluginExecutable, false, {m_embedMethod} );
+	init( remoteVstPluginExecutable, false, { m_headless ? QStringLiteral("headless") : QStringLiteral("native") } );
 
 	waitForHostInfoGotten();
 	if( failed() )
@@ -272,19 +275,12 @@ void VstPlugin::loadSettings( const QDomElement & _this )
 
 void VstPlugin::saveSettings( QDomDocument & _doc, QDomElement & _this )
 {
-	if ( m_embedMethod != "none" )
+	if (!m_headless)
 	{
-		if( QWidget* w = editor() )
+		const int visible = isUIVisible();
+		if (visible != -1)
 		{
-			_this.setAttribute( "guivisible", w->isVisible() );
-		}
-	}
-	else
-	{
-		int visible = isUIVisible();
-		if ( visible != -1 )
-		{
-			_this.setAttribute( "guivisible", visible );
+			_this.setAttribute("guivisible", visible);
 		}
 	}
 
@@ -312,13 +308,9 @@ void VstPlugin::saveSettings( QDomDocument & _doc, QDomElement & _this )
 
 void VstPlugin::toggleUI()
 {
-	if ( m_embedMethod == "none" )
+	if (!m_headless)
 	{
 		RemotePlugin::toggleUI();
-	}
-	else if (pluginWidget())
-	{
-		toggleEditorVisibility();
 	}
 }
 
@@ -391,21 +383,15 @@ void VstPlugin::setParameterDump( const QMap<QString, QString> & _pdump )
 	unlock();
 }
 
-QWidget *VstPlugin::pluginWidget()
-{
-	return m_pluginWidget;
-}
-
-
-
-
 bool VstPlugin::processMessage( const message & _m )
 {
 	switch( _m.id )
 	{
 	case IdVstPluginWindowID:
 		m_pluginWindowID = _m.getInt();
-		if (m_embedMethod == "none" && !gui::GuiApplication::isWayland()
+		if (!m_headless && gui::getGUI() != nullptr
+			&& QThread::currentThread() == gui::getGUI()->thread()
+			&& !gui::GuiApplication::isWayland()
 			&& ConfigManager::inst()->value("ui", "vstalwaysontop").toInt())
 		{
 #ifdef MXM_BUILD_WIN32
@@ -416,10 +402,14 @@ bool VstPlugin::processMessage( const message & _m )
 					(LONG_PTR) gui::getGUI()->mainWindow()->winId() );
 #endif
 
-#if defined(MXM_BUILD_LINUX) && (QT_VERSION < QT_VERSION_CHECK(6,0,0))
-			XSetTransientForHint( QX11Info::display(),
+#ifdef MXM_BUILD_LINUX
+			if (auto* x11 = qGuiApp ? qGuiApp->nativeInterface<QNativeInterface::QX11Application>() : nullptr;
+				x11 && x11->display())
+			{
+				XSetTransientForHint(x11->display(),
 					m_pluginWindowID,
-					gui::getGUI()->mainWindow()->winId() );
+					gui::getGUI()->mainWindow()->winId());
+			}
 #endif
 		}
 		break;
@@ -427,7 +417,8 @@ bool VstPlugin::processMessage( const message & _m )
 	case IdVstPluginEditorGeometry:
 		m_pluginGeometry = QSize( _m.getInt( 0 ),
 								  _m.getInt( 1 ) );
-			break;
+		emit editorGeometryChanged( m_pluginGeometry );
+		break;
 
 		case IdVstPluginName:
 			m_name = _m.getQString();
@@ -443,6 +434,10 @@ bool VstPlugin::processMessage( const message & _m )
 
 		case IdVstPluginProductString:
 			m_productString = _m.getQString();
+			break;
+
+		case IdVstPluginFlags:
+			m_pluginFlags = _m.getInt();
 			break;
 
 		case IdVstCurrentProgram:
@@ -509,12 +504,6 @@ bool VstPlugin::processMessage( const message & _m )
 	}
 	return true;
 
-}
-
-
-QWidget *VstPlugin::editor()
-{
-	return m_pluginWidget;
 }
 
 
@@ -636,37 +625,18 @@ void VstPlugin::idleUpdate()
 
 void VstPlugin::showUI()
 {
-	if ( m_embedMethod == "none" )
+	if (!m_headless)
 	{
 		RemotePlugin::showUI();
-	}
-	else if ( m_embedMethod != "headless" )
-	{
-		if (! editor()) {
-			qWarning() << "VstPlugin::showUI called before VstPlugin::createUI";
-		}
-		toggleEditorVisibility( true );
 	}
 }
 
 void VstPlugin::hideUI()
 {
-	if ( m_embedMethod == "none" )
+	if (!m_headless)
 	{
 		RemotePlugin::hideUI();
 	}
-	else if ( pluginWidget() != nullptr )
-	{
-		toggleEditorVisibility( false );
-	}
-}
-
-// X11Embed only
-void VstPlugin::handleClientEmbed()
-{
-	lock();
-	sendMessage( IdShowUI );
-	unlock();
 }
 
 
@@ -710,113 +680,6 @@ QByteArray VstPlugin::saveChunk()
 	}
 
 	return a;
-}
-
-void VstPlugin::toggleEditorVisibility( int visible )
-{
-	QWidget* w = editor();
-	if ( ! w ) {
-		return;
-	}
-
-	if ( visible < 0 ) {
-		visible = ! w->isVisible();
-	}
-	w->setVisible( visible );
-}
-
-void VstPlugin::createUI( QWidget * parent )
-{
-	if ( m_pluginWidget ) {
-		qWarning() << "VstPlugin::createUI called twice";
-		m_pluginWidget->setParent( parent );
-		return;
-	}
-
-	if( m_pluginWindowID == 0 )
-	{
-		return;
-	}
-
-	QWidget* container = nullptr;
-
-	if (m_embedMethod == "qt" )
-	{
-		QWindow* vw = QWindow::fromWinId(m_pluginWindowID);
-		container = QWidget::createWindowContainer(vw, parent );
-		container->installEventFilter(this);
-	} else
-
-#ifdef MXM_BUILD_WIN32
-	if (m_embedMethod == "win32" )
-	{
-		QWidget * helper = new QWidget;
-		QHBoxLayout * l = new QHBoxLayout( helper );
-		QWidget * target = new QWidget( helper );
-		l->setSpacing( 0 );
-		l->setContentsMargins(0, 0, 0, 0);
-		l->addWidget( target );
-
-		// we've to call that for making sure, Qt created the windows
-		helper->winId();
-		HWND targetHandle = (HWND)target->winId();
-		HWND pluginHandle = (HWND)(intptr_t)m_pluginWindowID;
-
-		DWORD style = GetWindowLong(pluginHandle, GWL_STYLE);
-		style = style & ~(WS_POPUP);
-		style = style | WS_CHILD;
-		SetWindowLong(pluginHandle, GWL_STYLE, style);
-		SetParent(pluginHandle, targetHandle);
-
-		DWORD threadId = GetWindowThreadProcessId(pluginHandle, nullptr);
-		DWORD currentThreadId = GetCurrentThreadId();
-		AttachThreadInput(currentThreadId, threadId, true);
-
-		container = helper;
-		RemotePlugin::showUI();
-
-	} else
-#endif
-
-#if defined(MXM_BUILD_LINUX) && (QT_VERSION < QT_VERSION_CHECK(6,0,0))
-	if (m_embedMethod == "xembed" )
-	{
-		if (parent)
-		{
-			parent->setAttribute(Qt::WA_NativeWindow);
-		}
-		auto embedContainer = new QX11EmbedContainer(parent);
-		connect(embedContainer, SIGNAL(clientIsEmbedded()), this, SLOT(handleClientEmbed()));
-		embedContainer->embedClient( m_pluginWindowID );
-		container = embedContainer;
-	} else
-#endif
-	{
-		qCritical() << "Unknown embed method" << m_embedMethod;
-		return;
-	}
-
-	container->setFixedSize( m_pluginGeometry );
-	container->setWindowTitle( name() );
-
-	m_pluginWidget = container;
-}
-
-bool VstPlugin::eventFilter(QObject *obj, QEvent *event)
-{
-	if (embedMethod() == "qt" && obj == m_pluginWidget)
-	{
-		if (event->type() == QEvent::Show) {
-			RemotePlugin::showUI();
-		}
-		qDebug() << obj << event;
-	}
-	return false;
-}
-
-QString VstPlugin::embedMethod() const
-{
-	return m_embedMethod;
 }
 
 } // namespace mxm

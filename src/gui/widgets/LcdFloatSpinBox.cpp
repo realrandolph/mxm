@@ -88,9 +88,11 @@ void LcdFloatSpinBox::layoutSetup(const QString &style)
 
 	lcdLayout->addWidget(&m_wholeDisplay);
 
-	auto dotLabel = new QLabel("", this);
-	QPixmap dotPixmap(embed::getIconPixmap(QString("lcd_" + style + "_dot").toUtf8().constData()));
-	dotLabel->setPixmap(dotPixmap.copy(0, 0, dotPixmap.size().width(), dotPixmap.size().height() / 2));
+	auto dotLabel = new QLabel(QStringLiteral("."), this);
+	dotLabel->setAlignment(Qt::AlignCenter);
+	dotLabel->setFixedSize(6, m_wholeDisplay.cellHeight() + 2);
+	dotLabel->setStyleSheet(QStringLiteral("background: #0a0c11; color: %1; font-weight: bold;")
+		.arg(m_wholeDisplay.phosphorColor().name()));
 	lcdLayout->addWidget(dotLabel);
 
 	lcdLayout->addWidget(&m_fractionDisplay);

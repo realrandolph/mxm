@@ -188,6 +188,11 @@ public:
 
 	QString nodeName() const override;
 
+	float desiredReleaseTimeMs() const override
+	{
+		return 5.f;
+	}
+
 	gui::PluginView* instantiateView( QWidget * _parent ) override;
 
 	void resetModels();

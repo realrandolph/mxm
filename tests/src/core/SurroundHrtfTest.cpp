@@ -216,10 +216,12 @@ private slots:
 		iTrack->panningModel()->setValue(-42.5f);
 		iTrack->surroundFrontBackModel()->setValue(-75.0f);
 		iTrack->lfeSendModel()->setValue(35.0f);
+		iTrack->surroundHeightModel()->setValue(65.0f);
 
 		sTrack->panningModel()->setValue(60.0f);
 		sTrack->surroundFrontBackModel()->setValue(80.0f);
 		sTrack->lfeSendModel()->setValue(25.0f);
+		sTrack->surroundHeightModel()->setValue(90.0f);
 
 		QDomDocument doc;
 		auto iElem = doc.createElement(QStringLiteral("instrumenttrack"));
@@ -229,23 +231,28 @@ private slots:
 
 		iTrack->surroundFrontBackModel()->setValue(0.f);
 		iTrack->lfeSendModel()->setValue(0.f);
+		iTrack->surroundHeightModel()->setValue(0.f);
 		sTrack->surroundFrontBackModel()->setValue(0.f);
 		sTrack->lfeSendModel()->setValue(0.f);
+		sTrack->surroundHeightModel()->setValue(0.f);
 
 		iTrack->loadTrackSpecificSettings(iElem);
 		sTrack->loadTrackSpecificSettings(sElem);
 
 		QVERIFY(std::abs(iTrack->surroundFrontBackModel()->value() - (-75.0f)) < 0.01f);
 		QVERIFY(std::abs(iTrack->lfeSendModel()->value() - 35.0f) < 0.01f);
+		QVERIFY(std::abs(iTrack->surroundHeightModel()->value() - 65.0f) < 0.01f);
 		QVERIFY(std::abs(sTrack->surroundFrontBackModel()->value() - 80.0f) < 0.01f);
 		QVERIFY(std::abs(sTrack->lfeSendModel()->value() - 25.0f) < 0.01f);
+		QVERIFY(std::abs(sTrack->surroundHeightModel()->value() - 90.0f) < 0.01f);
 
-		// Legacy XML without pan_y/lfe resets cleanly to 0.
+		// Legacy XML without pan_y/lfe/pan_z resets cleanly to 0.
 		QDomDocument legacyDoc;
 		auto legacyElem = legacyDoc.createElement(QStringLiteral("sampletrack"));
 		sTrack->loadTrackSpecificSettings(legacyElem);
 		QCOMPARE(sTrack->surroundFrontBackModel()->value(), 0.f);
 		QCOMPARE(sTrack->lfeSendModel()->value(), 0.f);
+		QCOMPARE(sTrack->surroundHeightModel()->value(), 0.f);
 
 		delete iTrack;
 		delete sTrack;

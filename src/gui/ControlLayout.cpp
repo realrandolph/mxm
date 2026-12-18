@@ -70,50 +70,87 @@
 **
 ****************************************************************************/
 
-
 #include "ControlLayout.h"
 
-#include <QWidget>
-#include <QLayoutItem>
-#include <QLineEdit>
-#include <QRect>
-#include <QString>
+#include <algorithm>
 #include <utility>
+#include <vector>
 
+#include <QFontMetrics>
+#include <QLabel>
+#include <QLayoutItem>
+#include <QRect>
+#include <QScrollBar>
+#include <QSet>
+#include <QString>
+#include <QWidget>
+
+#include "UiTheme.h"
 
 namespace mxm::gui
 {
 
-constexpr const int ControlLayout::m_minWidth;
-
 ControlLayout::ControlLayout(QWidget *parent, int margin, int hSpacing, int vSpacing)
-	: QLayout(parent), m_hSpace(hSpacing), m_vSpace(vSpacing),
-	  m_searchBar(new QLineEdit(parent))
+	: QLayout(parent), m_hSpace(hSpacing), m_vSpace(vSpacing)
 {
 	setContentsMargins(margin, margin, margin, margin);
-	m_searchBar->setPlaceholderText("filter");
-	m_searchBar->setObjectName(s_searchBarName);
-	connect(m_searchBar, SIGNAL(textChanged(const QString&)),
-		this, SLOT(onTextChanged(const QString& )));
-	addWidget(m_searchBar);
-	m_searchBar->setHidden(true); // nothing to filter yet
 }
 
 ControlLayout::~ControlLayout()
 {
 	while (auto item = takeAt(0)) { delete item; }
+	for (auto& hdr : m_groupHeaders)
+	{
+		if (hdr) { delete hdr; }
+	}
+	m_groupHeaders.clear();
 }
 
-void ControlLayout::onTextChanged(const QString&)
+void ControlLayout::refreshFilter()
 {
 	invalidate();
 	update();
+	if (auto* pw = parentWidget()) { pw->updateGeometry(); }
+}
+
+void ControlLayout::setFilterText(const QString& text)
+{
+	if (m_filterText == text) { return; }
+	m_filterText = text;
+	refreshFilter();
+}
+
+void ControlLayout::setGroupFilter(const QString& group)
+{
+	if (m_groupFilter == group) { return; }
+	m_groupFilter = group;
+	refreshFilter();
+}
+
+QStringList ControlLayout::groups() const
+{
+	return m_groupOrder;
+}
+
+void ControlLayout::addControlWidget(QWidget* widget, const QString& group)
+{
+	if (!widget) { return; }
+	const QString trimmedGroup = group.trimmed();
+	if (!trimmedGroup.isEmpty())
+	{
+		m_itemGroups.insert(widget, trimmedGroup);
+		if (!m_groupOrder.contains(trimmedGroup))
+		{
+			m_groupOrder.append(trimmedGroup);
+		}
+	}
+	addWidget(widget);
 }
 
 void ControlLayout::addItem(QLayoutItem *item)
 {
 	QWidget* widget = item->widget();
-	const QString str = widget ? widget->objectName() : QString("unnamed");
+	const QString str = widget ? widget->objectName() : QStringLiteral("unnamed");
 	m_itemMap.insert(str, item);
 	invalidate();
 }
@@ -121,45 +158,30 @@ void ControlLayout::addItem(QLayoutItem *item)
 int ControlLayout::horizontalSpacing() const
 {
 	if (m_hSpace >= 0) { return m_hSpace; }
-	else
-	{
-		return smartSpacing(QStyle::PM_LayoutHorizontalSpacing);
-	}
+	return smartSpacing(QStyle::PM_LayoutHorizontalSpacing);
 }
 
 int ControlLayout::verticalSpacing() const
 {
 	if (m_vSpace >= 0) { return m_vSpace; }
-	else
-	{
-		return smartSpacing(QStyle::PM_LayoutVerticalSpacing);
-	}
+	return smartSpacing(QStyle::PM_LayoutVerticalSpacing);
 }
 
 int ControlLayout::count() const
 {
-	return m_itemMap.size() - 1;
+	return m_itemMap.size();
 }
 
 ControlLayout::ControlLayoutMap::const_iterator
 ControlLayout::pairAt(int index) const
 {
-	if (index < 0) { return m_itemMap.cend(); }
-
-	auto skip = [&](QLayoutItem* item) -> bool
-	{
-		return item->widget()->objectName() == s_searchBarName;
-	};
+	if (index < 0 || index >= m_itemMap.size()) { return m_itemMap.cend(); }
 
 	auto itr = m_itemMap.cbegin();
-	for (; itr != m_itemMap.cend() && (index > 0 || skip(itr.value())); ++itr)
-	{
-		if(!skip(itr.value())) { index--; }
-	}
+	std::advance(itr, index);
 	return itr;
 }
 
-// linear time :-(
 QLayoutItem *ControlLayout::itemAt(int index) const
 {
 	auto itr = pairAt(index);
@@ -172,21 +194,29 @@ QLayoutItem *ControlLayout::itemByString(const QString &key) const
 	return (itr == m_itemMap.end()) ? nullptr : *itr;
 }
 
-// linear time :-(
 QLayoutItem *ControlLayout::takeAt(int index)
 {
 	auto itr = pairAt(index);
-	return (itr == m_itemMap.end()) ? nullptr : m_itemMap.take(itr.key());
-}
-
-void ControlLayout::removeFocusFromSearchBar()
-{
-	m_searchBar->clearFocus();
+	if (itr == m_itemMap.end()) { return nullptr; }
+	QLayoutItem* item = m_itemMap.take(itr.key());
+	if (item && item->widget())
+	{
+		m_itemGroups.remove(item->widget());
+	}
+	if (m_itemMap.isEmpty())
+	{
+		m_groupOrder.clear();
+		for (auto& hdr : m_groupHeaders)
+		{
+			if (hdr) { hdr->hide(); }
+		}
+	}
+	return item;
 }
 
 Qt::Orientations ControlLayout::expandingDirections() const
 {
-	return Qt::Orientations();
+	return Qt::Horizontal;
 }
 
 bool ControlLayout::hasHeightForWidth() const
@@ -196,8 +226,7 @@ bool ControlLayout::hasHeightForWidth() const
 
 int ControlLayout::heightForWidth(int width) const
 {
-	int height = doLayout(QRect(0, 0, width, 0), true);
-	return height;
+	return doLayout(QRect(0, 0, std::max(width, MinWidth), 0), true);
 }
 
 void ControlLayout::setGeometry(const QRect &rect)
@@ -208,14 +237,12 @@ void ControlLayout::setGeometry(const QRect &rect)
 
 QSize ControlLayout::sizeHint() const
 {
-	return minimumSize();
+	const int preferredW = std::max(MinWidth, ControlScrollArea::DefaultPreferredWidth);
+	return QSize(preferredW, heightForWidth(preferredW));
 }
 
 QSize ControlLayout::minimumSize() const
 {
-	// original formula from Qt's FlowLayout example:
-	// get maximum height and width for all children.
-	// as Qt will later call heightForWidth, only the width here really matters
 	QSize size;
 	for (const QLayoutItem *item : std::as_const(m_itemMap))
 	{
@@ -223,94 +250,287 @@ QSize ControlLayout::minimumSize() const
 	}
 	const QMargins margins = contentsMargins();
 	size += QSize(margins.left() + margins.right(), margins.top() + margins.bottom());
-
-	// the original formula would leed to ~1 widget per row
-	// bash it at least to 400 so we have ~4 knobs per row
-	size.setWidth(qMax(size.width(), m_minWidth));
+	size.setWidth(std::max(size.width(), MinWidth));
 	return size;
+}
+
+QLabel* ControlLayout::ensureGroupHeader(const QString& key, const QString& title, int depth) const
+{
+	QPointer<QLabel>& slot = m_groupHeaders[key];
+	QWidget* pw = parentWidget();
+	if (!pw) { return nullptr; }
+	const bool created = !slot;
+	if (!slot)
+	{
+		auto* label = new QLabel(pw);
+		label->setObjectName(QStringLiteral("controlGroupHeader:%1").arg(key));
+		slot = label;
+	}
+	QLabel* label = slot.data();
+	if (label->text() != title)
+	{
+		label->setText(title);
+	}
+	if (created || !label->property("groupDepth").isValid()
+		|| label->property("groupDepth").toInt() != depth)
+	{
+		const bool primary = depth == 0;
+		label->setProperty("groupDepth", depth);
+		label->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+		label->setFont(theme::microLegendFont(pw->font(), 9, primary));
+		label->setStyleSheet(primary
+			? QStringLiteral("color: %1; background: transparent; border: none; "
+				"border-bottom: 1px solid %2; padding: 2px;")
+				.arg(theme::cssColor(theme::neonCyan()), theme::cssColor(theme::hairline()))
+			: QStringLiteral("color: %1; background: transparent; border: none; padding: 1px 2px;")
+				.arg(theme::cssColor(theme::textSecondary())));
+	}
+	return label;
 }
 
 int ControlLayout::doLayout(const QRect &rect, bool testOnly) const
 {
-	int left, top, right, bottom;
+	int left = 0;
+	int top = 0;
+	int right = 0;
+	int bottom = 0;
 	getContentsMargins(&left, &top, &right, &bottom);
-	QRect effectiveRect = rect.adjusted(+left, +top, -right, -bottom);
-	int x = effectiveRect.x();
+	const QRect effectiveRect = rect.adjusted(+left, +top, -right, -bottom);
+	const int availW = std::max(1, effectiveRect.width());
+
+	const int spaceX = std::max(0, horizontalSpacing());
+	const int spaceY = std::max(0, verticalSpacing());
+
+	// Uniform column grid sized for ~4 controls at standard instrument-window width,
+	// adapting smoothly from 2 columns (compact) up to 6 columns (wide).
+	constexpr int TargetCellWidth = 84;
+	const int cols = std::clamp((availW + spaceX) / (TargetCellWidth + spaceX), 2, 6);
+	const int cellW = std::max(64, (availW - (cols - 1) * spaceX) / cols);
+
+	struct RowEntry
+	{
+		QLayoutItem* item = nullptr;
+		int colStart = 0;
+		int colSpan = 1;
+		QSize hint;
+	};
+
+	const QString needle = m_filterText.trimmed();
+	const QString groupFilter = m_groupFilter.trimmed();
+	std::vector<RowEntry> currentRow;
 	int y = effectiveRect.y();
-	int lineHeight = 0;
+	int col = 0;
+	int rowHeight = 0;
+	bool rowIsTall = false;
 
-	const QString filterText = m_searchBar->text();
-	bool first = true;
+	auto flushRow = [&]()
+	{
+		if (currentRow.empty()) { return; }
+		if (!testOnly)
+		{
+			for (const auto& entry : currentRow)
+			{
+				const int spanW = entry.colSpan * cellW + (entry.colSpan - 1) * spaceX;
+				const int cellX = effectiveRect.x() + entry.colStart * (cellW + spaceX);
+				const int drawW = std::min(entry.hint.width(), spanW);
+				const int drawH = entry.hint.height();
+				const int itemX = cellX + std::max(0, (spanW - drawW) / 2);
+				// Bottom-align controls in each row so knob/LCD/checkbox labels share a crisp baseline.
+				const int itemY = y + std::max(0, rowHeight - drawH);
+				entry.item->setGeometry(QRect(itemX, itemY, drawW, drawH));
+			}
+		}
+		y += rowHeight + spaceY;
+		currentRow.clear();
+		col = 0;
+		rowHeight = 0;
+		rowIsTall = false;
+	};
 
+	auto layoutItems = [&](const std::vector<QLayoutItem*>& items)
+	{
+		constexpr int TallControlThreshold = 80;
+		for (QLayoutItem* item : items)
+		{
+			const QSize hint = item->sizeHint();
+			const bool isTall = hint.height() >= TallControlThreshold;
+			if (!currentRow.empty() && isTall != rowIsTall)
+			{
+				flushRow();
+			}
+			int span = 1;
+			if (hint.width() > cellW && cols > 1)
+			{
+				span = std::min(cols, (hint.width() + cellW + spaceX - 1) / (cellW + spaceX));
+			}
+
+			if (col + span > cols && !currentRow.empty())
+			{
+				flushRow();
+			}
+
+			currentRow.push_back(RowEntry{item, col, span, hint});
+			col += span;
+			rowHeight = std::max(rowHeight, hint.height());
+			rowIsTall = isTall;
+			if (col >= cols)
+			{
+				flushRow();
+			}
+		}
+		if (!currentRow.empty())
+		{
+			flushRow();
+		}
+	};
+
+	const bool hasGroups = !m_groupOrder.isEmpty();
+	QHash<QString, std::vector<QLayoutItem*>> buckets;
 	for (auto itr = m_itemMap.cbegin(); itr != m_itemMap.cend(); ++itr)
 	{
 		QLayoutItem* item = itr.value();
-		QWidget *wid = item->widget();
-		if (wid)
+		QWidget* wid = item ? item->widget() : nullptr;
+		if (!wid) { continue; }
+
+		const QString itemGroup = hasGroups ? m_itemGroups.value(wid) : QString();
+		const bool groupMatches = !hasGroups || groupFilter.isEmpty()
+			|| (groupFilter == QLatin1String("__general__")
+				? itemGroup.isEmpty()
+				: (itemGroup == groupFilter
+					|| itemGroup.startsWith(groupFilter + QStringLiteral(" / "))));
+		const bool textMatches = needle.isEmpty()
+			|| itr.key().contains(needle, Qt::CaseInsensitive)
+			|| itemGroup.contains(needle, Qt::CaseInsensitive);
+		if (!groupMatches || !textMatches)
 		{
-			if (	first || // do not filter search bar
-				filterText.isEmpty() || // no filter - pass all
-				itr.key().contains(filterText, Qt::CaseInsensitive))
+			if (!testOnly) { wid->hide(); }
+			continue;
+		}
+		if (!testOnly) { wid->show(); }
+		buckets[itemGroup].push_back(item);
+	}
+
+	QStringList orderedKeys = m_groupOrder;
+	if (buckets.contains(QString()) && !buckets[QString()].empty())
+	{
+		orderedKeys.prepend(QString());
+	}
+
+	const auto headerHeightFor = [&](int depth)
+	{
+		const QFont headerFont = parentWidget()
+			? theme::microLegendFont(parentWidget()->font(), 9, depth == 0)
+			: QFont();
+		return std::max(depth == 0 ? 18 : 16,
+			QFontMetrics(headerFont).height() + (depth == 0 ? 6 : 4));
+	};
+
+	QSet<QString> shownHeaderKeys;
+	bool renderedAny = false;
+	for (const QString& key : orderedKeys)
+	{
+		const auto it = buckets.constFind(key);
+		if (it == buckets.cend() || it.value().empty()) { continue; }
+
+		if (hasGroups)
+		{
+			QStringList segments = key.isEmpty()
+				? QStringList{QString()}
+				: key.split(QStringLiteral(" / "), Qt::SkipEmptyParts);
+			for (QString& segment : segments) { segment = segment.trimmed(); }
+			segments.removeAll(QString());
+			if (segments.isEmpty()) { segments.append(QString()); }
+
+			for (int depth = 0; depth < segments.size(); ++depth)
 			{
-				if (first)
+				QString headerPath;
+				if (!segments[depth].isEmpty())
 				{
-					// for the search bar, only show it if there are at least
-					// five control widgets (i.e. at least 6 widgets)
-					if (m_itemMap.size() > 5) { wid->show(); }
-					else { wid->hide(); }
+					headerPath = segments.mid(0, depth + 1).join(QStringLiteral(" / "));
 				}
-				else { wid->show(); }
-
-				int spaceX = horizontalSpacing();
-				if (spaceX == -1)
-				{
-					spaceX = wid->style()->layoutSpacing(
-						QSizePolicy::PushButton, QSizePolicy::PushButton, Qt::Horizontal);
-				}
-				int spaceY = verticalSpacing();
-				if (spaceY == -1)
-				{
-					spaceY = wid->style()->layoutSpacing(
-						QSizePolicy::PushButton, QSizePolicy::PushButton, Qt::Vertical);
-				}
-				int nextX = x + item->sizeHint().width() + spaceX;
-				if (nextX - spaceX > effectiveRect.right() && lineHeight > 0)
-				{
-					x = effectiveRect.x();
-					y = y + lineHeight + spaceY;
-					nextX = x + item->sizeHint().width() + spaceX;
-					lineHeight = 0;
-				}
-
+				if (shownHeaderKeys.contains(headerPath)) { continue; }
+				shownHeaderKeys.insert(headerPath);
+				const QString displayTitle = segments[depth].isEmpty()
+					? tr("General") : segments[depth];
+				const int headerH = headerHeightFor(depth);
+				if (renderedAny) { y += depth == 0 ? 8 : 2; }
+				const int indent = depth * 8;
 				if (!testOnly)
 				{
-					item->setGeometry(QRect(QPoint(x, y), item->sizeHint()));
+					if (QLabel* hdr = ensureGroupHeader(headerPath, displayTitle, depth))
+					{
+						hdr->setGeometry(QRect(effectiveRect.x() + indent, y,
+							std::max(1, availW - indent), headerH));
+						hdr->show();
+					}
 				}
-
-				x = nextX;
-				lineHeight = qMax(lineHeight, item->sizeHint().height());
-				first = false;
-			}
-			else
-			{
-				wid->hide();
+				y += headerH + 4;
+				renderedAny = true;
 			}
 		}
+		layoutItems(it.value());
 	}
-	return y + lineHeight - rect.y() + bottom;
+
+	if (!testOnly)
+	{
+		for (auto it = m_groupHeaders.begin(); it != m_groupHeaders.end(); ++it)
+		{
+			if (it.value() && !shownHeaderKeys.contains(it.key())) { it.value()->hide(); }
+		}
+	}
+
+	const int totalHeight = (y > effectiveRect.y()) ? (y - spaceY - rect.y() + bottom) : (top + bottom);
+	return std::max(totalHeight, top + bottom);
 }
 
 int ControlLayout::smartSpacing(QStyle::PixelMetric pm) const
 {
 	QObject *parent = this->parent();
 	if (!parent) { return -1; }
-	else if (parent->isWidgetType())
+	if (parent->isWidgetType())
 	{
 		auto pw = static_cast<QWidget*>(parent);
 		return pw->style()->pixelMetric(pm, nullptr, pw);
 	}
-	else { return static_cast<QLayout *>(parent)->spacing(); }
+	return static_cast<QLayout *>(parent)->spacing();
 }
 
+ControlScrollArea::ControlScrollArea(QWidget* parent) :
+	QScrollArea(parent)
+{
+	setWidgetResizable(true);
+	setFrameShape(QFrame::NoFrame);
+	setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+	setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+	setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+	viewport()->setAutoFillBackground(false);
+}
+
+int ControlScrollArea::contentHeightForWidth(int width) const
+{
+	QWidget* content = widget();
+	if (!content) { return 0; }
+	const int effectiveW = std::max(width, ControlLayout::MinWidth);
+	if (content->hasHeightForWidth())
+	{
+		return content->heightForWidth(effectiveW);
+	}
+	return content->sizeHint().height();
+}
+
+QSize ControlScrollArea::sizeHint() const
+{
+	const int probeW = (isVisible() && viewport()->width() >= ControlLayout::MinWidth)
+		? viewport()->width()
+		: DefaultPreferredWidth;
+	const int contentH = contentHeightForWidth(probeW) + frameWidth() * 2 + 2;
+	return QSize(DefaultPreferredWidth, std::min(contentH, DefaultMaxHeight));
+}
+
+QSize ControlScrollArea::minimumSizeHint() const
+{
+	const int contentH = contentHeightForWidth(DefaultPreferredWidth) + frameWidth() * 2 + 2;
+	return QSize(ControlLayout::MinWidth, std::min(contentH, MinViewportHeight));
+}
 
 } // namespace mxm::gui

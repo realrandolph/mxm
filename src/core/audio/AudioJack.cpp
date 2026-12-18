@@ -43,9 +43,11 @@
 #include "AudioChannelLayout.h"
 #include "AudioEngine.h"
 #include "ConfigManager.h"
+#include "Engine.h"
 #include "GuiApplication.h"
 #include "MainWindow.h"
 #include "MidiJack.h"
+#include "Song.h"
 
 #include <cstdio>
 
@@ -516,7 +518,7 @@ auto AudioJack::inputSources() const -> std::vector<AudioInputSource>
 		const auto channels = static_cast<ch_cnt_t>(defaultPorts.size());
 		sources.push_back(makeAudioInputSource(
 			QString::fromLatin1(SystemDefaultInputSourceId), QObject::tr("System Default"),
-			channels, defaultPorts, true));
+			channels, defaultPorts));
 	}
 
 	for (auto it = portsByClient.cbegin(); it != portsByClient.cend(); ++it)
@@ -564,6 +566,7 @@ void AudioJack::setTrackInputSource(quint64 id, const QStringList& endpointPorts
 		const auto connected = std::ranges::any_of(found->ports, [](auto* port) {
 			return port && jack_port_connected(port) > 0;
 		});
+		audioEngine()->setTrackInputChannels(id, found->channels);
 		audioEngine()->setTrackInputCaptureFailed(id, !connected);
 		return;
 	}
@@ -600,6 +603,9 @@ void AudioJack::setTrackInputSource(quint64 id, const QStringList& endpointPorts
 		}
 		found->endpointPorts.clear();
 	}
+	const auto effectiveChannels = found->endpointPorts.isEmpty()
+		? found->channels : static_cast<ch_cnt_t>(found->endpointPorts.size());
+	audioEngine()->setTrackInputChannels(id, effectiveChannels);
 	audioEngine()->setTrackInputCaptureFailed(id, failed);
 }
 
@@ -722,6 +728,10 @@ int AudioJack::processCallback(jack_nframes_t nframes)
 	}
 #endif
 
+	const auto inputBlockStart = Engine::getSong()
+		? Engine::getSong()->recording().sampleClock()
+		: audioEngine()->inputBlockStamp();
+
 	if (!isRunning())
 	{
 		for (int c = 0; c < channels(); ++c)
@@ -737,7 +747,10 @@ int AudioJack::processCallback(jack_nframes_t nframes)
 	for (auto it = m_trackInputPorts.begin(); it != m_trackInputPorts.end(); ++it)
 	{
 		const auto frames = std::min<jack_nframes_t>(nframes, m_bufferFrames);
-		for (ch_cnt_t channel = 0; channel < it->channels; ++channel)
+		const auto inputChannels = it->endpointPorts.isEmpty()
+			? it->channels
+			: std::min<ch_cnt_t>(it->channels, static_cast<ch_cnt_t>(it->endpointPorts.size()));
+		for (ch_cnt_t channel = 0; channel < inputChannels; ++channel)
 		{
 			auto* destination = const_cast<float*>(it->pointers[channel]);
 			const auto* source = it->ports[channel] != nullptr
@@ -748,7 +761,8 @@ int AudioJack::processCallback(jack_nframes_t nframes)
 			else { std::fill_n(destination, frames, 0.f); }
 		}
 		audioEngine()->pushTrackInputFrames(it.key(),
-			PlanarBufferView<const float>{it->pointers.data(), it->channels, frames});
+			PlanarBufferView<const float>{it->pointers.data(), inputChannels, frames},
+			inputBlockStart);
 	}
 	return 0;
 }

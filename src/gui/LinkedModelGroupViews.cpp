@@ -82,13 +82,15 @@ void LinkedModelGroupView::modelChanged(LinkedModelGroup *group)
 
 
 void LinkedModelGroupView::addControl(Control* ctrl, const std::string& id,
-	const std::string &display, bool removable)
+	const std::string &display, bool removable, const QString& group)
 {
 	if (ctrl)
 	{
 		auto box = new QWidget(this);
 		auto boxLayout = new QHBoxLayout(box);
-		boxLayout->addWidget(ctrl->topWidget());
+		boxLayout->setContentsMargins(2, 2, 2, 2);
+		boxLayout->setSpacing(2);
+		boxLayout->addWidget(ctrl->topWidget(), 0, Qt::AlignCenter);
 
 		if (removable)
 		{
@@ -109,7 +111,7 @@ void LinkedModelGroupView::addControl(Control* ctrl, const std::string& id,
 
 		// required, so the Layout knows how to sort/filter widgets by string
 		box->setObjectName(QString::fromStdString(display));
-		m_layout->addWidget(box);
+		m_layout->addControlWidget(box, group);
 
 		// take ownership of control and add it
 		m_widgets.emplace(id, std::unique_ptr<Control>(ctrl));
@@ -145,9 +147,24 @@ void LinkedModelGroupView::removeControl(const QString& key)
 
 
 
-void LinkedModelGroupView::removeFocusFromSearchBar()
+int LinkedModelGroupView::controlCount() const
 {
-	m_layout->removeFocusFromSearchBar();
+	return m_layout ? m_layout->count() : 0;
+}
+
+void LinkedModelGroupView::setFilterText(const QString& text)
+{
+	if (m_layout) { m_layout->setFilterText(text); }
+}
+
+void LinkedModelGroupView::setGroupFilter(const QString& group)
+{
+	if (m_layout) { m_layout->setGroupFilter(group); }
+}
+
+QStringList LinkedModelGroupView::groups() const
+{
+	return m_layout ? m_layout->groups() : QStringList{};
 }
 
 

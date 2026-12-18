@@ -11,14 +11,19 @@ set(MXM_TESTS
 	src/core/AudioEngineClockCorrelationTest.cpp
 	src/core/AudioEngineTrackInputTest.cpp
 	src/core/AutomatableModelTest.cpp
+	src/core/HeadlessCoreInitTest.cpp
 	src/core/MathTest.cpp
 	src/core/InstrumentRoutingTest.cpp
 	src/core/LatencyCompensationTest.cpp
 	src/core/MixerLayoutTest.cpp
 	src/core/MulticoreSchedulerTest.cpp
 	src/core/MxmPluginBridgeTest.cpp
+	src/core/NoteProcessorTest.cpp
 	src/core/NoteTest.cpp
 	src/core/PerTrackRecordingTest.cpp
+	src/core/PluginCatalogTest.cpp
+	src/core/PluginGroupingTest.cpp
+	src/core/PluginParameterSyncTest.cpp
 	src/core/ProjectVersionTest.cpp
 	src/core/RecordingSessionTest.cpp
 	src/core/RelativePathsTest.cpp
@@ -28,8 +33,12 @@ set(MXM_TESTS
 	src/core/SampleClipChannelTest.cpp
 	src/core/SampleTrackAssignmentTest.cpp
 	src/core/StereoEffectAdapterTest.cpp
+	src/core/StereoDelayTest.cpp
 	src/core/SurroundHrtfTest.cpp
 	src/core/TimelineTest.cpp
+	src/core/TrackOrganizationTest.cpp
+	src/core/WorkstationPathsTest.cpp
+	src/gui/ModernUiLayoutTest.cpp
 	src/tracks/AutomationTrackTest.cpp
 )
 
@@ -69,6 +78,9 @@ foreach(MXM_TEST_SRC IN LISTS MXM_TESTS)
 	if(MXM_TEST_NAME STREQUAL "AudioPortAudioTrackInputTest")
 		set_tests_properties(${MXM_TEST_NAME} PROPERTIES LABELS "unit;audio;portaudio" TIMEOUT 60)
 	endif()
+	if(MXM_TEST_NAME STREQUAL "ModernUiLayoutTest" AND MXM_BUILD_LINUX)
+		set_tests_properties(${MXM_TEST_NAME} PROPERTIES LABELS "unit;gui" ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+	endif()
 
 	# TODO CMake 3.12: Propagate usage requirements by linking to mxmobjs
 	target_include_directories(${MXM_TEST_NAME} PRIVATE $<TARGET_PROPERTY:mxmobjs,INCLUDE_DIRECTORIES>)
@@ -82,6 +94,9 @@ foreach(MXM_TEST_SRC IN LISTS MXM_TESTS)
 	target_compile_features(${MXM_TEST_NAME} PRIVATE cxx_std_20)
 	target_compile_definitions(${MXM_TEST_NAME} PRIVATE MXM_TESTING)
 endforeach()
+
+target_sources(StereoDelayTest PRIVATE ${CMAKE_SOURCE_DIR}/plugins/Delay/StereoDelay.cpp)
+target_include_directories(StereoDelayTest PRIVATE ${CMAKE_SOURCE_DIR}/plugins/Delay)
 
 if(MXM_HAVE_OGGVORBIS)
 	target_compile_definitions(SampleDecoderChannelTest PRIVATE
@@ -118,7 +133,7 @@ if(MXM_HAVE_VST3 AND TARGET vst3base)
 		TIMEOUT 300
 	)
 	target_include_directories(Vst3AdapterTest PRIVATE ${CMAKE_SOURCE_DIR}/include ${CMAKE_BINARY_DIR})
-	target_link_libraries(Vst3AdapterTest PRIVATE vst3base Qt${QT_VERSION_MAJOR}::Core)
+	target_link_libraries(Vst3AdapterTest PRIVATE vst3base Qt6::Core)
 	target_static_libraries(Vst3AdapterTest PRIVATE mxmobjs)
 	target_link_libraries(Vst3AdapterTest PRIVATE ${QT_LIBRARIES})
 	target_compile_features(Vst3AdapterTest PRIVATE cxx_std_20)
@@ -130,7 +145,7 @@ if(MXM_HAVE_VST3 AND TARGET vst3base)
 		TIMEOUT 300
 	)
 	target_include_directories(Vst3RenderTest PRIVATE ${CMAKE_SOURCE_DIR}/include ${CMAKE_BINARY_DIR})
-	target_link_libraries(Vst3RenderTest PRIVATE vst3base Qt${QT_VERSION_MAJOR}::Core)
+	target_link_libraries(Vst3RenderTest PRIVATE vst3base Qt6::Core)
 	target_static_libraries(Vst3RenderTest PRIVATE mxmobjs)
 	target_link_libraries(Vst3RenderTest PRIVATE ${QT_LIBRARIES})
 	target_compile_features(Vst3RenderTest PRIVATE cxx_std_20)

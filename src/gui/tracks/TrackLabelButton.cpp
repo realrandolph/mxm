@@ -56,15 +56,17 @@ TrackLabelButton::TrackLabelButton( TrackView * _tv, QWidget * _parent ) :
 	
 	if (isInCompactMode())
 	{
-		setFixedSize( 32, 29 );
+		setToolButtonStyle( Qt::ToolButtonIconOnly );
+		setIconSize( QSize( 16, 16 ) );
+		setFixedSize( TRACK_LABEL_WIDTH_COMPACT, 29 );
 	}
 	else
 	{
-		setFixedSize( 160, 29 );
+		setToolButtonStyle( Qt::ToolButtonTextBesideIcon );
+		setIconSize( QSize( 24, 24 ) );
+		setFixedSize( TRACK_LABEL_WIDTH, 29 );
 		connect( m_renameLineEdit, SIGNAL(editingFinished()), this, SLOT(renameFinished()));
 	}
-	
-	setIconSize( QSize( 24, 24 ) );
 	connect( m_trackView->getTrack(), SIGNAL(dataChanged()), this, SLOT(update()));
 	connect( m_trackView->getTrack(), SIGNAL(nameChanged()), this, SLOT(nameChanged()));
 }

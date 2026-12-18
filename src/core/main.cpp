@@ -368,10 +368,14 @@ int main( int argc, char * * argv )
 	}
 #endif
 
-#if (QT_VERSION < QT_VERSION_CHECK(6, 0, 0))
-	// High-DPI scaling is always enabled in Qt >= 6.0
-	QCoreApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
-#endif
+	if (!coreOnly)
+	{
+		// Round fractional scale factors (e.g. 125%) to crisp integer steps so 1x legacy
+		// plugin backgrounds (TripleOscillator, Kicker, etc.) never shimmer or alias,
+		// while 2x HiDPI monitors still render at full native 2x resolution.
+		QGuiApplication::setHighDpiScaleFactorRoundingPolicy(
+			Qt::HighDpiScaleFactorRoundingPolicy::RoundPreferFloor);
+	}
 
 	QCoreApplication * app = coreOnly ?
 			new QCoreApplication( argc, argv ) :
@@ -910,11 +914,13 @@ int main( int argc, char * * argv )
 				else
 				{
 					Engine::getSong()->createNewProject();
+					getGUI()->mainWindow()->resetDefaultWorkspaceLayout();
 				}
 			}
 			else
 			{
 				Engine::getSong()->createNewProject();
+				getGUI()->mainWindow()->resetDefaultWorkspaceLayout();
 			}
 
 			if (autoSaveEnabled) { getGUI()->mainWindow()->autoSaveTimerReset(); }

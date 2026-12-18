@@ -38,6 +38,7 @@
 
 class QHBoxLayout;
 class QPushButton;
+class QScrollArea;
 class QMdiSubWindow;
 namespace mxm
 {
@@ -50,6 +51,8 @@ class Lv2ControlBase;
 namespace gui
 {
 
+class ParameterPanelScaffold;
+
 #ifdef MXM_HAVE_LV2_UI
 class Lv2UiHost;
 #endif
@@ -60,11 +63,11 @@ class Lv2ViewProc : public LinkedModelGroupView
 {
 public:
 	//! @param colNum numbers of columns for the controls
-	Lv2ViewProc(QWidget *parent, Lv2Proc *proc, int colNum);
+	Lv2ViewProc(QWidget *parent, Lv2Proc *proc, LilvWorld *world, int colNum);
 	~Lv2ViewProc() override = default;
 
 private:
-	static AutoLilvNode uri(const char *uriStr);
+	LilvWorld* m_world = nullptr;
 };
 
 
@@ -107,18 +110,12 @@ protected:
 	void modelChanged(Lv2ControlBase* ctrlBase);
 
 private:
-	enum Rows
-	{
-		ButtonRow,
-		ProcRow
-	};
-
-	static AutoLilvNode uri(const char *uriStr);
 	LinkedModelGroupView* getGroupView() override { return m_procView; }
-	void onHelpWindowClosed();
 	void closeNativeUi();
 
-	Lv2ViewProc* m_procView;
+	Lv2ViewProc* m_procView = nullptr;
+	QScrollArea* m_scrollArea = nullptr;
+	ParameterPanelScaffold* m_scaffold = nullptr;
 	QWidget* m_pluginWidget = nullptr;
 	Lv2ControlBase* m_ctrlBase = nullptr;
 #ifdef MXM_HAVE_LV2_UI

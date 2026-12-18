@@ -40,7 +40,6 @@ struct port_desc_t;
 namespace gui
 {
 
-class LadspaControlView;
 class LadspaMatrixControlDialog;
 
 } // namespace gui
@@ -125,7 +124,6 @@ private:
 	TempoSyncKnobModel m_tempoSyncKnobModel;
 
 
-	friend class gui::LadspaControlView;
 	friend class gui::LadspaMatrixControlDialog;
 
 } ;

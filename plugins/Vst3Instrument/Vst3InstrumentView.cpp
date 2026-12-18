@@ -24,6 +24,7 @@
 
 #include "Vst3InstrumentView.h"
 
+#include <QHBoxLayout>
 #include <QPushButton>
 #include <QVBoxLayout>
 
@@ -31,7 +32,9 @@
 #include "MxmPluginEditor.h"
 #include "PluginBusRouting.h"
 #include "PluginBusRoutingView.h"
+#include "PluginParameterPanel.h"
 #include "Vst3Instrument.h"
+#include "embed.h"
 
 namespace mxm
 {
@@ -45,9 +48,13 @@ Vst3InstrumentView::Vst3InstrumentView(Vst3Instrument* instrument, QWidget* pare
 	setAutoFillBackground(true);
 
 	auto* layout = new QVBoxLayout(this);
-	layout->setContentsMargins(8, 8, 8, 8);
+	layout->setContentsMargins(0, 0, 0, 0);
+	layout->setSpacing(0);
 
 	MxmPluginBridge* bridge = m_instrument->bridge().get();
+	m_panel = new PluginParameterPanel(bridge, this);
+	layout->addWidget(m_panel, 1);
+
 	if (!bridge)
 	{
 		return;
@@ -55,20 +62,26 @@ Vst3InstrumentView::Vst3InstrumentView(Vst3Instrument* instrument, QWidget* pare
 
 	if (bridge->hasGui())
 	{
-		m_toggleGuiButton = new QPushButton(tr("Show GUI"), this);
+		m_toggleGuiButton = PluginParameterPanel::createHeaderButton(
+			tr("Show GUI"), this,
+			tr("Open or close the plugin's native editor window"),
+			tr("Toggle native plugin GUI"));
 		m_toggleGuiButton->setCheckable(true);
+		m_toggleGuiButton->setChecked(false);
+		m_toggleGuiButton->setIcon(embed::getIconPixmap("zoom"));
 		connect(m_toggleGuiButton, &QPushButton::clicked, this, &Vst3InstrumentView::togglePluginUI);
-		layout->addWidget(m_toggleGuiButton);
+		m_panel->headerLayout()->addWidget(m_toggleGuiButton, 0);
 	}
 
-	m_routingButton = new QPushButton(tr("Plugin bus routing..."), this);
+	m_routingButton = PluginParameterPanel::createHeaderButton(
+		tr("Routing..."), this,
+		tr("Configure plugin audio bus routing"),
+		tr("Plugin bus routing"));
 	connect(m_routingButton, &QPushButton::clicked, this, [this]
 	{
 		showPluginBusRoutingDialog(this, m_instrument);
 	});
-	layout->addWidget(m_routingButton);
-
-	layout->addStretch();
+	m_panel->headerLayout()->addWidget(m_routingButton, 0);
 }
 
 Vst3InstrumentView::~Vst3InstrumentView()
@@ -80,6 +93,7 @@ Vst3InstrumentView::~Vst3InstrumentView()
 		// being destroyed and touches m_toggleGuiButton, which may already have
 		// been deleted by that point.
 		disconnect(m_editor, nullptr, this, nullptr);
+		m_editor->setIdleSyncCallback(nullptr);
 		m_editor->close();
 		m_editor->deleteLater();
 	}
@@ -96,6 +110,7 @@ void Vst3InstrumentView::togglePluginUI()
 	if (!m_editor)
 	{
 		m_editor = new MxmPluginEditor(bridge->plugin(), this);
+		m_editor->setIdleSyncCallback([bridge]() { bridge->syncGuiThread(); });
 		connect(m_editor, &QWidget::destroyed, this, [this]()
 		{
 			m_editor = nullptr;

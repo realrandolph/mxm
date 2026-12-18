@@ -87,7 +87,7 @@ public:
 
 	float desiredReleaseTimeMs() const override
 	{
-		return 1.5f;
+		return 6.f;
 	}
 
 	gui::PluginView * instantiateView( QWidget * _parent ) override;

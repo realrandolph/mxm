@@ -26,6 +26,8 @@
 
 #include <QCheckBox>
 #include <QHBoxLayout>
+#include <QInputDialog>
+#include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
 #include <QMouseEvent>
@@ -280,6 +282,79 @@ void TrackOperationsWidget::updateMenu()
 	colorMenu->addAction(tr("Pick random"), this, SLOT(randomizeTrackColor()));
 	colorMenu->addSeparator();
 	colorMenu->addAction(tr("Reset clip colors"), this, SLOT(resetClipColors()));
+
+	if (Track* track = m_trackView->getTrack(); track && track->trackContainer())
+	{
+		TrackContainer* tc = track->trackContainer();
+		QMenu* orgMenu = toMenu->addMenu(tr("Organize"));
+
+		const auto addMembershipMenu = [this, track](QMenu* parent,
+			const QString& title, const QString& newActionText, const QString& dialogTitle,
+			const QString& prompt, const QString& defaultName, const QString& removeActionText,
+			const QString& currentId, const auto& entries,
+			void (Track::*assign)(const QString&), auto createEntry)
+		{
+			QMenu* menu = parent->addMenu(title);
+			menu->addAction(newActionText, this,
+				[this, track, assign, createEntry, dialogTitle, prompt, defaultName]()
+				{
+					bool ok = false;
+					const QString name = QInputDialog::getText(
+						this, dialogTitle, prompt, QLineEdit::Normal, defaultName, &ok);
+					if (!ok || name.trimmed().isEmpty()) { return; }
+					// create*() snapshots the pre-edit state, including this
+					// track's membership, so avoid a second intermediate checkpoint.
+					const QString id = createEntry(name.trimmed());
+					track->saveJournallingState(false);
+					(track->*assign)(id);
+					track->restoreJournallingState();
+				});
+			if (!currentId.isEmpty())
+			{
+				menu->addAction(removeActionText, this,
+					[track, assign]() { (track->*assign)({}); });
+			}
+			if (!entries.empty())
+			{
+				menu->addSeparator();
+				for (const auto& entry : entries)
+				{
+					const QString id = entry.id;
+					QAction* act = menu->addAction(entry.name, this,
+						[track, assign, id]() { (track->*assign)(id); });
+					act->setCheckable(true);
+					act->setChecked(currentId == id);
+				}
+			}
+		};
+
+		addMembershipMenu(orgMenu, tr("Folder"), tr("New Folder..."),
+			tr("New Track Folder"), tr("Folder name:"), tr("Folder"),
+			tr("Remove from Folder"), track->folderId(), tc->folders(),
+			&Track::setFolderId,
+			[tc, track](const QString& name) { return tc->createFolder(name, track->folderId()); });
+		addMembershipMenu(orgMenu, tr("Track Group"), tr("New Group..."),
+			tr("New Track Group"), tr("Group name:"), tr("Group"),
+			tr("Remove from Group"), track->groupId(), tc->trackGroups(),
+			&Track::setGroupId,
+			[tc](const QString& name) { return tc->createTrackGroup(name); });
+
+		// --- Mute Group submenu (1..16) ---
+		QMenu* muteGroupMenu = orgMenu->addMenu(tr("Mute Group (Choke)"));
+		const auto addMuteGroupAction = [this, track, muteGroupMenu](const QString& text, int group)
+		{
+			QAction* act = muteGroupMenu->addAction(text, this,
+				[track, group]() { track->setMuteGroup(group); });
+			act->setCheckable(true);
+			act->setChecked(track->muteGroup() == group);
+		};
+		addMuteGroupAction(tr("None"), 0);
+		muteGroupMenu->addSeparator();
+		for (int g = 1; g <= Track::MaxMuteGroups; ++g)
+		{
+			addMuteGroupAction(tr("Mute Group %1").arg(g), g);
+		}
+	}
 }
 
 

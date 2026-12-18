@@ -25,10 +25,13 @@
 #ifndef MXM_GUI_FILE_BROWSER_H
 #define MXM_GUI_FILE_BROWSER_H
 
+#include <optional>
+
 #include <QDir>
 #include <QMutex>
 
 #include "FileSearchJob.h"
+#include "WorkstationPaths.h"
 #include "embed.h"
 
 #include <QTreeWidget>
@@ -37,6 +40,7 @@
 #include "mxmconfig.h"
 
 class QCheckBox;
+class QFileInfo;
 class QLineEdit;
 class QProgressBar;
 
@@ -72,12 +76,12 @@ public:
 	//! @param title The name of the file browser, shown when it is selected in the side bar
 	//! @param pm The pixmap icon to show in the sidebar
 	//! @param parent The parent widget
-	//! @param dirs_as_items Whether or not to insert directories as top-level items
+	//! @param dirs_as_items Legacy compatibility parameter (ignored; directories are populated from disk)
 	//! @param userDir The user content directory
 	//! @param factoryDir The factory content directory
-	// TODO: Is dirs_as_items ever true?
 	FileBrowser(Type type, const QString& directories, const QString& filter, const QString& title, const QPixmap& pm,
-		QWidget* parent, bool dirs_as_items = false, const QString& userDir = "", const QString& factoryDir = "");
+		QWidget* parent, bool dirs_as_items = false, const QString& userDir = "", const QString& factoryDir = "",
+		std::optional<LibraryCategory> libraryCategory = std::nullopt);
 
 	~FileBrowser() override = default;
 
@@ -86,16 +90,18 @@ public:
 
 private slots:
 	void reloadTree();
+	void addLibraryFolder();
 	void expandItems(const QList<QString>& expandedDirs, QTreeWidgetItem* item = nullptr);
 	void giveFocusToFilter();
 
 private:
 	void keyPressEvent( QKeyEvent * ke ) override;
 
-	void addItems(const QString & path);
+	void addItems(const QString & path, QTreeWidgetItem* parent = nullptr);
 
+	QStringList activeSearchRoots(bool includeAdditional) const;
+	QTreeWidgetItem* createPathItem(const QFileInfo& info, const QString& directoryPath, bool populate);
 	void saveDirectoriesStates();
-	void restoreDirectoriesStates();
 
 	void onSearch(const QString& filter);
 	void onSearchMatch(const QString& path);
@@ -116,19 +122,17 @@ private:
 	QString m_directories; //!< Directories to search, split with '*'
 	QString m_filter; //!< Filter as used in QDir::match()
 
-	bool m_dirsAsItems;
+	std::optional<LibraryCategory> m_libraryCategory;
 
 	QCheckBox* m_showUserContent = nullptr;
 	QCheckBox* m_showFactoryContent = nullptr;
 	QCheckBox* m_showHiddenContent = nullptr;
 
-	QBoxLayout *filterWidgetLayout = nullptr;
-	QBoxLayout *hiddenWidgetLayout = nullptr;
-	QBoxLayout *outerLayout = nullptr;
 	QString m_userDir;
 	QString m_factoryDir;
+	bool m_userGroupExpanded = true;
+	bool m_factoryGroupExpanded = true;
 	QList<QString> m_savedExpandedDirs;
-	QString m_previousFilterValue;
 } ;
 
 class FileBrowserTreeWidget : public QTreeWidget
@@ -137,6 +141,8 @@ class FileBrowserTreeWidget : public QTreeWidget
 public:
 	FileBrowserTreeWidget( QWidget * parent );
 	~FileBrowserTreeWidget() override = default;
+
+	void setLibraryCategory(std::optional<LibraryCategory> category) { m_libraryCategory = category; }
 
 	//! This method returns a QList with paths (QString's) of all directories
 	//! that are expanded in the tree.
@@ -172,6 +178,7 @@ private:
 	PlayHandle* m_previewPlayHandle;
 
 	QRecursiveMutex m_pphMutex;
+	std::optional<LibraryCategory> m_libraryCategory;
 
 	QList<QAction*> getContextActions(FileItem* item, bool songEditor);
 
@@ -236,8 +243,6 @@ private:
 	QStringList m_directories;
 	//! Filter as used in QDir::match()
 	QString m_filter;
-
-	int m_dirCount;
 } ;
 
 

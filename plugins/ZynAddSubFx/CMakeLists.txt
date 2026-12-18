@@ -131,8 +131,8 @@ target_static_libraries(ZynAddSubFxCore PUBLIC
 target_link_libraries(ZynAddSubFxCore INTERFACE
 	${FFTW3F_LIBRARIES}
 	${QT_LIBRARIES}
-	Qt${QT_VERSION_MAJOR}::Widgets
-	Qt${QT_VERSION_MAJOR}::Xml
+	Qt6::Widgets
+	Qt6::Xml
 	Threads::Threads
 	ZLIB::ZLIB
 )
@@ -196,8 +196,7 @@ if(MXM_HAVE_LIBRT)
 	target_link_libraries(RemoteZynAddSubFx rt)
 endif()
 
-# Support qt_version_tag in Qt 5.6
-TARGET_LINK_LIBRARIES(RemoteZynAddSubFx Qt${QT_VERSION_MAJOR}::Core)
+TARGET_LINK_LIBRARIES(RemoteZynAddSubFx Qt6::Core)
 
 # link Qt libraries when on win32
 IF(MXM_BUILD_WIN32)

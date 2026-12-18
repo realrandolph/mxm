@@ -703,7 +703,7 @@ void AudioEngine::renderStageNoteSetup(InputClockTime blockStartTime)
 
 		if( it != m_playHandles.end() )
 		{
-			if (auto bus = (*it)->audioBusHandle()) { bus->removePlayHandle(*it); }
+			if (auto bus = (*it)->audioBusHandle()) { bus->removePlayHandleFromRenderThread(*it); }
 			if((*it)->type() == PlayHandle::Type::NotePlayHandle)
 			{
 				NotePlayHandleManager::release((NotePlayHandle*)*it);
@@ -728,6 +728,7 @@ void AudioEngine::renderStageNoteSetup(InputClockTime blockStartTime)
 	for( LocklessListElement * e = m_newPlayHandles.popList(); e; )
 	{
 		m_playHandles += e->value;
+		if (auto* bus = e->value->audioBusHandle()) { bus->addPlayHandleFromRenderThread(e->value); }
 		LocklessListElement * next = e->next;
 		m_newPlayHandles.free( e );
 		e = next;
@@ -754,7 +755,7 @@ void AudioEngine::renderStageGraph()
 		}
 		if ((*it)->isFinished())
 		{
-			if (auto bus = (*it)->audioBusHandle()) { bus->removePlayHandle(*it); }
+			if (auto bus = (*it)->audioBusHandle()) { bus->removePlayHandleFromRenderThread(*it); }
 			if ((*it)->type() == PlayHandle::Type::NotePlayHandle)
 			{
 				NotePlayHandleManager::release(static_cast<NotePlayHandle*>(*it));
@@ -1068,7 +1069,11 @@ bool AudioEngine::addPlayHandle( PlayHandle* handle )
 	{
 		requestChangeInModel();
 		m_playHandles += handle;
-		if (auto bus = handle->audioBusHandle()) { bus->addPlayHandle(handle); }
+		if (auto bus = handle->audioBusHandle())
+		{
+			if (isRenderingThread()) { bus->addPlayHandleFromRenderThread(handle); }
+			else { bus->addPlayHandle(handle); }
+		}
 		doneChangeInModel();
 		return true;
 	}
@@ -1079,9 +1084,14 @@ bool AudioEngine::addPlayHandle( PlayHandle* handle )
 	if (handle->type() == PlayHandle::Type::InstrumentPlayHandle ||
 		handle->type() == PlayHandle::Type::SampleRecordPlayHandle || !criticalXRuns())
 	{
-		m_newPlayHandles.push( handle );
-		if (auto bus = handle->audioBusHandle()) { bus->addPlayHandle(handle); }
-		return true;
+		if (!isRenderingThread())
+		{
+			if (auto* bus = handle->audioBusHandle())
+			{
+				handle->prepareForBusLayout(bus->channelLayout(), framesPerPeriod());
+			}
+		}
+		if (m_newPlayHandles.push(handle)) { return true; }
 	}
 
 	if( handle->type() == PlayHandle::Type::NotePlayHandle )
@@ -1101,7 +1111,11 @@ void AudioEngine::removePlayHandle(PlayHandle * ph)
 	// which were created in a thread different than the audio engine thread
 	if (ph->affinityMatters() && ph->affinity() == QThread::currentThread())
 	{
-		if (auto bus = ph->audioBusHandle()) { bus->removePlayHandle(ph); }
+		if (auto bus = ph->audioBusHandle())
+		{
+			if (isRenderingThread()) { bus->removePlayHandleFromRenderThread(ph); }
+			else { bus->removePlayHandle(ph); }
+		}
 		bool removedFromList = false;
 		// Check m_newPlayHandles first because doing it the other way around
 		// creates a race condition
@@ -1155,12 +1169,17 @@ void AudioEngine::removePlayHandle(PlayHandle * ph)
 void AudioEngine::removePlayHandlesOfTypes(Track * track, PlayHandle::Types types)
 {
 	requestChangeInModel();
+	const bool renderingThread = isRenderingThread();
 	PlayHandleList::Iterator it = m_playHandles.begin();
 	while( it != m_playHandles.end() )
 	{
 		if ((*it)->isFromTrack(track) && ((*it)->type() & types))
 		{
-			if (auto bus = (*it)->audioBusHandle()) { bus->removePlayHandle(*it); }
+			if (auto bus = (*it)->audioBusHandle())
+			{
+				if (renderingThread) { bus->removePlayHandleFromRenderThread(*it); }
+				else { bus->removePlayHandle(*it); }
+			}
 			if((*it)->type() == PlayHandle::Type::NotePlayHandle)
 			{
 				NotePlayHandleManager::release((NotePlayHandle*)*it);
@@ -1187,6 +1206,12 @@ auto AudioEngine::isRenderingThread() -> bool
 void AudioEngine::setRenderingThread(bool rendering)
 {
 	s_renderingThread = rendering;
+}
+
+auto AudioEngine::modelChangesGuard() -> RequestChangesGuard
+{
+	auto* audioEngine = Engine::audioEngine();
+	return audioEngine ? audioEngine->requestChangesGuard() : RequestChangesGuard{};
 }
 
 void AudioEngine::requestChangeInModel()

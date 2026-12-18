@@ -25,6 +25,9 @@
 #ifndef MXM_TRACK_H
 #define MXM_TRACK_H
 
+#include <atomic>
+#include <cstdint>
+#include <optional>
 #include <vector>
 
 #include <QColor>
@@ -32,7 +35,6 @@
 #include "AutomatableModel.h"
 #include "JournallingObject.h"
 #include "MxmTypes.h"
-#include <optional>
 
 
 namespace mxm
@@ -114,6 +116,11 @@ public:
 	Type type() const
 	{
 		return m_type;
+	}
+
+	bool isAutomationTrack() const
+	{
+		return m_type == Type::Automation || m_type == Type::HiddenAutomation;
 	}
 
 	virtual bool play( const TimePos & start, const f_cnt_t frames,
@@ -257,6 +264,46 @@ public:
 	auto color() const -> const std::optional<QColor>& { return m_color; }
 	void setColor(const std::optional<QColor>& color);
 
+	//! Organizational folder membership (independent of audio mixer routing).
+	const QString& folderId() const { return m_folderId; }
+	void setFolderId(const QString& folderId);
+
+	//! Organizational track group membership (independent of audio mixer routing).
+	const QString& groupId() const { return m_groupId; }
+	void setGroupId(const QString& groupId);
+
+	//! Performance / drum mute-group ID (0 = none, 1..16 = exclusive choke group).
+	static constexpr int MaxMuteGroups = 16;
+	int muteGroup() const { return m_muteGroup.load(std::memory_order_relaxed); }
+	void setMuteGroup(int group);
+
+	//! Mute-group choke snapshot taken by a voice when it starts. Sibling
+	//! triggers advance the group counter alone; this track's own triggers
+	//! advance both counters equally, so isRequested() never self-chokes.
+	struct MuteGroupChoke
+	{
+		const std::atomic<std::uint32_t>* group = nullptr;
+		std::uint32_t groupTriggers = 0;
+		std::uint32_t trackTriggers = 0;
+
+		bool isRequested(const Track* track) const;
+	};
+	//! Captures the current mute-group choke counters (audio-thread safe).
+	MuteGroupChoke muteGroupChoke() const;
+	std::uint32_t muteGroupTriggerCount() const
+	{
+		return m_muteGroupTriggers.load(std::memory_order_relaxed);
+	}
+
+	//! Authoritative effective mute state taking track mute, ancestor folder
+	//! mute/solo, and track group mute/solo into account consistently across
+	//! live playback, offline export, and headless rendering.
+	bool isEffectivelyMuted() const;
+
+	//! Stops active sounding voices/samples on this track when choked by
+	//! another track in the same mute group.
+	virtual void chokeForMuteGroup() {}
+
 	//! Marks this track as partially destroyed so route refreshes skip it.
 	void beginDestruction() { m_beingDestroyed = true; }
 	bool isBeingDestroyed() const { return m_beingDestroyed; }
@@ -306,6 +353,8 @@ private:
 	//! @param presetMode Indicates if a preset or a full track is loaded
 	//! @todo Load the track height.
 	void loadTrack(const QDomElement& element, bool presetMode);
+	void loadOrganizationSettings(const QDomElement& element);
+	void notifyOrganizationChanged();
 
 private:
 	TrackContainer* m_trackContainer;
@@ -325,9 +374,14 @@ private:
 	QMutex m_processingLock;
 	
 	std::optional<QColor> m_color;
+	QString m_folderId;
+	QString m_groupId;
+	std::atomic<int> m_muteGroup{0};
+	std::atomic<std::uint32_t> m_muteGroupTriggers{0};
 	bool m_beingDestroyed = false;
 
 	friend class gui::TrackView;
+	friend class TrackContainer;
 
 
 signals:
@@ -335,6 +389,7 @@ signals:
 	void nameChanged();
 	void clipAdded( mxm::Clip * );
 	void colorChanged();
+	void organizationChanged();
 } ;
 
 

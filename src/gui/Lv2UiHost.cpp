@@ -41,9 +41,6 @@
 #include <QShowEvent>
 #include <QTimer>
 #include <QWidget>
-#include <QX11Info>
-
-#include <X11/Xlib.h>
 
 #include <lilv/lilv.h>
 #include <lv2/atom/atom.h>
@@ -57,8 +54,10 @@
 #include "AudioEngine.h"
 #include "Engine.h"
 #include "Lv2Basics.h"
+#include "Lv2ControlBase.h"
 #include "Lv2Manager.h"
 #include "Lv2Proc.h"
+#include "MxmPluginEditor.h"
 
 namespace mxm::gui
 {
@@ -66,14 +65,10 @@ namespace mxm::gui
 namespace
 {
 
-void warnUi(const char* message)
+void warnUi(const char* message, const char* detail = nullptr)
 {
-	qWarning() << "LV2 UI:" << message;
-}
-
-void warnUi(const char* message, const char* detail)
-{
-	qWarning() << "LV2 UI:" << message << detail;
+	if (detail) { qWarning() << "LV2 UI:" << message << detail; }
+	else { qWarning() << "LV2 UI:" << message; }
 }
 
 
@@ -84,9 +79,7 @@ public:
 		QWidget(parent, Qt::Window),
 		m_closed(std::move(closed))
 	{
-		setAttribute(Qt::WA_DeleteOnClose, false);
-		setAttribute(Qt::WA_NativeWindow, true);
-		setAttribute(Qt::WA_DontCreateNativeAncestors, true);
+		native::configureWindow(this);
 	}
 
 	void setResizeCallback(std::function<void(const QSize&)> resized)
@@ -94,11 +87,10 @@ public:
 		m_resized = std::move(resized);
 	}
 
-	void requestClose(const char* reason)
+	void requestClose()
 	{
 		if (m_closePending) { return; }
 		m_closePending = true;
-		if (reason) { warnUi(reason); }
 		hide();
 		const auto closed = m_closed;
 		QWidget* context = parentWidget() ? parentWidget() : static_cast<QWidget*>(this);
@@ -109,7 +101,7 @@ protected:
 	void closeEvent(QCloseEvent* event) override
 	{
 		event->ignore();
-		requestClose(nullptr);
+		requestClose();
 	}
 
 	void resizeEvent(QResizeEvent* event) override
@@ -131,17 +123,17 @@ private:
 };
 
 
-bool hasStatement(const LilvNode* subject, const char* predicateUri, const char* objectUri)
+bool hasStatement(LilvWorld* world, const LilvNode* subject,
+	const char* predicateUri, const char* objectUri)
 {
-	auto manager = Engine::getLv2Manager();
-	AutoLilvNode predicate = manager->uri(predicateUri);
-	AutoLilvNode object = objectUri ? manager->uri(objectUri) : AutoLilvNode{};
-	AutoLilvNodes values = manager->findNodes(subject, predicate.get(), object.get());
-	return values && lilv_nodes_size(values.get()) != 0;
+	AutoLilvNode predicate(lilv_new_uri(world, predicateUri));
+	AutoLilvNode object = objectUri
+		? AutoLilvNode(lilv_new_uri(world, objectUri)) : AutoLilvNode{};
+	return lilv_world_ask(world, subject, predicate.get(), object.get());
 }
 
 
-bool requiredFeaturesSupported(const LilvNode* uiUri)
+bool requiredFeaturesSupported(const LilvNode* uiUri, LilvWorld* world)
 {
 	static const std::array<const char*, 12> supportedFeatures = {
 		LV2_ATOM__eventTransfer,
@@ -157,54 +149,48 @@ bool requiredFeaturesSupported(const LilvNode* uiUri)
 		LV2_URID__map,
 		LV2_URID__unmap,
 	};
+	static const std::array<const char*, 2> supportedOptions = {
+		LV2_UI__scaleFactor, LV2_PARAMETERS__sampleRate};
 
-	auto manager = Engine::getLv2Manager();
-	AutoLilvNode requiredFeature = manager->uri(LV2_CORE__requiredFeature);
-	AutoLilvNodes required = manager->findNodes(uiUri, requiredFeature.get(), nullptr);
-	LILV_FOREACH(nodes, i, required.get())
+	const auto hasOnlySupported = [&](const char* predicateUri, const auto& supported)
 	{
-		const char* uri = lilv_node_as_uri(lilv_nodes_get(required.get(), i));
-		if (!uri || std::find_if(supportedFeatures.begin(), supportedFeatures.end(),
-			[uri](const char* supported) { return std::strcmp(uri, supported) == 0; }) == supportedFeatures.end())
+		AutoLilvNode predicate(lilv_new_uri(world, predicateUri));
+		AutoLilvNodes nodes(lilv_world_find_nodes(world, uiUri, predicate.get(), nullptr));
+		LILV_FOREACH(nodes, i, nodes.get())
 		{
-			return false;
+			const char* uri = lilv_node_as_uri(lilv_nodes_get(nodes.get(), i));
+			if (!uri || std::find_if(supported.begin(), supported.end(),
+				[uri](const char* candidate) { return std::strcmp(uri, candidate) == 0; })
+				== supported.end())
+			{
+				return false;
+			}
 		}
-	}
-
-	AutoLilvNode requiredOption = manager->uri(LV2_OPTIONS__requiredOption);
-	AutoLilvNodes options = manager->findNodes(uiUri, requiredOption.get(), nullptr);
-	LILV_FOREACH(nodes, i, options.get())
-	{
-		const char* uri = lilv_node_as_uri(lilv_nodes_get(options.get(), i));
-		if (!uri || (std::strcmp(uri, LV2_UI__scaleFactor) != 0 &&
-			std::strcmp(uri, LV2_PARAMETERS__sampleRate) != 0))
-		{
-			return false;
-		}
-	}
-	return true;
+		return true;
+	};
+	return hasOnlySupported(LV2_CORE__requiredFeature, supportedFeatures)
+		&& hasOnlySupported(LV2_OPTIONS__requiredOption, supportedOptions);
 }
 
 
 template<typename Function>
-bool withBestUi(const LilvPlugin* plugin, const Function& function, bool diagnose)
+bool withBestUi(const LilvPlugin* plugin, LilvWorld* world,
+	const Function& function, bool diagnose)
 {
-	if (!plugin)
+	if (!plugin || !world)
 	{
-		if (diagnose) { warnUi("plugin descriptor is null"); }
+		if (diagnose) { warnUi(plugin ? "plugin world is null" : "plugin descriptor is null"); }
 		return false;
 	}
 	if (QGuiApplication::platformName() != QStringLiteral("xcb"))
 	{
 		if (diagnose)
-		{
 			qWarning() << "LV2 UI: native UIs require the xcb Qt platform, got"
 				<< QGuiApplication::platformName();
-		}
 		return false;
 	}
 
-	AutoLilvNode x11Ui = Engine::getLv2Manager()->uri(LV2_UI__X11UI);
+	AutoLilvNode x11Ui(lilv_new_uri(world, LV2_UI__X11UI));
 	LilvUIs* uis = lilv_plugin_get_uis(plugin);
 	if (!uis)
 	{
@@ -220,12 +206,14 @@ bool withBestUi(const LilvPlugin* plugin, const Function& function, bool diagnos
 		const LilvUI* ui = lilv_uis_get(uis, i);
 		const LilvNode* uiType = nullptr;
 		const unsigned quality = lilv_ui_is_supported(ui, suil_ui_supported, x11Ui.get(), &uiType);
-		if (quality && quality < bestQuality && requiredFeaturesSupported(lilv_ui_get_uri(ui)))
+		if (!quality || quality >= bestQuality
+			|| !requiredFeaturesSupported(lilv_ui_get_uri(ui), world))
 		{
-			bestUi = ui;
-			bestType = uiType;
-			bestQuality = quality;
+			continue;
 		}
+		bestUi = ui;
+		bestType = uiType;
+		bestQuality = quality;
 	}
 
 	const bool result = bestUi && function(bestUi, bestType);
@@ -240,11 +228,12 @@ bool withBestUi(const LilvPlugin* plugin, const Function& function, bool diagnos
 class Lv2UiHost::Impl
 {
 public:
-	Impl(QWidget* parent, const LilvPlugin* plugin, Lv2Proc* proc,
-		std::function<void()> closed) :
+	Impl(QWidget* parent, const LilvPlugin* plugin, LilvWorld* world,
+		Lv2ControlBase* ctrlBase, std::function<void()> closed) :
 		m_plugin(plugin),
-		m_proc(proc),
-		m_closed(std::move(closed))
+		m_world(world),
+		m_ctrlBase(ctrlBase),
+		m_proc(ctrlBase ? ctrlBase->control(0) : nullptr)
 	{
 		if (!m_proc || !m_proc->instanceHandle())
 		{
@@ -253,7 +242,7 @@ public:
 		}
 
 		AutoLilvNode pluginName(lilv_plugin_get_name(plugin));
-		m_window = new Lv2UiWindow(parent, m_closed);
+		m_window = new Lv2UiWindow(parent, std::move(closed));
 		m_window->setWindowTitle(QString::fromUtf8(
 			pluginName ? lilv_node_as_string(pluginName.get()) : "LV2 UI"));
 		m_window->setResizeCallback([this](const QSize& size)
@@ -264,22 +253,13 @@ public:
 				m_uiResize->ui_resize(suil_instance_get_handle(m_instance),
 					size.width(), size.height());
 			}
-			else
-			{
-				XResizeWindow(QX11Info::display(), m_childWindow, size.width(), size.height());
-			}
+			else { native::resizeWindow(m_childWindow, size.width(), size.height()); }
 		});
-		m_window->show();
-		m_window->raise();
-		m_window->createWinId();
-		m_parentWindow = static_cast<Window>(m_window->winId());
-		if (!m_parentWindow)
-		{
-			warnUi("Qt parent window has a zero X11 id");
-			return;
-		}
-		XMapRaised(QX11Info::display(), m_parentWindow);
-		XSync(QX11Info::display(), False);
+		native::showWindow(m_window, m_window);
+		m_parentWindow = m_window->winId();
+		if (!m_parentWindow) { warnUi("Qt parent window has a zero X11 id"); return; }
+		if (!native::isAvailable()) { warnUi("Qt X11 native interface is unavailable"); return; }
+		native::mapWindow(m_parentWindow, true);
 
 		m_resize.handle = this;
 		m_resize.ui_resize = resize;
@@ -288,16 +268,9 @@ public:
 		m_eventTransfer = Engine::getLv2Manager()->uridMap().map(LV2_ATOM__eventTransfer);
 
 		m_host = suil_host_new(writePort, portIndex, nullptr, nullptr);
-		if (!m_host)
-		{
-			warnUi("suil_host_new failed");
-			return;
-		}
-		if (!withBestUi(plugin, [this](const LilvUI* ui, const LilvNode* type)
-			{ return instantiate(ui, type); }, true))
-		{
-			return;
-		}
+		if (!m_host) { warnUi("suil_host_new failed"); return; }
+		if (!withBestUi(plugin, m_world, [this](const LilvUI* ui, const LilvNode* type)
+			{ return instantiate(ui, type); }, true)) { return; }
 
 		m_idle = static_cast<const LV2UI_Idle_Interface*>(
 			suil_instance_extension_data(m_instance, LV2_UI__idleInterface));
@@ -329,46 +302,41 @@ public:
 		m_window->show();
 		m_window->raise();
 		m_window->activateWindow();
-		if (m_parentWindow)
-		{
-			XMapRaised(QX11Info::display(), m_parentWindow);
-			if (m_childWindow) { XMapRaised(QX11Info::display(), m_childWindow); }
-			XFlush(QX11Info::display());
-		}
+		native::mapWindow(m_parentWindow);
+		if (m_childWindow) { native::mapWindow(m_childWindow); }
+		native::flush();
 	}
 
 private:
 	bool instantiate(const LilvUI* ui, const LilvNode* uiType)
 	{
-		auto manager = Engine::getLv2Manager();
+		auto& uridMap = Engine::getLv2Manager()->uridMap();
 		const LilvNode* uiUri = lilv_ui_get_uri(ui);
-		m_noUserResize = hasStatement(uiUri, LV2_CORE__extensionData, LV2_UI__noUserResize) ||
-			hasStatement(uiUri, LV2_CORE__extensionData, LV2_UI__fixedSize) ||
-			hasStatement(uiUri, LV2_CORE__requiredFeature, LV2_UI__noUserResize) ||
-			hasStatement(uiUri, LV2_CORE__requiredFeature, LV2_UI__fixedSize) ||
-			hasStatement(uiUri, LV2_CORE__optionalFeature, LV2_UI__noUserResize) ||
-			hasStatement(uiUri, LV2_CORE__optionalFeature, LV2_UI__fixedSize);
+		m_noUserResize = hasStatement(m_world, uiUri, LV2_CORE__extensionData, LV2_UI__noUserResize) ||
+			hasStatement(m_world, uiUri, LV2_CORE__extensionData, LV2_UI__fixedSize) ||
+			hasStatement(m_world, uiUri, LV2_CORE__requiredFeature, LV2_UI__noUserResize) ||
+			hasStatement(m_world, uiUri, LV2_CORE__requiredFeature, LV2_UI__fixedSize) ||
+			hasStatement(m_world, uiUri, LV2_CORE__optionalFeature, LV2_UI__noUserResize) ||
+			hasStatement(m_world, uiUri, LV2_CORE__optionalFeature, LV2_UI__fixedSize);
 
-		if (hasStatement(uiUri, LV2_OPTIONS__supportedOption, LV2_UI__scaleFactor) ||
-			hasStatement(uiUri, LV2_OPTIONS__requiredOption, LV2_UI__scaleFactor))
+		const auto addOption = [&](const char* option, float* value)
 		{
-			m_options.push_back({LV2_OPTIONS_INSTANCE, 0,
-				manager->uridMap().map(LV2_UI__scaleFactor), sizeof(float),
-				manager->uridMap().map(LV2_ATOM__Float), &m_scaleFactor});
-		}
-		if (hasStatement(uiUri, LV2_OPTIONS__supportedOption, LV2_PARAMETERS__sampleRate) ||
-			hasStatement(uiUri, LV2_OPTIONS__requiredOption, LV2_PARAMETERS__sampleRate))
-		{
-			m_options.push_back({LV2_OPTIONS_INSTANCE, 0,
-				manager->uridMap().map(LV2_PARAMETERS__sampleRate), sizeof(float),
-				manager->uridMap().map(LV2_ATOM__Float), &m_sampleRate});
-		}
+			if (hasStatement(m_world, uiUri, LV2_OPTIONS__supportedOption, option)
+				|| hasStatement(m_world, uiUri, LV2_OPTIONS__requiredOption, option))
+			{
+				m_options.push_back({LV2_OPTIONS_INSTANCE, 0, uridMap.map(option),
+					sizeof(float), uridMap.map(LV2_ATOM__Float), value});
+			}
+		};
+		addOption(LV2_UI__scaleFactor, &m_scaleFactor);
+		addOption(LV2_PARAMETERS__sampleRate, &m_sampleRate);
 		m_options.push_back({});
 
-		m_features.push_back({LV2_UI__parent, reinterpret_cast<void*>(m_parentWindow)});
+		m_features.push_back({LV2_UI__parent,
+			reinterpret_cast<void*>(static_cast<uintptr_t>(m_parentWindow))});
 		m_features.push_back({LV2_INSTANCE_ACCESS_URI, m_proc->instanceHandle()});
-		m_features.push_back({LV2_URID__map, manager->uridMap().mapFeature()});
-		m_features.push_back({LV2_URID__unmap, manager->uridMap().unmapFeature()});
+		m_features.push_back({LV2_URID__map, uridMap.mapFeature()});
+		m_features.push_back({LV2_URID__unmap, uridMap.unmapFeature()});
 		m_features.push_back({LV2_UI__resize, &m_resize});
 		m_features.push_back({LV2_UI__idleInterface, nullptr});
 		m_features.push_back({LV2_OPTIONS__options, m_options.data()});
@@ -397,7 +365,7 @@ private:
 		m_proc->beginUiEvents();
 		m_eventsActive = true;
 
-		m_childWindow = static_cast<Window>(reinterpret_cast<uintptr_t>(
+		m_childWindow = static_cast<WId>(reinterpret_cast<uintptr_t>(
 			suil_instance_get_widget(m_instance)));
 		if (!m_childWindow)
 		{
@@ -406,23 +374,16 @@ private:
 		}
 		if (m_childWindow != m_parentWindow)
 		{
-			XMapRaised(QX11Info::display(), m_childWindow);
-			Window root = 0;
-			int x = 0;
-			int y = 0;
-			unsigned width = 0;
-			unsigned height = 0;
-			unsigned border = 0;
-			unsigned depth = 0;
-			if (XGetGeometry(QX11Info::display(), m_childWindow, &root, &x, &y,
-				&width, &height, &border, &depth) && width > 1 && height > 1)
+			native::mapWindow(m_childWindow);
+			const QSize size = native::windowSize(m_childWindow);
+			if (size.width() > 1 && size.height() > 1)
 			{
 				m_resizingFromUi = true;
-				m_window->resize(static_cast<int>(width), static_cast<int>(height));
+				m_window->resize(size);
 				m_resizingFromUi = false;
 			}
 		}
-		XFlush(QX11Info::display());
+		native::flush();
 		return true;
 	}
 
@@ -431,10 +392,9 @@ private:
 		if (m_idle && m_idle->idle(suil_instance_get_handle(m_instance)) != 0)
 		{
 			m_timer->stop();
-			m_window->requestClose(nullptr);
+			m_window->requestClose();
 			return;
 		}
-
 		synchronize();
 		m_proc->drainUiEvents([this](uint32_t port, uint32_t size, const void* data)
 		{
@@ -462,15 +422,24 @@ private:
 		if (protocol == 0 && size == sizeof(float) && buffer)
 		{
 			const float value = *static_cast<const float*>(buffer);
-			if (self->m_proc->setUiControlValue(port, value) && port < self->m_lastControlValues.size())
+			const bool updated = self->m_ctrlBase
+				? self->m_ctrlBase->setUiControlValueAll(port, value)
+				: self->m_proc->setUiControlValue(port, value);
+			if (updated && port < self->m_lastControlValues.size())
 			{
 				self->m_lastControlValues[port] = value;
 			}
 		}
-		else if (!self->m_proc->enqueueUiEvent(port, size, protocol, buffer))
+		else
 		{
-			qWarning() << "LV2 UI: dropped unsupported or oversized port event" << port
-				<< "protocol" << protocol << "size" << size;
+			const bool ok = self->m_ctrlBase
+				? self->m_ctrlBase->enqueueUiEventAll(port, size, protocol, buffer)
+				: self->m_proc->enqueueUiEvent(port, size, protocol, buffer);
+			if (!ok)
+			{
+				qWarning() << "LV2 UI: dropped unsupported or oversized port event" << port
+					<< "protocol" << protocol << "size" << size;
+			}
 		}
 	}
 
@@ -487,16 +456,15 @@ private:
 		self->m_window->resize(width, height);
 		if (self->m_noUserResize) { self->m_window->setFixedSize(width, height); }
 		if (self->m_childWindow && self->m_childWindow != self->m_parentWindow)
-		{
-			XResizeWindow(QX11Info::display(), self->m_childWindow, width, height);
-		}
+			native::resizeWindow(self->m_childWindow, width, height);
 		self->m_resizingFromUi = false;
 		return 0;
 	}
 
 	const LilvPlugin* m_plugin = nullptr;
+	LilvWorld* m_world = nullptr;
+	Lv2ControlBase* m_ctrlBase = nullptr;
 	Lv2Proc* m_proc = nullptr;
-	std::function<void()> m_closed;
 	Lv2UiWindow* m_window = nullptr;
 	QTimer* m_timer = nullptr;
 	SuilHost* m_host = nullptr;
@@ -511,23 +479,24 @@ private:
 	float m_sampleRate = 0.0f;
 	float m_scaleFactor = 1.0f;
 	LV2_URID m_eventTransfer = 0;
-	Window m_parentWindow = 0;
-	Window m_childWindow = 0;
+	WId m_parentWindow = 0;
+	WId m_childWindow = 0;
 	bool m_noUserResize = false;
 	bool m_resizingFromUi = false;
 	bool m_eventsActive = false;
 };
 
 
-bool Lv2UiHost::isAvailable(const LilvPlugin* plugin)
+bool Lv2UiHost::isAvailable(const LilvPlugin* plugin, LilvWorld* world)
 {
-	return withBestUi(plugin, [](const LilvUI*, const LilvNode*) { return true; }, false);
+	return withBestUi(plugin, world,
+		[](const LilvUI*, const LilvNode*) { return true; }, false);
 }
 
 
-Lv2UiHost::Lv2UiHost(QWidget* parent, const LilvPlugin* plugin, Lv2Proc* proc,
-	std::function<void()> closed) :
-	m_impl(std::make_unique<Impl>(parent, plugin, proc, std::move(closed)))
+Lv2UiHost::Lv2UiHost(QWidget* parent, const LilvPlugin* plugin, LilvWorld* world,
+	Lv2ControlBase* ctrlBase, std::function<void()> closed) :
+	m_impl(std::make_unique<Impl>(parent, plugin, world, ctrlBase, std::move(closed)))
 {
 }
 

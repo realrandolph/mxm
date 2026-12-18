@@ -88,9 +88,6 @@ public slots:
 	void updateRubberband();
 
 	void setEditMode( mxm::gui::SongEditor::EditMode mode );
-	void setEditModeDraw();
-	void setEditModeKnife();
-	void setEditModeSelect();
 	void toggleProportionalSnap();
 
 	void updatePosition();
@@ -132,6 +129,9 @@ private:
 
 	int trackIndexFromSelectionPoint(int yPos);
 	int indexOfTrackView(const TrackView* tv);
+	TimePos timePosAtX(int x) const;
+	void positionMasterStatus(TextFloat* status, AutomatableSlider* slider);
+	void maybeShowMasterStatus(TextFloat* status, AutomatableSlider* slider);
 
 	Song * m_song;
 
@@ -160,7 +160,6 @@ private:
 	bool m_smoothScroll;
 
 	EditMode m_mode;
-	EditMode m_ctrlMode; //!< Mode they were in before they hit ctrl
 
 	QPoint m_origin;
 	QPoint m_scrollPos;
@@ -201,7 +200,6 @@ protected slots:
 	void play() override;
 	void stop() override;
 
-	void lostFocus();
 	void adjustUiAfterProjectLoad();
 
 	void updateSnapLabel();
@@ -216,23 +214,13 @@ signals:
 	void resized();
 
 private:
-	QAction* m_addPatternTrackAction;
-	QAction* m_addSampleTrackAction;
-	QAction* m_addAutomationTrackAction;
 	QAction* m_setProportionalSnapAction;
 
 	ActionGroup * m_editModeGroup;
-	QAction* m_drawModeAction;
-	QAction* m_knifeModeAction;
-	QAction* m_selectModeAction;
-	QAction* m_crtlAction;
 
 	AutomatableSlider * m_zoomingSlider;
 	ComboBox * m_snappingComboBox;
 	QLabel* m_snapSizeLabel;
-
-	QAction* m_insertBarAction;
-	QAction* m_removeBarAction;
 };
 
 } // namespace gui

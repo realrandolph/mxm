@@ -26,15 +26,17 @@
 
 #ifdef MXM_HAVE_LV2
 
-#include <QGridLayout>
-#include <QPushButton>
-#include <QSignalBlocker>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QPushButton>
+#include <QSignalBlocker>
 #include <lilv/lilv.h>
+#include <lv2/core/lv2.h>
+#include <lv2/port-groups/port-groups.h>
 #include <lv2/port-props/port-props.h>
 
 #include "AudioEngine.h"
+#include "ControlLayout.h"
 #include "Controls.h"
 #include "Engine.h"
 #include "GuiApplication.h"
@@ -45,6 +47,7 @@
 #include "Lv2Manager.h"
 #include "Lv2Proc.h"
 #include "Lv2Ports.h"
+#include "ParameterPanelScaffold.h"
 #ifdef MXM_HAVE_LV2_UI
 #include "Lv2UiHost.h"
 #endif
@@ -55,9 +58,19 @@
 namespace mxm::gui
 {
 
+namespace
+{
+AutoLilvNode makeUri(LilvWorld* world, const char* uriStr)
+{
+	LilvWorld* lookup = world ? world : Engine::getLv2Manager()->world();
+	return AutoLilvNode(lilv_new_uri(lookup, uriStr));
+}
+}
 
-Lv2ViewProc::Lv2ViewProc(QWidget* parent, Lv2Proc* proc, int colNum) :
+
+Lv2ViewProc::Lv2ViewProc(QWidget* parent, Lv2Proc* proc, LilvWorld* world, int colNum) :
 	LinkedModelGroupView (parent, proc, colNum)
+	, m_world(world)
 {
 	class SetupTheWidget : public Lv2Ports::ConstVisitor
 	{
@@ -106,12 +119,18 @@ Lv2ViewProc::Lv2ViewProc(QWidget* parent, Lv2Proc* proc, int colNum) :
 		}
 	};
 
-	AutoLilvNode commentUri = uri(LILV_NS_RDFS "comment");
+	LilvWorld* const lookupWorld = m_world ? m_world : Engine::getLv2Manager()->world();
+	AutoLilvNode commentUri = makeUri(lookupWorld, LILV_NS_RDFS "comment");
+	AutoLilvNode pgGroupUri = makeUri(lookupWorld, LV2_PORT_GROUPS__group);
+	AutoLilvNode lv2NameUri = makeUri(lookupWorld, LV2_CORE__name);
+	AutoLilvNode rdfsLabelUri = makeUri(lookupWorld, LILV_NS_RDFS "label");
+	AutoLilvNode notOnGuiUri = makeUri(lookupWorld, LV2_PORT_PROPS__notOnGUI);
+
 	proc->foreach_port(
-		[this, &commentUri](const Lv2Ports::PortBase* port)
+		[this, &commentUri, &pgGroupUri, &lv2NameUri, &rdfsLabelUri, &notOnGuiUri, lookupWorld](const Lv2Ports::PortBase* port)
 		{
 			if(!lilv_port_has_property(port->m_plugin, port->m_port,
-										uri(LV2_PORT_PROPS__notOnGUI).get()))
+										notOnGuiUri.get()))
 			{
 				SetupTheWidget setup;
 				setup.m_parent = this;
@@ -120,22 +139,30 @@ Lv2ViewProc::Lv2ViewProc(QWidget* parent, Lv2Proc* proc, int colNum) :
 
 				if (setup.m_control)
 				{
+					QString groupName;
+					AutoLilvNode groupNode(lilv_port_get(port->m_plugin, port->m_port, pgGroupUri.get()));
+					if (groupNode && lookupWorld)
+					{
+						AutoLilvNode nameNode(lilv_world_get(lookupWorld, groupNode.get(), lv2NameUri.get(), nullptr));
+						if (!nameNode)
+						{
+							nameNode.reset(lilv_world_get(lookupWorld, groupNode.get(), rdfsLabelUri.get(), nullptr));
+						}
+						if (nameNode)
+						{
+							groupName = QString::fromUtf8(lilv_node_as_string(nameNode.get())).trimmed();
+						}
+					}
+
 					addControl(setup.m_control,
 						lilv_node_as_string(lilv_port_get_symbol(
 							port->m_plugin, port->m_port)),
 						port->name().toUtf8().data(),
-						false);
+						false,
+						groupName);
 				}
 			}
 		});
-}
-
-
-
-
-AutoLilvNode Lv2ViewProc::uri(const char *uriStr)
-{
-	return Engine::getLv2Manager()->uri(uriStr);
 }
 
 
@@ -146,21 +173,26 @@ Lv2ViewBase::Lv2ViewBase(QWidget* meAsWidget, Lv2ControlBase *ctrlBase) :
 	m_ctrlBase(ctrlBase),
 	m_helpWindowEventFilter(this)
 {
-	auto grid = new QGridLayout(meAsWidget);
-
-	auto btnBox = new QHBoxLayout();
-	if (/* DISABLES CODE */ (false))
+	m_procView = new Lv2ViewProc(meAsWidget, ctrlBase->control(0), ctrlBase->world(), m_colNum);
+	auto refresh = [this]
 	{
-		m_reloadPluginButton = new QPushButton(QObject::tr("Reload Plugin"),
-			meAsWidget);
-		btnBox->addWidget(m_reloadPluginButton, 0);
-	}
+		m_procView->setFilterText(m_scaffold->filterText());
+		m_procView->setGroupFilter(m_scaffold->groupFilter());
+		m_scrollArea->updateGeometry();
+	};
+	m_scaffold = new ParameterPanelScaffold(meAsWidget,
+		QObject::tr("Filter visible plugin parameters by name"), refresh, refresh, true);
+	m_scrollArea = m_scaffold->scrollArea();
+	m_scrollArea->setWidget(m_procView);
+	m_scaffold->setSearchVisible(m_procView->controlCount() >= ParameterPanelScaffold::SearchThreshold);
+	m_scaffold->setGroups(m_procView->groups(), QObject::tr("All groups"));
+	auto btnBox = m_scaffold->headerLayout();
 
 #ifdef MXM_HAVE_LV2_UI
-	// Instance-access UIs can only drive one DSP instance. Mono effects run as
-	// two linked instances for stereo independence, so their generic controls
-	// remain the synchronized interface.
-	if (ctrlBase->processorCount() == 1 && Lv2UiHost::isAvailable(ctrlBase->getPlugin()))
+	// Native LV2 UIs stay synchronized across all backing DSP instances,
+	// including duplicated-mono pairs via Lv2ControlBase fan-out & LinkedModelGroups.
+	if (ctrlBase->processorCount() >= 1
+		&& Lv2UiHost::isAvailable(ctrlBase->getPlugin(), ctrlBase->world()))
 	{
 		m_toggleUIButton = new QPushButton(QObject::tr("Show GUI"),
 											meAsWidget);
@@ -168,10 +200,11 @@ Lv2ViewBase::Lv2ViewBase(QWidget* meAsWidget, Lv2ControlBase *ctrlBase) :
 		m_toggleUIButton->setChecked(false);
 		m_toggleUIButton->setIcon(embed::getIconPixmap("zoom"));
 		m_toggleUIButton->setFont(adjustedToPixelSize(m_toggleUIButton->font(), SMALL_FONT_SIZE));
+		m_toggleUIButton->setToolTip(QObject::tr("Open or close the plugin's native editor window"));
+		m_toggleUIButton->setAccessibleName(QObject::tr("Toggle native plugin GUI"));
 		btnBox->addWidget(m_toggleUIButton, 0);
 	}
 #endif
-	btnBox->addStretch(1);
 
 	meAsWidget->setAcceptDrops(true);
 
@@ -179,7 +212,7 @@ Lv2ViewBase::Lv2ViewBase(QWidget* meAsWidget, Lv2ControlBase *ctrlBase) :
 	// expression syntax tree, so the AutoLilvNode gets freed after the function
 	// has been called
 	AutoLilvNodes props(lilv_plugin_get_value(ctrlBase->getPlugin(),
-				uri(LILV_NS_RDFS "comment").get()));
+				makeUri(ctrlBase->world(), LILV_NS_RDFS "comment").get()));
 	LILV_FOREACH(nodes, itr, props.get())
 	{
 		const LilvNode* node = lilv_nodes_get(props.get(), itr);
@@ -187,9 +220,12 @@ Lv2ViewBase::Lv2ViewBase(QWidget* meAsWidget, Lv2ControlBase *ctrlBase) :
 		infoLabel->setWordWrap(true);
 		infoLabel->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Expanding);
 
-		m_helpButton = new QPushButton(QObject::tr("Help"));
+		m_helpButton = new QPushButton(QObject::tr("Help"), meAsWidget);
 		m_helpButton->setCheckable(true);
-		btnBox->addWidget(m_helpButton);
+		m_helpButton->setFont(adjustedToPixelSize(m_helpButton->font(), SMALL_FONT_SIZE));
+		m_helpButton->setToolTip(QObject::tr("Show plugin documentation"));
+		m_helpButton->setAccessibleName(QObject::tr("Plugin help"));
+		btnBox->addWidget(m_helpButton, 0);
 
 		m_helpWindow = getGUI()->mainWindow()->addWindowedWidget(infoLabel);
 		m_helpWindow->setSizePolicy(QSizePolicy::Expanding,
@@ -202,10 +238,6 @@ Lv2ViewBase::Lv2ViewBase(QWidget* meAsWidget, Lv2ControlBase *ctrlBase) :
 	}
 
 	m_buttonLayout = btnBox;
-	grid->addLayout(btnBox, Rows::ButtonRow, 0, 1, m_colNum);
-
-	m_procView = new Lv2ViewProc(meAsWidget, ctrlBase->control(0), m_colNum);
-	grid->addWidget(m_procView, Rows::ProcRow, 0);
 
 	ctrlBase->setUiCloseCallback([this]() { closeNativeUi(); });
 }
@@ -238,24 +270,17 @@ void Lv2ViewBase::toggleUI()
 	if (!m_ctrlBase || !m_ctrlBase->getPlugin() || !m_ctrlBase->control(0))
 	{
 		qWarning() << "LV2 UI: Show GUI was requested without a plugin instance";
-		QSignalBlocker blocker(m_toggleUIButton);
-		m_toggleUIButton->setChecked(false);
+		closeNativeUi();
 		return;
 	}
 
 	const char* pluginUri = lilv_node_as_uri(lilv_plugin_get_uri(m_ctrlBase->getPlugin()));
 	auto uiHost = std::make_unique<Lv2UiHost>(m_pluginWidget, m_ctrlBase->getPlugin(),
-		m_ctrlBase->control(0), [this]()
-		{
-			QSignalBlocker blocker(m_toggleUIButton);
-			if (m_toggleUIButton) { m_toggleUIButton->setChecked(false); }
-			m_uiHost.reset();
-		});
+		m_ctrlBase->world(), m_ctrlBase, [this]() { closeNativeUi(); });
 	if (!uiHost->isValid())
 	{
 		qWarning() << "LV2 UI: failed to instantiate native UI for" << pluginUri;
-		QSignalBlocker blocker(m_toggleUIButton);
-		m_toggleUIButton->setChecked(false);
+		closeNativeUi();
 		return;
 	}
 
@@ -269,14 +294,14 @@ void Lv2ViewBase::toggleUI()
 
 void Lv2ViewBase::closeNativeUi()
 {
-#ifdef MXM_HAVE_LV2_UI
-	m_uiHost.reset();
-#endif
 	if (m_toggleUIButton)
 	{
 		QSignalBlocker blocker(m_toggleUIButton);
 		m_toggleUIButton->setChecked(false);
 	}
+#ifdef MXM_HAVE_LV2_UI
+	m_uiHost.reset();
+#endif
 }
 
 
@@ -310,22 +335,6 @@ void Lv2ViewBase::modelChanged(Lv2ControlBase *ctrlBase)
 	m_ctrlBase->setUiCloseCallback([this]() { closeNativeUi(); });
 
 	LinkedModelGroupsView::modelChanged(ctrlBase);
-}
-
-
-
-
-AutoLilvNode Lv2ViewBase::uri(const char *uriStr)
-{
-	return Engine::getLv2Manager()->uri(uriStr);
-}
-
-
-
-
-void Lv2ViewBase::onHelpWindowClosed()
-{
-	m_helpButton->setChecked(true);
 }
 
 

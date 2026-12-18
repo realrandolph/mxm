@@ -40,9 +40,6 @@ public:
 	static void init( f_cnt_t fpp );
 	static SampleFrame* acquire();
 	static void release( SampleFrame* buf );
-
-private:
-	static f_cnt_t s_framesPerPeriod;
 };
 
 

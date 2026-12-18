@@ -60,6 +60,7 @@
 #include "LedCheckBox.h"
 #include "LeftRightNav.h"
 #include "MainWindow.h"
+#include "NeoComboBox.h"
 #include "PianoView.h"
 #include "PianoRoll.h"
 #include "PluginFactory.h"
@@ -72,6 +73,7 @@
 #include "TabWidget.h"
 #include "TrackContainerView.h"
 #include "TrackLabelButton.h"
+#include "UiTheme.h"
 
 
 namespace mxm::gui
@@ -81,7 +83,7 @@ namespace mxm::gui
 const int INSTRUMENT_WIDTH	= 254;
 const int INSTRUMENT_HEIGHT	= INSTRUMENT_WIDTH;
 const int PIANO_HEIGHT		= 80;
-const int PIANO_RECORD_CONTROLS_HEIGHT = 22;
+const int PIANO_RECORD_CONTROLS_HEIGHT = 26;
 
 
 InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
@@ -101,6 +103,8 @@ InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
 
 	auto generalSettingsWidget = new QWidget(this);
 	auto generalSettingsLayout = new QVBoxLayout(generalSettingsWidget);
+	generalSettingsLayout->setContentsMargins(8, 6, 8, 6);
+	generalSettingsLayout->setSpacing(5);
 
 	auto nameAndChangeTrackWidget = new QWidget(generalSettingsWidget);
 	auto nameAndChangeTrackLayout = new QHBoxLayout(nameAndChangeTrackWidget);
@@ -129,17 +133,24 @@ InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
 	generalSettingsLayout->addWidget( nameAndChangeTrackWidget );
 
 	auto basicControlsLayout = new QGridLayout;
-	basicControlsLayout->setHorizontalSpacing(3);
-	basicControlsLayout->setVerticalSpacing(0);
+	basicControlsLayout->setHorizontalSpacing(4);
+	basicControlsLayout->setVerticalSpacing(3);
 	basicControlsLayout->setContentsMargins(0, 0, 0, 0);
 
-	QString labelStyleSheet = "font-size: 10px;";
+	const QFont labelFont = theme::microLegendFont(font(), 9, true);
+	const QString labelStyleSheet = QStringLiteral("color: #8f9db2; background: transparent;");
+	auto makeControlLabel = [&](const QString& text) {
+		auto* lbl = new QLabel(text, this);
+		lbl->setFont(labelFont);
+		lbl->setStyleSheet(labelStyleSheet);
+		return lbl;
+	};
 	Qt::Alignment labelAlignment = Qt::AlignHCenter | Qt::AlignTop;
-	Qt::Alignment widgetAlignment = Qt::AlignHCenter | Qt::AlignCenter;
+	Qt::Alignment widgetAlignment = Qt::AlignHCenter | Qt::AlignVCenter;
 	
 	auto soloMuteLayout = new QVBoxLayout();
 	soloMuteLayout->setContentsMargins(0, 0, 2, 0);
-	soloMuteLayout->setSpacing(2);
+	soloMuteLayout->setSpacing(3);
 
 	m_muteBtn = new AutomatableButton(this, tr("Mute"));
 	m_muteBtn->setModel(&m_track->m_mutedModel);
@@ -164,8 +175,7 @@ InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
 	basicControlsLayout->addWidget(m_volumeKnob, 0, 1);
 	basicControlsLayout->setAlignment( m_volumeKnob, widgetAlignment );
 
-	auto label = new QLabel(tr("VOL"), this);
-	label->setStyleSheet(labelStyleSheet);
+	auto label = makeControlLabel(tr("VOL"));
 	basicControlsLayout->addWidget(label, 1, 1);
 	basicControlsLayout->setAlignment(label, labelAlignment);
 
@@ -176,8 +186,7 @@ InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
 	basicControlsLayout->addWidget(m_panningKnob, 0, 2);
 	basicControlsLayout->setAlignment( m_panningKnob, widgetAlignment );
 
-	label = new QLabel( tr( "PAN" ), this );
-	label->setStyleSheet( labelStyleSheet );
+	label = makeControlLabel(tr("PAN"));
 	basicControlsLayout->addWidget(label, 1, 2);
 	basicControlsLayout->setAlignment( label, labelAlignment );
 
@@ -186,13 +195,12 @@ InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
 	// Output channel layout (mono through surround). The track bus converts
 	// into the destination mixer channel layout by speaker role.
 	m_channelLayoutComboBox = new ComboBox(this, tr("Output channel layout"));
-	m_channelLayoutComboBox->setFixedWidth(82);
+	m_channelLayoutComboBox->setFixedSize(82, 26);
 	m_channelLayoutComboBox->setToolTip(tr("Output channel layout of this instrument track"));
 	basicControlsLayout->addWidget(m_channelLayoutComboBox, 0, 3);
 	basicControlsLayout->setAlignment(m_channelLayoutComboBox, widgetAlignment);
 
-	label = new QLabel(tr("OUT"), this);
-	label->setStyleSheet(labelStyleSheet);
+	label = makeControlLabel(tr("OUT"));
 	basicControlsLayout->addWidget(label, 1, 3);
 	basicControlsLayout->setAlignment(label, labelAlignment);
 
@@ -203,8 +211,7 @@ InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
 	basicControlsLayout->addWidget(m_pitchKnob, 0, 4);
 	basicControlsLayout->setAlignment( m_pitchKnob, widgetAlignment );
 
-	m_pitchLabel = new QLabel( tr( "PITCH" ), this );
-	m_pitchLabel->setStyleSheet( labelStyleSheet );
+	m_pitchLabel = makeControlLabel(tr("PITCH"));
 	basicControlsLayout->addWidget(m_pitchLabel, 1, 4);
 	basicControlsLayout->setAlignment( m_pitchLabel, labelAlignment );
 
@@ -214,8 +221,7 @@ InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
 	basicControlsLayout->addWidget(m_pitchRangeSpinBox, 0, 5);
 	basicControlsLayout->setAlignment( m_pitchRangeSpinBox, widgetAlignment );
 
-	m_pitchRangeLabel = new QLabel( tr( "RANGE" ), this );
-	m_pitchRangeLabel->setStyleSheet( labelStyleSheet );
+	m_pitchRangeLabel = makeControlLabel(tr("RANGE"));
 	basicControlsLayout->addWidget(m_pitchRangeLabel, 1, 5);
 	basicControlsLayout->setAlignment( m_pitchRangeLabel, labelAlignment );
 
@@ -227,22 +233,23 @@ InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
 	basicControlsLayout->addWidget(m_mixerChannelNumber, 0, 7);
 	basicControlsLayout->setAlignment( m_mixerChannelNumber, widgetAlignment );
 
-	label = new QLabel(tr("CHAN"), this);
-	label->setStyleSheet( labelStyleSheet );
+	label = makeControlLabel(tr("CHAN"));
 	basicControlsLayout->addWidget(label, 1, 7);
 	basicControlsLayout->setAlignment( label, labelAlignment );
 
 	auto saveSettingsBtn = new QPushButton(embed::getIconPixmap("project_save"), QString());
-	saveSettingsBtn->setMinimumSize( 32, 32 );
+	saveSettingsBtn->setFixedSize(28, 28);
+	saveSettingsBtn->setIconSize(QSize(16, 16));
+	saveSettingsBtn->setStyleSheet(QStringLiteral("padding: 2px;"));
 
 	connect( saveSettingsBtn, SIGNAL(clicked()), this, SLOT(saveSettingsBtnClicked()));
 
 	saveSettingsBtn->setToolTip(tr("Save current instrument track settings in a preset file"));
 
 	basicControlsLayout->addWidget(saveSettingsBtn, 0, 8);
+	basicControlsLayout->setAlignment(saveSettingsBtn, widgetAlignment);
 
-	label = new QLabel( tr( "SAVE" ), this );
-	label->setStyleSheet( labelStyleSheet );
+	label = makeControlLabel(tr("SAVE"));
 	basicControlsLayout->addWidget(label, 1, 8);
 	basicControlsLayout->setAlignment( label, labelAlignment );
 
@@ -305,7 +312,7 @@ InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
 		tr("Arm this instrument track for recording."),
 		[this] { updateRecordingControls(); });
 
-	m_recordChannelComboBox = new QComboBox(this);
+	m_recordChannelComboBox = new NeoComboBox(this, 22);
 	m_recordChannelComboBox->setObjectName("recordChannelComboBox");
 	m_recordChannelComboBox->addItem(tr("All channels"), 0);
 	for (int channel = 1; channel <= MidiChannelCount; ++channel)
@@ -314,13 +321,9 @@ InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
 	}
 	m_recordChannelComboBox->setToolTip(tr("MIDI channel for recorded notes; All channels preserves the incoming channel."));
 	m_recordChannelComboBox->setAccessibleName(tr("MIDI recording channel"));
-	QFont channelFont = m_recordChannelComboBox->font();
-	if (channelFont.pointSizeF() > 2) { channelFont.setPointSizeF(channelFont.pointSizeF() - 1); }
-	else if (channelFont.pixelSize() > 2) { channelFont.setPixelSize(channelFont.pixelSize() - 1); }
-	m_recordChannelComboBox->setFont(channelFont);
-	m_recordChannelComboBox->setSizeAdjustPolicy(QComboBox::AdjustToContents);
-	m_recordChannelComboBox->setMinimumWidth(m_recordChannelComboBox->sizeHint().width());
-	m_recordChannelComboBox->setFixedHeight(20);
+	m_recordChannelComboBox->setFont(adjustedToPixelSize(m_recordChannelComboBox->font(), DEFAULT_FONT_SIZE - 1));
+	m_recordChannelComboBox->setMinimumWidth(98);
+	m_recordChannelComboBox->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Fixed);
 	connect(m_recordChannelComboBox, qOverload<int>(&QComboBox::currentIndexChanged), this,
 		[this](int index) { setRecordChannel(m_recordChannelComboBox->itemData(index).toInt()); });
 
@@ -333,13 +336,14 @@ InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
 	auto recordControls = new QWidget(pianoSection);
 	recordControls->setFixedHeight(PIANO_RECORD_CONTROLS_HEIGHT);
 	auto recordControlsLayout = new QHBoxLayout(recordControls);
-	recordControlsLayout->setContentsMargins(4, 1, 4, 1);
-	recordControlsLayout->setSpacing(4);
+	recordControlsLayout->setContentsMargins(4, 2, 4, 2);
+	recordControlsLayout->setSpacing(6);
 	recordControlsLayout->addWidget(m_recordButton);
 	recordControlsLayout->addStretch(1);
-	auto recordChannelLabel = new QLabel(tr("MIDI ch."), recordControls);
+	auto recordChannelLabel = new QLabel(tr("MIDI CH"), recordControls);
 	recordChannelLabel->setBuddy(m_recordChannelComboBox);
-	recordChannelLabel->setStyleSheet("font-size: 9px; color: palette(mid);");
+	recordChannelLabel->setFont(theme::microLegendFont(font(), 9, true));
+	recordChannelLabel->setStyleSheet(QStringLiteral("color: #8f9db2; background: transparent;"));
 	recordChannelLabel->setToolTip(m_recordChannelComboBox->toolTip());
 	recordControlsLayout->addWidget(recordChannelLabel);
 	recordControlsLayout->addWidget(m_recordChannelComboBox);
@@ -348,7 +352,6 @@ InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
 	pianoSectionLayout->addWidget(m_pianoView);
 
 	// setup sizes and policies
-	generalSettingsWidget->setMaximumHeight(90);
 	generalSettingsWidget->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 	m_tabWidget->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 
@@ -436,7 +439,8 @@ void InstrumentTrackWindow::modelChanged()
 	connect(m_track->channelLayoutModel(), &ComboBoxModel::dataChanged,
 		this, &InstrumentTrackWindow::updateSurroundPanner, Qt::UniqueConnection);
 	m_surroundPanner->setModels(&m_track->m_panningModel,
-		&m_track->m_surroundFrontBackModel, &m_track->m_lfeSendModel);
+		&m_track->m_surroundFrontBackModel, &m_track->m_lfeSendModel,
+		&m_track->m_surroundHeightModel);
 	updateSurroundPanner();
 	m_pianoView->setModel( &m_track->m_piano );
 	{
@@ -582,8 +586,11 @@ void InstrumentTrackWindow::updateInstrumentView()
 		m_tabWidget->addTab( m_instrumentView, tr( "Plugin" ), "plugin_tab", 0 );
 		m_tabWidget->setActiveTab( 0 );
 
-		m_tabWidget->setMinimumSize(m_instrumentViewAspect.width() + 4,
-			m_instrumentViewAspect.height() + GRAPHIC_TAB_HEIGHT - 1);
+		const QSize minViewSize = m_instrumentView->isResizable()
+			? m_instrumentView->minimumSizeHint().expandedTo(m_instrumentView->minimumSize())
+			: m_instrumentViewAspect;
+		m_tabWidget->setMinimumSize(minViewSize.width() + 4,
+			minViewSize.height() + GRAPHIC_TAB_HEIGHT - 1);
 
 		m_ssView->setFunctionsHidden(m_track->m_instrument->isSingleStreamed());
 
@@ -827,7 +834,14 @@ void InstrumentTrackWindow::adjustTabSize(QWidget *w)
 		QSize pluginSize = m_instrumentViewAspect;
 		if (m_instrumentView->isResizable())
 		{
-			pluginSize.scale(available.boundedTo(m_instrumentView->maximumSize()), Qt::KeepAspectRatio);
+			if (m_instrumentView->preservesAspectRatio())
+			{
+				pluginSize.scale(available.boundedTo(m_instrumentView->maximumSize()), Qt::KeepAspectRatio);
+			}
+			else
+			{
+				pluginSize = available.boundedTo(m_instrumentView->maximumSize());
+			}
 			pluginSize = pluginSize.expandedTo(m_instrumentView->minimumSize());
 		}
 		w->resize(pluginSize);

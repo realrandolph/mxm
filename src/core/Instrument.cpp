@@ -138,49 +138,60 @@ f_cnt_t getFadeInLength(float maxLength, f_cnt_t frames, int zeroCrossings)
 
 void Instrument::applyFadeIn(SampleFrame* buf, NotePlayHandle * n)
 {
-	const static float MAX_FADE_IN_LENGTH = 85.0;
-	f_cnt_t total = n->totalFramesPlayed();
+	const sample_rate_t sr = getSampleRate();
+	const float maxFadeInLength = std::max(85.0f, static_cast<float>(sr) * 0.002f);
+	const f_cnt_t minFadeInLength = std::max<f_cnt_t>(16, static_cast<f_cnt_t>(sr / 1000));
+	const f_cnt_t total = n->totalFramesPlayed();
 	if (total == 0)
 	{
 		const f_cnt_t frames = n->framesLeftForCurrentPeriod();
-		const f_cnt_t offset = n->offset();
+		if (frames <= 0) { return; }
+		const f_cnt_t offset = n->noteOffset();
 
 		// We need to skip the first sample because it almost always
 		// produces a zero crossing; it's not helpful while
 		// determining the fade in length. Hence 1
-		int maxZeroCrossings = countZeroCrossings(buf, offset + 1, offset + frames);
+		int maxZeroCrossings = frames > 1
+			? countZeroCrossings(buf, offset + 1, offset + frames)
+			: 0;
 
-		f_cnt_t length = getFadeInLength(MAX_FADE_IN_LENGTH, frames, maxZeroCrossings);
+		f_cnt_t length = std::max(minFadeInLength, getFadeInLength(maxFadeInLength, frames, maxZeroCrossings));
 		n->m_fadeInLength = length;
 
-		// apply fade in
-		length = length < frames ? length : frames;
-		for (f_cnt_t f = 0; f < length; ++f)
+		// apply raised-cosine fade in
+		const f_cnt_t applyLen = std::min(length, frames);
+		const float invFadeLen = std::numbers::pi_v<float> / static_cast<float>(n->m_fadeInLength);
+		for (f_cnt_t f = 0; f < applyLen; ++f)
 		{
+			const float fac = 0.5f - 0.5f * std::cos(invFadeLen * static_cast<float>(f));
 			for (ch_cnt_t ch = 0; ch < DEFAULT_CHANNELS; ++ch)
 			{
-				buf[offset + f][ch] *= 0.5 - 0.5 * std::cos(std::numbers::pi_v<float> * static_cast<float>(f) / static_cast<float>(n->m_fadeInLength));
+				buf[offset + f][ch] *= fac;
 			}
 		}
 	}
 	else if (total < n->m_fadeInLength)
 	{
 		const f_cnt_t frames = n->framesLeftForCurrentPeriod();
+		if (frames <= 0) { return; }
 
-		int new_zc = countZeroCrossings(buf, 1, frames);
-		f_cnt_t new_length = getFadeInLength(MAX_FADE_IN_LENGTH, frames, new_zc);
+		int new_zc = frames > 1 ? countZeroCrossings(buf, 1, frames) : 0;
+		const f_cnt_t new_length = std::max(minFadeInLength, getFadeInLength(maxFadeInLength, frames, new_zc));
 
 		for (f_cnt_t f = 0; f < frames; ++f)
 		{
+			const float currentLength = n->m_fadeInLength * (1.0f - static_cast<float>(f) / frames)
+				+ new_length * (static_cast<float>(f) / frames);
+			if (total + f >= currentLength || currentLength <= 0.0f)
+			{
+				n->m_fadeInLength = static_cast<f_cnt_t>(currentLength);
+				return;
+			}
+			const float fac = 0.5f - 0.5f * std::cos(
+				std::numbers::pi_v<float> * static_cast<float>(total + f) / currentLength);
 			for (ch_cnt_t ch = 0; ch < DEFAULT_CHANNELS; ++ch)
 			{
-				float currentLength = n->m_fadeInLength * (1.0f - (float) f / frames) + new_length * ((float) f / frames);
-				buf[f][ch] *= 0.5 - 0.5 * std::cos(std::numbers::pi_v<float> * static_cast<float>(total + f) / currentLength);
-				if (total + f >= currentLength)
-				{
-					n->m_fadeInLength = currentLength;
-					return;
-				}
+				buf[f][ch] *= fac;
 			}
 		}
 		n->m_fadeInLength = new_length;
@@ -189,18 +200,28 @@ void Instrument::applyFadeIn(SampleFrame* buf, NotePlayHandle * n)
 
 void Instrument::applyRelease( SampleFrame* buf, const NotePlayHandle * _n )
 {
-	const auto fpp = Engine::audioEngine()->framesPerPeriod();
 	const auto releaseFrames = desiredReleaseFrames();
+	if (releaseFrames <= 0) { return; }
 
+	const auto actualRelease = _n->actualReleaseFramesToDo();
+	const auto effectiveRelease = actualRelease > 0
+		? std::min(releaseFrames, actualRelease)
+		: releaseFrames;
+	if (effectiveRelease <= 0) { return; }
+
+	const auto offset = _n->noteOffset();
+	const auto framesForPeriod = _n->framesLeftForCurrentPeriod();
 	const auto endFrame = _n->framesLeft();
-	const auto startFrame = endFrame - std::min(endFrame, releaseFrames);
+	const auto startFrame = endFrame - std::min(endFrame, effectiveRelease);
+	const auto limit = std::min(endFrame, framesForPeriod);
 
-	for (auto f = startFrame; f < endFrame && f < fpp; f++)
+	const float invRelease = std::numbers::pi_v<float> / static_cast<float>(effectiveRelease);
+	for (auto f = startFrame; f < limit; ++f)
 	{
-		const float fac = (float)(endFrame - f) / (float)releaseFrames;
-		for (ch_cnt_t ch = 0; ch < DEFAULT_CHANNELS; ch++)
+		const float fac = 0.5f - 0.5f * std::cos(invRelease * static_cast<float>(endFrame - f));
+		for (ch_cnt_t ch = 0; ch < DEFAULT_CHANNELS; ++ch)
 		{
-			buf[f][ch] *= fac;
+			buf[offset + f][ch] *= fac;
 		}
 	}
 }

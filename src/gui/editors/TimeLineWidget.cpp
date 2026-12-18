@@ -37,6 +37,7 @@
 #include "KeyboardShortcuts.h"
 #include "NStateButton.h"
 #include "TextFloat.h"
+#include "UiTheme.h"
 
 namespace mxm::gui
 {
@@ -210,16 +211,45 @@ void TimeLineWidget::paintEvent( QPaintEvent * )
 		p.fillRect(rightHandle, color);
 	}
 
-	const QPixmap& marker = !m_isRecording ? m_posMarkerPixmap : m_recordingPosMarkerPixmap;
-
-	// Only draw the position marker if the position line is in view
-	if (m_isPlayheadVisible && markerX(m_timeline->pos()) >= m_xOffset && markerX(m_timeline->pos()) < width() - marker.width() / 2)
+	// Draw razor-sharp antialiased procedural Neo-Machina playhead chevron
+	constexpr qreal markerHalfW = 5.5;
+	constexpr qreal markerH = 10.0;
+	const int playheadX = markerX(m_timeline->pos());
+	if (m_isPlayheadVisible && playheadX >= m_xOffset && playheadX < width() - static_cast<int>(markerHalfW))
 	{
-		// Let the position marker extrude to the left
+		p.save();
 		p.setClipping(false);
-		p.setOpacity(0.6);
-		p.drawPixmap(markerX(m_timeline->pos()) - (marker.width() / 2),
-			height() - marker.height(), marker);
+		p.setRenderHint(QPainter::Antialiasing, true);
+
+		const QColor accent = m_isRecording ? theme::signalRed() : theme::neonCyan();
+		const qreal cx = playheadX + 0.5;
+		const qreal bottom = height() - 0.5;
+		const qreal top = bottom - markerH;
+		const qreal shoulder = top + 4.5;
+
+		QPolygonF chevron;
+		chevron << QPointF(cx - markerHalfW, top)
+		        << QPointF(cx + markerHalfW, top)
+		        << QPointF(cx + markerHalfW, shoulder)
+		        << QPointF(cx, bottom)
+		        << QPointF(cx - markerHalfW, shoulder);
+
+		// Multi-pass outer neon bloom
+		p.setPen(QPen(theme::withAlpha(accent, 42), 6.2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+		p.setBrush(Qt::NoBrush);
+		p.drawPolygon(chevron);
+		p.setPen(QPen(theme::withAlpha(accent, 96), 3.2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+		p.drawPolygon(chevron);
+
+		// Solid crisp luminous core
+		p.setPen(QPen(accent.lighter(150), 1.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+		p.setBrush(theme::withAlpha(accent.lighter(115), 245));
+		p.drawPolygon(chevron);
+
+		// Bright top edge highlight
+		p.setPen(QPen(accent.lighter(165), 1.0));
+		p.drawLine(QPointF(cx - markerHalfW + 1.0, top + 0.75), QPointF(cx + markerHalfW - 1.0, top + 0.75));
+		p.restore();
 	}
 }
 

@@ -32,6 +32,7 @@
 #include "AudioChannelLayout.h"
 #include "PlayHandle.h"
 #include "Sample.h"
+#include "Track.h"
 
 namespace mxm
 {
@@ -92,6 +93,7 @@ private:
 	PatternTrack* m_patternTrack = nullptr;
 	bool m_doneMayReturnTrue = true;
 	bool m_ownAudioBusHandle = false;
+	Track::MuteGroupChoke m_choke;
 } ;
 
 

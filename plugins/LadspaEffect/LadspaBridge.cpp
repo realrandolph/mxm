@@ -605,20 +605,6 @@ LADSPA_Data LadspaBridge::uiControlValue(const port_desc_t& port) const
 	return port.control ? port.control->value() : port.value;
 }
 
-void LadspaBridge::setControl(int control, LADSPA_Data value)
-{
-	if (control < 0 || control >= static_cast<int>(m_portControls.size())) { return; }
-	auto* port = m_portControls[control];
-	if (port->control) { port->control->setValue(value); }
-	else { port->value = value; }
-}
-
-LADSPA_Data LadspaBridge::controlValue(int control) const
-{
-	if (control < 0 || control >= static_cast<int>(m_portControls.size())) { return 0.0f; }
-	return uiControlValue(*m_portControls[control]);
-}
-
 bool LadspaBridge::saveState(QByteArray& out)
 {
 	QByteArray data;

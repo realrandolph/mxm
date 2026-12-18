@@ -35,23 +35,16 @@ class ColorHelper
 public:
 	static QColor interpolateInRgb(const QColor& a, const QColor& b, float t)
 	{
-#if (QT_VERSION >= QT_VERSION_CHECK(6, 0, 0))
-		using ColorType = float;
-#else
-		using ColorType = qreal;
-#endif
-
-		ColorType ar, ag, ab, aa;
+		float ar, ag, ab, aa;
 		a.getRgbF(&ar, &ag, &ab, &aa);
 
-		ColorType br, bg, bb, ba;
+		float br, bg, bb, ba;
 		b.getRgbF(&br, &bg, &bb, &ba);
 
-		const auto t2 = static_cast<ColorType>(t);
-		const auto interH = std::lerp(ar, br, t2);
-		const auto interS = std::lerp(ag, bg, t2);
-		const auto interV = std::lerp(ab, bb, t2);
-		const auto interA = std::lerp(aa, ba, t2);
+		const auto interH = std::lerp(ar, br, t);
+		const auto interS = std::lerp(ag, bg, t);
+		const auto interV = std::lerp(ab, bb, t);
+		const auto interA = std::lerp(aa, ba, t);
 
 		return QColor::fromRgbF(interH, interS, interV, interA);
 	}

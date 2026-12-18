@@ -29,20 +29,25 @@
 #include <memory>
 #include <atomic>
 #include <cstddef>
+#include <vector>
 #include <QString>
 #include <QMutex>
 
 #include "AudioBuffer.h"
 #include "AudioChannelLayout.h"
 #include "AudioDelayLine.h"
+#include "AutomatableModel.h"
+#include "ComboBoxModel.h"
 #include "PlayHandle.h"
+
+class QDomDocument;
+class QDomElement;
 
 namespace mxm
 {
 
 class EffectChain;
-class FloatModel;
-class BoolModel;
+class Track;
 
 /**
 	@brief Job between @ref PlayHandle and @ref MixerChannel
@@ -62,8 +67,11 @@ public:
 		FloatModel* volumeModel = nullptr, FloatModel* panningModel = nullptr,
 		BoolModel* mutedModel = nullptr,
 		FloatModel* surroundFrontBackModel = nullptr,
-		FloatModel* lfeSendModel = nullptr);
+		FloatModel* lfeSendModel = nullptr,
+		FloatModel* surroundHeightModel = nullptr,
+		bool attachToEngine = true);
 	virtual ~AudioBusHandle();
+	void attachToEngine();
 
 	// indicate whether JACK & Co should provide output-buffer at ext. port
 	bool extOutputEnabled() const { return m_extOutputEnabled; }
@@ -98,6 +106,9 @@ public:
 	const EffectChain* effects() const { return m_effects.get(); }
 	bool processEffects();
 
+	//! Binds this bus to its owning track for organizational effective mute.
+	void setTrack(Track* track) { m_track = track; }
+
 	// ThreadableJob stuff
 	void doProcessing() override;
 	void onProcessingFinished() override;
@@ -129,6 +140,12 @@ public:
 	bool isCorrupted() const { return m_corrupted.load(std::memory_order_relaxed); }
 
 private:
+	//! Render-thread variants rely on the engine change lock and never allocate or lock.
+	void addPlayHandleFromRenderThread(PlayHandle* handle);
+	void removePlayHandleFromRenderThread(PlayHandle* handle);
+	void appendPlayHandleUnlocked(PlayHandle* handle);
+	void removePlayHandleUnlocked(PlayHandle* handle);
+
 	//! Applies this bus's volume and 2D surround pan / LFE models to its logical channels.
 	void applyVolumeAndPan(bool hasNativeMultichannelInput);
 
@@ -138,13 +155,16 @@ private:
 	std::unique_ptr<AudioBuffer> m_buffer;
 
 	bool m_extOutputEnabled;
+	bool m_engineAttached = false;
 	mix_ch_t m_nextMixerChannel;
 
 	QString m_name;
 
 	std::unique_ptr<EffectChain> m_effects;
 
-	PlayHandleList m_playHandles;
+	//! Intrusive list avoids heap allocation when the render thread attaches a handle.
+	PlayHandle* m_playHandlesHead = nullptr;
+	PlayHandle* m_playHandlesTail = nullptr;
 	QMutex m_playHandleLock;
 
 	FloatModel* m_volumeModel;
@@ -152,6 +172,8 @@ private:
 	BoolModel* m_mutedModel;
 	FloatModel* m_surroundFrontBackModel;
 	FloatModel* m_lfeSendModel;
+	FloatModel* m_surroundHeightModel;
+	Track* m_track = nullptr;
 	
 	std::atomic<bool> m_corrupted = false;
 
@@ -166,6 +188,34 @@ private:
 
 	friend class AudioEngine;
 	friend class AudioEngineWorkerThread;
+};
+
+/**
+ * @brief Shared volume, panning, surround, mixer-channel and layout state for tracks.
+ */
+class TrackBusState
+{
+public:
+	TrackBusState(Track* owner, BoolModel* mutedModel, const QString& busName,
+		const char* translationContext);
+
+	void saveChannelSettings(QDomDocument& doc, QDomElement& element);
+	void loadChannelSettings(const QDomElement& element, bool loadMixerChannel = true);
+	void applyMixerChannel();
+	void applyChannelLayout();
+
+protected:
+	void attachAudioBusToEngine() { m_audioBusHandle.attachToEngine(); }
+
+	FloatModel m_volumeModel;
+	FloatModel m_panningModel;
+	FloatModel m_surroundFrontBackModel;
+	FloatModel m_lfeSendModel;
+	FloatModel m_surroundHeightModel;
+	IntModel m_mixerChannelModel;
+	ComboBoxModel m_channelLayoutModel;
+	std::vector<AudioChannelLayout> m_layoutChoices;
+	AudioBusHandle m_audioBusHandle;
 };
 
 } // namespace mxm

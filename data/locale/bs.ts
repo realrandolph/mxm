@@ -4185,37 +4185,6 @@ You can remove and move mixer channels in the context menu, which is accessed by
     </message>
 </context>
 <context>
-    <name>LadspaControlDialog</name>
-    <message>
-        <location filename="plugins/LadspaEffect/LadspaControlDialog.cpp" line="55"/>
-        <source>Link Channels</source>
-        <translation type="unfinished"/>
-    </message>
-    <message>
-        <location filename="plugins/LadspaEffect/LadspaControlDialog.cpp" line="96"/>
-        <source>Channel </source>
-        <translation type="unfinished"/>
-    </message>
-</context>
-<context>
-    <name>LadspaControlView</name>
-    <message>
-        <location filename="src/gui/LadspaControlView.cpp" line="52"/>
-        <source>Link channels</source>
-        <translation type="unfinished"/>
-    </message>
-    <message>
-        <location filename="src/gui/LadspaControlView.cpp" line="103"/>
-        <source>Value:</source>
-        <translation type="unfinished"/>
-    </message>
-    <message>
-        <location filename="src/gui/LadspaControlView.cpp" line="104"/>
-        <source>Sorry, no help available.</source>
-        <translation type="unfinished"/>
-    </message>
-</context>
-<context>
     <name>LadspaEffect</name>
     <message>
         <location filename="plugins/LadspaEffect/LadspaEffect.cpp" line="78"/>

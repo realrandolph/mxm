@@ -34,13 +34,11 @@
 #include <QStringList>
 
 #include "AudioDevice.h"
-#include "ChannelLayoutModel.h"
 #include "AudioEngine.h"
 #include "AudioInputSource.h"
 #include "EffectChain.h"
 #include "Engine.h"
 #include "Mixer.h"
-#include "panning.h"
 #include "PatternStore.h"
 #include "PatternTrack.h"
 #include "SampleClip.h"
@@ -49,7 +47,6 @@
 #include "SampleRecordHandle.h"
 #include "SampleTrackView.h"
 #include "Song.h"
-#include "volume.h"
 
 
 namespace mxm
@@ -58,22 +55,11 @@ namespace mxm
 
 SampleTrack::SampleTrack(TrackContainer* tc) :
 	Track(Track::Type::Sample, tc),
-	m_volumeModel(DefaultVolume, MinVolume, MaxVolume, 0.1f, this, tr("Volume")),
-	m_panningModel(DefaultPanning, PanningLeft, PanningRight, 0.1f, this, tr("Panning")),
-	m_surroundFrontBackModel(0.0f, -100.0f, 100.0f, 0.1f, this, tr("Front/Back")),
-	m_lfeSendModel(0.0f, 0.0f, 100.0f, 0.1f, this, tr("LFE send")),
-	m_mixerChannelModel(0, 0, 0, this, tr("Mixer channel")),
-	m_channelLayoutModel(this),
-	m_layoutChoices(),
-	m_audioBusHandle(tr("Sample track"), true, &m_volumeModel, &m_panningModel, &m_mutedModel,
-		&m_surroundFrontBackModel, &m_lfeSendModel),
+	TrackBusState(this, &m_mutedModel, tr("Sample track"), "mxm::SampleTrack"),
 	m_isPlaying(false)
 {
+	attachAudioBusToEngine();
 	setName(tr("Sample track"));
-	m_panningModel.setCenterValue(DefaultPanning);
-	m_surroundFrontBackModel.setCenterValue(0.0f);
-	m_mixerChannelModel.setRange(0, Engine::mixer()->numChannels()-1, 1);
-	populateChannelLayoutModel(m_channelLayoutModel, m_layoutChoices, m_audioBusHandle.channelLayout());
 
 	connect(&m_mixerChannelModel, SIGNAL(dataChanged()), this, SLOT(updateMixerChannel()));
 	connect(&m_channelLayoutModel, SIGNAL(dataChanged()), this, SLOT(updateChannelLayout()));
@@ -180,8 +166,12 @@ bool SampleTrack::play( const TimePos & _start, const f_cnt_t _frames,
 	for (const auto& clip : clips)
 	{
 		auto st = dynamic_cast<SampleClip*>(clip);
-		if (!st->isMuted())
+		if (!st->isMuted() && !isEffectivelyMuted())
 		{
+			if (muteGroup() > 0 && trackContainer())
+			{
+				trackContainer()->triggerMuteGroup(this);
+			}
 			auto handle = new SamplePlayHandle(st);
 			handle->setPatternTrack(pattern_track);
 			handle->setOffset( _offset );
@@ -192,6 +182,14 @@ bool SampleTrack::play( const TimePos & _start, const f_cnt_t _frames,
 	}
 
 	return played_a_note;
+}
+
+void SampleTrack::chokeForMuteGroup()
+{
+	if (auto* ae = Engine::audioEngine())
+	{
+		ae->removePlayHandlesOfTypes(this, PlayHandle::Type::SamplePlayHandle);
+	}
 }
 
 
@@ -218,19 +216,8 @@ Clip * SampleTrack::createClip(const TimePos & pos)
 
 void SampleTrack::saveTrackSpecificSettings(QDomDocument& doc, QDomElement& thisElem, bool /*presetMode*/)
 {
-	thisElem.setAttribute("channel_layout", m_audioBusHandle.channelLayout().toString());
+	TrackBusState::saveChannelSettings(doc, thisElem);
 	m_audioBusHandle.effects()->saveState(doc, thisElem);
-	m_volumeModel.saveSettings(doc, thisElem, "vol");
-	m_panningModel.saveSettings(doc, thisElem, "pan");
-	if (m_surroundFrontBackModel.value() != 0.f || m_surroundFrontBackModel.isAutomatedOrControlled())
-	{
-		m_surroundFrontBackModel.saveSettings(doc, thisElem, "pan_y");
-	}
-	if (m_lfeSendModel.value() != 0.f || m_lfeSendModel.isAutomatedOrControlled())
-	{
-		m_lfeSendModel.saveSettings(doc, thisElem, "lfe");
-	}
-	m_mixerChannelModel.saveSettings(doc, thisElem, "mixch");
 	thisElem.setAttribute("input_source", m_inputSourceId);
 	thisElem.setAttribute("recordchannel", recordChannel());
 	thisElem.setAttribute("inputmonitor", isInputMonitoring());
@@ -254,18 +241,7 @@ void SampleTrack::loadTrackSpecificSettings(const QDomElement & thisElem)
 		}
 		node = node.nextSibling();
 	}
-	m_volumeModel.loadSettings(thisElem, "vol");
-	m_panningModel.loadSettings(thisElem, "pan");
-	m_surroundFrontBackModel.setInitValue(0.f);
-	m_surroundFrontBackModel.loadSettings(thisElem, "pan_y");
-	m_lfeSendModel.setInitValue(0.f);
-	m_lfeSendModel.loadSettings(thisElem, "lfe");
-	const auto layout = AudioChannelLayout::fromString(
-		thisElem.attribute("channel_layout"), DEFAULT_CHANNELS);
-	populateChannelLayoutModel(m_channelLayoutModel, m_layoutChoices, layout);
-	m_audioBusHandle.setChannelLayout(layout);
-	m_mixerChannelModel.setRange(0, Engine::mixer()->numChannels() - 1);
-	m_mixerChannelModel.loadSettings(thisElem, "mixch");
+	TrackBusState::loadChannelSettings(thisElem);
 	auto inputSource = thisElem.attribute("input_source", "system-default");
 	if (inputSource == QStringLiteral("auto") || inputSource.startsWith(QStringLiteral("device:")))
 	{
@@ -330,18 +306,27 @@ auto SampleTrack::availableInputSources() const -> std::vector<AudioInputSource>
 
 
 
-auto SampleTrack::lookupAssignedInput(QString& id) const -> std::optional<AudioInputSource>
+auto SampleTrack::lookupAssignedInput(QString& id, bool* anyInputs) const
+	-> std::optional<AudioInputSource>
 {
 	auto* engine = Engine::audioEngine();
 	id = m_inputSourceId.trimmed().isEmpty()
 		? QString::fromLatin1(SystemDefaultInputSourceId) : m_inputSourceId;
+	if (anyInputs) { *anyInputs = false; }
 	if (!engine || id == QStringLiteral("none")) { return std::nullopt; }
 
-	auto source = id == QLatin1String(TrackInputSourceId)
-		? (m_trackInputId != 0 ? engine->trackInputSource(
-			m_trackInputId, tr("Track input port: %1").arg(name())) : std::nullopt)
-		: engine->inputSource(id);
-	return source && source->valid() ? source : std::nullopt;
+	if (id == QLatin1String(TrackInputSourceId))
+	{
+		auto source = m_trackInputId != 0 ? engine->trackInputSource(
+			m_trackInputId, tr("Track input port: %1").arg(name())) : std::nullopt;
+		return source && source->valid() ? source : std::nullopt;
+	}
+
+	const auto sources = engine->inputSources();
+	if (anyInputs) { *anyInputs = !sources.empty(); }
+	const auto found = std::find_if(sources.begin(), sources.end(),
+		[&id](const AudioInputSource& source) { return source.id == id; });
+	return found != sources.end() && found->valid() ? std::optional<AudioInputSource>{*found} : std::nullopt;
 }
 
 
@@ -353,32 +338,48 @@ auto SampleTrack::resolvedInputSource() const -> std::optional<AudioInputSource>
 }
 
 
+auto SampleTrack::inputState(float* peak) const -> QString
+{
+	if (peak) { *peak = 0.f; }
+	auto* engine = Engine::audioEngine();
+	if (!engine) { return tr("No audio capture inputs are available."); }
+
+	QString id;
+	bool anyInputs = false;
+	const auto source = lookupAssignedInput(id, &anyInputs);
+	if (id == QStringLiteral("none")) { return tr("Select an input source before recording."); }
+	if (!source)
+	{
+		const auto noInputs = id == QLatin1String(TrackInputSourceId)
+			? engine->inputSources().empty() : !anyInputs;
+		return noInputs
+			? tr("No audio capture inputs are available.")
+			: tr("Saved input \"%1\" is unavailable. Select another input before recording.").arg(id);
+	}
+	const auto captureFailed = engine->trackInputCaptureFailed(m_trackInputId);
+	if (peak)
+	{
+		const auto input = engine->trackInputBuffer(m_trackInputId);
+		if (!input.empty())
+		{
+			const auto channels = source->channelsFollowCapture ? input.channels() : source->channels;
+			for (ch_cnt_t channel = 0; channel < channels; ++channel)
+			{
+				const auto* data = input.bufferPtr(channel);
+				for (f_cnt_t frame = 0; frame < input.frames(); ++frame)
+				{
+					*peak = std::max(*peak, std::abs(data[frame]));
+				}
+			}
+		}
+	}
+	return captureFailed ? tr("The assigned input could not be opened.") : QString{};
+}
 
 
 auto SampleTrack::inputAssignmentStatus() const -> QString
 {
-	auto* engine = Engine::audioEngine();
-	if (!engine)
-	{
-		return tr("No audio capture inputs are available.");
-	}
-
-	QString id;
-	const auto source = lookupAssignedInput(id);
-	if (id == QStringLiteral("none")) { return tr("Select an input source before recording."); }
-	if (!source)
-	{
-		if (engine->inputSources().empty())
-		{
-			return tr("No audio capture inputs are available.");
-		}
-		return tr("Saved input \"%1\" is unavailable. Select another input before recording.").arg(id);
-	}
-	if (engine->trackInputCaptureFailed(m_trackInputId))
-	{
-		return tr("The assigned input could not be opened.");
-	}
-	return {};
+	return inputState(nullptr);
 }
 
 
@@ -595,25 +596,8 @@ void SampleTrack::stopRecording(bool stopTransport)
 
 float SampleTrack::inputPeak() const
 {
-	auto* engine = Engine::audioEngine();
-	if (!engine) { return 0.f; }
-
-	const auto source = resolvedInputSource();
-	if (!source) { return 0.f; }
-
-	const auto input = engine->trackInputBuffer(m_trackInputId);
-	if (input.empty()) { return 0.f; }
-	const auto channels = source->channelsFollowCapture ? input.channels() : source->channels;
-
 	auto peak = 0.f;
-	for (ch_cnt_t channel = 0; channel < channels; ++channel)
-	{
-		const auto* data = input.bufferPtr(channel);
-		for (f_cnt_t frame = 0; frame < input.frames(); ++frame)
-		{
-			peak = std::max(peak, std::abs(data[frame]));
-		}
-	}
+	inputState(&peak);
 	return peak;
 }
 
@@ -656,15 +640,13 @@ void SampleTrack::setName(const QString& newName)
 
 void SampleTrack::updateMixerChannel()
 {
-	m_audioBusHandle.setNextMixerChannel(m_mixerChannelModel.value());
+	TrackBusState::applyMixerChannel();
 }
 
 
 void SampleTrack::updateChannelLayout()
 {
-	m_audioBusHandle.setChannelLayout(
-		channelLayoutAt(m_layoutChoices, m_channelLayoutModel.value()));
-	Engine::getSong()->setModified();
+	TrackBusState::applyChannelLayout();
 }
 
 

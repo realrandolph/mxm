@@ -29,6 +29,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QCloseEvent>
+#include <QCoreApplication>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QKeySequence>
@@ -90,6 +91,69 @@
 namespace mxm::gui
 {
 
+namespace
+{
+
+SubWindow* subWindowFor(QWidget* w)
+{
+	if (auto* win = qobject_cast<SubWindow*>(w)) { return win; }
+	return w ? qobject_cast<SubWindow*>(w->parentWidget()) : nullptr;
+}
+
+constexpr const char* kMainWindowContext = "mxm::gui::MainWindow";
+
+struct WindowTool
+{
+	const char* icon;
+	const char* menuIcon;
+	const char* toolbarLabel;
+	const char* menuLabel;
+	const char* slot;
+	Qt::Key key;
+	int index;
+};
+
+constexpr WindowTool kWindowTools[] = {
+	{"songeditor", "songeditor", QT_TRANSLATE_NOOP("mxm::gui::MainWindow", "Song Editor"),
+		QT_TRANSLATE_NOOP("mxm::gui::MainWindow", "Song Editor"),
+		"1toggleSongEditorWin()", Qt::Key_1, 1},
+	{"pattern_track_btn", "pattern_track", QT_TRANSLATE_NOOP("mxm::gui::MainWindow", "Pattern Editor"),
+		QT_TRANSLATE_NOOP("mxm::gui::MainWindow", "Pattern Editor"),
+		"1togglePatternEditorWin()", Qt::Key_2, 2},
+	{"piano", "piano", QT_TRANSLATE_NOOP("mxm::gui::MainWindow", "Piano Roll"),
+		QT_TRANSLATE_NOOP("mxm::gui::MainWindow", "Piano Roll"),
+		"1togglePianoRollWin()", Qt::Key_3, 3},
+	{"automation", "automation", QT_TRANSLATE_NOOP("mxm::gui::MainWindow", "Automation Editor"),
+		QT_TRANSLATE_NOOP("mxm::gui::MainWindow", "Automation Editor"),
+		"1toggleAutomationEditorWin()", Qt::Key_4, 4},
+	{"mixer", "mixer", QT_TRANSLATE_NOOP("mxm::gui::MainWindow", "Mixer"),
+		QT_TRANSLATE_NOOP("mxm::gui::MainWindow", "Mixer"),
+		"1toggleMixerWin()", Qt::Key_5, 5},
+	{"controller", "controller", QT_TRANSLATE_NOOP("mxm::gui::MainWindow", "Show/hide controller rack"),
+		QT_TRANSLATE_NOOP("mxm::gui::MainWindow", "Controller Rack"),
+		"1toggleControllerRack()", Qt::Key_6, 6},
+	{"project_notes", "project_notes", QT_TRANSLATE_NOOP("mxm::gui::MainWindow", "Show/hide project notes"),
+		QT_TRANSLATE_NOOP("mxm::gui::MainWindow", "Project Notes"),
+		"1toggleProjectNotesWin()", Qt::Key_7, 7},
+};
+
+void selectExportFile(FileDialog& dialog, const QString& defaultBaseName, const QString& suffix)
+{
+	const QString& projectFileName = Engine::getSong()->projectFileName();
+	if (!projectFileName.isEmpty())
+	{
+		const QFileInfo info(projectFileName);
+		dialog.setDirectory(info.absolutePath());
+		dialog.selectFile(info.completeBaseName() + suffix);
+	}
+	else
+	{
+		dialog.setDirectory(ConfigManager::inst()->userProjectsDir());
+		dialog.selectFile(defaultBaseName + suffix);
+	}
+}
+
+} // namespace
 
 MainWindow::MainWindow() :
 	m_workspace( nullptr ),
@@ -127,62 +191,39 @@ MainWindow::MainWindow() :
 	hbox->setSpacing( 0 );
 	hbox->setContentsMargins(0, 0, 0, 0);
 
-	auto sideBar = new SideBar(Qt::Vertical, w);
-
-	auto splitter = new QSplitter(Qt::Horizontal, w);
-	splitter->setChildrenCollapsible( false );
-
 	ConfigManager* confMgr = ConfigManager::inst();
 	bool sideBarOnRight = confMgr->value("ui", "sidebaronright").toInt();
 
+	auto sideBar = new SideBar(Qt::Vertical, w, sideBarOnRight);
+	m_sideBar = sideBar;
+
+	auto splitter = new QSplitter(Qt::Horizontal, w);
+	splitter->setChildrenCollapsible(false);
+	connect(sideBar, &SideBar::panelVisibilityChanged, this, &MainWindow::scheduleWorkspaceLayout);
+	connect(splitter, &QSplitter::splitterMoved, this, &MainWindow::scheduleWorkspaceLayout);
+
 	emit initProgress(tr("Preparing plugin browser"));
 	m_pluginBrowser = new PluginBrowser(splitter);
-	sideBar->appendTab(m_pluginBrowser);
 	emit initProgress(tr("Preparing file browsers"));
 
-	sideBar->appendTab(new FileBrowser(FileBrowser::Type::Favorites, ConfigManager::inst()->favoriteItems().join("*"), FileItem::defaultFilters(), "My Favorites",
-		embed::getIconPixmap("star").transformed(QTransform().rotate(90)), splitter, false, "", ""));
+	sideBar->appendTab(new FileBrowser(FileBrowser::Type::Favorites, ConfigManager::inst()->favoriteItems().join("*"), FileItem::defaultFilters(), tr("Favorites"),
+		embed::getIconPixmap("star"), splitter, false, "", ""));
+	sideBar->appendTab(m_pluginBrowser);
 
 	sideBar->appendTab(new FileBrowser(FileBrowser::Type::Normal,
 		confMgr->userProjectsDir() + "*" + confMgr->factoryProjectsDir(), "*.mmp *.mmpz *.xml *.mid *.mpt",
-		tr("My Projects"), embed::getIconPixmap("project_file").transformed(QTransform().rotate(90)), splitter, false,
-		confMgr->userProjectsDir(), confMgr->factoryProjectsDir()));
+		tr("Projects"), embed::getIconPixmap("project_file"), splitter, false,
+		confMgr->userProjectsDir(), confMgr->factoryProjectsDir(), LibraryCategory::Projects));
 
 	sideBar->appendTab(new FileBrowser(FileBrowser::Type::Normal,
-		confMgr->userSamplesDir() + "*" + confMgr->factorySamplesDir(), FileItem::defaultFilters(), tr("My Samples"),
-		embed::getIconPixmap("sample_file").transformed(QTransform().rotate(90)), splitter, false,
-		confMgr->userSamplesDir(), confMgr->factorySamplesDir()));
+		confMgr->userSamplesDir() + "*" + confMgr->factorySamplesDir(), FileItem::defaultFilters(), tr("Samples"),
+		embed::getIconPixmap("sample_file"), splitter, false,
+		confMgr->userSamplesDir(), confMgr->factorySamplesDir(), LibraryCategory::Samples));
 
 	sideBar->appendTab(new FileBrowser(FileBrowser::Type::Normal,
-		confMgr->userPresetsDir() + "*" + confMgr->factoryPresetsDir(), "*.xpf *.cs.xml *.xiz *.lv2", tr("My Presets"),
-		embed::getIconPixmap("preset_file").transformed(QTransform().rotate(90)), splitter, false,
-		confMgr->userPresetsDir(), confMgr->factoryPresetsDir()));
-
-	sideBar->appendTab(new FileBrowser(FileBrowser::Type::Normal, QDir::homePath(), FileItem::defaultFilters(),
-		tr("My Home"), embed::getIconPixmap("home").transformed(QTransform().rotate(90)), splitter, false));
-
-	QStringList root_paths;
-	QString title = tr("Root Directory");
-	bool dirs_as_items = false;
-
-#ifdef MXM_BUILD_APPLE
-	title = tr( "Volumes" );
-	root_paths += "/Volumes";
-#elif defined(MXM_BUILD_WIN32)
-	title = tr( "My Computer" );
-	dirs_as_items = true;
-#endif
-
-#if ! defined(MXM_BUILD_APPLE)
-	QFileInfoList drives = QDir::drives();
-	for( const QFileInfo & drive : drives )
-	{
-		root_paths += drive.absolutePath();
-	}
-#endif
-
-	sideBar->appendTab(new FileBrowser(FileBrowser::Type::Normal, root_paths.join("*"), FileItem::defaultFilters(), title,
-		embed::getIconPixmap("computer").transformed(QTransform().rotate(90)), splitter, dirs_as_items));
+		confMgr->userPresetsDir() + "*" + confMgr->factoryPresetsDir(), "*.xpf *.cs.xml *.xiz *.lv2", tr("Presets"),
+		embed::getIconPixmap("preset_file"), splitter, false,
+		confMgr->userPresetsDir(), confMgr->factoryPresetsDir(), LibraryCategory::Presets));
 
 	m_workspace = new MovableQMdiArea(splitter);
 
@@ -190,18 +231,9 @@ MainWindow::MainWindow() :
 	emit initProgress(tr("Loading background picture"));
 	QString backgroundPicFile = ConfigManager::inst()->backgroundPicFile();
 	QImage backgroundPic;
-	if( !backgroundPicFile.isEmpty() )
-	{
-		backgroundPic = QImage( backgroundPicFile );
-	}
-	if( !backgroundPicFile.isNull() )
-	{
-		m_workspace->setBackground( backgroundPic );
-	}
-	else
-	{
-		m_workspace->setBackground( Qt::NoBrush );
-	}
+	if (!backgroundPicFile.isEmpty()) { backgroundPic = QImage(backgroundPicFile); }
+	if (backgroundPicFile.isNull()) { m_workspace->setBackground(Qt::NoBrush); }
+	else { m_workspace->setBackground(backgroundPic); }
 
 	m_workspace->setOption( QMdiArea::DontMaximizeSubWindowOnActivation );
 	m_workspace->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -217,16 +249,16 @@ MainWindow::MainWindow() :
 		hbox->insertWidget(0, splitter);
 	}
 
-	// create global-toolbar at the top of our window
-	m_toolBar = new QWidget( main_widget );
-	m_toolBar->setObjectName( "mainToolbar" );
-	m_toolBar->setFixedHeight( 64 );
-	m_toolBar->move( 0, 0 );
+	// create global-toolbar (Neo-Machina top master console deck)
+	m_toolBar = new QWidget(main_widget);
+	m_toolBar->setObjectName("mainToolbar");
+	m_toolBar->setMinimumHeight(64);
+	m_toolBar->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 
-	// add layout for organizing quite complex toolbar-layouting
-	m_toolBarLayout = new QGridLayout( m_toolBar/*, 2, 1*/ );
-	m_toolBarLayout->setContentsMargins(0, 0, 0, 0);
-	m_toolBarLayout->setSpacing( 0 );
+	m_toolBarLayout = new QGridLayout(m_toolBar);
+	m_toolBarLayout->setContentsMargins(8, 5, 8, 5);
+	m_toolBarLayout->setHorizontalSpacing(4);
+	m_toolBarLayout->setVerticalSpacing(3);
 
 	vbox->addWidget( m_toolBar );
 	vbox->addWidget( w );
@@ -234,27 +266,19 @@ MainWindow::MainWindow() :
 
 	m_updateTimer.start( 1000 / 60, this );  // 60 fps
 
-	if( ConfigManager::inst()->value( "ui", "enableautosave" ).toInt() )
+	if (ConfigManager::inst()->value("ui", "enableautosave").toInt())
 	{
-		// connect auto save
+		// The auto save timer is started once a project exists; see autoSaveTimerReset().
 		connect(&m_autoSaveTimer, SIGNAL(timeout()), this, SLOT(autoSave()));
-		m_autoSaveInterval = ConfigManager::inst()->value(
-					"ui", "saveinterval" ).toInt() < 1 ?
-						DEFAULT_AUTO_SAVE_INTERVAL :
-				ConfigManager::inst()->value(
-					"ui", "saveinterval" ).toInt();
-
-		// The auto save function mustn't run until there is a project
-		// to save or it will run over recover.mmp if you hesitate at the
-		// recover messagebox for a minute. It is now started in main.
-		// See autoSaveTimerReset() in MainWindow.h
 	}
 
 	connect( Engine::getSong(), SIGNAL(playbackStateChanged()),
 				this, SLOT(updatePlayPauseIcons()));
 
-	connect(Engine::getSong(), SIGNAL(modified()), SLOT(onSongModified()));
-	connect(Engine::getSong(), SIGNAL(projectFileNameChanged()), SLOT(onProjectFileNameChanged()));
+	connect(Engine::getSong(), &Song::modified, this, [this] {
+		if (QThread::currentThread() == thread()) { resetWindowTitle(); }
+	});
+	connect(Engine::getSong(), &Song::projectFileNameChanged, this, &MainWindow::resetWindowTitle);
 	connect(Engine::getSong(), &Song::recordingStateChanged, this, &MainWindow::updateRecordingStatus);
 	connect(this, &MainWindow::periodicUpdate, this, &MainWindow::updateRecordingStatus);
 
@@ -310,78 +334,50 @@ void MainWindow::finalize()
 	setWindowIcon( embed::getIconPixmap( "icon_small" ) );
 
 	auto addAction = [this](QMenu* menu, std::string_view icon, const QString& text,
-		const QKeySequence& shortcut, auto(MainWindow::* slot)()) -> QAction*
+		auto slot, const QKeySequence& shortcut = {}) -> QAction*
 	{
-#if (QT_VERSION >= QT_VERSION_CHECK(6, 3, 0))
-		return menu->addAction(embed::getIconPixmap(icon), text, shortcut, this, slot);
-#else
-		return menu->addAction(embed::getIconPixmap(icon), text, this, slot, shortcut);
-#endif
+		QAction* action = menu->addAction(embed::getIconPixmap(icon), text, this, slot);
+		if (!shortcut.isEmpty()) { action->setShortcut(shortcut); }
+		return action;
 	};
 
 	// project-popup-menu
 	auto project_menu = new QMenu(this);
-	menuBar()->addMenu( project_menu )->setText( tr( "&File" ) );
+	menuBar()->addMenu(project_menu)->setText(tr("&File"));
 
-	addAction(project_menu, "project_new", tr("&New"),
-		QKeySequence::New, &MainWindow::createNewProject);
-
-	auto templates_menu = new TemplatesMenu( this );
+	addAction(project_menu, "project_new", tr("&New"), &MainWindow::createNewProject, QKeySequence::New);
+	auto templates_menu = new TemplatesMenu(this);
 	project_menu->addMenu(templates_menu);
-
-	addAction(project_menu, "project_open", tr("&Open..."),
-		QKeySequence::Open, &MainWindow::openProject);
-
+	addAction(project_menu, "project_open", tr("&Open..."), &MainWindow::openProject, QKeySequence::Open);
 	project_menu->addMenu(new RecentProjectsMenu(this));
-
-	addAction(project_menu, "project_save", tr("&Save"),
-		QKeySequence::Save, &MainWindow::saveProject);
-
-	addAction(project_menu, "project_save", tr("Save &As..."),
-		keySequence(Qt::CTRL, Qt::SHIFT, Qt::Key_S), &MainWindow::saveProjectAs);
-
-	addAction(project_menu, "project_save", tr("Save as New &Version"),
-		keySequence(Qt::CTRL, Qt::ALT, Qt::Key_S), &MainWindow::saveProjectAsNewVersion);
-
-	project_menu->addAction(embed::getIconPixmap("project_save"), tr("Save as default template"),
-		this, &MainWindow::saveProjectAsDefaultTemplate);
-
+	addAction(project_menu, "project_save", tr("&Save"), &MainWindow::saveProject, QKeySequence::Save);
+	addAction(project_menu, "project_save", tr("Save &As..."), &MainWindow::saveProjectAs,
+		keySequence(Qt::CTRL, Qt::SHIFT, Qt::Key_S));
+	addAction(project_menu, "project_save", tr("Save as New &Version"), &MainWindow::saveProjectAsNewVersion,
+		keySequence(Qt::CTRL, Qt::ALT, Qt::Key_S));
+	addAction(project_menu, "project_save", tr("Save as default template"), &MainWindow::saveProjectAsDefaultTemplate);
 	project_menu->addSeparator();
-
-	project_menu->addAction(embed::getIconPixmap("project_import"), tr("Import..."),
-		this, &MainWindow::onImportProject);
-
-	addAction(project_menu, "project_export", tr("E&xport..."),
-		keySequence(Qt::CTRL, Qt::Key_E), &MainWindow::onExportProject);
-
-	addAction(project_menu, "project_export", tr("Export &Tracks..."),
-		keySequence(Qt::CTRL, Qt::SHIFT, Qt::Key_E), &MainWindow::onExportProjectTracks);
-
-	addAction(project_menu, "midi_file", tr("Export &MIDI..."),
-		keySequence(Qt::CTRL, Qt::Key_M), &MainWindow::onExportProjectMidi);
-
+	addAction(project_menu, "project_import", tr("Import..."), &MainWindow::onImportProject);
+	addAction(project_menu, "project_export", tr("E&xport..."), &MainWindow::onExportProject,
+		keySequence(Qt::CTRL, Qt::Key_E));
+	addAction(project_menu, "project_export", tr("Export &Tracks..."), &MainWindow::onExportProjectTracks,
+		keySequence(Qt::CTRL, Qt::SHIFT, Qt::Key_E));
+	addAction(project_menu, "midi_file", tr("Export &MIDI..."), &MainWindow::onExportProjectMidi,
+		keySequence(Qt::CTRL, Qt::Key_M));
 	project_menu->addSeparator();
-
 	project_menu->addAction(embed::getIconPixmap("exit"), tr("&Quit"),
 		qApp, SLOT(closeAllWindows()))->setShortcut(keySequence(Qt::CTRL, Qt::Key_Q));
 
 	auto edit_menu = new QMenu(this);
 	menuBar()->addMenu( edit_menu )->setText( tr( "&Edit" ) );
 
-	m_undoAction = addAction(edit_menu, "edit_undo", tr("Undo"),
-		QKeySequence::Undo, &MainWindow::undo);
-
-	m_redoAction = addAction(edit_menu, "edit_redo", tr("Redo"),
-		QKeySequence::Redo, &MainWindow::redo);
-
+	m_undoAction = addAction(edit_menu, "edit_undo", tr("Undo"), &MainWindow::undo, QKeySequence::Undo);
+	m_redoAction = addAction(edit_menu, "edit_redo", tr("Redo"), &MainWindow::redo, QKeySequence::Redo);
 	m_undoAction->setShortcutContext(Qt::ApplicationShortcut);
 	m_redoAction->setShortcutContext(Qt::ApplicationShortcut);
-
 	edit_menu->addSeparator();
-	edit_menu->addAction(embed::getIconPixmap("microtuner"), tr("Scales and keymaps"),
-		this, SLOT(toggleMicrotunerWin()));
-	edit_menu->addAction(embed::getIconPixmap("setup_general"), tr("Settings"),
-		this, SLOT(showSettingsDialog()));
+	addAction(edit_menu, "microtuner", tr("Scales and keymaps"), &MainWindow::toggleMicrotunerWin);
+	addAction(edit_menu, "setup_general", tr("Settings"), &MainWindow::showSettingsDialog);
 
 	connect(edit_menu, SIGNAL(aboutToShow()), this, SLOT(updateUndoRedoButtons()));
 
@@ -399,103 +395,48 @@ void MainWindow::finalize()
 
 	// help-popup-menu
 	auto help_menu = new QMenu(this);
-	menuBar()->addMenu( help_menu )->setText( tr( "&Help" ) );
-	// May use offline help
-	if( true )
-	{
-		help_menu->addAction( embed::getIconPixmap( "help" ),
-						tr( "Online Help" ),
-						this, SLOT(browseHelp()));
-	}
-	else
-	{
-		help_menu->addAction( embed::getIconPixmap( "help" ),
-							tr( "Help" ),
-							this, SLOT(help()));
-	}
-
+	menuBar()->addMenu(help_menu)->setText(tr("&Help"));
+	addAction(help_menu, "help", tr("Online Help"), &MainWindow::browseHelp);
 	help_menu->addSeparator();
-	help_menu->addAction( embed::getIconPixmap( "icon_small" ), tr( "About" ),
-				  this, SLOT(aboutMXM()));
+	addAction(help_menu, "icon_small", tr("About"), &MainWindow::aboutMXM);
 
 	// create tool-buttons
-	auto project_new = new ToolButton(
-		embed::getIconPixmap("project_new"), tr("Create new project"), this, SLOT(createNewProject()), m_toolBar);
-
-	auto project_new_from_template = new ToolButton(embed::getIconPixmap("project_new_from_template"),
-		tr("Create new project from template"), this, SLOT(emptySlot()), m_toolBar);
-	project_new_from_template->setMenu( templates_menu );
-	project_new_from_template->setPopupMode( ToolButton::InstantPopup );
-
-	auto project_open = new ToolButton(
-		embed::getIconPixmap("project_open"), tr("Open existing project"), this, SLOT(openProject()), m_toolBar);
-
-	auto project_open_recent = new ToolButton(embed::getIconPixmap("project_open_recent"),
-		tr("Recently opened projects"), this, SLOT(emptySlot()), m_toolBar);
-	project_open_recent->setMenu( new RecentProjectsMenu(this) );
-	project_open_recent->setPopupMode( ToolButton::InstantPopup );
-
-	auto project_save = new ToolButton(
-		embed::getIconPixmap("project_save"), tr("Save current project"), this, SLOT(saveProject()), m_toolBar);
-
-	auto project_export = new ToolButton(
-		embed::getIconPixmap("project_export"), tr("Export current project"), this, SLOT(onExportProject()), m_toolBar);
-
-	m_metronomeToggle = new ToolButton(
-				embed::getIconPixmap( "metronome" ),
-				tr( "Metronome" ),
-				this, SLOT(onToggleMetronome()),
-							m_toolBar );
+	auto makeTool = [this](std::string_view icon, const QString& tooltip, const char* slot) {
+		return new ToolButton(embed::getIconPixmap(icon), tooltip, this, slot, m_toolBar);
+	};
+	auto project_new = makeTool("project_new", tr("Create new project"), SLOT(createNewProject()));
+	auto project_new_from_template = makeTool("project_new_from_template",
+		tr("Create new project from template"), nullptr);
+	project_new_from_template->setMenu(templates_menu);
+	project_new_from_template->setPopupMode(ToolButton::InstantPopup);
+	auto project_open = makeTool("project_open", tr("Open existing project"), SLOT(openProject()));
+	auto project_open_recent = makeTool("project_open_recent", tr("Recently opened projects"), nullptr);
+	project_open_recent->setMenu(new RecentProjectsMenu(this));
+	project_open_recent->setPopupMode(ToolButton::InstantPopup);
+	auto project_save = makeTool("project_save", tr("Save current project"), SLOT(saveProject()));
+	auto project_export = makeTool("project_export", tr("Export current project"), SLOT(onExportProject()));
+	m_metronomeToggle = makeTool("metronome", tr("Metronome"), SLOT(onToggleMetronome()));
 	m_metronomeToggle->setCheckable(true);
 	m_metronomeToggle->setChecked(Engine::getSong()->metronome().active());
 
-	m_toolBarLayout->setColumnMinimumWidth( 0, 5 );
-	m_toolBarLayout->addWidget( project_new, 0, 1 );
-	m_toolBarLayout->addWidget( project_new_from_template, 0, 2 );
-	m_toolBarLayout->addWidget( project_open, 0, 3 );
-	m_toolBarLayout->addWidget( project_open_recent, 0, 4 );
-	m_toolBarLayout->addWidget( project_save, 0, 5 );
-	m_toolBarLayout->addWidget( project_export, 0, 6 );
-	m_toolBarLayout->addWidget( m_metronomeToggle, 0, 7 );
-
+	m_toolBarLayout->setColumnMinimumWidth(0, 5);
+	int toolbarCol = 1;
+	for (ToolButton* button : {project_new, project_new_from_template, project_open,
+			project_open_recent, project_save, project_export, m_metronomeToggle})
+	{
+		m_toolBarLayout->addWidget(button, 0, toolbarCol++);
+	}
 
 	// window-toolbar
-	auto song_editor_window = new ToolButton(embed::getIconPixmap("songeditor"), tr("Song Editor") + " (Ctrl+1)", this,
-		SLOT(toggleSongEditorWin()), m_toolBar);
-	song_editor_window->setShortcut(keySequence(Qt::CTRL, Qt::Key_1));
-
-	auto pattern_editor_window = new ToolButton(embed::getIconPixmap("pattern_track_btn"),
-		tr("Pattern Editor") + " (Ctrl+2)", this, SLOT(togglePatternEditorWin()), m_toolBar);
-	pattern_editor_window->setShortcut(keySequence(Qt::CTRL, Qt::Key_2));
-
-	auto piano_roll_window = new ToolButton(
-		embed::getIconPixmap("piano"), tr("Piano Roll") + " (Ctrl+3)", this, SLOT(togglePianoRollWin()), m_toolBar);
-	piano_roll_window->setShortcut(keySequence(Qt::CTRL, Qt::Key_3));
-
-	auto automation_editor_window = new ToolButton(embed::getIconPixmap("automation"),
-		tr("Automation Editor") + " (Ctrl+4)", this, SLOT(toggleAutomationEditorWin()), m_toolBar);
-	automation_editor_window->setShortcut(keySequence(Qt::CTRL, Qt::Key_4));
-
-	auto mixer_window = new ToolButton(
-		embed::getIconPixmap("mixer"), tr("Mixer") + " (Ctrl+5)", this, SLOT(toggleMixerWin()), m_toolBar);
-	mixer_window->setShortcut(keySequence(Qt::CTRL, Qt::Key_5));
-
-	auto controllers_window = new ToolButton(embed::getIconPixmap("controller"),
-		tr("Show/hide controller rack") + " (Ctrl+6)", this, SLOT(toggleControllerRack()), m_toolBar);
-	controllers_window->setShortcut(keySequence(Qt::CTRL, Qt::Key_6));
-
-	auto project_notes_window = new ToolButton(embed::getIconPixmap("project_notes"),
-		tr("Show/hide project notes") + " (Ctrl+7)", this, SLOT(toggleProjectNotesWin()), m_toolBar);
-	project_notes_window->setShortcut(keySequence(Qt::CTRL, Qt::Key_7));
-
-	m_toolBarLayout->addWidget( song_editor_window, 1, 1 );
-	m_toolBarLayout->addWidget( pattern_editor_window, 1, 2 );
-	m_toolBarLayout->addWidget( piano_roll_window, 1, 3 );
-	m_toolBarLayout->addWidget( automation_editor_window, 1, 4 );
-	m_toolBarLayout->addWidget( mixer_window, 1, 5 );
-	m_toolBarLayout->addWidget( controllers_window, 1, 6 );
-	m_toolBarLayout->addWidget( project_notes_window, 1, 7 );
-	m_toolBarLayout->setColumnStretch( 100, 1 );
+	toolbarCol = 1;
+	for (const auto& tool : kWindowTools)
+	{
+		const QString label = QCoreApplication::translate(kMainWindowContext, tool.toolbarLabel);
+		auto* button = makeTool(tool.icon, label + QString(" (Ctrl+%1)").arg(toolbarCol), tool.slot);
+		button->setShortcut(keySequence(Qt::CTRL, tool.key));
+		m_toolBarLayout->addWidget(button, 1, toolbarCol++);
+	}
+	m_toolBarLayout->setColumnStretch(100, 1);
 
 	// Record that the application has initialized, but use the detected defaults on first launch.
 	if( !ConfigManager::inst()->value( "app", "configured" ).toInt() )
@@ -519,19 +460,26 @@ void MainWindow::finalize()
 		ConfigManager::inst()->setValue("audioengine", "audiodev", Engine::audioEngine()->audioDevName());
 	}
 
-	// Add editor subwindows
+	// Add editor subwindows; concrete positions are computed proportionally
+	// once the workspace is shown via applyDefaultWorkspaceLayout().
 	addWindowedWidget(getGUI()->automationEditor());
 	addWindowedWidget(getGUI()->patternEditor());
 	addWindowedWidget(getGUI()->pianoRoll());
 	addWindowedWidget(getGUI()->songEditor());
 
 	getGUI()->automationEditor()->parentWidget()->hide();
-	getGUI()->patternEditor()->parentWidget()->move(610, 5);
 	getGUI()->patternEditor()->parentWidget()->hide();
-	getGUI()->pianoRoll()->parentWidget()->move(5, 5);
 	getGUI()->pianoRoll()->parentWidget()->hide();
-	getGUI()->songEditor()->parentWidget()->move(5, 5);
+	getGUI()->getControllerRackView()->parentWidget()->hide();
+	getGUI()->getProjectNotes()->parentWidget()->hide();
 	getGUI()->songEditor()->parentWidget()->show();
+	getGUI()->mixerView()->parentWidget()->show();
+
+	// Sensible default launch geometry when no saved window state overrides it
+	if (width() < 960 || height() < 640)
+	{
+		resize(1360, 840);
+	}
 
 	// reset window title every time we change the state of a subwindow to show the correct title
 	for( const QMdiSubWindow * subWindow : workspace()->subWindowList() )
@@ -608,7 +556,98 @@ SubWindow* MainWindow::addWindowedWidget(QWidget *w, Qt::WindowFlags windowFlags
 	}
 
 	m_workspace->addSubWindow(win);
+	connect(win, &SubWindow::userGeometryChanged, this, [this]() {
+		if (!m_applyingDefaultLayout) { m_autoTileWorkspace = false; }
+	});
 	return win;
+}
+
+void MainWindow::scheduleWorkspaceLayout()
+{
+	if (!m_autoTileWorkspace) { return; }
+	QTimer::singleShot(0, this, [this] { applyDefaultWorkspaceLayout(); });
+}
+
+void MainWindow::applyDefaultWorkspaceLayout(bool revealDefaults)
+{
+	if (!m_workspace || !m_workspace->viewport()) { return; }
+	const QSize vp = m_workspace->viewport()->size();
+	if (vp.width() < 320 || vp.height() < 240) { return; }
+
+	auto* gui = getGUI();
+	if (!gui) { return; }
+
+	auto subWinFor = [](QWidget* w) -> SubWindow* {
+		return w ? qobject_cast<SubWindow*>(w->parentWidget()) : nullptr;
+	};
+
+	SubWindow* songWin = subWinFor(gui->songEditor());
+	SubWindow* mixerWin = subWinFor(gui->mixerView());
+	if (!songWin || !mixerWin) { return; }
+
+	QMdiSubWindow* previousActive = m_workspace->activeSubWindow();
+	const bool activeWasHidden = !previousActive || previousActive->isHidden();
+
+	m_applyingDefaultLayout = true;
+
+	auto placeSubWindow = [revealDefaults](SubWindow* win, const QRect& target) {
+		if (!win || win->isDetached()) { return; }
+		if (revealDefaults)
+		{
+			const auto state = win->windowState();
+			if (state & (Qt::WindowMaximized | Qt::WindowMinimized))
+			{
+				win->setProgrammaticWindowState(
+					state & ~(Qt::WindowMaximized | Qt::WindowMinimized));
+			}
+			win->show();
+			win->setProgrammaticGeometry(target);
+			return;
+		}
+		if (win->isVisible() && !win->isMaximized()
+			&& !win->isMinimized() && !win->isFullScreen())
+		{
+			win->setProgrammaticGeometry(target);
+		}
+	};
+
+	const int w = vp.width();
+	const int h = vp.height();
+	const int minMixerH = std::min(h / 2, std::max(240, mixerWin->minimumSizeHint().height()));
+	const int bottomH = std::clamp(static_cast<int>(h * 0.42), minMixerH, std::max(minMixerH, h - 220));
+	const int topH = std::max(180, h - bottomH);
+
+	// Full-width stacked studio layout: Song Editor (58% top) + Mixer (42% bottom)
+	placeSubWindow(songWin, QRect(0, 0, w, topH));
+	placeSubWindow(mixerWin, QRect(0, topH, w, h - topH));
+
+	// Preserve the user's active editor and z-order. Only explicit layout reset
+	// reveals and focuses the default editors when nothing visible was active.
+	if (revealDefaults && (activeWasHidden || !previousActive || !previousActive->isVisible()))
+	{
+		if (songWin->isVisible()) { m_workspace->setActiveSubWindow(songWin); }
+		else if (mixerWin->isVisible()) { m_workspace->setActiveSubWindow(mixerWin); }
+	}
+
+	m_applyingDefaultLayout = false;
+}
+
+void MainWindow::resetDefaultWorkspaceLayout()
+{
+	m_autoTileWorkspace = true;
+	applyDefaultWorkspaceLayout(true);
+}
+
+void MainWindow::showEvent(QShowEvent* se)
+{
+	QMainWindow::showEvent(se);
+	scheduleWorkspaceLayout();
+}
+
+void MainWindow::resizeEvent(QResizeEvent* re)
+{
+	QMainWindow::resizeEvent(re);
+	if (isVisible()) { scheduleWorkspaceLayout(); }
 }
 
 
@@ -715,18 +754,8 @@ void MainWindow::clearKeyModifiers()
 
 void MainWindow::saveWidgetState(QWidget* w, QDomElement& de)
 {
-	// TODO: Only use one of these
-	auto win = qobject_cast<SubWindow*>(w);
-	if (!win)
-	{
-		// Fall back on parent
-		win = qobject_cast<SubWindow*>(w->parentWidget());
-		if (!win)
-		{
-			// Still could not find the window - soft fail
-			return;
-		}
-	}
+	auto* win = subWindowFor(w);
+	if (!win) { return; }
 
 	de.setAttribute("visible", bool{win->widget() && win->widget()->isVisible()});
 	de.setAttribute("maximized", win->isMaximized());
@@ -740,34 +769,53 @@ void MainWindow::saveWidgetState(QWidget* w, QDomElement& de)
 
 void MainWindow::restoreWidgetState(QWidget* w, const QDomElement& de)
 {
-	// TODO: Only use one of these
-	auto win = qobject_cast<SubWindow*>(w);
-	if (!win)
-	{
-		// Fall back on parent
-		win = qobject_cast<SubWindow*>(w->parentWidget());
+	auto* win = subWindowFor(w);
+	if (!win) { return; }
 
-		// Still could not find the window - soft fail
-		if (!win) { return; }
-	}
-
-	const auto normalGeometry = QRect{
+	QRect normalGeometry{
 		de.attribute("x").toInt(),
 		de.attribute("y").toInt(),
 		de.attribute("width").toInt(),
 		de.attribute("height").toInt(),
 	};
 
+	// Clamp restored geometry inside the visible workspace so projects saved on
+	// different monitors/DPIs never strand subwindows off-screen.
+	if (QMdiArea* area = win->mdiArea(); area && area->viewport())
+	{
+		const QSize vp = area->viewport()->size();
+		if (vp.width() >= 200 && vp.height() >= 200)
+		{
+			if (normalGeometry.width() > 0)
+			{
+				normalGeometry.setWidth(std::min(normalGeometry.width(), vp.width()));
+			}
+			if (normalGeometry.height() > 0)
+			{
+				normalGeometry.setHeight(std::min(normalGeometry.height(), vp.height()));
+			}
+			const int maxX = std::max(0, vp.width() - std::max(120, normalGeometry.width()));
+			const int maxY = std::max(0, vp.height() - std::max(80, normalGeometry.height()));
+			normalGeometry.moveLeft(std::clamp(normalGeometry.x(), 0, maxX));
+			normalGeometry.moveTop(std::clamp(normalGeometry.y(), 0, maxY));
+		}
+	}
+
+	if (auto* mw = getGUI() ? getGUI()->mainWindow() : nullptr)
+	{
+		mw->m_autoTileWorkspace = false;
+	}
+
 	// First restore the window, as attempting to resize a maximized window can cause graphical glitches.
-	win->setWindowState(win->windowState() & ~(Qt::WindowMaximized | Qt::WindowMinimized));
+	win->setProgrammaticWindowState(win->windowState() & ~(Qt::WindowMaximized | Qt::WindowMinimized));
 
 	// Then resize it. `QWidget::setGeometry` adjusts the size if it is invalid / under the minimum size.
-	win->setGeometry(normalGeometry);
+	win->setProgrammaticGeometry(normalGeometry);
 
 	// Set the window to its correct "maximized?" state.
 	auto winState = win->windowState();
 	winState.setFlag(Qt::WindowMaximized, de.attribute("maximized").toInt());
-	win->setWindowState(winState);
+	win->setProgrammaticWindowState(winState);
 
 	if (const auto visible = de.attribute("visible"); !visible.isEmpty())
 	{
@@ -775,17 +823,12 @@ void MainWindow::restoreWidgetState(QWidget* w, const QDomElement& de)
 	}
 }
 
-void MainWindow::emptySlot()
-{
-}
-
-
-
 void MainWindow::createNewProject()
 {
 	if( mayChangeProject(true) )
 	{
 		Engine::getSong()->createNewProject();
+		resetDefaultWorkspaceLayout();
 	}
 }
 
@@ -901,8 +944,8 @@ bool MainWindow::saveProjectAsNewVersion()
 	}
 	else
 	{
-		do 		VersionedSaveDialog::changeFileNameVersion( fileName, true );
-		while 	( QFile( fileName ).exists() );
+		do { VersionedSaveDialog::changeFileNameVersion(fileName, true); }
+		while (QFile(fileName).exists());
 
 		return this->guiSaveProjectAs( fileName );
 	}
@@ -946,20 +989,6 @@ void MainWindow::showSettingsDialog()
 void MainWindow::aboutMXM()
 {
 	AboutDialog(this).exec();
-}
-
-
-
-
-void MainWindow::help()
-{
-	QMessageBox::information( this, tr( "Help not available" ),
-				  tr( "Currently there's no help "
-						  "available in MXM.\n"
-						  "Please visit "
-						  "https://github.com/realrandolph/mxm "
-						  "for documentation on MXM." ),
-				  QMessageBox::Ok );
 }
 
 
@@ -1090,86 +1119,51 @@ void MainWindow::updateViewMenu()
 {
 	m_viewMenu->clear();
 	// TODO: get current visibility for these and indicate in menu?
-	// Not that it's straight visible <-> invisible, more like
-	// not on top -> top <-> invisible
-	m_viewMenu->addAction(embed::getIconPixmap( "songeditor" ),
-			      tr( "Song Editor" ) + "\tCtrl+1",
-			      this, SLOT(toggleSongEditorWin())
-		);
-	m_viewMenu->addAction(embed::getIconPixmap("pattern_track"),
-					tr("Pattern Editor") + "\tCtrl+2",
-					this, SLOT(togglePatternEditorWin())
-		);
-	m_viewMenu->addAction(embed::getIconPixmap( "piano" ),
-			      tr( "Piano Roll" ) + "\tCtrl+3",
-			      this, SLOT(togglePianoRollWin())
-		);
-	m_viewMenu->addAction(embed::getIconPixmap( "automation" ),
-			      tr( "Automation Editor" ) + "\tCtrl+4",
-			      this,
-			      SLOT(toggleAutomationEditorWin())
-		);
-	m_viewMenu->addAction(embed::getIconPixmap( "mixer" ),
-			      tr( "Mixer" ) + "\tCtrl+5",
-			      this, SLOT(toggleMixerWin())
-		);
-	m_viewMenu->addAction(embed::getIconPixmap( "controller" ),
-			      tr( "Controller Rack" ) + "\tCtrl+6",
-			      this, SLOT(toggleControllerRack())
-		);
-	m_viewMenu->addAction(embed::getIconPixmap( "project_notes" ),
-			      tr( "Project Notes" ) + "\tCtrl+7",
-			      this, SLOT(toggleProjectNotesWin())
-		);
+	for (const auto& tool : kWindowTools)
+	{
+		const QString label = QCoreApplication::translate(kMainWindowContext, tool.menuLabel);
+		m_viewMenu->addAction(embed::getIconPixmap(tool.menuIcon),
+			label + QString("\tCtrl+%1").arg(tool.index), this, tool.slot);
+	}
 
 	m_viewMenu->addSeparator();
-	
-	m_viewMenu->addAction(embed::getIconPixmap( "fullscreen" ),
-				tr( "Fullscreen" ) + "\tF11",
-				this, SLOT(toggleFullscreen())
-		);
+	m_viewMenu->addAction(embed::getIconPixmap("fullscreen"),
+		tr("Fullscreen") + "\tF11", this, SLOT(toggleFullscreen()));
+	m_viewMenu->addSeparator();
+
+	auto resetLayoutAction = m_viewMenu->addAction(embed::getIconPixmap("restore"),
+		tr("Reset default workspace layout"),
+		this, &MainWindow::resetDefaultWorkspaceLayout);
+	resetLayoutAction->setShortcut(QKeySequence{Qt::CTRL | Qt::SHIFT | Qt::Key_0});
+	resetLayoutAction->setShortcutContext(Qt::ApplicationShortcut);
 
 	m_viewMenu->addSeparator();
 
 	auto detachAllAction = m_viewMenu->addAction(embed::getIconPixmap("detach"),
 		tr("Detach all subwindows"),
-		this, [this](){ setAllSubWindowsDetached(true); },
-		QKeySequence{Qt::CTRL | Qt::SHIFT | Qt::Key_D}
-	);
+		this, [this]() { setAllSubWindowsDetached(true); });
+	detachAllAction->setShortcut(QKeySequence{Qt::CTRL | Qt::SHIFT | Qt::Key_D});
+
 	auto attachAllAction = m_viewMenu->addAction(embed::getIconPixmap("detach"),
 		tr("Attach all subwindows"),
-		this, [this](){ setAllSubWindowsDetached(false); },
-		QKeySequence{Qt::CTRL | Qt::ALT | Qt::SHIFT | Qt::Key_D}
-	);
+		this, [this]() { setAllSubWindowsDetached(false); });
+	attachAllAction->setShortcut(QKeySequence{Qt::CTRL | Qt::ALT | Qt::SHIFT | Qt::Key_D});
 
 	detachAllAction->setShortcutContext(Qt::ApplicationShortcut);
 	attachAllAction->setShortcutContext(Qt::ApplicationShortcut);
 
 	m_viewMenu->addSeparator();
 
-	// Here we should put all look&feel -stuff from configmanager
-	// that is safe to change on the fly. There is probably some
-	// more elegant way to do this.
-	auto qa = new QAction(tr("Smooth scroll"), this);
-	qa->setData("smoothscroll");
-	qa->setCheckable( true );
-	qa->setChecked( ConfigManager::inst()->value( "ui", "smoothscroll" ).toInt() );
-	m_viewMenu->addAction(qa);
-
-	// Not yet.
-	/* qa = new QAction(tr( "One instrument track window" ), this);
-	qa->setData("oneinstrument");
-	qa->setCheckable( true );
-	qa->setChecked( ConfigManager::inst()->value( "ui", "oneinstrumenttrackwindow" ).toInt() );
-	m_viewMenu->addAction(qa);
-	*/
-
-	qa = new QAction(tr( "Enable note labels in piano roll" ), this);
-	qa->setData("printnotelabels");
-	qa->setCheckable( true );
-	qa->setChecked( ConfigManager::inst()->value( "ui", "printnotelabels" ).toInt() );
-	m_viewMenu->addAction(qa);
-
+	// Look & feel options that are safe to toggle at runtime.
+	auto addUiToggle = [this](const QString& text, const char* key) {
+		auto* action = new QAction(text, this);
+		action->setData(key);
+		action->setCheckable(true);
+		action->setChecked(ConfigManager::inst()->value("ui", key).toInt());
+		m_viewMenu->addAction(action);
+	};
+	addUiToggle(tr("Smooth scroll"), "smoothscroll");
+	addUiToggle(tr("Enable note labels in piano roll"), "printnotelabels");
 }
 
 
@@ -1177,32 +1171,22 @@ void MainWindow::updateViewMenu()
 
 void MainWindow::updateConfig( QAction * _who )
 {
-	QString tag = _who->data().toString();
-	bool checked = _who->isChecked();
+	const QString tag = _who->data().toString();
+	const bool checked = _who->isChecked();
 
 	if (tag == "tooltips")
 	{
-		ConfigManager::inst()->setValue( "tooltips", "disabled",
-						 QString::number(!checked) );
-
+		ConfigManager::inst()->setValue("tooltips", "disabled", QString::number(!checked));
 		if (checked) { qApp->removeEventFilter(this); }
 		else { qApp->installEventFilter(this); }
-
+		return;
 	}
-	else if ( tag == "smoothscroll" )
+	const char* key = tag == "smoothscroll" ? "smoothscroll"
+		: tag == "oneinstrument" ? "oneinstrumenttrackwindow"
+		: tag == "printnotelabels" ? "printnotelabels" : nullptr;
+	if (key)
 	{
-		ConfigManager::inst()->setValue( "ui", "smoothscroll",
-						 QString::number(checked) );
-	}
-	else if ( tag == "oneinstrument" )
-	{
-		ConfigManager::inst()->setValue( "ui", "oneinstrumenttrackwindow",
-						 QString::number(checked) );
-	}
-	else if ( tag == "printnotelabels" )
-	{
-		ConfigManager::inst()->setValue( "ui", "printnotelabels",
-						 QString::number(checked) );
+		ConfigManager::inst()->setValue("ui", key, QString::number(checked));
 	}
 }
 
@@ -1226,35 +1210,22 @@ void MainWindow::toggleControllerRack()
 
 void MainWindow::updatePlayPauseIcons()
 {
-	getGUI()->songEditor()->setPauseIcon( false );
-	getGUI()->automationEditor()->setPauseIcon( false );
-	getGUI()->patternEditor()->setPauseIcon( false );
-	getGUI()->pianoRoll()->setPauseIcon( false );
+	auto* gui = getGUI();
+	Editor* editors[] = {gui->songEditor(), gui->automationEditor(),
+		gui->patternEditor(), gui->pianoRoll()};
+	for (Editor* editor : editors) { editor->setPauseIcon(false); }
+	if (!Engine::getSong()->isPlaying()) { return; }
 
-	if( Engine::getSong()->isPlaying() )
+	Editor* active = nullptr;
+	switch (Engine::getSong()->playMode())
 	{
-		switch( Engine::getSong()->playMode() )
-		{
-			case Song::PlayMode::Song:
-				getGUI()->songEditor()->setPauseIcon( true );
-				break;
-
-			case Song::PlayMode::AutomationClip:
-				getGUI()->automationEditor()->setPauseIcon( true );
-				break;
-
-			case Song::PlayMode::Pattern:
-				getGUI()->patternEditor()->setPauseIcon( true );
-				break;
-
-			case Song::PlayMode::MidiClip:
-				getGUI()->pianoRoll()->setPauseIcon( true );
-				break;
-
-			default:
-				break;
-		}
+		case Song::PlayMode::Song: active = gui->songEditor(); break;
+		case Song::PlayMode::AutomationClip: active = gui->automationEditor(); break;
+		case Song::PlayMode::Pattern: active = gui->patternEditor(); break;
+		case Song::PlayMode::MidiClip: active = gui->pianoRoll(); break;
+		default: break;
 	}
+	if (active) { active->setPauseIcon(true); }
 }
 
 
@@ -1552,19 +1523,7 @@ void MainWindow::onExportProjectMidi()
 	QStringList types;
 	types << tr("MIDI File (*.mid)");
 	efd.setNameFilters( types );
-	QString base_filename;
-	QString const & projectFileName = Engine::getSong()->projectFileName();
-	if( !projectFileName.isEmpty() )
-	{
-		efd.setDirectory( QFileInfo( projectFileName ).absolutePath() );
-		base_filename = QFileInfo( projectFileName ).completeBaseName();
-	}
-	else
-	{
-		efd.setDirectory( ConfigManager::inst()->userProjectsDir() );
-		base_filename = tr( "untitled" );
-	}
-	efd.selectFile( base_filename + ".mid" );
+	selectExportFile(efd, tr("untitled"), ".mid");
 	efd.setDefaultSuffix( "mid");
 	efd.setWindowTitle( tr( "Select file for project-export..." ) );
 
@@ -1610,18 +1569,7 @@ void MainWindow::exportProject(bool multiExport)
 			++idx;
 		}
 		efd.setNameFilters( types );
-		QString baseFilename;
-		if( !projectFileName.isEmpty() )
-		{
-			efd.setDirectory( QFileInfo( projectFileName ).absolutePath() );
-			baseFilename = QFileInfo( projectFileName ).completeBaseName();
-		}
-		else
-		{
-			efd.setDirectory( ConfigManager::inst()->userProjectsDir() );
-			baseFilename = tr( "untitled" );
-		}
-		efd.selectFile( baseFilename + ProjectRenderer::fileEncodeDevices[0].m_extension );
+		selectExportFile(efd, tr("untitled"), ProjectRenderer::fileEncodeDevices[0].m_extension);
 		efd.setWindowTitle( tr( "Select file for project-export..." ) );
 	}
 
@@ -1704,12 +1652,12 @@ bool MainWindow::guiSaveProjectAs( const QString & filename )
 
 void MainWindow::onExportProject()
 {
-	this->exportProject();
+	exportProject();
 }
 
 void MainWindow::onExportProjectTracks()
 {
-	this->exportProject(true);
+	exportProject(true);
 }
 
 void MainWindow::onImportProject()
@@ -1736,24 +1684,6 @@ void MainWindow::onImportProject()
 		song->setLoadOnLaunch(false);
 	}
 }
-
-void MainWindow::onSongModified()
-{
-	// Only update the window title if the code is executed from the GUI main thread.
-	// The assumption seems to be that the Song can also be set as modified from other
-	// threads. This is not a good design! Copied from the original implementation of
-	// Song::setModified.
-	if(QThread::currentThread() == this->thread())
-	{
-		this->resetWindowTitle();
-	}
-}
-
-void MainWindow::onProjectFileNameChanged()
-{
-	this->resetWindowTitle();
-}
-
 
 MainWindow::MovableQMdiArea::MovableQMdiArea(QWidget* parent) :
 	QMdiArea(parent),
@@ -1795,15 +1725,12 @@ void MainWindow::MovableQMdiArea::mouseMoveEvent(QMouseEvent* event)
 		return;
 	}
 
-	int minXBoundary = window()->width() - 100;
-	int maxXBoundary = 100;
-	int minYBoundary = window()->height() - 100;
-	int maxYBoundary = 100;
-
-	int minX = minXBoundary;
-	int maxX = maxXBoundary;
-	int minY = minYBoundary;
-	int maxY = maxYBoundary;
+	const int minXBoundary = window()->width() - 100;
+	const int maxXBoundary = 100;
+	const int minYBoundary = window()->height() - 100;
+	const int maxYBoundary = 100;
+	int minX = minXBoundary, maxX = maxXBoundary;
+	int minY = minYBoundary, maxY = maxYBoundary;
 
 	auto subWindows = subWindowList();
 	for (auto* curWindow : subWindows)

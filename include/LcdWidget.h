@@ -69,6 +69,7 @@ public:
 	void setTextShadowColor( const QColor & c );
 
 	int cellHeight() const { return m_cellHeight; }
+	QColor phosphorColor() const { return m_phosphorColor; }
 
 	void setSeamless(bool left, bool right)
 	{
@@ -88,18 +89,14 @@ protected:
 
 
 private:
-
-	static const int charsPerPixmap = 12;
-
 	QMap<int, QString> m_textForValue;
 
 	QString m_display;
-
 	QString m_label;
-	QPixmap m_lcdPixmap;
 
 	QColor m_textColor;
 	QColor m_textShadowColor;
+	QColor m_phosphorColor;
 
 	int m_cellWidth;
 	int m_cellHeight;
@@ -109,6 +106,9 @@ private:
 	bool m_seamlessRight;
 	bool m_leadingZero;
 
+	int marginX(bool seamless) const { return seamless ? 0 : 1 + m_marginWidth; }
+	int bayWidth() const { return m_cellWidth * m_numDigits + marginX(m_seamlessLeft) + marginX(m_seamlessRight); }
+	int bayHeight() const { return m_cellHeight + 2; }
 	void initUi( const QString& name, const QString &style ); //!< to be called by ctors
 
 };

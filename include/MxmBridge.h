@@ -31,7 +31,9 @@
 #include <QStringList>
 
 #include <algorithm>
+#include <cstddef>
 #include <functional>
+#include <utility>
 #include <vector>
 
 #include "AudioChannelLayout.h"
@@ -56,6 +58,9 @@ namespace mxm
 namespace bridge
 {
 
+//! Maximum note events delivered by the bridge to a plugin in one block.
+inline constexpr std::size_t MaxNoteEventsPerBlock = 1024;
+
 //! Description of a single parameter.
 struct ParameterInfo
 {
@@ -66,9 +71,11 @@ struct ParameterInfo
 	float defaultNormalizedValue = 0.0f;
 	int32_t stepCount = 0;   //!< 0 = continuous, 1 = toggle, >1 = discrete
 	int32_t flags = 0;
+	QString group; //!< Optional hierarchical group/module name (e.g. VST3 IUnitInfo, LV2 pg:group)
 
 	static constexpr int32_t CanAutomate = 1 << 0;
 	static constexpr int32_t IsReadOnly = 1 << 1;
+	static constexpr int32_t IsList = 1 << 3;
 	static constexpr int32_t IsHidden = 1 << 4;
 	static constexpr int32_t IsProgramChange = 1 << 15;
 	static constexpr int32_t IsBypass = 1 << 16;
@@ -113,35 +120,27 @@ inline auto buildFlatAudioBuses(int channels, BusDirection direction,
 	const bool input = direction == BusDirection::Input;
 	const QString prefix = input ? QStringLiteral("input") : QStringLiteral("output");
 	const QString label = input ? QStringLiteral("Input") : QStringLiteral("Output");
-	const auto makeLayout = [](int count)
+	for (int offset = 0; offset < channels;)
 	{
-		return count == 1 ? AudioChannelLayout::mono() : AudioChannelLayout::stereo();
-	};
-
-	const int mainChannels = std::min(channels, 2);
-	AudioBusInfo main;
-	main.index = 0;
-	main.id = prefix + QLatin1Char(':') + mainSuffix;
-	main.name = mainName.isEmpty() ? QStringLiteral("Main %1").arg(label) : mainName;
-	main.channels = mainChannels;
-	main.isMain = true;
-	main.layout = makeLayout(mainChannels);
-	buses.push_back(main);
-
-	int offset = mainChannels;
-	int aux = 0;
-	while (offset < channels)
-	{
-		const int auxChannels = std::min(channels - offset, 2);
+		const bool main = buses.empty();
+		const int count = std::min(channels - offset, 2);
 		AudioBusInfo bus;
 		bus.index = static_cast<int32_t>(buses.size());
-		bus.id = prefix + QStringLiteral(":aux:") + QString::number(aux);
-		bus.name = QStringLiteral("Aux %1 %2").arg(label).arg(++aux);
-		bus.channels = auxChannels;
-		bus.isMain = false;
-		bus.layout = makeLayout(auxChannels);
-		buses.push_back(bus);
-		offset += auxChannels;
+		bus.channels = count;
+		bus.isMain = main;
+		bus.layout = count == 1 ? AudioChannelLayout::mono() : AudioChannelLayout::stereo();
+		if (main)
+		{
+			bus.id = prefix + QLatin1Char(':') + mainSuffix;
+			bus.name = mainName.isEmpty() ? QStringLiteral("Main %1").arg(label) : mainName;
+		}
+		else
+		{
+			bus.id = prefix + QStringLiteral(":aux:") + QString::number(buses.size() - 1);
+			bus.name = QStringLiteral("Aux %1 %2").arg(label).arg(buses.size());
+		}
+		buses.push_back(std::move(bus));
+		offset += count;
 	}
 	return buses;
 }
@@ -155,19 +154,18 @@ inline auto flatAudioBusLimitations(const QString& formatName,
 	{
 		limitations << QStringLiteral(
 			"%1 reports a flat audio channel list. Channels after the main "
-			"stereo pair are exposed as stereo auxiliary buses.")
-			.arg(formatName);
+			"stereo pair are exposed as stereo auxiliary buses.").arg(formatName);
 	}
-	if (inputChannels % 2 != 0 && inputChannels > 1)
+	const auto addOddChannelWarning = [&](const char* side, int count)
 	{
-		limitations << QStringLiteral("The last %1 input auxiliary bus is mono.")
-			.arg(formatName);
-	}
-	if (outputChannels % 2 != 0 && outputChannels > 1)
-	{
-		limitations << QStringLiteral("The last %1 output auxiliary bus is mono.")
-			.arg(formatName);
-	}
+		if (count % 2 != 0 && count > 1)
+		{
+			limitations << QStringLiteral("The last %1 %2 auxiliary bus is mono.")
+				.arg(formatName).arg(QString::fromLatin1(side));
+		}
+	};
+	addOddChannelWarning("input", inputChannels);
+	addOddChannelWarning("output", outputChannels);
 	return limitations;
 }
 
@@ -195,8 +193,11 @@ class IHost
 public:
 	virtual ~IHost() = default;
 
-	//! Called when the plugin's own editor edits a parameter.
+	//! Called when the plugin's own editor edits a parameter (UI thread).
 	virtual void parameterEdited(uint32_t id, float valueNormalized) = 0;
+	//! Called from the audio thread when the DSP outputs a parameter change.
+	//! Must be lock-free and allocation-free; drained on the GUI thread.
+	virtual void queueOutputParameterChange(uint32_t /*id*/, float /*valueNormalized*/) {}
 	//! Called when the plugin requests a component restart.
 	virtual void restartRequested(int32_t flags) = 0;
 	//! Called when the plugin's reported processing latency changes.
@@ -259,8 +260,10 @@ public:
 	virtual int32_t parameterCount() const { return 0; }
 	virtual bool parameterInfo(int32_t, ParameterInfo&) const { return false; }
 	virtual float parameterValue(uint32_t) const { return 0.0f; }
-	//! Deliver a parameter change immediately (used while transport is stopped).
+	//! Deliver a parameter change immediately (used while transport is stopped or on GUI thread sync).
 	virtual void setParameterValue(uint32_t, float) {}
+	//! Optional human-readable formatting for a normalized parameter value (e.g. "-6.0 dB", "440 Hz").
+	virtual QString formatParameterValue(uint32_t, float) const { return {}; }
 
 	// --- state (UI thread) ---
 	virtual bool saveState(QByteArray&) { return false; }

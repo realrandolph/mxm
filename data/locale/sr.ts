@@ -3364,32 +3364,6 @@ You can remove and move mixer channels in the context menu, which is accessed by
     </message>
 </context>
 <context>
-    <name>LadspaControlDialog</name>
-    <message>
-        <source>Link Channels</source>
-        <translation type="unfinished"/>
-    </message>
-    <message>
-        <source>Channel </source>
-        <translation type="unfinished"/>
-    </message>
-</context>
-<context>
-    <name>LadspaControlView</name>
-    <message>
-        <source>Link channels</source>
-        <translation type="unfinished"/>
-    </message>
-    <message>
-        <source>Value:</source>
-        <translation type="unfinished"/>
-    </message>
-    <message>
-        <source>Sorry, no help available.</source>
-        <translation type="unfinished"/>
-    </message>
-</context>
-<context>
     <name>LadspaEffect</name>
     <message>
         <source>Unknown LADSPA plugin %1 requested.</source>

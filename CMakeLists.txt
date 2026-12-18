@@ -111,7 +111,6 @@ option(WANT_DEBUG_GPROF	"Enable gprof profiler" OFF)
 OPTION(BUNDLE_QT_TRANSLATIONS	"Install Qt translation files for MXM" OFF)
 option(WANT_DEBUG_CPACK "Show detailed logs for packaging commands" OFF)
 option(WANT_CPACK_TARBALL "Request CPack to create a tarball instead of an installer" OFF)
-option(WANT_QT6 "Build with experimental Qt6 support" OFF)
 
 
 # Set the target microarchitecture
@@ -262,55 +261,36 @@ check_library_exists(rt shm_open "" MXM_HAVE_LIBRT)
 
 LIST(APPEND CMAKE_PREFIX_PATH "${CMAKE_INSTALL_PREFIX}")
 
-if(WANT_QT6)
-	set(QT_VERSION_MAJOR 6)
-	if(MSVC)
-		set(MXM_QT_MIN_VERSION 6.8.0)
-	else()
-		set(MXM_QT_MIN_VERSION 6.0.0)
-	endif()
-	set(STATUS_QT6 "Enabled")
+if(MSVC)
+	set(MXM_QT_MIN_VERSION 6.8.0)
 else()
-	set(QT_VERSION_MAJOR 5)
-	set(MXM_QT_MIN_VERSION 5.15.0)
-	set(STATUS_QT6 "Disabled")
+	set(MXM_QT_MIN_VERSION 6.2.0)
 endif()
 
-find_package(Qt${QT_VERSION_MAJOR} ${MXM_QT_MIN_VERSION} COMPONENTS Core Gui Widgets Xml Svg REQUIRED)
-find_package(Qt${QT_VERSION_MAJOR} COMPONENTS LinguistTools QUIET)
+find_package(Qt6 ${MXM_QT_MIN_VERSION} COMPONENTS Core Gui Widgets Xml Svg REQUIRED)
+find_package(Qt6 COMPONENTS LinguistTools QUIET)
 
-message(STATUS "Using Qt version: ${Qt${QT_VERSION_MAJOR}_VERSION}")
+message(STATUS "Using Qt version: ${Qt6_VERSION}")
 
 include_directories(SYSTEM
-	${Qt${QT_VERSION_MAJOR}Core_INCLUDE_DIRS}
-	${Qt${QT_VERSION_MAJOR}Gui_INCLUDE_DIRS}
-	${Qt${QT_VERSION_MAJOR}Widgets_INCLUDE_DIRS}
-	${Qt${QT_VERSION_MAJOR}Xml_INCLUDE_DIRS}
+	${Qt6Core_INCLUDE_DIRS}
+	${Qt6Gui_INCLUDE_DIRS}
+	${Qt6Widgets_INCLUDE_DIRS}
+	${Qt6Xml_INCLUDE_DIRS}
 )
 
 set(QT_LIBRARIES
-	Qt${QT_VERSION_MAJOR}::Core
-	Qt${QT_VERSION_MAJOR}::Gui
-	Qt${QT_VERSION_MAJOR}::Widgets
-	Qt${QT_VERSION_MAJOR}::Xml
-	Qt${QT_VERSION_MAJOR}::Svg
+	Qt6::Core
+	Qt6::Gui
+	Qt6::Widgets
+	Qt6::Xml
+	Qt6::Svg
 )
 
-IF(MXM_BUILD_LINUX AND NOT WANT_QT6 AND (WANT_VST OR WANT_SUIL OR WANT_VST3))
-	IF(WANT_VST)
-		FIND_PACKAGE(Qt5 COMPONENTS X11Extras REQUIRED)
-	ELSE()
-		FIND_PACKAGE(Qt5 COMPONENTS X11Extras)
-	ENDIF()
-	IF(Qt5X11Extras_FOUND)
-		LIST(APPEND QT_LIBRARIES Qt5::X11Extras)
-	ENDIF()
-ENDIF()
-
-# X11 support for the native plugin editor window (VST3 on Linux). Qt5 uses
-# Qt5X11Extras; Qt6 uses QNativeInterface::QX11Application.
+# X11 support for native plugin editor windows on Linux (VST2, VST3, LV2/Suil)
+# via Qt6's QNativeInterface::QX11Application.
 SET(MXM_HAVE_PLUGIN_EDITOR_X11 FALSE)
-IF(MXM_BUILD_LINUX AND WANT_VST3 AND (WANT_QT6 OR Qt5X11Extras_FOUND))
+IF(MXM_BUILD_LINUX AND (WANT_VST3 OR WANT_SUIL OR WANT_VST))
 	FIND_PACKAGE(X11)
 	IF(X11_FOUND)
 		SET(MXM_HAVE_PLUGIN_EDITOR_X11 TRUE)
@@ -318,7 +298,7 @@ IF(MXM_BUILD_LINUX AND WANT_VST3 AND (WANT_QT6 OR Qt5X11Extras_FOUND))
 ENDIF()
 
 # Resolve qmake to full path for use in packaging scripts
-get_target_property(QT_QMAKE_EXECUTABLE Qt${QT_VERSION_MAJOR}::qmake IMPORTED_LOCATION)
+get_target_property(QT_QMAKE_EXECUTABLE Qt6::qmake IMPORTED_LOCATION)
 
 # Find the location of Qt translation files
 execute_process(COMMAND ${QT_QMAKE_EXECUTABLE} -query QT_INSTALL_TRANSLATIONS
@@ -331,8 +311,8 @@ IF(EXISTS "${QT_TRANSLATIONS_DIR}")
 	ADD_DEFINITIONS("-DQT_TRANSLATIONS_DIR=\"${QT_TRANSLATIONS_DIR}\"")
 ENDIF()
 
-FIND_PACKAGE(Qt${QT_VERSION_MAJOR}Test)
-SET(QT_QTTEST_LIBRARY Qt${QT_VERSION_MAJOR}::Test)
+FIND_PACKAGE(Qt6Test)
+SET(QT_QTTEST_LIBRARY Qt6::Test)
 
 # check for libsndfile
 FIND_PACKAGE(SndFile REQUIRED)
@@ -381,18 +361,14 @@ IF(WANT_SUIL)
 			SET(MXM_HAVE_SUIL TRUE)
 			SET(STATUS_SUIL "OK")
 			find_package(SuilModules)
-			IF(MXM_HAVE_LV2 AND MXM_BUILD_LINUX AND NOT WANT_QT6 AND
-				SuilModules_FOUND AND "${Suil_MODULES}" MATCHES "libsuil_x11\\." AND
-				Qt5X11Extras_FOUND)
-				FIND_PACKAGE(X11)
+			IF(MXM_HAVE_LV2 AND MXM_BUILD_LINUX AND
+				SuilModules_FOUND AND "${Suil_MODULES}" MATCHES "libsuil_x11\\.")
 				IF(X11_FOUND)
 					SET(MXM_HAVE_LV2_UI TRUE)
 					SET(STATUS_LV2_UI "OK")
 				ELSE()
 					SET(STATUS_LV2_UI "X11 not found")
 				ENDIF()
-			ELSEIF(MXM_HAVE_LV2 AND WANT_QT6)
-				SET(STATUS_LV2_UI "not supported with Qt6")
 			ELSEIF(MXM_HAVE_LV2 AND NOT MXM_BUILD_LINUX)
 				SET(STATUS_LV2_UI "Linux X11 only")
 			ENDIF()
@@ -989,7 +965,7 @@ MESSAGE(
 "* Debug packaging commands          : ${STATUS_DEBUG_CPACK}\n"
 "* Profile using GNU profiler        : ${STATUS_GPROF}\n"
 "* Debug assertions                  : ${STATUS_ASSERTIONS}\n"
-"* Experimental Qt6 support          : ${STATUS_QT6}\n"
+"* Qt version                        : ${Qt6_VERSION}\n"
 )
 
 MESSAGE(

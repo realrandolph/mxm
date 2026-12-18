@@ -31,6 +31,7 @@
 #include "MeterDialog.h"
 #include "MeterModel.h"
 #include "LcdSpinBox.h"
+#include "UiTheme.h"
 
 namespace mxm::gui
 {
@@ -41,27 +42,52 @@ MeterDialog::MeterDialog( QWidget * _parent, bool _simple ) :
 	ModelView( nullptr, this )
 {
 	auto vlayout = new QVBoxLayout(this);
-	vlayout->setSpacing( 0 );
+	vlayout->setSpacing( _simple ? 1 : 2 );
 	vlayout->setContentsMargins(0, 0, 0, 0);
+
+	if (_simple)
+	{
+		// Compact horizontal "4 / 4" readout for the top master console bay
+		auto* row = new QHBoxLayout();
+		row->setContentsMargins(0, 0, 0, 0);
+		row->setSpacing(3);
+
+		m_numerator = new LcdSpinBox(2, this, tr("Meter Numerator"));
+		m_numerator->setToolTip(tr("Meter numerator"));
+
+		auto* slash = new QLabel(QStringLiteral("/"), this);
+		slash->setFont(theme::tabularMonoFont(15, true));
+		slash->setStyleSheet(QStringLiteral("color: #6b7f9e; background: transparent;"));
+		slash->setAlignment(Qt::AlignCenter);
+
+		m_denominator = new LcdSpinBox(2, this, tr("Meter Denominator"));
+		m_denominator->setToolTip(tr("Meter denominator"));
+
+		row->addWidget(m_numerator);
+		row->addWidget(slash);
+		row->addWidget(m_denominator);
+		vlayout->addLayout(row);
+
+		auto* legend = new QLabel(tr("TIME SIG"), this);
+		legend->setFont(theme::microLegendFont(font(), 9, true));
+		legend->setStyleSheet(QStringLiteral("color: #8f9db2; background: transparent;"));
+		legend->setAlignment(Qt::AlignCenter);
+		vlayout->addWidget(legend);
+		return;
+	}
 
 	auto num = new QWidget(this);
 	auto num_layout = new QHBoxLayout(num);
 	num_layout->setSpacing( 0 );
 	num_layout->setContentsMargins(0, 0, 0, 0);
 
-
 	m_numerator = new LcdSpinBox( 2, num, tr( "Meter Numerator" ) );
 	m_numerator->setToolTip(tr("Meter numerator"));
-
 	num_layout->addWidget( m_numerator );
 
-	if( !_simple )
-	{
-		auto num_label = new QLabel(tr("Meter Numerator"), num);
-		QFont f = num_label->font();
-		num_layout->addSpacing( 5 );
-		num_layout->addWidget( num_label );
-	}
+	auto num_label = new QLabel(tr("Meter Numerator"), num);
+	num_layout->addSpacing( 5 );
+	num_layout->addWidget( num_label );
 	num_layout->addStretch();
 
 	auto den = new QWidget(this);
@@ -71,24 +97,14 @@ MeterDialog::MeterDialog( QWidget * _parent, bool _simple ) :
 
 	m_denominator = new LcdSpinBox( 2, den, tr( "Meter Denominator" ) );
 	m_denominator->setToolTip(tr("Meter denominator"));
-	if( _simple )
-	{
-		m_denominator->setLabel( tr( "TIME SIG" ) );
-	}
-
 	den_layout->addWidget( m_denominator );
 
-	if( !_simple )
-	{
-		auto den_label = new QLabel(tr("Meter Denominator"), den);
-		QFont f = den_label->font();
-		den_layout->addSpacing( 5 );
-		den_layout->addWidget( den_label );
-	}
+	auto den_label = new QLabel(tr("Meter Denominator"), den);
+	den_layout->addSpacing( 5 );
+	den_layout->addWidget( den_label );
 	den_layout->addStretch();
 
-
-	vlayout->addSpacing( _simple ? 1 : 3 );
+	vlayout->addSpacing( 3 );
 	vlayout->addWidget( num );
 	vlayout->addSpacing( 2 );
 	vlayout->addWidget( den );

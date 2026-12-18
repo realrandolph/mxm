@@ -41,8 +41,6 @@ enum class KnobType
 } ;
 
 
-void convertPixmapToGrayScale(QPixmap &pixMap);
-
 class MXM_EXPORT Knob : public FloatModelEditorBase
 {
 	Q_OBJECT
@@ -132,35 +130,35 @@ public:
 	
 	Knob( const Knob& other ) = delete;
 
-	const QString& getLabel() const;
+	const QString& getLabel() const { return m_label; }
 	void setLabel(const QString& txt);
 
 	void setTotalAngle( float angle );
 
 	// Begin styled knob accessors
-	float innerRadius() const;
-	void setInnerRadius( float r );
+	float innerRadius() const { return m_innerRadius; }
+	void setInnerRadius( float r ) { m_innerRadius = r; }
 
-	float outerRadius() const;
-	void setOuterRadius( float r );
+	float outerRadius() const { return m_outerRadius; }
+	void setOuterRadius( float r ) { m_outerRadius = r; }
 
-	KnobType knobNum() const;
+	KnobType knobNum() const { return m_knobNum; }
 	void setknobNum( KnobType k );
 
-	QPointF centerPoint() const;
-	float centerPointX() const;
-	void setCenterPointX( float c );
-	float centerPointY() const;
-	void setCenterPointY( float c );
+	QPointF centerPoint() const { return m_centerPoint; }
+	float centerPointX() const { return m_centerPoint.x(); }
+	void setCenterPointX( float c ) { m_centerPoint.setX( c ); }
+	float centerPointY() const { return m_centerPoint.y(); }
+	void setCenterPointY( float c ) { m_centerPoint.setY( c ); }
 
-	float lineWidth() const;
-	void setLineWidth( float w );
+	float lineWidth() const { return m_lineWidth; }
+	void setLineWidth( float w ) { m_lineWidth = w; }
 
-	QColor outerColor() const;
-	void setOuterColor( const QColor & c );
-	
-	QColor textColor() const;
-	void setTextColor( const QColor & c );
+	QColor outerColor() const { return m_outerColor; }
+	void setOuterColor( const QColor & c ) { m_outerColor = c; }
+
+	QColor textColor() const { return m_textColor; }
+	void setTextColor( const QColor & c ) { m_textColor = c; }
 
 
 protected:
@@ -208,15 +206,13 @@ private:
 	}
 
 	void updateFixedSize();
+	int knobDiameter() const;
 
 	QString m_label;
 	bool m_fixedFontSizeLabelRendering = false;
 
-	std::unique_ptr<QPixmap> m_knobPixmap;
-
 	float m_totalAngle;
 	int m_angle;
-	QImage m_cache;
 
 	// Styled knob stuff, could break out
 	QPointF m_centerPoint;

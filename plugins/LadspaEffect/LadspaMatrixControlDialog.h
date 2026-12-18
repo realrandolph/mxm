@@ -1,8 +1,9 @@
 /*
  * LadspaMatrixControlDialog.h - Dialog for displaying and editing control port
- *                               values for LADSPA plugins in a matrix display
+ *                               values for LADSPA plugins in a unified grid/matrix display
  *
  * Copyright (c) 2015 Michael Gregorius <michaelgregorius/at/web[dot]de>
+ * Copyright (c) 2026 MXM contributors
  *
  * This file is part of MXM (Musica ex Machina), a fork of LMMS - http://lmms.io
  *
@@ -26,53 +27,64 @@
 #ifndef LADSPA_MATRIX_CONTROL_DIALOG_H
 #define LADSPA_MATRIX_CONTROL_DIALOG_H
 
-#include "EffectControlDialog.h"
+#include <vector>
 
+#include <QString>
+#include <QVector>
+
+#include "EffectControlDialog.h"
 #include "MxmTypes.h"
 
 
 class QGridLayout;
-class QScrollArea;
+class QWidget;
 
 namespace mxm
 {
 
+class LadspaControl;
 class LadspaControls;
 
 namespace gui
 {
 
+class ControlLayout;
+class ControlScrollArea;
 class LedCheckBox;
+class ParameterPanelScaffold;
 
 
 class LadspaMatrixControlDialog : public EffectControlDialog
 {
 	Q_OBJECT
 public:
-	LadspaMatrixControlDialog(LadspaControls* ctl);
+	explicit LadspaMatrixControlDialog(LadspaControls* ctl);
 
 private slots:
 	void updateEffectView(LadspaControls* ctl);
 
 private:
-	//! @brief Checks if a link column is needed for the current effect controls.
-	//! @return true if a link column is needed.
+	struct MatrixRow
+	{
+		QString searchKey;
+		QVector<QWidget*> widgets;
+	};
+
 	bool needsLinkColumn() const;
+	void arrangeControls(QWidget* parent, QGridLayout* gridLayout);
+	QWidget* createMatrixWidget();
+	QWidget* createSingleChannelGridWidget();
+	QWidget* createGridControlCell(LadspaControl* ladspaControl, QWidget* parent);
+	void applyFilter(const QString& text);
 
-	//! @brief Arranges widgets for the current controls in a grid/matrix layout.
-	//! @param parent The parent of all created widgets
-	//! @param gridLayout The layout into which the controls are organized
-	void arrangeControls(QWidget * parent, QGridLayout* gridLayout);
-
-	//! @brief Creates a widget that holds the widgets of the current controls in a matrix arrangement.
-	QWidget * createMatrixWidget();
-
-	LadspaControls * getLadspaControls() const;
+	LadspaControls* getLadspaControls() const;
 	ch_cnt_t getChannelCount() const;
 
-private:
-	QScrollArea* m_scrollArea;
-	LedCheckBox* m_stereoLink;
+	ParameterPanelScaffold* m_scaffold = nullptr;
+	ControlScrollArea* m_scrollArea = nullptr;
+	ControlLayout* m_singleChannelLayout = nullptr;
+	LedCheckBox* m_stereoLink = nullptr;
+	std::vector<MatrixRow> m_matrixRows;
 };
 
 } // namespace gui

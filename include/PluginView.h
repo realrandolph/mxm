@@ -42,6 +42,7 @@ public:
 	}
 
 	virtual bool isResizable() const { return false; }
+	virtual bool preservesAspectRatio() const { return true; }
 };
 
 } // namespace mxm::gui

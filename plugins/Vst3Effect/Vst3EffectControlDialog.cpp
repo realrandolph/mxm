@@ -24,13 +24,16 @@
 
 #include "Vst3EffectControlDialog.h"
 
+#include <QHBoxLayout>
 #include <QPushButton>
 #include <QVBoxLayout>
 
 #include "MxmPluginBridge.h"
 #include "MxmPluginEditor.h"
+#include "PluginParameterPanel.h"
 #include "Vst3Effect.h"
 #include "Vst3EffectControls.h"
+#include "embed.h"
 
 namespace mxm
 {
@@ -42,9 +45,13 @@ Vst3EffectControlDialog::Vst3EffectControlDialog(Vst3EffectControls* controls)
 	, m_controls(controls)
 {
 	auto* layout = new QVBoxLayout(this);
-	layout->setContentsMargins(8, 8, 8, 8);
+	layout->setContentsMargins(0, 0, 0, 0);
+	layout->setSpacing(0);
 
 	MxmPluginBridge* bridge = m_controls->vst3Effect()->bridge().get();
+	m_panel = new PluginParameterPanel(bridge, this);
+	layout->addWidget(m_panel, 1);
+
 	if (!bridge)
 	{
 		return;
@@ -52,13 +59,16 @@ Vst3EffectControlDialog::Vst3EffectControlDialog(Vst3EffectControls* controls)
 
 	if (bridge->hasGui())
 	{
-		m_toggleGuiButton = new QPushButton(tr("Show GUI"), this);
+		m_toggleGuiButton = PluginParameterPanel::createHeaderButton(
+			tr("Show GUI"), this,
+			tr("Open or close the plugin's native editor window"),
+			tr("Toggle native plugin GUI"));
 		m_toggleGuiButton->setCheckable(true);
+		m_toggleGuiButton->setChecked(false);
+		m_toggleGuiButton->setIcon(embed::getIconPixmap("zoom"));
 		connect(m_toggleGuiButton, &QPushButton::clicked, this, &Vst3EffectControlDialog::togglePluginUI);
-		layout->addWidget(m_toggleGuiButton);
+		m_panel->headerLayout()->addWidget(m_toggleGuiButton, 0);
 	}
-
-	layout->addStretch();
 }
 
 Vst3EffectControlDialog::~Vst3EffectControlDialog()
@@ -70,6 +80,7 @@ Vst3EffectControlDialog::~Vst3EffectControlDialog()
 		// being destroyed and touches m_toggleGuiButton, which may already have
 		// been deleted by that point.
 		disconnect(m_editor, nullptr, this, nullptr);
+		m_editor->setIdleSyncCallback(nullptr);
 		m_editor->close();
 		m_editor->deleteLater();
 	}
@@ -86,6 +97,7 @@ void Vst3EffectControlDialog::togglePluginUI()
 	if (!m_editor)
 	{
 		m_editor = new MxmPluginEditor(bridge->plugin(), this);
+		m_editor->setIdleSyncCallback([bridge]() { bridge->syncGuiThread(); });
 		connect(m_editor, &QWidget::destroyed, this, [this]()
 		{
 			m_editor = nullptr;

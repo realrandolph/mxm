@@ -73,37 +73,46 @@
 #ifndef MXM_GUI_CONTROL_LAYOUT_H
 #define MXM_GUI_CONTROL_LAYOUT_H
 
+#include <QHash>
 #include <QLayout>
-#include <QMultiMap>
+#include <QMap>
+#include <QPointer>
+#include <QScrollArea>
+#include <QString>
+#include <QStringList>
 #include <QStyle>
 
+#include "mxm_export.h"
+
+class QLabel;
 class QLayoutItem;
-class QLineEdit;
 
 
 namespace mxm::gui
 {
 
 /**
-	Layout for controls (models)
+	Layout for controls (models).
 
-	Originally token from Qt's FlowLayout example. Modified.
-
-	Features a search bar, as well as looking up widgets with string keys
-	Keys have to be provided in the widgets' objectNames
+	Arranges labeled plugin controls in an aligned, responsive multi-column grid
+	with optional case-insensitive name filtering and string-keyed lookup.
 */
-class ControlLayout : public QLayout
+class MXM_EXPORT ControlLayout : public QLayout
 {
 	Q_OBJECT
 
 	using ControlLayoutMap = QMap<QString, QLayoutItem*>;
 
 public:
+	static constexpr int MinWidth = 320;
+
 	explicit ControlLayout(QWidget *parent,
-		int margin = -1, int hSpacing = -1, int vSpacing = -1);
+		int margin = 6, int hSpacing = 4, int vSpacing = 6);
 	~ControlLayout() override;
 
 	void addItem(QLayoutItem *item) override;
+	//! Adds a control widget assigned to an optional plugin-declared group section.
+	void addControlWidget(QWidget* widget, const QString& group = {});
 	int horizontalSpacing() const;
 	int verticalSpacing() const;
 	Qt::Orientations expandingDirections() const override;
@@ -116,27 +125,51 @@ public:
 	void setGeometry(const QRect &rect) override;
 	QSize sizeHint() const override;
 	QLayoutItem *takeAt(int index) override;
-	//! remove focus from QLineEdit search bar
-	//! this may be useful if the mouse is outside the layout
-	void removeFocusFromSearchBar();
 
-private slots:
-	void onTextChanged(const QString&);
+	void setFilterText(const QString& text);
+	const QString& filterText() const { return m_filterText; }
+	void setGroupFilter(const QString& group);
+	const QString& groupFilter() const { return m_groupFilter; }
+	QStringList groups() const;
 
 private:
 	int doLayout(const QRect &rect, bool testOnly) const;
 	int smartSpacing(QStyle::PixelMetric pm) const;
+	QLabel* ensureGroupHeader(const QString& key, const QString& title, int depth) const;
+	void refreshFilter();
 	ControlLayoutMap::const_iterator pairAt(int index) const;
 
 	ControlLayoutMap m_itemMap;
+	QHash<QWidget*, QString> m_itemGroups;
+	QStringList m_groupOrder;
+	mutable QHash<QString, QPointer<QLabel>> m_groupHeaders;
+	QString m_filterText;
+	QString m_groupFilter;
 	int m_hSpace;
 	int m_vSpace;
-	// relevant dimension is width, as later, heightForWidth() will be called
-	// 400 looks good and is ~4 knobs in a row
-	constexpr const static int m_minWidth = 400;
-	QLineEdit* m_searchBar;
-	//! name of search bar, must be ASCII sorted before any alpha numerics
-	static constexpr const char* s_searchBarName = "!!searchBar!!";
+};
+
+/**
+	Frameless scroll container sized naturally to its control grid while
+	bounding default height so large plugin parameter banks scroll cleanly
+	instead of stretching their host window off-screen.
+*/
+class MXM_EXPORT ControlScrollArea : public QScrollArea
+{
+	Q_OBJECT
+
+public:
+	static constexpr int DefaultPreferredWidth = 380;
+	static constexpr int DefaultMaxHeight = 280;
+	static constexpr int MinViewportHeight = 180;
+
+	explicit ControlScrollArea(QWidget* parent = nullptr);
+
+	QSize sizeHint() const override;
+	QSize minimumSizeHint() const override;
+
+private:
+	int contentHeightForWidth(int width) const;
 };
 
 } // namespace mxm::gui

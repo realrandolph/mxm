@@ -31,6 +31,7 @@
 
 #include "AudioEngine.h"
 #include "Engine.h"
+#include "FontHelper.h"
 #include "InstrumentPlayHandle.h"
 #include "InstrumentTrack.h"
 #include "Lv2SubPluginFeatures.h"
@@ -96,8 +97,6 @@ Lv2Instrument::Lv2Instrument(InstrumentTrack *instrumentTrackArg,
 	});
 	updateBridgeOutputBus();
 
-	clearRunningNotes();
-
 	connect(instrumentTrack()->pitchRangeModel(), SIGNAL(dataChanged()),
 		this, SLOT(updatePitchRange()), Qt::DirectConnection);
 	connect(Engine::audioEngine(), &AudioEngine::sampleRateChanged,
@@ -124,19 +123,8 @@ Lv2Instrument::~Lv2Instrument()
 void Lv2Instrument::reload()
 {
 	Lv2ControlBase::reload();
-	clearRunningNotes();
 	if (auto* mixer = Engine::mixer()) { mixer->refreshPluginBusRoutes(); }
 	emit modelChanged();
-}
-
-
-
-
-void Lv2Instrument::clearRunningNotes()
-{
-#ifdef LV2_INSTRUMENT_USE_MIDI
-	for (int i = 0; i < NumKeys; ++i) { m_runningNotes[i] = 0; }
-#endif
 }
 
 
@@ -171,15 +159,6 @@ void Lv2Instrument::loadSettings(const QDomElement &that)
 
 
 
-void Lv2Instrument::loadFile(const QString &file)
-{
-	Lv2ControlBase::loadFile(file);
-}
-
-
-
-
-#ifdef LV2_INSTRUMENT_USE_MIDI
 bool Lv2Instrument::handleMidiEvent(
 	const MidiEvent &event, const TimePos &time, f_cnt_t offset)
 {
@@ -188,17 +167,6 @@ bool Lv2Instrument::handleMidiEvent(
 	handleMidiInputEvent(event, time, offset);
 	return true;
 }
-#endif
-
-
-
-
-// not yet working
-#ifndef LV2_INSTRUMENT_USE_MIDI
-void Lv2Instrument::playNote(NotePlayHandle *nph, SampleFrame*)
-{
-}
-#endif
 
 
 
@@ -257,12 +225,15 @@ Lv2InsView::Lv2InsView(Lv2Instrument *_instrument, QWidget *_parent) :
 	Lv2Instrument* instrument = castModel<Lv2Instrument>();
 	if (instrument->pluginBridge() && m_buttonLayout)
 	{
-		auto* routingButton = new QPushButton(tr("Plugin bus routing..."), this);
+		auto* routingButton = new QPushButton(tr("Routing..."), this);
+		routingButton->setFont(adjustedToPixelSize(routingButton->font(), SMALL_FONT_SIZE));
+		routingButton->setToolTip(tr("Configure plugin audio bus routing"));
+		routingButton->setAccessibleName(tr("Plugin bus routing"));
 		connect(routingButton, &QPushButton::clicked, this, [this, instrument]
 		{
 			showPluginBusRoutingDialog(this, instrument);
 		});
-		m_buttonLayout->addWidget(routingButton);
+		m_buttonLayout->addWidget(routingButton, 0);
 	}
 }
 

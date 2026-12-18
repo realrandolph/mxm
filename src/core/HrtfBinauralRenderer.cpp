@@ -61,6 +61,8 @@ auto speakerAngleForRole(SpeakerRole role, ch_cnt_t channelIndex) -> SpeakerAngl
 	case SpeakerRole::BackCenter:         return {180.f, 0.f, 0.72f, false};
 	case SpeakerRole::TopFrontLeft:       return {-45.f, +35.f, 0.76f, false};
 	case SpeakerRole::TopFrontRight:      return {+45.f, +35.f, 0.76f, false};
+	case SpeakerRole::TopMiddleLeft:      return {-90.f, +55.f, 0.78f, false};
+	case SpeakerRole::TopMiddleRight:     return {+90.f, +55.f, 0.78f, false};
 	case SpeakerRole::TopBackLeft:        return {-135.f, +35.f, 0.76f, false};
 	case SpeakerRole::TopBackRight:       return {+135.f, +35.f, 0.76f, false};
 	case SpeakerRole::Lfe:                return {0.f, 0.f, 0.50f, true};

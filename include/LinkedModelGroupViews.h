@@ -72,15 +72,19 @@ public:
 	//! Reconnect models if model changed
 	void modelChanged(LinkedModelGroup* linkedModelGroup);
 
+	int controlCount() const;
+	void setFilterText(const QString& text);
+	void setGroupFilter(const QString& group);
+	QStringList groups() const;
+
 protected:
 	//! Add a control to this widget
 	//! @warning This widget will own this control, do not free it
 	void addControl(Control* ctrl, const std::string &id,
-					const std::string& display, bool removable);
+					const std::string& display, bool removable,
+					const QString& group = {});
 
 	void removeControl(const QString &key);
-
-	void removeFocusFromSearchBar();
 
 private:
 	class LinkedModelGroup* m_model;

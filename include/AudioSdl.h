@@ -93,6 +93,7 @@ private:
 	void unregisterTrackInputPort(quint64 id) override;
 	auto inputSources() const -> std::vector<AudioInputSource> override;
 	void setTrackInputSource(quint64 id, const QStringList& endpointPorts) override;
+	void handleCaptureDeviceRemoved(Uint32 deviceId);
 	void checkDeviceRoutes();
 	static int sdlAudioEventWatch(void* data, SDL_Event* event);
 

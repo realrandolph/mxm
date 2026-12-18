@@ -53,6 +53,7 @@
 #include "Engine.h"
 #include "Plugin.h"
 #include "Lv2ControlBase.h"
+#include "WorkstationPaths.h"
 #include "Lv2Options.h"
 #include "PluginIssue.h"
 
@@ -77,6 +78,13 @@ struct Lv2Manager::PluginIndexState
 
 namespace
 {
+
+auto makeLilvWorld() -> Lv2Manager::WorldPtr
+{
+	return { lilv_world_new(), [](LilvWorld* world) {
+		if (world) { lilv_world_free(world); }
+	} };
+}
 
 constexpr int PluginIndexSchema = 1;
 
@@ -113,18 +121,6 @@ QString bundleMetadataFingerprint(const LilvPlugin* plugin)
 
 const std::set<std::string_view> Lv2Manager::unstablePlugins =
 {
-	// github.com/calf-studio-gear/calf, #278
-	"http://calf.sourceforge.net/plugins/Analyzer",
-	"http://calf.sourceforge.net/plugins/BassEnhancer",
-	"http://calf.sourceforge.net/plugins/CompensationDelay",
-	"http://calf.sourceforge.net/plugins/Crusher",
-	"http://calf.sourceforge.net/plugins/Exciter",
-	"http://calf.sourceforge.net/plugins/Saturator",
-	"http://calf.sourceforge.net/plugins/StereoTools",
-	"http://calf.sourceforge.net/plugins/TapeSimulator",
-	"http://calf.sourceforge.net/plugins/TransientDesigner",
-	"http://calf.sourceforge.net/plugins/Vinyl",
-
 	// https://gitlab.com/drobilla/blop-lv2/-/issues/3
 	"http://drobilla.net/plugins/blop/pulse",
 	"http://drobilla.net/plugins/blop/sawtooth",
@@ -235,8 +231,8 @@ Lv2Manager::Lv2Manager() :
 	const char* dbgStr = getenv("MXM_LV2_DEBUG");
 	m_debug = (dbgStr && *dbgStr);
 
-	m_world = lilv_world_new();
-	lilv_world_load_all(m_world);
+	m_world = makeLilvWorld();
+	loadWorld();
 
 	m_supportedFeatureURIs.insert(LV2_URID__map);
 	m_supportedFeatureURIs.insert(LV2_URID__unmap);
@@ -267,7 +263,47 @@ Lv2Manager::Lv2Manager() :
 
 Lv2Manager::~Lv2Manager()
 {
-	lilv_world_free(m_world);
+	m_world.reset();
+}
+
+void Lv2Manager::loadWorld()
+{
+	// Load MXM-configured additional LV2 roots, then let lilv perform its
+	// normal discovery so its built-in default LV2_PATH or the LV2_PATH
+	// environment variable is preserved.
+	const QStringList additional = WorkstationPaths::instance().additionalPaths(LibraryCategory::Lv2);
+	for (const QString& root : additional)
+	{
+		const QDir dir(root);
+		if (!dir.exists()) { continue; }
+		const QFileInfoList entries = dir.entryInfoList(
+			QDir::Dirs | QDir::NoDotAndDotDot);
+		for (const QFileInfo& entry : entries)
+		{
+			if (!QFileInfo(entry.absoluteFilePath() + QStringLiteral("/manifest.ttl")).isFile())
+			{
+				continue;
+			}
+			const QByteArray bundlePath =
+				(entry.absoluteFilePath() + QStringLiteral("/")).toLocal8Bit();
+			AutoLilvNode bundleUri(lilv_new_file_uri(m_world.get(), nullptr, bundlePath.constData()));
+			if (!bundleUri) { continue; }
+			lilv_world_load_bundle(m_world.get(), bundleUri.get());
+		}
+	}
+	lilv_world_load_all(m_world.get());
+}
+
+void Lv2Manager::rescan()
+{
+	m_pluginIndexState.reset();
+	m_lv2InfoMap.clear();
+	m_pluginsReady = false;
+	// Keep the previous world alive through any live Lv2ControlBase instances;
+	// it is freed automatically when the last control referencing it is gone.
+	m_world = makeLilvWorld();
+	loadWorld();
+	initPlugins();
 }
 
 
@@ -275,7 +311,7 @@ Lv2Manager::~Lv2Manager()
 
 AutoLilvNode Lv2Manager::uri(const char *uriStr)
 {
-	return AutoLilvNode(lilv_new_uri(m_world, uriStr));
+	return AutoLilvNode(lilv_new_uri(m_world.get(), uriStr));
 }
 
 
@@ -287,7 +323,15 @@ const LilvPlugin *Lv2Manager::getPlugin(const std::string &uri)
 	if (itr != m_lv2InfoMap.end()) { return itr->second.plugin(); }
 	if (m_pluginsReady) { return nullptr; }
 	AutoLilvNode pluginUri = this->uri(uri.c_str());
-	return lilv_plugins_get_by_uri(lilv_world_get_all_plugins(m_world), pluginUri.get());
+	return lilv_plugins_get_by_uri(lilv_world_get_all_plugins(m_world.get()), pluginUri.get());
+}
+
+
+std::pair<const LilvPlugin*, Lv2Manager::WorldPtr> Lv2Manager::getPluginForInstance(
+	const QString& uri)
+{
+	auto world = m_world;
+	return { getPlugin(uri), std::move(world) };
 }
 
 
@@ -322,7 +366,7 @@ void Lv2Manager::beginPluginIndexing()
 	m_pluginIndexState = std::make_unique<PluginIndexState>();
 	PluginIndexState& state = *m_pluginIndexState;
 	state.timer.start();
-	const LilvPlugins* plugins = lilv_world_get_all_plugins(m_world);
+	const LilvPlugins* plugins = lilv_world_get_all_plugins(m_world.get());
 	LILV_FOREACH(plugins, itr, plugins)
 	{
 		state.plugins.push_back(lilv_plugins_get(plugins, itr));
@@ -386,11 +430,13 @@ bool Lv2Manager::indexPluginBatch(std::size_t maxPlugins)
 		Plugin::Type type;
 		bool valid;
 		bool isBlocked;
+		QString diagnostic;
 		if (cacheHit)
 		{
 			type = static_cast<Plugin::Type>(cachedType);
 			valid = cached.value("valid").toBool();
 			isBlocked = cached.value("blocked").toBool();
+			diagnostic = cached.value("diagnostic").toString();
 		}
 		else
 		{
@@ -402,6 +448,15 @@ bool Lv2Manager::indexPluginBatch(std::size_t maxPlugins)
 			valid = issues.empty();
 			isBlocked = std::any_of(issues.begin(), issues.end(),
 				[](const PluginIssue& issue) { return issue.type() == PluginIssueType::Blocked; });
+			if (!issues.empty())
+			{
+				QStringList parts;
+				for (const PluginIssue& issue : issues)
+				{
+					parts << issue.description();
+				}
+				diagnostic = parts.join(QStringLiteral("; "));
+			}
 			if (m_debug && !issues.empty())
 			{
 				qDebug() << "Lv2 plugin" << qStringFromPluginNode(curPlug, lilv_plugin_get_name)
@@ -416,10 +471,11 @@ bool Lv2Manager::indexPluginBatch(std::size_t maxPlugins)
 			record.insert("type", static_cast<int>(type));
 			record.insert("valid", valid);
 			record.insert("blocked", isBlocked);
+			if (!diagnostic.isEmpty()) { record.insert("diagnostic", diagnostic); }
 			state.updatedPlugins.insert(QString::fromStdString(pluginUri), record);
 		}
 
-		Lv2Info info(curPlug, type, valid);
+		Lv2Info info(curPlug, type, valid, isBlocked, diagnostic);
 
 		m_lv2InfoMap[pluginUri] = std::move(info);
 		if (valid) { ++state.pluginsLoaded; }
@@ -501,7 +557,7 @@ bool Lv2Manager::isFeatureSupported(const char *featName) const
 AutoLilvNodes Lv2Manager::findNodes(const LilvNode *subject,
 	const LilvNode *predicate, const LilvNode *object)
 {
-	return AutoLilvNodes(lilv_world_find_nodes (m_world, subject, predicate, object));
+	return AutoLilvNodes(lilv_world_find_nodes (m_world.get(), subject, predicate, object));
 }
 
 
@@ -522,7 +578,7 @@ bool Lv2Manager::wantUi()
 bool Lv2Manager::isSubclassOf(const LilvPluginClass* pluginClass, const char* classUri)
 {
 	AutoLilvNode targetUri = uri(classUri);
-	const LilvPluginClasses* classes = lilv_world_get_plugin_classes(m_world);
+	const LilvPluginClasses* classes = lilv_world_get_plugin_classes(m_world.get());
 	while (pluginClass)
 	{
 		if (lilv_node_equals(lilv_plugin_class_get_uri(pluginClass), targetUri.get()))

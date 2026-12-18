@@ -38,6 +38,7 @@ namespace gui
 {
 
 class MxmPluginEditor;
+class PluginParameterPanel;
 
 class Vst3InstrumentView : public InstrumentView
 {
@@ -46,10 +47,14 @@ public:
 	Vst3InstrumentView(Vst3Instrument* instrument, QWidget* parent);
 	~Vst3InstrumentView() override;
 
+	bool isResizable() const override { return true; }
+	bool preservesAspectRatio() const override { return false; }
+
 private:
 	void togglePluginUI();
 
 	Vst3Instrument* m_instrument;
+	PluginParameterPanel* m_panel = nullptr;
 	QPushButton* m_toggleGuiButton = nullptr;
 	QPushButton* m_routingButton = nullptr;
 	MxmPluginEditor* m_editor = nullptr;

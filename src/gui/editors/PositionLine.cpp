@@ -60,35 +60,36 @@ void PositionLine::paintEvent(QPaintEvent* pe)
 	// If width is 1, we don't need a gradient
 	if (width() == 1)
 	{
-		c.setAlpha(153);
-		p.fillRect(rect(), c);
+		c.setAlpha(220);
+		p.fillRect(rect(), c.lighter(118));
 	}
 	// If width > 1, we need the gradient
 	else
 	{
-		// Create the gradient trail behind the line
+		// Create the luminous neon glow trail behind the line
 		QLinearGradient gradient(rect().bottomLeft(), rect().bottomRight());
 		qreal w = (width() - 1.0) / width();
 
-		// If gradient is enabled, we're in focus and we're playing, enable gradient
+		// If gradient is enabled, we're in focus and we're playing, widen the luminous tail
 		if (m_hasTailGradient &&
 			Engine::getSong()->isPlaying() &&
 			(Engine::getSong()->playMode() == m_playMode))
 		{
-			c.setAlpha(60);
+			c.setAlpha(95);
 			gradient.setColorAt(w, c);
 		}
 		else
 		{
-			c.setAlpha(0);
+			c.setAlpha(42);
 			gradient.setColorAt(w, c);
 		}
 
 		// Fill in the remaining parts
 		c.setAlpha(0);
 		gradient.setColorAt(0, c);
-		c.setAlpha(153);
-		gradient.setColorAt(1, c);
+		QColor core = c.lighter(125);
+		core.setAlpha(235);
+		gradient.setColorAt(1, core);
 
 		// Fill line
 		p.fillRect(rect(), gradient);

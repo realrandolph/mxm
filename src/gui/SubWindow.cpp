@@ -30,7 +30,7 @@
 
 #include <algorithm>
 
-#include <QGraphicsDropShadowEffect>
+#include <QEvent>
 #include <QGuiApplication>
 #include <QLabel>
 #include <QLayout>
@@ -44,6 +44,7 @@
 #include <QWindow>
 
 #include "ConfigManager.h"
+#include "UiTheme.h"
 #include "embed.h"
 
 namespace mxm::gui
@@ -52,26 +53,23 @@ namespace mxm::gui
 
 SubWindow::SubWindow(QWidget* parent, Qt::WindowFlags windowFlags)
 	: QMdiSubWindow{parent, windowFlags}
-	, m_buttonSize{17, 17}
+	, m_buttonSize{20, 20}
 	, m_titleBarHeight{titleBarHeight()}
 	, m_hasFocus{false}
 	, m_isDetachable{true}
 {
-	// initialize the tracked geometry to whatever Qt thinks the normal geometry currently is.
-	// this should always work, since QMdiSubWindows will not start as maximized
 	m_trackedNormalGeom = normalGeometry();
 
-	// inits the colors
-	m_activeColor = Qt::SolidPattern;
-	m_textShadowColor = Qt::black;
-	m_borderColor = Qt::black;
+	m_activeColor = theme::elevatedBg();
+	m_textShadowColor = Qt::transparent;
+	m_borderColor = theme::hairline();
 
-	// close, maximize, restore, and detach buttons
 	auto createButton = [this](std::string_view iconName, const QString& tooltip) -> QPushButton* {
 		auto button = new QPushButton{embed::getIconPixmap(iconName), QString{}, this};
+		button->setIconSize(QSize(12, 12));
 		button->resize(m_buttonSize);
 		button->setFocusPolicy(Qt::NoFocus);
-		button->setCursor(Qt::ArrowCursor);
+		button->setCursor(Qt::PointingHandCursor);
 		button->setAttribute(Qt::WA_NoMousePropagation);
 		button->setToolTip(tooltip);
 		return button;
@@ -88,54 +86,73 @@ SubWindow::SubWindow(QWidget* parent, Qt::WindowFlags windowFlags)
 	m_detachBtn = createButton("detach", tr("Detach"));
 	connect(m_detachBtn, &QPushButton::clicked, this, &SubWindow::detach);
 
-	// QLabel for the window title and the shadow effect
-	m_shadow = new QGraphicsDropShadowEffect();
-	m_shadow->setColor( m_textShadowColor );
-	m_shadow->setXOffset( 1 );
-	m_shadow->setYOffset( 1 );
-
-	m_windowTitle = new QLabel( this );
-	m_windowTitle->setFocusPolicy( Qt::NoFocus );
-	m_windowTitle->setAttribute( Qt::WA_TransparentForMouseEvents, true );
-	m_windowTitle->setGraphicsEffect( m_shadow );
+	m_windowTitle = new QLabel(this);
+	m_windowTitle->setFocusPolicy(Qt::NoFocus);
+	m_windowTitle->setAttribute(Qt::WA_TransparentForMouseEvents, true);
 
 	layout()->setSizeConstraint(QLayout::SetMinAndMaxSize);
 
-	// Disable the minimize button and make sure that the custom window hint is set
 	setWindowFlags((this->windowFlags() & ~Qt::WindowMinimizeButtonHint) | Qt::CustomizeWindowHint);
 
 	connect(mdiArea(), &QMdiArea::subWindowActivated, this, &SubWindow::focusChanged);
 }
 
-
-
-
-void SubWindow::paintEvent( QPaintEvent * )
+void SubWindow::paintEvent(QPaintEvent*)
 {
-	// Don't paint any of the other stuff if the sub window is maximized
-	// so that only its child content is painted.
 	if (isMaximized()) { return; }
 
-	QPainter p( this );
-	QRect rect( 0, 0, width(), m_titleBarHeight );
+	QPainter p(this);
+	p.setRenderHint(QPainter::Antialiasing, true);
 
-	const bool isActive = windowState() & Qt::WindowActive;
+	const QRect titleRect(0, 0, width(), m_titleBarHeight);
+	const bool isActive = (windowState() & Qt::WindowActive) != 0;
 
-	p.fillRect( rect, isActive ? activeColor() : p.pen().brush() );
+	// Matte obsidian titlebar header
+	p.fillRect(titleRect, isActive ? activeColor() : QBrush(theme::chassisBg()));
 
-	// window border
-	p.setPen( borderColor() );
-
-	// bottom, left, and right lines
-	p.drawLine( 0, height() - 1, width(), height() - 1 );
-	p.drawLine( 0, m_titleBarHeight, 0, height() - 1 );
-	p.drawLine( width() - 1, m_titleBarHeight, width() - 1, height() - 1 );
-
-	// window icon
-	if( widget() )
+	if (isActive)
 	{
-		QPixmap winicon( widget()->windowIcon().pixmap( m_buttonSize ) );
-		p.drawPixmap( 3, 3, m_buttonSize.width(), m_buttonSize.height(), winicon );
+		// Subtle ambient neon wash under top edge
+		QLinearGradient wash(0, 0, 0, m_titleBarHeight);
+		wash.setColorAt(0.0, theme::withAlpha(theme::neonCyan(), 34));
+		wash.setColorAt(0.6, Qt::transparent);
+		p.fillRect(titleRect, wash);
+
+		// Glowing cyber-neon top edge strip (Cyan -> Violet -> Magenta) + downward light spill
+		QLinearGradient edgeGrad(0, 0, width(), 0);
+		edgeGrad.setColorAt(0.0, theme::neonCyan().lighter(120));
+		edgeGrad.setColorAt(0.7, theme::synthViolet().lighter(115));
+		edgeGrad.setColorAt(1.0, theme::neonMagenta().lighter(115));
+		p.fillRect(QRectF(0, 0, width(), 2.0), edgeGrad);
+
+		QLinearGradient spillGrad(0, 2, 0, 12);
+		spillGrad.setColorAt(0.0, theme::withAlpha(theme::neonCyan(), 58));
+		spillGrad.setColorAt(0.5, theme::withAlpha(theme::neonCyan(), 18));
+		spillGrad.setColorAt(1.0, Qt::transparent);
+		p.fillRect(QRectF(1, 2, width() - 2, 10), spillGrad);
+	}
+
+	// Bottom separator below titlebar
+	p.setPen(isActive ? theme::withAlpha(theme::neonCyan(), 110) : theme::hairline());
+	p.drawLine(0, m_titleBarHeight - 1, width() - 1, m_titleBarHeight - 1);
+
+	// Outer crisp hairline frame with luminous active cyan edge
+	p.setPen(isActive ? theme::withAlpha(theme::neonCyan(), 175) : borderColor());
+	p.drawLine(0, height() - 1, width() - 1, height() - 1);
+	p.drawLine(0, isActive ? 2 : 0, 0, height() - 1);
+	p.drawLine(width() - 1, isActive ? 2 : 0, width() - 1, height() - 1);
+	if (!isActive)
+	{
+		p.drawLine(0, 0, width() - 1, 0);
+	}
+
+	// Upright HiDPI window icon centered vertically
+	if (widget())
+	{
+		constexpr int iconDim = 16;
+		const int iconY = (m_titleBarHeight - iconDim) / 2;
+		const QPixmap winIcon = widget()->windowIcon().pixmap(QSize(iconDim, iconDim));
+		p.drawPixmap(6, iconY, iconDim, iconDim, winIcon);
 	}
 }
 
@@ -144,11 +161,25 @@ void SubWindow::paintEvent( QPaintEvent * )
 
 void SubWindow::changeEvent( QEvent *event )
 {
+	Qt::WindowStates oldState = Qt::WindowNoState;
+	if (event->type() == QEvent::WindowStateChange)
+	{
+		oldState = static_cast<QWindowStateChangeEvent*>(event)->oldState();
+	}
+
 	QMdiSubWindow::changeEvent( event );
 
 	if( event->type() == QEvent::WindowTitleChange )
 	{
 		adjustTitleBar();
+	}
+	else if (event->type() == QEvent::WindowStateChange)
+	{
+		const auto stateMask = Qt::WindowMinimized | Qt::WindowMaximized | Qt::WindowFullScreen;
+		if ((windowState() & stateMask) != (oldState & stateMask))
+		{
+			notifyUserGeometryChanged();
+		}
 	}
 }
 
@@ -186,30 +217,6 @@ void SubWindow::showEvent(QShowEvent* e)
 
 
 
-bool SubWindow::isDetachable() const
-{
-	return m_isDetachable;
-}
-
-
-
-
-void SubWindow::setDetachable(bool on)
-{
-	m_isDetachable = on;
-}
-
-
-
-
-bool SubWindow::isDetached() const
-{
-	return widget()->windowFlags().testFlag(Qt::Window);
-}
-
-
-
-
 void SubWindow::setDetached(bool on)
 {
 	if (on) { detach(); }
@@ -225,68 +232,6 @@ void SubWindow::elideText( QLabel *label, QString text )
 	int width = label->width() - 2;
 	QString clippedText = metrix.elidedText( text, Qt::ElideRight, width );
 	label->setText( clippedText );
-}
-
-
-
-
-/**
- * @brief SubWindow::getTrueNormalGeometry
- * 
- *  same as QWidet::normalGeometry, but works properly under X11
- *  see https://bugreports.qt.io/browse/QTBUG-256
- */
-QRect SubWindow::getTrueNormalGeometry() const
-{
-	return m_trackedNormalGeom;
-}
-
-
-
-
-QBrush SubWindow::activeColor() const
-{
-	return m_activeColor;
-}
-
-
-
-
-QColor SubWindow::textShadowColor() const
-{
-	return m_textShadowColor;
-}
-
-
-
-
-QColor SubWindow::borderColor() const
-{
-	return m_borderColor;
-}
-
-
-
-
-void SubWindow::setActiveColor( const QBrush & b )
-{
-	m_activeColor = b;
-}
-
-
-
-
-void SubWindow::setTextShadowColor( const QColor & c )
-{
-	m_textShadowColor = c;
-}
-
-
-
-
-void SubWindow::setBorderColor( const QColor &c )
-{
-	m_borderColor = c;
 }
 
 
@@ -397,15 +342,39 @@ void SubWindow::updateTitleBar()
 	adjustTitleBar();
 }
 
-
-void SubWindow::moveEvent( QMoveEvent * event )
+void SubWindow::setProgrammaticGeometry(const QRect& rect)
 {
-	QMdiSubWindow::moveEvent( event );
-	// if the window was moved and ISN'T minimized/maximized/fullscreen,
-	// then save the current position
-	if( !isMaximized() && !isMinimized() && !isFullScreen() )
+	m_programmaticGeometry = true;
+	setGeometry(rect);
+	m_trackedNormalGeom = geometry();
+	m_programmaticGeometry = false;
+}
+
+void SubWindow::setProgrammaticWindowState(Qt::WindowStates state)
+{
+	const bool wasProgrammatic = m_programmaticGeometry;
+	m_programmaticGeometry = true;
+	setWindowState(state);
+	m_programmaticGeometry = wasProgrammatic;
+}
+
+bool SubWindow::isNormalWindowState() const
+{
+	return !isMaximized() && !isMinimized() && !isFullScreen();
+}
+
+void SubWindow::notifyUserGeometryChanged()
+{
+	if (!m_programmaticGeometry && isVisible()) { emit userGeometryChanged(); }
+}
+
+void SubWindow::moveEvent(QMoveEvent* event)
+{
+	QMdiSubWindow::moveEvent(event);
+	if (isNormalWindowState())
 	{
-		m_trackedNormalGeom.moveTopLeft( event->pos() );
+		m_trackedNormalGeom.moveTopLeft(event->pos());
+		notifyUserGeometryChanged();
 	}
 }
 
@@ -418,31 +387,23 @@ void SubWindow::adjustTitleBar()
 	// might show up behind the actual maximized content of the child widget.
 	if (isMaximized())
 	{
-		m_closeBtn->hide();
-		m_maximizeBtn->hide();
-		m_restoreBtn->hide();
+		for (QPushButton* button : {m_closeBtn, m_maximizeBtn, m_restoreBtn}) { button->hide(); }
 		m_windowTitle->hide();
-
 		return;
 	}
 
 	// The sub window is not maximized, i.e. the title must be shown
 	// as well as some buttons.
-
-	// Title adjustments
+	for (QPushButton* button : {m_maximizeBtn, m_restoreBtn, m_detachBtn}) { button->hide(); }
 	m_windowTitle->show();
-
-	// button adjustments
-	m_maximizeBtn->hide();
-	m_restoreBtn->hide();
-	m_detachBtn->hide();
 	m_closeBtn->show();
 
-	const int rightSpace = 3;
-	const int buttonGap = 1;
-	const int menuButtonSpace = 24;
+	const int rightSpace = 4;
+	const int buttonGap = 2;
+	const int menuButtonSpace = 28;
+	const int buttonY = std::max(2, (m_titleBarHeight - m_buttonSize.height()) / 2);
 
-	auto buttonPos = QPoint{width() - rightSpace - m_buttonSize.width(), 3};
+	auto buttonPos = QPoint{width() - rightSpace - m_buttonSize.width(), buttonY};
 	const auto buttonStep = QPoint{m_buttonSize.width() + buttonGap, 0};
 
 	// the buttonBarWidth depends on the number of buttons.
@@ -483,25 +444,15 @@ void SubWindow::adjustTitleBar()
 		buttonBarWidth = buttonBarWidth + m_buttonSize.width() + buttonGap;
 	}
 
-	if( widget() )
+	if (widget())
 	{
-		// title QLabel adjustments
-		m_windowTitle->setAlignment( Qt::AlignHCenter );
-		m_windowTitle->setFixedWidth( widget()->width() - ( menuButtonSpace + buttonBarWidth ) );
-		m_windowTitle->move( menuButtonSpace,
-			( m_titleBarHeight / 2 ) - ( m_windowTitle->sizeHint().height() / 2 ) - 1 );
+		const int availTitleW = std::max(24, width() - menuButtonSpace - buttonBarWidth - 8);
+		m_windowTitle->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+		m_windowTitle->setFixedSize(isMinimized() ? 120 : availTitleW, m_titleBarHeight - 2);
+		m_windowTitle->move(menuButtonSpace, 1);
 
-		// if minimized we can't use widget()->width(). We have to hard code the width,
-		// as the width of all minimized windows is the same.
-		if( isMinimized() )
-		{
-			m_windowTitle->setFixedWidth( 120 );
-		}
-
-		// truncate the label string if the window is to small. Adds "..."
-		elideText( m_windowTitle, widget()->windowTitle() );
-		m_windowTitle->setTextInteractionFlags( Qt::NoTextInteraction );
-		m_windowTitle->adjustSize();
+		elideText(m_windowTitle, widget()->windowTitle());
+		m_windowTitle->setTextInteractionFlags(Qt::NoTextInteraction);
 	}
 }
 
@@ -533,9 +484,10 @@ void SubWindow::resizeEvent( QResizeEvent * event )
 
 	// if the window was resized and ISN'T minimized/maximized/fullscreen,
 	// then save the current size
-	if( !isMaximized() && !isMinimized() && !isFullScreen() )
+	if (isNormalWindowState())
 	{
-		m_trackedNormalGeom.setSize( event->size() );
+		m_trackedNormalGeom.setSize(event->size());
+		notifyUserGeometryChanged();
 	}
 }
 
@@ -554,24 +506,22 @@ bool SubWindow::eventFilter(QObject* obj, QEvent* event)
 		case QEvent::Close:
 			if (isDetached())
 			{
-				QString detachBehavior = ConfigManager::inst()->value("ui", "detachbehavior", "show");
+				const QString detachBehavior = ConfigManager::inst()->value("ui", "detachbehavior", "show");
 				if (detachBehavior == "show")
 				{
 					attach();
 					event->ignore();
 					return true;
 				}
-				else if (detachBehavior == "hide")
+				if (detachBehavior == "hide")
 				{
 					attach();
 					hide();
 					event->ignore();
-					return QMdiSubWindow::eventFilter(obj, event);
 				}
 				else if (detachBehavior == "detached")
 				{
 					event->accept();
-					return QMdiSubWindow::eventFilter(obj, event);
 				}
 			}
 			else

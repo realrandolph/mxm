@@ -53,6 +53,10 @@ public:
 	// length of the declicking fade in
 	f_cnt_t m_fadeInLength;
 
+	// per-note smoothed L/R volume gains used by InstrumentTrack::processAudioBuffer
+	float m_smoothedGain[DEFAULT_CHANNELS] = {0.f, 0.f};
+	bool m_hasSmoothedGain = false;
+
 	// specifies origin of NotePlayHandle
 	enum class Origin
 	{
@@ -115,7 +119,7 @@ public:
 	/*! Returns whether playback of note is finished and thus handle can be deleted */
 	bool isFinished() const override
 	{
-		return m_released && framesLeft() <= 0;
+		return m_muted || (m_released && framesLeft() <= 0);
 	}
 
 	/*! Returns number of frames left for playback */
@@ -330,6 +334,7 @@ private:
 	Origin m_origin;
 
 	bool m_frequencyNeedsUpdate;				// used to update pitch
+	Track::MuteGroupChoke m_choke;				// mute-group choke snapshot
 } ;
 
 

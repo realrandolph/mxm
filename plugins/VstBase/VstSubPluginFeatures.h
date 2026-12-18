@@ -1,10 +1,10 @@
 /*
- * LadspaControlDialog.h - dialog for displaying and editing control port
- *                         values for LADSPA plugins
+ * VstSubPluginFeatures.h - derivation from
+ *                          Plugin::Descriptor::SubPluginFeatures for
+ *                          hosting VST-plugins
  *
- * Copyright (c) 2006-2008 Danny McRae <khjklujn/at/users.sourceforge.net>
- * Copyright (c) 2009 Tobias Doerffel <tobydox/at/users.sourceforge.net>
- * 
+ * Copyright (c) 2006-2009 Tobias Doerffel <tobydox/at/users.sourceforge.net>
+ *
  * This file is part of MXM (Musica ex Machina), a fork of LMMS - https://lmms.io
  *
  * This program is free software; you can redistribute it and/or
@@ -24,47 +24,30 @@
  *
  */
 
-#ifndef LADSPA_CONTROL_DIALOG_H
-#define LADSPA_CONTROL_DIALOG_H
+#ifndef _VST_SUBPLUGIN_FEATURES_H
+#define _VST_SUBPLUGIN_FEATURES_H
 
-#include "EffectControlDialog.h"
-
-
-class QHBoxLayout;
+#include "Plugin.h"
+#include "vstbase_export.h"
 
 namespace mxm
 {
 
-class LadspaControls;
-
-
-namespace gui
+class VSTBASE_EXPORT VstSubPluginFeatures : public Plugin::Descriptor::SubPluginFeatures
 {
-
-
-class LedCheckBox;
-
-
-class LadspaControlDialog : public EffectControlDialog
-{
-	Q_OBJECT
 public:
-	LadspaControlDialog( LadspaControls * _ctl );
-	~LadspaControlDialog() override = default;
+	VstSubPluginFeatures( Plugin::Type _type );
 
+	void fillDescriptionWidget( QWidget * _parent,
+											const Key * _key ) const override;
 
-private slots:
-	void updateEffectView( mxm::LadspaControls * _ctl );
+	void listSubPluginKeys( const Plugin::Descriptor * _desc,
+											KeyList & _kl ) const override;
 
-
-private:
-	QHBoxLayout * m_effectLayout;
-	LedCheckBox * m_stereoLink;
-
+	QString displayName( const Key & _k ) const override;
+	QString description( const Key & _k ) const override;
 } ;
 
-
-} // namespace gui
 
 } // namespace mxm
 

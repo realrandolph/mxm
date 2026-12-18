@@ -38,19 +38,17 @@ TimeDisplayWidget::TimeDisplayWidget() :
 	QWidget(),
 	m_displayMode( DisplayMode::MinutesSeconds ),
 	m_spinBoxesLayout( this ),
-	m_majorLCD( 4, this ),
-	m_minorLCD( 2, this ),
-	m_milliSecondsLCD( 3, this )
+	m_majorLCD( 4, QStringLiteral("19amber"), this ),
+	m_minorLCD( 2, QStringLiteral("19amber"), this ),
+	m_milliSecondsLCD( 3, QStringLiteral("19amber"), this )
 {
-	m_spinBoxesLayout.setSpacing( 0 );
+	m_spinBoxesLayout.setSpacing( 2 );
 	m_spinBoxesLayout.setContentsMargins(0, 0, 0, 0);
 	m_spinBoxesLayout.addWidget( &m_majorLCD );
 	m_spinBoxesLayout.addWidget( &m_minorLCD );
 	m_spinBoxesLayout.addWidget( &m_milliSecondsLCD );
 
-	setMaximumHeight( 32 );
-
-	setToolTip(tr("Time units"));
+	setToolTip(tr("Time units (click to toggle MIN:SEC / BAR:BEAT)"));
 
 	// update labels of LCD spinboxes
 	setDisplayMode( m_displayMode );

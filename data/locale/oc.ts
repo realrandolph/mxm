@@ -9981,32 +9981,6 @@ Please make sure you have write permission to the file and the directory contain
     </message>
 </context>
 <context>
-    <name>mxm::gui::LadspaControlDialog</name>
-    <message>
-        <location filename="../../plugins/LadspaEffect/LadspaControlDialog.cpp" line="61"/>
-        <source>Link Channels</source>
-        <translation type="unfinished"/>
-    </message>
-    <message>
-        <location filename="../../plugins/LadspaEffect/LadspaControlDialog.cpp" line="92"/>
-        <source>Channel </source>
-        <translation>Canal</translation>
-    </message>
-</context>
-<context>
-    <name>mxm::gui::LadspaControlView</name>
-    <message>
-        <location filename="../../src/gui/LadspaControlView.cpp" line="55"/>
-        <source>Link channels</source>
-        <translation type="unfinished"/>
-    </message>
-    <message>
-        <location filename="../../src/gui/LadspaControlView.cpp" line="105"/>
-        <source>Value:</source>
-        <translation type="unfinished"/>
-    </message>
-</context>
-<context>
     <name>mxm::gui::LadspaDescription</name>
     <message>
         <location filename="../../plugins/LadspaBrowser/LadspaDescription.cpp" line="83"/>

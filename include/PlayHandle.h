@@ -178,6 +178,8 @@ public:
 	SampleFrame* buffer();
 
 private:
+	friend class AudioBusHandle;
+
 	Type m_type;
 	f_cnt_t m_offset;
 	QThread* m_affinity;
@@ -187,6 +189,7 @@ private:
 	bool m_usesBuffer;
 	bool m_notifyBusOnComplete = false;
 	AudioBusHandle* m_audioBusHandle;
+	PlayHandle* m_busNext = nullptr;
 } ;
 
 using PlayHandleList = QList<PlayHandle*>;

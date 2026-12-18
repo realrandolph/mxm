@@ -146,7 +146,7 @@ private slots:
 		expect(10,
 			{SpeakerRole::FrontLeft, SpeakerRole::FrontRight, SpeakerRole::FrontCenter, SpeakerRole::Lfe,
 				SpeakerRole::BackLeft, SpeakerRole::BackRight, SpeakerRole::SideLeft, SpeakerRole::SideRight,
-				SpeakerRole::TopFrontLeft, SpeakerRole::TopFrontRight});
+				SpeakerRole::TopMiddleLeft, SpeakerRole::TopMiddleRight});
 
 		// Channel counts without a standard layout have no roles at all
 		for (const auto channels : {ch_cnt_t{9}, ch_cnt_t{11}, ch_cnt_t{12}})
@@ -193,9 +193,12 @@ private slots:
 	//! Layouts without a named form round trip through their role list
 	void RoundTrip_RoleList()
 	{
-		const auto layout = AudioChannelLayout::standard(3);
+		QCOMPARE(AudioChannelLayout::standard(3).toString(), QStringLiteral("3.0"));
+		QVERIFY(AudioChannelLayout::fromString(QStringLiteral("3.0")) == AudioChannelLayout::standard(3));
+
+		const auto layout = AudioChannelLayout{3, {SpeakerRole::FrontLeft, SpeakerRole::FrontRight, SpeakerRole::Lfe}};
 		QVERIFY(layout.hasKnownRoles());
-		QCOMPARE(layout.toString(), QStringLiteral("roles:FL,FR,FC"));
+		QCOMPARE(layout.toString(), QStringLiteral("roles:FL,FR,LFE"));
 
 		const auto parsed = AudioChannelLayout::fromString(layout.toString());
 		QVERIFY(parsed == layout);
@@ -542,14 +545,14 @@ private slots:
 		src[3] = 4.f; // LFE
 		src[4] = 5.f; // BL
 		src[5] = 6.f; // BR
-		src[8] = 7.f; // TFL
-		src[9] = 8.f; // TFR
+		src[8] = 7.f; // TML (overhead middle left)
+		src[9] = 8.f; // TMR (overhead middle right)
 
 		auto dst = std::vector<float>(6, 0.f);
 		addFrameConverted(src.data(), srcLayout, dst.data(), dstLayout, 1.0f);
 
-		const auto expectedFL = 1.f + (7.f + 8.f) * CentreAndSurroundGain;
-		const auto expectedFR = 2.f + (7.f + 8.f) * CentreAndSurroundGain;
+		const auto expectedFL = 1.f + 7.f * CentreAndSurroundGain;
+		const auto expectedFR = 2.f + 8.f * CentreAndSurroundGain;
 
 		QVERIFY2(isClose(dst[0], expectedFL),
 			qPrintable(QStringLiteral("FL %1 expected %2").arg(dst[0]).arg(expectedFL)));
@@ -559,6 +562,40 @@ private slots:
 		QVERIFY(isClose(dst[3], 4.f)); // LFE mapped
 		QVERIFY(isClose(dst[4], 5.f)); // BL mapped
 		QVERIFY(isClose(dst[5], 6.f)); // BR mapped
+	}
+
+	//! 7.1.2 uses overhead-middle TML/TMR geometry, supports explicit panZ elevation,
+	//! and keeps LFE strictly independent of X/Y/Z spatial positioning.
+	void Surround712_OverheadMiddleElevationAndIndependentLfe()
+	{
+		const auto layout = AudioChannelLayout::surround712();
+		QCOMPARE(static_cast<int>(layout.role(8)), static_cast<int>(SpeakerRole::TopMiddleLeft));
+		QCOMPARE(static_cast<int>(layout.role(9)), static_cast<int>(SpeakerRole::TopMiddleRight));
+		QCOMPARE(speakerRoleShortLabel(SpeakerRole::TopMiddleLeft), QStringLiteral("TML"));
+		QCOMPARE(speakerRoleShortLabel(SpeakerRole::TopMiddleRight), QStringLiteral("TMR"));
+
+		// Overhead middle speakers sit at y == 0 (overhead middle, not front overhead).
+		const auto tmlPos = speakerPosition2D(SpeakerRole::TopMiddleLeft);
+		const auto tmrPos = speakerPosition2D(SpeakerRole::TopMiddleRight);
+		QVERIFY(tmlPos.spatial && tmrPos.spatial);
+		QVERIFY(isClose(tmlPos.y, 0.f));
+		QVERIFY(isClose(tmrPos.y, 0.f));
+		QVERIFY(tmlPos.x < 0.f && tmrPos.x > 0.f);
+
+		std::array<float, 10> gainsBed{};
+		computeSurroundPanGains(layout, 0.f, 0.f, 0.42f, gainsBed, 0.f);
+		QVERIFY(gainsBed[0] > 0.9f && gainsBed[1] > 0.9f); // Ear-level bed active
+		QVERIFY(isClose(gainsBed[8], 0.f));                // Overhead silent at z=0
+		QVERIFY(isClose(gainsBed[9], 0.f));
+		QVERIFY(isClose(gainsBed[3], 0.42f));              // LFE independent
+
+		std::array<float, 10> gainsTop{};
+		computeSurroundPanGains(layout, -1.f, 0.f, 0.42f, gainsTop, 1.f);
+		QVERIFY(isClose(gainsTop[0], 0.f));                // Bed attenuated at z=1
+		QVERIFY(isClose(gainsTop[1], 0.f));
+		QVERIFY(isClose(gainsTop[8], 1.f));                // Full left overhead TML
+		QVERIFY(isClose(gainsTop[9], 0.f));                // Right overhead silent
+		QVERIFY(isClose(gainsTop[3], 0.42f));              // LFE unchanged by X/Y/Z!
 	}
 
 	//! Discrete 6 to discrete 8 maps by index and does not lose extra signal

@@ -7,7 +7,8 @@ ENDIF()
 BUILD_PLUGIN(vstbase
 	../vst_base.cpp ../VstPlugin.cpp ../VstPlugin.h ../Vst2Plugin.cpp
 	../Vst2Plugin.h ../Vst2ParameterView.cpp
-	../Vst2ParameterView.h ../communication.h
+	../Vst2ParameterView.h ../Vst2Manager.cpp ../Vst2Manager.h
+	../VstSubPluginFeatures.cpp ../VstSubPluginFeatures.h ../communication.h
 	MOCFILES ../VstPlugin.h
 	EXPORT_BASE_NAME vstbase
 	LINK SHARED
@@ -17,6 +18,7 @@ TARGET_INCLUDE_DIRECTORIES(vstbase
 	PUBLIC ../
 )
 
-IF(MXM_BUILD_LINUX AND NOT WANT_QT6)
-	TARGET_LINK_LIBRARIES(vstbase qx11embedcontainer)
+IF(MXM_BUILD_LINUX AND X11_FOUND)
+	TARGET_INCLUDE_DIRECTORIES(vstbase SYSTEM PRIVATE ${X11_INCLUDE_DIR})
+	TARGET_LINK_LIBRARIES(vstbase ${X11_LIBRARIES})
 ENDIF()

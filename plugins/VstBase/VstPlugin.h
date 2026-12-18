@@ -33,6 +33,7 @@
 
 #include "JournallingObject.h"
 #include "RemotePlugin.h"
+#include "aeffectx.h"
 
 #include "vstbase_export.h"
 
@@ -44,7 +45,8 @@ class VSTBASE_EXPORT VstPlugin : public RemotePlugin, public JournallingObject
 {
 	Q_OBJECT
 public:
-	VstPlugin( const QString & _plugin );
+	VstPlugin( const QString & _plugin, bool forceHeadless = false,
+		bool connectHostSignals = true );
 	~VstPlugin() override;
 
 	void tryLoad( const QString &remoteVstPluginExecutable );
@@ -56,15 +58,25 @@ public:
 		return m_pluginWindowID != 0;
 	}
 
+	inline int pluginFlags() const
+	{
+		return m_pluginFlags;
+	}
+
+	inline bool isSynth() const
+	{
+		return ( m_pluginFlags & effFlagsIsSynth ) != 0;
+	}
+
+	inline bool hasEditorFlag() const
+	{
+		return ( m_pluginFlags & effFlagsHasEditor ) != 0;
+	}
+
 	QSize editorSize() const
 	{
 		return m_pluginGeometry;
 	}
-
-	/// Same as pluginWidget(), but can be overwritten in sub-classes to modify
-	/// behavior the UI. This is used in VstInstrumentPlugin to wrap the VST UI
-	/// in a QMdiSubWindow
-	virtual QWidget* editor();
 
 	inline const QString & name() const
 	{
@@ -111,9 +123,6 @@ public:
 	const QMap<QString, QString> & parameterDump();
 	void setParameterDump( const QMap<QString, QString> & _pdump );
 
-
-	QWidget * pluginWidget();
-
 	void loadSettings( const QDomElement & _this ) override;
 	void saveSettings( QDomDocument & _doc, QDomElement & _this ) override;
 
@@ -122,14 +131,9 @@ public:
 		return "vstplugin";
 	}
 
-
-	virtual void createUI(QWidget *parent);
-	bool eventFilter(QObject *obj, QEvent *event) override;
-
-	QString embedMethod() const;
-
 signals:
 	void latencyChanged( int samples );
+	void editorGeometryChanged( const QSize& size );
 
 public slots:
 	void setTempo( mxm::bpm_t _bpm );
@@ -147,19 +151,15 @@ public slots:
 	void hideUI() override;
 	void toggleUI() override;
 
-	void handleClientEmbed();
-
 private:
 	void loadChunk( const QByteArray & _chunk );
 	QByteArray saveChunk();
 
-	void toggleEditorVisibility(int visible = -1);
-
 	QString m_plugin;
-	QPointer<QWidget> m_pluginWidget;
 	int m_pluginWindowID;
 	QSize m_pluginGeometry;
-	const QString m_embedMethod;
+	const bool m_headless;
+	int m_pluginFlags = 0;
 
 	QString m_name;
 	int m_version;

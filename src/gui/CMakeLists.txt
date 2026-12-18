@@ -17,7 +17,6 @@ SET(MXM_SRCS
 	gui/FileRevealer.cpp
 	gui/FileSearchJob.cpp
 	gui/GuiApplication.cpp
-	gui/LadspaControlView.cpp
 	gui/LfoControllerDialog.cpp
 	gui/LinkedModelGroupViews.cpp
 	gui/MxmPalette.cpp
@@ -25,6 +24,7 @@ SET(MXM_SRCS
 	gui/Lv2UiHost.cpp
 	gui/Lv2ViewBase.cpp
 	gui/mxmbridge/MxmPluginEditor.cpp
+	gui/mxmbridge/PluginParameterPanel.cpp
 	gui/MainApplication.cpp
 	gui/MainWindow.cpp
 	gui/MicrotunerConfig.cpp
@@ -85,6 +85,7 @@ SET(MXM_SRCS
 	gui/modals/EffectSelectDialog.cpp
 	gui/modals/ExportProjectDialog.cpp
 	gui/modals/FileDialog.cpp
+	gui/modals/MultiFolderDialog.cpp
 	gui/modals/RenameDialog.cpp
 	gui/modals/SetupDialog.cpp
 	gui/modals/VersionedSaveDialog.cpp
@@ -120,6 +121,8 @@ SET(MXM_SRCS
 	gui/widgets/LeftRightNav.cpp
 	gui/widgets/MeterDialog.cpp
 	gui/widgets/MixerChannelLcdSpinBox.cpp
+	gui/widgets/NeoMultiSwitch.cpp
+	gui/widgets/NeoSlider.cpp
 	gui/widgets/NStateButton.cpp
 	gui/widgets/Oscilloscope.cpp
 	gui/widgets/PeakIndicator.cpp

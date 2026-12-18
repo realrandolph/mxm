@@ -46,6 +46,7 @@ namespace gui
 
 class PluginView;
 class PluginBrowser;
+class SideBar;
 class SubWindow;
 class ToolButton;
 
@@ -145,6 +146,8 @@ public:
 	static void saveWidgetState( QWidget * _w, QDomElement & _de );
 	static void restoreWidgetState( QWidget * _w, const QDomElement & _de );
 	void setAllSubWindowsDetached(bool detached);
+	void applyDefaultWorkspaceLayout(bool revealDefaults = false);
+	void resetDefaultWorkspaceLayout();
 
 	bool eventFilter(QObject* watched, QEvent* event) override;
 
@@ -154,7 +157,6 @@ signals:
 public slots:
 	void resetWindowTitle();
 
-	void emptySlot();
 	void createNewProject();
 	void openProject();
 	bool saveProject();
@@ -163,7 +165,6 @@ public slots:
 	void saveProjectAsDefaultTemplate();
 	void showSettingsDialog();
 	void aboutMXM();
-	void help();
 	void toggleAutomationEditorWin();
 	void togglePatternEditorWin(bool forceShow = false);
 	void toggleSongEditorWin();
@@ -189,17 +190,19 @@ protected:
 	void closeEvent( QCloseEvent * _ce ) override;
 	void keyPressEvent( QKeyEvent * _ke ) override;
 	void keyReleaseEvent( QKeyEvent * _ke ) override;
+	void resizeEvent( QResizeEvent * _re ) override;
+	void showEvent( QShowEvent * _se ) override;
 	void timerEvent( QTimerEvent * _ev ) override;
 
 
 private:
 	MainWindow();
-	MainWindow( const MainWindow & );
 	~MainWindow() override;
 
 	void finalize();
 
 	void toggleWindow( QWidget *window, bool forceShow = false );
+	void scheduleWorkspaceLayout();
 
 	void exportProject(bool multiExport = false);
 	void handleSaveResult(QString const & filename, bool songSavedSuccessfully);
@@ -222,9 +225,12 @@ private:
 	};
 
 	MovableQMdiArea * m_workspace;
+	SideBar * m_sideBar = nullptr;
 
 	QWidget * m_toolBar;
 	QGridLayout * m_toolBarLayout;
+	bool m_autoTileWorkspace = true;
+	bool m_applyingDefaultLayout = false;
 
 	struct keyModifiers
 	{
@@ -247,7 +253,6 @@ private:
 
 	QBasicTimer m_updateTimer;
 	QTimer m_autoSaveTimer;
-	int m_autoSaveInterval;
 
 	friend class GuiApplication;
 
@@ -269,8 +274,6 @@ private slots:
 	void onExportProject();
 	void onExportProjectTracks();
 	void onImportProject();
-	void onSongModified();
-	void onProjectFileNameChanged();
 	void updateRecordingStatus();
 
 signals:
