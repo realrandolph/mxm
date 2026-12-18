@@ -47,7 +47,7 @@ namespace
 
 QString categoryForType(Plugin::Type type)
 {
-	return PluginCatalog::tr(type == Plugin::Type::Instrument ? "Instrument" : "Effect");
+	return type == Plugin::Type::Instrument ? PluginCatalog::tr("Instrument") : PluginCatalog::tr("Effect");
 }
 
 } // namespace
@@ -292,7 +292,7 @@ void PluginCatalog::collectLv2Entries(bool forceRescan, std::vector<PluginCatalo
 		if (!info.isValid())
 		{
 			diagnostic = info.diagnostic().isEmpty()
-				? tr(blocked ? "Blocked for stability" : "Unsupported or invalid LV2 plugin")
+				? (blocked ? tr("Blocked for stability") : tr("Unsupported or invalid LV2 plugin"))
 				: info.diagnostic();
 		}
 		out.push_back(PluginCatalogEntry{

@@ -53,9 +53,9 @@ constexpr CategoryMeta kCategoryMeta[] = {
 	{ LibraryCategory::Vst2, PluginFormat::Vst2, "vst2", "VST2", "VST" },
 	{ LibraryCategory::Vst3, PluginFormat::Vst3, "vst3", "VST3", "VST3" },
 	{ LibraryCategory::Clap, PluginFormat::Clap, "clap", "CLAP", nullptr },
-	{ LibraryCategory::Samples, std::nullopt, "samples", "Samples", nullptr },
-	{ LibraryCategory::Presets, std::nullopt, "presets", "Presets", nullptr },
-	{ LibraryCategory::Projects, std::nullopt, "projects", "Projects", nullptr },
+	{ LibraryCategory::Samples, std::nullopt, "samples", QT_TRANSLATE_NOOP("mxm::WorkstationPaths", "Samples"), nullptr },
+	{ LibraryCategory::Presets, std::nullopt, "presets", QT_TRANSLATE_NOOP("mxm::WorkstationPaths", "Presets"), nullptr },
+	{ LibraryCategory::Projects, std::nullopt, "projects", QT_TRANSLATE_NOOP("mxm::WorkstationPaths", "Projects"), nullptr },
 };
 
 const CategoryMeta* findFormatMeta(PluginFormat format)

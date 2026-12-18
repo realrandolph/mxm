@@ -94,6 +94,22 @@ AudioBusHandle::~AudioBusHandle()
 }
 
 
+// Keep both track contexts visible to Qt's translation extractor.
+[[maybe_unused]] static constexpr const char* trackBusTranslations[] = {
+	QT_TRANSLATE_NOOP("mxm::InstrumentTrack", "Volume"),
+	QT_TRANSLATE_NOOP("mxm::InstrumentTrack", "Panning"),
+	QT_TRANSLATE_NOOP("mxm::InstrumentTrack", "Front/Back"),
+	QT_TRANSLATE_NOOP("mxm::InstrumentTrack", "LFE send"),
+	QT_TRANSLATE_NOOP("mxm::InstrumentTrack", "Elevation"),
+	QT_TRANSLATE_NOOP("mxm::InstrumentTrack", "Mixer channel"),
+	QT_TRANSLATE_NOOP("mxm::SampleTrack", "Volume"),
+	QT_TRANSLATE_NOOP("mxm::SampleTrack", "Panning"),
+	QT_TRANSLATE_NOOP("mxm::SampleTrack", "Front/Back"),
+	QT_TRANSLATE_NOOP("mxm::SampleTrack", "LFE send"),
+	QT_TRANSLATE_NOOP("mxm::SampleTrack", "Elevation"),
+	QT_TRANSLATE_NOOP("mxm::SampleTrack", "Mixer channel"),
+};
+
 TrackBusState::TrackBusState(Track* owner, BoolModel* mutedModel,
 	const QString& busName, const char* translationContext) :
 	m_volumeModel(DefaultVolume, MinVolume, MaxVolume, 0.1f, owner, QCoreApplication::translate(translationContext, "Volume")),
