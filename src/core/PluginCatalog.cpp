@@ -31,6 +31,7 @@
 #include <QFileInfo>
 
 #include "Engine.h"
+#include "Ladspa2MXM.h"
 #include "PluginFactory.h"
 
 #ifdef MXM_HAVE_LV2
@@ -224,6 +225,20 @@ void PluginCatalog::collectNativeAndSubPluginEntries(std::vector<PluginCatalogEn
 						? key.name : WorkstationPaths::normalizePath(file);
 					entry.id = QStringLiteral("%1:%2:%3").arg(formatLabel(fmt).toLower(), canonicalLoc, plugin);
 					entry.name = key.displayName();
+					if (fmt == PluginFormat::Ladspa)
+					{
+						if (auto* manager = Engine::getLADSPAManager())
+						{
+							QString ladspaFile = file;
+#ifdef MXM_BUILD_WIN32
+							ladspaFile += QStringLiteral(".dll");
+#else
+							ladspaFile += QStringLiteral(".so");
+#endif
+							entry.vendor = manager->getMaker(
+								ladspa_key_t(ladspaFile, plugin));
+						}
+					}
 					entry.format = fmt;
 					entry.pluginType = type;
 					entry.status = PluginStatus::Available;

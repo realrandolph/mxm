@@ -23,6 +23,8 @@
 
 #include "PluginGrouping.h"
 
+#include <algorithm>
+
 #include <QDir>
 #include <QFileInfo>
 #include <QRegularExpression>
@@ -113,27 +115,72 @@ auto isVariantPattern(const QString& normalized) -> bool
 }
 
 // Returns the number of characters to trim from the end of this token, or 0.
-auto variantSuffixLength(const WordToken& token) -> int
+auto variantSuffixLength(const WordToken& token, const QString& formatToken) -> int
 {
-	if (isVariantWord(token.normalized)
+	if ((!formatToken.isEmpty() && token.normalized == formatToken)
+		|| isVariantWord(token.normalized)
 		|| isVariantPattern(token.normalized))
 	{
 		return token.text.size();
 	}
 
-	// Attached scale/version markers such as "ZamCompX2" or "Patchbay16".
-	static const QRegularExpression attachedPattern(
-		QStringLiteral("(?:[xX]\\d+|\\d+)$"));
-	const auto match = attachedPattern.match(token.text);
-	if (match.hasMatch())
+	QString text = token.text;
+	int trimmed = 0;
+	for (;;)
 	{
-		const QString base = token.text.left(match.capturedStart());
-		if (normalizeText(base).size() >= 2)
+		// Separator-delimited short modes such as "-SC", "_LR", or "-Mono".
+		static const QRegularExpression separatedSuffix(
+			QStringLiteral("[-_](?:sc|sidechain|lr|ms|mono|stereo|m|s)$"),
+			QRegularExpression::CaseInsensitiveOption);
+		const auto separatedMatch = separatedSuffix.match(text);
+		if (separatedMatch.hasMatch())
 		{
-			return match.capturedLength();
+			const int length = separatedMatch.capturedLength();
+			text.chop(length);
+			trimmed += length;
+			continue;
 		}
+
+		// Attached abbreviation suffixes such as CS10QM and CS10QM-SC.
+		// Require a numeric body for single-letter M/S suffixes to avoid
+		// stripping ordinary words that happen to end in those letters.
+		static const QRegularExpression attachedAbbreviation(
+			QStringLiteral("(?:SC|LR|MS|M|S)$"));
+		const auto abbreviationMatch = attachedAbbreviation.match(text);
+		if (abbreviationMatch.hasMatch())
+		{
+			const QString base = text.left(abbreviationMatch.capturedStart());
+			const bool singleLetter = abbreviationMatch.capturedLength() == 1;
+			const bool hasNumericBody = std::any_of(base.cbegin(), base.cend(),
+				[](QChar ch) { return ch.isDigit(); });
+			if (normalizeText(base).size() >= 2
+				&& (!singleLetter || hasNumericBody))
+			{
+				const int length = abbreviationMatch.capturedLength();
+				text.chop(length);
+				trimmed += length;
+				continue;
+			}
+		}
+
+		// Attached scale/version markers such as "ZamCompX2" or "Patchbay16".
+		static const QRegularExpression attachedPattern(
+			QStringLiteral("(?:[xX]\\d+|\\d+)$"));
+		const auto match = attachedPattern.match(text);
+		if (match.hasMatch())
+		{
+			const QString base = text.left(match.capturedStart());
+			if (normalizeText(base).size() >= 2)
+			{
+				const int length = match.capturedLength();
+				text.chop(length);
+				trimmed += length;
+				continue;
+			}
+		}
+		break;
 	}
-	return 0;
+	return trimmed;
 }
 
 auto trimFamilySuffix(QString& family) -> void
@@ -159,13 +206,14 @@ auto trimFamilySuffix(QString& family) -> void
 } // namespace
 
 PluginGroupInfo classifyPluginFamily(const QString& displayName,
-	const QString& vendor)
+	const QString& vendor, const QString& formatName)
 {
 	PluginGroupInfo result;
 	const QString name = displayName.trimmed();
 	result.familyName = name;
+	result.familyNameKey = normalizeText(name);
 	result.familyKey = normalizeText(vendor) + QLatin1Char('\x1f')
-		+ normalizeText(name);
+		+ result.familyNameKey;
 	if (name.isEmpty())
 	{
 		return result;
@@ -176,6 +224,7 @@ PluginGroupInfo classifyPluginFamily(const QString& displayName,
 	{
 		return result;
 	}
+	const QString formatToken = normalizeText(formatName);
 
 	int cutEnd = name.size();
 	int tokenIndex = static_cast<int>(tokens.size()) - 1;
@@ -193,7 +242,7 @@ PluginGroupInfo classifyPluginFamily(const QString& displayName,
 			continue;
 		}
 
-		const int suffixLength = variantSuffixLength(tokens[tokenIndex]);
+		const int suffixLength = variantSuffixLength(tokens[tokenIndex], formatToken);
 		if (suffixLength <= 0)
 		{
 			break;
@@ -217,9 +266,10 @@ PluginGroupInfo classifyPluginFamily(const QString& displayName,
 
 	const QString variant = name.mid(cutEnd).trimmed();
 	result.familyName = family;
+	result.familyNameKey = normalizeText(family);
 	result.variantName = variant;
 	result.familyKey = normalizeText(vendor) + QLatin1Char('\x1f')
-		+ normalizeText(family);
+		+ result.familyNameKey;
 	result.hasVariant = true;
 	return result;
 }
@@ -243,6 +293,15 @@ QString catalogLookupIdForSubPlugin(const Plugin::Descriptor* desc,
 	{
 		const QString cid = key.attributes.value(QStringLiteral("cid"));
 		return cid.isEmpty() ? QString() : QStringLiteral("vst3:") + cid;
+	}
+	if (descName == QStringLiteral("ladspaeffect"))
+	{
+		const QString file = key.attributes.value(QStringLiteral("file"));
+		const QString plugin = key.attributes.value(QStringLiteral("plugin"));
+		const QString canonicalLoc = file.isEmpty()
+			? key.name : WorkstationPaths::normalizePath(file);
+		return QStringLiteral("ladspa:") + canonicalLoc
+			+ QLatin1Char(':') + plugin;
 	}
 	if (descName == QStringLiteral("vestige")
 		|| descName == QStringLiteral("vsteffect"))

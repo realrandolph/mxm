@@ -89,6 +89,52 @@ private slots:
 		QCOMPARE(patchbay16.familyName, QStringLiteral("Carla-Patchbay"));
 	}
 
+	void groupsCompactAbbreviationVariants()
+	{
+		const auto mono = classifyPluginFamily(QStringLiteral("CS10QM"));
+		const auto stereo = classifyPluginFamily(QStringLiteral("CS10QS"));
+		const auto monoSc = classifyPluginFamily(QStringLiteral("CS10QM-SC"));
+		const auto stereoSc = classifyPluginFamily(QStringLiteral("CS10QS-SC"));
+		for (const auto& info : { mono, stereo, monoSc, stereoSc })
+		{
+			QCOMPARE(info.familyName, QStringLiteral("CS10Q"));
+			QCOMPARE(info.familyNameKey, QStringLiteral("cs10q"));
+			QVERIFY(info.hasVariant || info.familyName == QStringLiteral("CS10Q"));
+		}
+		QCOMPARE(mono.familyKey, stereo.familyKey);
+		QCOMPARE(mono.familyKey, monoSc.familyKey);
+		QCOMPARE(mono.familyKey, stereoSc.familyKey);
+
+		const auto gateMono = classifyPluginFamily(QStringLiteral("GT10QM"));
+		const auto gateStereo = classifyPluginFamily(QStringLiteral("GT10QS"));
+		QCOMPARE(gateMono.familyName, QStringLiteral("GT10Q"));
+		QCOMPARE(gateMono.familyKey, gateStereo.familyKey);
+	}
+
+	void stripsFormatSuffixForCrossFormatMatching()
+	{
+		const auto lv2 = classifyPluginFamily(QStringLiteral("Calf Analyzer"),
+			QStringLiteral("Calf Studio Gear"), QStringLiteral("LV2"));
+		const auto ladspa = classifyPluginFamily(QStringLiteral("Calf Analyzer LADSPA"),
+			QStringLiteral("Krzysztof Foltman"), QStringLiteral("LADSPA"));
+		QCOMPARE(lv2.familyName, QStringLiteral("Calf Analyzer"));
+		QCOMPARE(ladspa.familyName, QStringLiteral("Calf Analyzer"));
+		QCOMPARE(lv2.familyNameKey, ladspa.familyNameKey);
+		QVERIFY(lv2.familyKey != ladspa.familyKey);
+	}
+
+	void keepsDistinctSameVendorPluginsSeparate()
+	{
+		const auto preamp = classifyPluginFamily(
+			QStringLiteral("C* PreampIV - Tube preamp emulation + tone controls"),
+			QStringLiteral("Tim Goetze"));
+		const auto saturate = classifyPluginFamily(
+			QStringLiteral("C* Saturate - Various static nonlinearities, 8x oversampled"),
+			QStringLiteral("Tim Goetze"));
+		QVERIFY(preamp.familyKey != saturate.familyKey);
+		QVERIFY(preamp.familyNameKey != saturate.familyNameKey);
+	}
+
 	void keepsUniquePluginsUnchanged()
 	{
 		const auto latency = classifyPluginFamily(QStringLiteral("LSP Latency Meter"),

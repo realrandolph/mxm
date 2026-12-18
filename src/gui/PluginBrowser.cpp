@@ -548,8 +548,9 @@ void PluginBrowser::addPlugins()
 			{
 				const QString lookupId = catalogLookupIdForSubPlugin(desc, key);
 				const QString vendor = vendorById.value(lookupId);
-				const PluginGroupInfo groupInfo =
-					classifyPluginFamily(key.displayName(), vendor);
+				const PluginGroupInfo groupInfo = classifyPluginFamily(
+					key.displayName(), vendor,
+					QString::fromUtf8(desc->displayName));
 				int bucketIndex = bucketByFamily.value(groupInfo.familyKey, -1);
 				if (bucketIndex < 0)
 				{
@@ -597,11 +598,11 @@ void PluginBrowser::addPlugins()
 				{
 					const auto familyItem = new QTreeWidgetItem(root);
 					familyItem->setText(0, entry.label);
-					QFont familyFont = familyItem->font(0);
-					familyFont.setBold(true);
-					familyItem->setFont(0, familyFont);
+					familyItem->setChildIndicatorPolicy(
+						QTreeWidgetItem::ShowIndicator);
 					familyItem->setToolTip(0,
-						tr("Related variants grouped by name and channel/configuration suffix"));
+						tr("Expand to show %1 related variants")
+							.arg(bucket.keys.size()));
 					familyItem->setExpanded(false);
 					for (const auto& key : bucket.keys)
 					{

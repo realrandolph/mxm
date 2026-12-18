@@ -34,7 +34,6 @@
 
 #include <QApplication>
 #include <QDialogButtonBox>
-#include <QFont>
 #include <QHBoxLayout>
 #include <QHash>
 #include <QHeaderView>
@@ -261,73 +260,100 @@ void EffectSelectDialog::populateEffects()
 		}
 	};
 
+	struct EffectCandidate
+	{
+		EffectKey key;
+		QString format;
+		QString vendor;
+	};
+	QList<EffectCandidate> candidates;
 	for (const auto desc : getPluginFactory()->descriptors(Plugin::Type::Effect))
 	{
 		if (!desc->subPluginFeatures)
 		{
-			appendPluginRow(nullptr, EffectKey(desc, desc->name));
+			candidates.push_back({EffectKey(desc, desc->name),
+				QStringLiteral("MXM"), QStringLiteral("MXM")});
 			continue;
 		}
 
+		const QString format = QString::fromUtf8(desc->displayName);
 		EffectKeyList keys;
 		desc->subPluginFeatures->listSubPluginKeys(desc, keys);
-
-		struct FamilyBucket
-		{
-			QString label;
-			QList<EffectKey> keys;
-		};
-		QList<FamilyBucket> buckets;
-		QHash<QString, int> bucketByFamily;
 		for (const EffectKey& key : keys)
 		{
-			const QString vendor = vendorById.value(
-				catalogLookupIdForSubPlugin(desc, key));
-			const PluginGroupInfo groupInfo =
-				classifyPluginFamily(key.displayName(), vendor);
-			int bucketIndex = bucketByFamily.value(groupInfo.familyKey, -1);
-			if (bucketIndex < 0)
-			{
-				bucketIndex = static_cast<int>(buckets.size());
-				bucketByFamily.insert(groupInfo.familyKey, bucketIndex);
-				buckets.push_back({groupInfo.familyName, {}});
-			}
-			buckets[bucketIndex].keys.append(key);
+			candidates.push_back({key, format,
+				vendorById.value(catalogLookupIdForSubPlugin(desc, key))});
 		}
+	}
 
-		for (FamilyBucket& bucket : buckets)
+	struct FamilyBucket
+	{
+		QString label;
+		QList<EffectCandidate> entries;
+	};
+	QList<FamilyBucket> buckets;
+	QHash<QString, int> bucketByFamily;
+	for (const EffectCandidate& candidate : candidates)
+	{
+		const PluginGroupInfo groupInfo = classifyPluginFamily(
+			candidate.key.displayName(), candidate.vendor, candidate.format);
+		// The effect chooser spans formats so the same effect exposed as both
+		// LV2 and LADSPA (for example) can be grouped together even when
+		// format authors report different vendor strings.
+		const QString bucketKey = groupInfo.familyNameKey;
+		int bucketIndex = bucketByFamily.value(bucketKey, -1);
+		if (bucketIndex < 0)
 		{
-			std::sort(bucket.keys.begin(), bucket.keys.end(),
-				[](const EffectKey& l, const EffectKey& r)
-				{
-					return QString::compare(l.displayName(), r.displayName(),
-						Qt::CaseInsensitive) < 0;
-				});
+			bucketIndex = static_cast<int>(buckets.size());
+			bucketByFamily.insert(bucketKey, bucketIndex);
+			buckets.push_back({groupInfo.familyName, {}});
+		}
+		buckets[bucketIndex].entries.append(candidate);
+	}
 
-			if (bucket.keys.size() > 1)
+	for (FamilyBucket& bucket : buckets)
+	{
+		std::sort(bucket.entries.begin(), bucket.entries.end(),
+			[](const EffectCandidate& l, const EffectCandidate& r)
 			{
-				auto* groupName = new QStandardItem(
-					tr("%1 (%2)").arg(bucket.label).arg(bucket.keys.size()));
-				groupName->setEditable(false);
-				groupName->setFlags(groupName->flags() & ~Qt::ItemIsSelectable);
-				QFont groupFont = groupName->font();
-				groupFont.setBold(true);
-				groupName->setFont(groupFont);
+				const int cmp = QString::compare(l.key.displayName(), r.key.displayName(),
+					Qt::CaseInsensitive);
+				if (cmp != 0) { return cmp < 0; }
+				return QString::compare(l.format, r.format, Qt::CaseInsensitive) < 0;
+			});
 
-				auto* groupType = new QStandardItem(QString::fromUtf8(desc->displayName));
-				groupType->setEditable(false);
-				groupType->setFlags(groupType->flags() & ~Qt::ItemIsSelectable);
-				m_sourceModel.appendRow({groupName, groupType});
+		if (bucket.entries.size() > 1)
+		{
+			auto* groupName = new QStandardItem(
+				tr("%1 (%2)").arg(bucket.label).arg(bucket.entries.size()));
+			groupName->setEditable(false);
+			groupName->setFlags(groupName->flags() & ~Qt::ItemIsSelectable);
+			groupName->setToolTip(tr("Expand to show %1 related variants")
+				.arg(bucket.entries.size()));
 
-				for (const EffectKey& key : bucket.keys)
+			QStringList formats;
+			for (const EffectCandidate& entry : bucket.entries)
+			{
+				if (!formats.contains(entry.format))
 				{
-					appendPluginRow(groupName, key);
+					formats.append(entry.format);
 				}
 			}
-			else if (!bucket.keys.isEmpty())
+			formats.sort(Qt::CaseInsensitive);
+
+			auto* groupType = new QStandardItem(formats.join(QStringLiteral(", ")));
+			groupType->setEditable(false);
+			groupType->setFlags(groupType->flags() & ~Qt::ItemIsSelectable);
+			m_sourceModel.appendRow({groupName, groupType});
+
+			for (const EffectCandidate& entry : bucket.entries)
 			{
-				appendPluginRow(nullptr, bucket.keys.first());
+				appendPluginRow(groupName, entry.key);
 			}
+		}
+		else if (!bucket.entries.isEmpty())
+		{
+			appendPluginRow(nullptr, bucket.entries.first().key);
 		}
 	}
 }

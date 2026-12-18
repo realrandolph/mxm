@@ -39,8 +39,10 @@ struct PluginGroupInfo
 	QString familyName;
 	//! Variant suffix removed from the original display name, if any.
 	QString variantName;
-	//! Stable normalized key for matching variants. Includes vendor when known.
+	//! Stable normalized key for matching variants within a vendor/format.
 	QString familyKey;
+	//! Normalized family name without vendor, useful for cross-format matching.
+	QString familyNameKey;
 	//! True when the display name included a recognized variant suffix.
 	bool hasVariant = false;
 };
@@ -49,7 +51,7 @@ struct PluginGroupInfo
 //! generic channel-layout, multiplicity, and scale suffix conventions. No
 //! plugin-specific names are hard-coded.
 MXM_EXPORT PluginGroupInfo classifyPluginFamily(const QString& displayName,
-	const QString& vendor = {});
+	const QString& vendor = {}, const QString& formatName = {});
 
 //! Maps a sub-plugin key to the identity used by PluginCatalog entries so UI
 //! code can look up metadata such as vendor without format-specific parsing.
