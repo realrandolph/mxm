@@ -63,6 +63,15 @@ void showWindow(QWidget* window, QWidget* host)
 }
 } // namespace native
 
+namespace
+{
+void applyEditorSize(QWidget* editor, bool resizable, const QSize& size)
+{
+	if (resizable) { editor->resize(size); }
+	else { editor->setFixedSize(size); }
+}
+} // namespace
+
 #if defined(MXM_HAVE_PLUGIN_EDITOR_X11) || defined(MXM_HAVE_LV2_UI)
 namespace
 {
@@ -133,12 +142,6 @@ void mapIfUnmapped(WId window)
 		XMapWindow(display, window);
 		XFlush(display);
 	}
-}
-
-void applyEditorSize(QWidget* editor, bool resizable, const QSize& size)
-{
-	if (resizable) { editor->resize(size); }
-	else { editor->setFixedSize(size); }
 }
 
 // Resize the editor window to the plugin's actual window geometry. Some plugins
