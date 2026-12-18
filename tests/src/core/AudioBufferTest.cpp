@@ -23,6 +23,8 @@
  */
 
 #include "AudioBuffer.h"
+#include <cstdint>
+
 #include "BufferManager.h"
 #include "SampleFrame.h"
 
@@ -738,6 +740,7 @@ private slots:
 		mxm::BufferManager::init(64);
 		mxm::SampleFrame* first = mxm::BufferManager::acquire();
 		QVERIFY(first != nullptr);
+		QCOMPARE(reinterpret_cast<std::uintptr_t>(first) % alignof(mxm::SampleFrame), std::uintptr_t{0});
 		mxm::BufferManager::release(first);
 		mxm::SampleFrame* second = mxm::BufferManager::acquire();
 		QCOMPARE(second, first);

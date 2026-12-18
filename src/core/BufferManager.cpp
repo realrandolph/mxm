@@ -48,7 +48,7 @@ constexpr std::size_t InvalidSlot = 0xFFFF;
 
 static_assert(PoolCapacity < InvalidSlot);
 
-struct alignas(SampleFrame) BufferHeader
+struct alignas(alignof(SampleFrame) > alignof(f_cnt_t) ? alignof(SampleFrame) : alignof(f_cnt_t)) BufferHeader
 {
 	f_cnt_t frames;
 };
@@ -58,7 +58,7 @@ SampleFrame* allocateBuffer(f_cnt_t frames)
 	const auto count = static_cast<std::size_t>(frames);
 	const auto capacity = count > 0 ? count : 1;
 	void* memory = ::operator new(sizeof(BufferHeader) + capacity * sizeof(SampleFrame),
-		std::align_val_t{alignof(SampleFrame)});
+		std::align_val_t{alignof(BufferHeader)});
 	auto* header = new (memory) BufferHeader{frames};
 	auto* data = reinterpret_cast<SampleFrame*>(header + 1);
 	for (std::size_t i = 0; i < count; ++i)
@@ -78,7 +78,7 @@ void freeBuffer(SampleFrame* buffer)
 	auto* header = reinterpret_cast<BufferHeader*>(buffer) - 1;
 	auto* data = reinterpret_cast<SampleFrame*>(header + 1);
 	std::destroy_n(data, static_cast<std::size_t>(header->frames));
-	::operator delete(header, std::align_val_t{alignof(SampleFrame)});
+	::operator delete(header, std::align_val_t{alignof(BufferHeader)});
 }
 
 // Bounded lock-free LIFO index stack using a tagged index head to avoid ABA.

@@ -81,13 +81,13 @@ private:
 	bridge::IPlugin* m_plugin;
 	QWidget* m_editorHost = nullptr;
 	QTimer* m_syncTimer = nullptr;
-	[[maybe_unused]] QTimer* m_x11Timer = nullptr;
-	[[maybe_unused]] std::vector<WId> m_embedBefore;
+	Q_DECL_UNUSED_MEMBER QTimer* m_x11Timer = nullptr;
+	Q_DECL_UNUSED_MEMBER std::vector<WId> m_embedBefore;
 	std::function<void()> m_idleSyncCallback;
-	[[maybe_unused]] int m_x11Tick = 0;
+	Q_DECL_UNUSED_MEMBER int m_x11Tick = 0;
 	bool m_attached = false;
 	bool m_detachPending = false;
-	[[maybe_unused]] bool m_embedDone = false;
+	Q_DECL_UNUSED_MEMBER bool m_embedDone = false;
 	bool m_resizingFromPlugin = false;
 };
 
