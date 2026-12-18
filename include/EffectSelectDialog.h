@@ -88,10 +88,12 @@ protected:
 		const QRegularExpression nameExpression = filterRegularExpression();
 		bool nameFilterPassed = nameExpression.pattern().isEmpty()
 			|| nameExpression.match(name).hasMatch();
-		if (!nameFilterPassed && source_parent.isValid())
+		for (QModelIndex ancestor = source_parent;
+			!nameFilterPassed && ancestor.isValid(); ancestor = ancestor.parent())
 		{
-			const QString parentName = sourceModel()->data(source_parent, Qt::DisplayRole).toString();
-			nameFilterPassed = nameExpression.match(parentName).hasMatch();
+			const QString ancestorName = sourceModel()->data(
+				ancestor, Qt::DisplayRole).toString();
+			nameFilterPassed = nameExpression.match(ancestorName).hasMatch();
 		}
 
 		const bool typeFilterPassed = m_effectTypeFilter.isEmpty()

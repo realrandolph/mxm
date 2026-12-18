@@ -27,6 +27,7 @@
 
 #include <QDir>
 #include <QFileInfo>
+#include <QHash>
 #include <QRegularExpression>
 #include <QSet>
 #include <QStringList>
@@ -203,6 +204,58 @@ auto trimFamilySuffix(QString& family) -> void
 	family = family.trimmed();
 }
 
+auto cleanPublisherVendor(const QString& rawVendor) -> QString
+{
+	QString cleaned = rawVendor;
+	static const QRegularExpression emailPattern(QStringLiteral("<[^>]*>"));
+	cleaned.remove(emailPattern);
+	cleaned = cleaned.trimmed();
+
+	// Keep the primary publisher when a descriptor lists collaborators.
+	static const QRegularExpression collaboratorPattern(
+		QStringLiteral("\\s*(?:,|&|\\band\\b)\\s*"),
+		QRegularExpression::CaseInsensitiveOption);
+	const QStringList parts = cleaned.split(collaboratorPattern, Qt::SkipEmptyParts);
+	if (!parts.isEmpty())
+	{
+		cleaned = parts.first().trimmed();
+	}
+
+	// Format qualifiers at the end of vendor names are not publisher names.
+	static const QRegularExpression trailingQualifier(
+		QStringLiteral("\\s+(?:plugins?|lv2|ladspa|vst2?|vst3|clap)$"),
+		QRegularExpression::CaseInsensitiveOption);
+	for (;;)
+	{
+		const auto match = trailingQualifier.match(cleaned);
+		if (!match.hasMatch())
+		{
+			break;
+		}
+		cleaned.truncate(match.capturedStart());
+		cleaned = cleaned.trimmed();
+	}
+	return cleaned;
+}
+
+auto leadingBrandToken(const QString& displayName) -> QString
+{
+	const QString trimmed = displayName.trimmed();
+	int end = 0;
+	while (end < trimmed.size() && !trimmed.at(end).isSpace())
+	{
+		++end;
+	}
+	QString token = trimmed.left(end).trimmed();
+	while (!token.isEmpty()
+		&& (token.front() == QLatin1Char('"') || token.front() == QLatin1Char('\'')
+			|| token.front() == QLatin1Char('(') || token.front() == QLatin1Char('[')))
+	{
+		token.remove(0, 1);
+	}
+	return token;
+}
+
 } // namespace
 
 PluginGroupInfo classifyPluginFamily(const QString& displayName,
@@ -271,6 +324,90 @@ PluginGroupInfo classifyPluginFamily(const QString& displayName,
 	result.familyKey = normalizeText(vendor) + QLatin1Char('\x1f')
 		+ result.familyNameKey;
 	result.hasVariant = true;
+	return result;
+}
+
+QVector<PluginPublisherInfo> assignPluginPublishers(
+	const QVector<PluginPublisherCandidate>& families)
+{
+	QVector<PluginPublisherInfo> result;
+	result.reserve(families.size());
+	if (families.isEmpty())
+	{
+		return result;
+	}
+
+	QVector<QString> brandTokens;
+	brandTokens.reserve(families.size());
+	QHash<QString, QString> recognizedBrandLabels;
+	for (const PluginPublisherCandidate& family : families)
+	{
+		const QString brand = leadingBrandToken(family.familyName);
+		brandTokens.push_back(brand);
+		const QString brandKey = brand.toLower();
+		const QString normalizedBrand = normalizeText(brand);
+		if (normalizedBrand.isEmpty())
+		{
+			continue;
+		}
+
+		const bool symbolBrand = brand.contains(QLatin1Char('*'))
+			|| brand.contains(QLatin1Char('+'))
+			|| brand.contains(QLatin1Char('#'));
+		bool vendorMatchesBrand = false;
+		if (!symbolBrand && normalizedBrand.size() >= 2)
+		{
+			for (const QString& vendor : family.vendors)
+			{
+				const QString vendorKey = normalizeText(cleanPublisherVendor(vendor));
+				if (!vendorKey.isEmpty() && vendorKey.startsWith(normalizedBrand))
+				{
+					vendorMatchesBrand = true;
+					break;
+				}
+			}
+		}
+		if ((symbolBrand || vendorMatchesBrand)
+			&& !recognizedBrandLabels.contains(brandKey))
+		{
+			recognizedBrandLabels.insert(brandKey, brand);
+		}
+	}
+
+	for (int index = 0; index < families.size(); ++index)
+	{
+		const PluginPublisherCandidate& family = families[index];
+		const QString brandKey = brandTokens[index].toLower();
+		const QString normalizedBrand = normalizeText(brandTokens[index]);
+		if (!normalizedBrand.isEmpty() && recognizedBrandLabels.contains(brandKey))
+		{
+			result.push_back({recognizedBrandLabels.value(brandKey),
+				QStringLiteral("pub:") + brandKey});
+			continue;
+		}
+
+		QString publisher;
+		for (const QString& vendor : family.vendors)
+		{
+			publisher = cleanPublisherVendor(vendor);
+			if (!publisher.isEmpty())
+			{
+				break;
+			}
+		}
+		if (publisher.isEmpty())
+		{
+			publisher = brandTokens[index];
+		}
+		if (publisher.isEmpty())
+		{
+			publisher = QStringLiteral("Unknown");
+		}
+		const QString publisherKey = normalizeText(publisher);
+		result.push_back({publisher,
+			QStringLiteral("pub:") + (publisherKey.isEmpty()
+				? publisher.toLower() : publisherKey)});
+	}
 	return result;
 }
 

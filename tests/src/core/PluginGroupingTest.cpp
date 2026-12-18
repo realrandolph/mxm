@@ -135,6 +135,49 @@ private slots:
 		QVERIFY(preamp.familyNameKey != saturate.familyNameKey);
 	}
 
+	void assignsPublisherGroupsGenerically()
+	{
+		const QVector<PluginPublisherCandidate> families = {
+			{ QStringLiteral("Calf Analyzer"),
+				{ QStringLiteral("Calf Studio Gear"), QStringLiteral("Krzysztof Foltman") } },
+			{ QStringLiteral("Calf Compressor"),
+				{ QStringLiteral("Calf Studio Gear"), QStringLiteral("Krzysztof Foltman") } },
+			{ QStringLiteral("C* Saturate - Static nonlinearities"),
+				{ QStringLiteral("Tim Goetze <tim@quitte.de>") } },
+			{ QStringLiteral("C* ToneStack - Tone stack emulation"),
+				{ QStringLiteral("David Yeh <dtyeh@ccrma.stanford.edu>") } },
+			{ QStringLiteral("LSP Multi-Sampler"),
+				{ QStringLiteral("LSP LV2") } },
+			{ QStringLiteral("EQ10Q"),
+				{ QStringLiteral("EQ10Q plugins") } },
+			{ QStringLiteral("CS10Q"),
+				{ QStringLiteral("EQ10Q plugins") } },
+			{ QStringLiteral("Dragonfly Hall Reverb"),
+				{ QStringLiteral("Michael Willis and Rob vd Berg") } },
+			{ QStringLiteral("Dragonfly Room Reverb"),
+				{ QStringLiteral("Michael Willis") } }
+		};
+		const auto publishers = assignPluginPublishers(families);
+		QCOMPARE(publishers.size(), families.size());
+
+		QCOMPARE(publishers[0].label, QStringLiteral("Calf"));
+		QCOMPARE(publishers[1].label, QStringLiteral("Calf"));
+		QCOMPARE(publishers[0].key, publishers[1].key);
+
+		QCOMPARE(publishers[2].label, QStringLiteral("C*"));
+		QCOMPARE(publishers[3].label, QStringLiteral("C*"));
+		QCOMPARE(publishers[2].key, publishers[3].key);
+
+		QCOMPARE(publishers[4].label, QStringLiteral("LSP"));
+		QCOMPARE(publishers[5].label, QStringLiteral("EQ10Q"));
+		QCOMPARE(publishers[6].label, QStringLiteral("EQ10Q"));
+		QCOMPARE(publishers[5].key, publishers[6].key);
+
+		QCOMPARE(publishers[7].label, QStringLiteral("Michael Willis"));
+		QCOMPARE(publishers[8].label, QStringLiteral("Michael Willis"));
+		QCOMPARE(publishers[7].key, publishers[8].key);
+	}
+
 	void keepsUniquePluginsUnchanged()
 	{
 		const auto latency = classifyPluginFamily(QStringLiteral("LSP Latency Meter"),

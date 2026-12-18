@@ -25,6 +25,8 @@
 #define MXM_PLUGIN_GROUPING_H
 
 #include <QString>
+#include <QStringList>
+#include <QVector>
 
 #include "Plugin.h"
 #include "mxm_export.h"
@@ -52,6 +54,27 @@ struct PluginGroupInfo
 //! plugin-specific names are hard-coded.
 MXM_EXPORT PluginGroupInfo classifyPluginFamily(const QString& displayName,
 	const QString& vendor = {}, const QString& formatName = {});
+
+struct PluginPublisherCandidate
+{
+	//! Representative family display name, e.g. "Calf Analyzer".
+	QString familyName;
+	//! Raw publisher/vendor strings reported by all entries in this family.
+	QStringList vendors;
+};
+
+struct PluginPublisherInfo
+{
+	QString label;
+	QString key;
+};
+
+//! Assigns publisher groups across a set of plugin families. Uses metadata
+//! vendors with generic cleanup, and recognizes brand-like leading name tokens
+//! shared across families or matching a vendor so legacy format metadata stays
+//! grouped together.
+MXM_EXPORT QVector<PluginPublisherInfo> assignPluginPublishers(
+	const QVector<PluginPublisherCandidate>& families);
 
 //! Maps a sub-plugin key to the identity used by PluginCatalog entries so UI
 //! code can look up metadata such as vendor without format-specific parsing.

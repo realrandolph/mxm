@@ -561,43 +561,78 @@ void PluginBrowser::addPlugins()
 				buckets[bucketIndex].keys.append(key);
 			}
 
-			struct RootEntry
+			QVector<PluginPublisherCandidate> publisherCandidates;
+			publisherCandidates.reserve(buckets.size());
+			for (const FamilyBucket& bucket : buckets)
+			{
+				QStringList vendors;
+				for (const auto& key : bucket.keys)
+				{
+					const QString vendor = vendorById.value(
+						catalogLookupIdForSubPlugin(desc, key));
+					if (!vendor.isEmpty() && !vendors.contains(vendor))
+					{
+						vendors.append(vendor);
+					}
+				}
+				publisherCandidates.push_back({bucket.label, vendors});
+			}
+			const QVector<PluginPublisherInfo> publisherAssignments =
+				assignPluginPublishers(publisherCandidates);
+
+			struct PublisherBucket
 			{
 				QString label;
-				int bucketIndex = -1;
+				QString key;
+				QList<int> familyIndices;
+				int pluginCount = 0;
 			};
-			QList<RootEntry> entries;
-			entries.reserve(buckets.size());
-			for (int bucketIndex = 0; bucketIndex < buckets.size(); ++bucketIndex)
+			QList<PublisherBucket> publishers;
+			QHash<QString, int> publisherByKey;
+			for (int familyIndex = 0; familyIndex < buckets.size(); ++familyIndex)
 			{
-				const auto& bucket = buckets[bucketIndex];
-				if (bucket.keys.size() > 1)
+				const PluginPublisherInfo& publisher = publisherAssignments[familyIndex];
+				int publisherIndex = publisherByKey.value(publisher.key, -1);
+				if (publisherIndex < 0)
 				{
-					entries.push_back({tr("%1 (%2)")
-						.arg(bucket.label).arg(bucket.keys.size()), bucketIndex});
+					publisherIndex = static_cast<int>(publishers.size());
+					publisherByKey.insert(publisher.key, publisherIndex);
+					publishers.push_back({publisher.label, publisher.key, {}, 0});
 				}
-				else if (!bucket.keys.isEmpty())
-				{
-					entries.push_back({bucket.keys.first().displayName(), bucketIndex});
-				}
+				publishers[publisherIndex].familyIndices.append(familyIndex);
+				publishers[publisherIndex].pluginCount += buckets[familyIndex].keys.size();
 			}
-			std::sort(entries.begin(), entries.end(),
-				[](const RootEntry& l, const RootEntry& r)
+
+			const auto familyLabel = [&](int familyIndex)
+			{
+				const FamilyBucket& bucket = buckets[familyIndex];
+				return bucket.keys.size() > 1
+					? tr("%1 (%2)").arg(bucket.label).arg(bucket.keys.size())
+					: bucket.keys.first().displayName();
+			};
+			for (PublisherBucket& publisher : publishers)
+			{
+				std::sort(publisher.familyIndices.begin(),
+					publisher.familyIndices.end(),
+					[&](int l, int r)
+					{
+						return QString::compare(familyLabel(l), familyLabel(r),
+							Qt::CaseInsensitive) < 0;
+					});
+			}
+			std::sort(publishers.begin(), publishers.end(),
+				[](const PublisherBucket& l, const PublisherBucket& r)
 				{
 					return QString::compare(l.label, r.label, Qt::CaseInsensitive) < 0;
-				}
-			);
+				});
 
-			// Create a root node for this plugin and add the subplugins under it.
-			// Related variants are grouped by generic family classification.
-			const auto root = addRoot(desc->displayName);
-			for (const RootEntry& entry : entries)
+			const auto addFamily = [&](QTreeWidgetItem* parent, int familyIndex)
 			{
-				const auto& bucket = buckets[entry.bucketIndex];
+				const FamilyBucket& bucket = buckets[familyIndex];
 				if (bucket.keys.size() > 1)
 				{
-					const auto familyItem = new QTreeWidgetItem(root);
-					familyItem->setText(0, entry.label);
+					const auto familyItem = new QTreeWidgetItem(parent);
+					familyItem->setText(0, familyLabel(familyIndex));
 					familyItem->setChildIndicatorPolicy(
 						QTreeWidgetItem::ShowIndicator);
 					familyItem->setToolTip(0,
@@ -609,9 +644,63 @@ void PluginBrowser::addPlugins()
 						addPlugin(key, familyItem);
 					}
 				}
-				else
+				else if (!bucket.keys.isEmpty())
 				{
-					addPlugin(bucket.keys.first(), root);
+					addPlugin(bucket.keys.first(), parent);
+				}
+			};
+
+			struct RootEntry
+			{
+				QString label;
+				int publisherIndex = -1;
+				int familyIndex = -1;
+			};
+			QList<RootEntry> entries;
+			for (int publisherIndex = 0; publisherIndex < publishers.size(); ++publisherIndex)
+			{
+				const PublisherBucket& publisher = publishers[publisherIndex];
+				if (publisher.familyIndices.size() > 1)
+				{
+					entries.push_back({tr("%1 (%2)").arg(publisher.label)
+						.arg(publisher.pluginCount), publisherIndex, -1});
+				}
+				else if (!publisher.familyIndices.isEmpty())
+				{
+					const int familyIndex = publisher.familyIndices.first();
+					entries.push_back({familyLabel(familyIndex), -1, familyIndex});
+				}
+			}
+			std::sort(entries.begin(), entries.end(),
+				[](const RootEntry& l, const RootEntry& r)
+				{
+					return QString::compare(l.label, r.label, Qt::CaseInsensitive) < 0;
+				});
+
+			// Create a root node for this plugin format and add publishers,
+			// families and variants in a generic tree.
+			const auto root = addRoot(desc->displayName);
+			for (const RootEntry& entry : entries)
+			{
+				if (entry.publisherIndex >= 0)
+				{
+					const PublisherBucket& publisher = publishers[entry.publisherIndex];
+					const auto publisherItem = new QTreeWidgetItem(root);
+					publisherItem->setText(0, entry.label);
+					publisherItem->setChildIndicatorPolicy(
+						QTreeWidgetItem::ShowIndicator);
+					publisherItem->setToolTip(0,
+						tr("Expand to show %1 plugins from this publisher")
+							.arg(publisher.pluginCount));
+					publisherItem->setExpanded(false);
+					for (const int familyIndex : publisher.familyIndices)
+					{
+						addFamily(publisherItem, familyIndex);
+					}
+				}
+				else if (entry.familyIndex >= 0)
+				{
+					addFamily(root, entry.familyIndex);
 				}
 			}
 		}

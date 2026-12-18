@@ -321,7 +321,86 @@ void EffectSelectDialog::populateEffects()
 				if (cmp != 0) { return cmp < 0; }
 				return QString::compare(l.format, r.format, Qt::CaseInsensitive) < 0;
 			});
+	}
 
+	QVector<PluginPublisherCandidate> publisherCandidates;
+	publisherCandidates.reserve(buckets.size());
+	for (const FamilyBucket& bucket : buckets)
+	{
+		QStringList vendors;
+		for (const EffectCandidate& entry : bucket.entries)
+		{
+			if (!entry.vendor.isEmpty() && !vendors.contains(entry.vendor))
+			{
+				vendors.append(entry.vendor);
+			}
+		}
+		publisherCandidates.push_back({bucket.label, vendors});
+	}
+	const QVector<PluginPublisherInfo> publisherAssignments =
+		assignPluginPublishers(publisherCandidates);
+
+	struct PublisherBucket
+	{
+		QString label;
+		QString key;
+		QList<int> familyIndices;
+		int pluginCount = 0;
+	};
+	QList<PublisherBucket> publishers;
+	QHash<QString, int> publisherByKey;
+	for (int familyIndex = 0; familyIndex < buckets.size(); ++familyIndex)
+	{
+		const PluginPublisherInfo& publisher = publisherAssignments[familyIndex];
+		int publisherIndex = publisherByKey.value(publisher.key, -1);
+		if (publisherIndex < 0)
+		{
+			publisherIndex = static_cast<int>(publishers.size());
+			publisherByKey.insert(publisher.key, publisherIndex);
+			publishers.push_back({publisher.label, publisher.key, {}, 0});
+		}
+		publishers[publisherIndex].familyIndices.append(familyIndex);
+		publishers[publisherIndex].pluginCount += buckets[familyIndex].entries.size();
+	}
+
+	const auto formatsForEntries = [](const QList<EffectCandidate>& entries)
+	{
+		QStringList formats;
+		for (const EffectCandidate& entry : entries)
+		{
+			if (!formats.contains(entry.format))
+			{
+				formats.append(entry.format);
+			}
+		}
+		formats.sort(Qt::CaseInsensitive);
+		return formats.join(QStringLiteral(", "));
+	};
+	const auto familyLabel = [&](int familyIndex)
+	{
+		const FamilyBucket& bucket = buckets[familyIndex];
+		return bucket.entries.size() > 1
+			? tr("%1 (%2)").arg(bucket.label).arg(bucket.entries.size())
+			: bucket.entries.first().key.displayName();
+	};
+	for (PublisherBucket& publisher : publishers)
+	{
+		std::sort(publisher.familyIndices.begin(), publisher.familyIndices.end(),
+			[&](int l, int r)
+			{
+				return QString::compare(familyLabel(l), familyLabel(r),
+					Qt::CaseInsensitive) < 0;
+			});
+	}
+	std::sort(publishers.begin(), publishers.end(),
+		[](const PublisherBucket& l, const PublisherBucket& r)
+		{
+			return QString::compare(l.label, r.label, Qt::CaseInsensitive) < 0;
+		});
+
+	const auto addFamily = [&](QStandardItem* parent, int familyIndex)
+	{
+		const FamilyBucket& bucket = buckets[familyIndex];
 		if (bucket.entries.size() > 1)
 		{
 			auto* groupName = new QStandardItem(
@@ -331,21 +410,17 @@ void EffectSelectDialog::populateEffects()
 			groupName->setToolTip(tr("Expand to show %1 related variants")
 				.arg(bucket.entries.size()));
 
-			QStringList formats;
-			for (const EffectCandidate& entry : bucket.entries)
-			{
-				if (!formats.contains(entry.format))
-				{
-					formats.append(entry.format);
-				}
-			}
-			formats.sort(Qt::CaseInsensitive);
-
-			auto* groupType = new QStandardItem(formats.join(QStringLiteral(", ")));
+			auto* groupType = new QStandardItem(formatsForEntries(bucket.entries));
 			groupType->setEditable(false);
 			groupType->setFlags(groupType->flags() & ~Qt::ItemIsSelectable);
-			m_sourceModel.appendRow({groupName, groupType});
-
+			if (parent != nullptr)
+			{
+				parent->appendRow({groupName, groupType});
+			}
+			else
+			{
+				m_sourceModel.appendRow({groupName, groupType});
+			}
 			for (const EffectCandidate& entry : bucket.entries)
 			{
 				appendPluginRow(groupName, entry.key);
@@ -353,7 +428,66 @@ void EffectSelectDialog::populateEffects()
 		}
 		else if (!bucket.entries.isEmpty())
 		{
-			appendPluginRow(nullptr, bucket.entries.first().key);
+			appendPluginRow(parent, bucket.entries.first().key);
+		}
+	};
+
+	struct TopEntry
+	{
+		QString label;
+		int publisherIndex = -1;
+		int familyIndex = -1;
+	};
+	QList<TopEntry> topEntries;
+	for (int publisherIndex = 0; publisherIndex < publishers.size(); ++publisherIndex)
+	{
+		const PublisherBucket& publisher = publishers[publisherIndex];
+		if (publisher.familyIndices.size() > 1)
+		{
+			topEntries.push_back({tr("%1 (%2)").arg(publisher.label)
+				.arg(publisher.pluginCount), publisherIndex, -1});
+		}
+		else if (!publisher.familyIndices.isEmpty())
+		{
+			const int familyIndex = publisher.familyIndices.first();
+			topEntries.push_back({familyLabel(familyIndex), -1, familyIndex});
+		}
+	}
+	std::sort(topEntries.begin(), topEntries.end(),
+		[](const TopEntry& l, const TopEntry& r)
+		{
+			return QString::compare(l.label, r.label, Qt::CaseInsensitive) < 0;
+		});
+
+	for (const TopEntry& top : topEntries)
+	{
+		if (top.publisherIndex >= 0)
+		{
+			const PublisherBucket& publisher = publishers[top.publisherIndex];
+			auto* publisherName = new QStandardItem(top.label);
+			publisherName->setEditable(false);
+			publisherName->setFlags(publisherName->flags() & ~Qt::ItemIsSelectable);
+			publisherName->setToolTip(tr("Expand to show %1 plugins from this publisher")
+				.arg(publisher.pluginCount));
+
+			QList<EffectCandidate> publisherEntries;
+			for (const int familyIndex : publisher.familyIndices)
+			{
+				publisherEntries.append(buckets[familyIndex].entries);
+			}
+			auto* publisherType = new QStandardItem(formatsForEntries(publisherEntries));
+			publisherType->setEditable(false);
+			publisherType->setFlags(publisherType->flags() & ~Qt::ItemIsSelectable);
+			m_sourceModel.appendRow({publisherName, publisherType});
+
+			for (const int familyIndex : publisher.familyIndices)
+			{
+				addFamily(publisherName, familyIndex);
+			}
+		}
+		else if (top.familyIndex >= 0)
+		{
+			addFamily(nullptr, top.familyIndex);
 		}
 	}
 }
