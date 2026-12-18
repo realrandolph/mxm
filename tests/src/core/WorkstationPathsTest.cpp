@@ -111,6 +111,38 @@ private slots:
 		wp.setAdditionalPaths(LibraryCategory::Samples, original);
 	}
 
+	void addMultipleAdditionalPathsAtomically()
+	{
+		QTemporaryDir temp;
+		QVERIFY(temp.isValid());
+		QStringList folders;
+		for (const char* name : { "kick", "snare", "hat" })
+		{
+			const QString folder = temp.filePath(QString::fromLatin1(name));
+			QVERIFY(QDir().mkpath(folder));
+			folders.append(folder);
+		}
+
+		auto& wp = WorkstationPaths::instance();
+		const QStringList original = wp.additionalPaths(LibraryCategory::Samples);
+		wp.setAdditionalPaths(LibraryCategory::Samples, {});
+
+		QSignalSpy spy(&wp, &WorkstationPaths::pathsChanged);
+		QVERIFY(wp.addAdditionalPaths(LibraryCategory::Samples,
+			folders + QStringList{ folders.first(), QString() }));
+		QCOMPARE(spy.count(), 1);
+		const QStringList stored = wp.additionalPaths(LibraryCategory::Samples);
+		QCOMPARE(stored.size(), 3);
+		for (const QString& folder : folders)
+		{
+			QVERIFY(stored.contains(WorkstationPaths::normalizePath(folder)));
+		}
+		QVERIFY(!wp.addAdditionalPaths(LibraryCategory::Samples, folders));
+		QCOMPARE(spy.count(), 1);
+
+		wp.setAdditionalPaths(LibraryCategory::Samples, original);
+	}
+
 	void detectPluginFormatsIdentifiesBundles()
 	{
 		QTemporaryDir temp;

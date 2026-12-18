@@ -25,7 +25,6 @@
 
 #include <QCheckBox>
 #include <QComboBox>
-#include <QFileDialog>
 #include <QFileInfo>
 #include <QGroupBox>
 #include <QImageReader>
@@ -44,6 +43,7 @@
 #include "FileDialog.h"
 #include "MainWindow.h"
 #include "MidiSetupWidget.h"
+#include "MultiFolderDialog.h"
 #include "ProjectJournal.h"
 #include "SetupDialog.h"
 #include "TabBar.h"
@@ -899,9 +899,9 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 			headerRow->addWidget(titleLbl);
 			headerRow->addStretch(1);
 
-			auto* addBtn = new QPushButton(embed::getIconPixmap("add_folder", 14, 14), tr("Add Folder"), sectionBox);
+			auto* addBtn = new QPushButton(embed::getIconPixmap("add_folder", 14, 14), tr("Add Folders"), sectionBox);
 			addBtn->setCursor(Qt::PointingHandCursor);
-			addBtn->setToolTip(tr("Add an additional %1 search directory").arg(WorkstationPaths::categoryLabel(cat)));
+			addBtn->setToolTip(tr("Add additional %1 search directories").arg(WorkstationPaths::categoryLabel(cat)));
 			auto* removeBtn = new QPushButton(tr("Remove"), sectionBox);
 			removeBtn->setCursor(Qt::PointingHandCursor);
 			removeBtn->setToolTip(tr("Remove selected search root (files on disk are never deleted)"));
@@ -947,23 +947,30 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 				removeBtn->setEnabled(row >= 0);
 			});
 			connect(addBtn, &QPushButton::clicked, this, [this, cat, listWidget] {
-				const QString chosen = QFileDialog::getExistingDirectory(
+				const QStringList chosen = MultiFolderDialog::getDirectories(
 					this,
-					tr("Add %1 Folder").arg(WorkstationPaths::categoryLabel(cat)),
-					QDir::homePath(),
-					QFileDialog::ShowDirsOnly | QFileDialog::DontResolveSymlinks);
-				if (chosen.isEmpty()) { return; }
-				const QString norm = WorkstationPaths::normalizeSearchPath(cat, chosen);
-				const QString key = WorkstationPaths::canonicalDedupeKey(norm);
-				for (int i = 0; i < listWidget->count(); ++i)
+					tr("Add %1 Folders").arg(WorkstationPaths::categoryLabel(cat)),
+					QDir::homePath());
+				for (const QString& chosenPath : chosen)
 				{
-					if (WorkstationPaths::canonicalDedupeKey(listWidget->item(i)->data(Qt::UserRole).toString()) == key)
+					const QString norm = WorkstationPaths::normalizeSearchPath(cat, chosenPath);
+					if (norm.isEmpty()) { continue; }
+					const QString key = WorkstationPaths::canonicalDedupeKey(norm);
+					bool duplicate = false;
+					for (int i = 0; i < listWidget->count(); ++i)
 					{
-						return;
+						if (WorkstationPaths::canonicalDedupeKey(
+							listWidget->item(i)->data(Qt::UserRole).toString()) == key)
+						{
+							duplicate = true;
+							break;
+						}
 					}
+					if (duplicate) { continue; }
+					auto* item = new QListWidgetItem(
+						QDir::toNativeSeparators(norm), listWidget);
+					item->setData(Qt::UserRole, norm);
 				}
-				auto* item = new QListWidgetItem(QDir::toNativeSeparators(norm), listWidget);
-				item->setData(Qt::UserRole, norm);
 			});
 			connect(removeBtn, &QPushButton::clicked, this, [listWidget] {
 				delete listWidget->takeItem(listWidget->currentRow());
@@ -1501,19 +1508,24 @@ void SetupDialog::setVSTDir(const QString & vstDir)
 
 void SetupDialog::openLADSPADir()
 {
-	QString new_dir = FileDialog::getExistingDirectory(this,
-		tr("Choose your LADSPA plugins directory"), m_ladspaDir);
-	if (!new_dir.isEmpty())
+	const QString startDir = m_ladspaDir.section(QLatin1Char(','), 0, 0).trimmed();
+	const QStringList chosen = MultiFolderDialog::getDirectories(this,
+		tr("Choose additional LADSPA plugins directories"),
+		startDir.isEmpty() ? QDir::homePath() : startDir);
+	if (!chosen.isEmpty())
 	{
-		if(m_ladspaDirLineEdit->text() == "")
+		QStringList updated;
+		const QString existing = m_ladspaDirLineEdit->text().trimmed();
+		if (!existing.isEmpty())
 		{
-			m_ladspaDirLineEdit->setText(new_dir);
+			updated.append(existing);
 		}
-		else
+		for (const QString& path : chosen)
 		{
-			m_ladspaDirLineEdit->setText(m_ladspaDirLineEdit->text() + "," +
-								new_dir);
+			updated.append(QDir::fromNativeSeparators(path));
 		}
+		updated.removeDuplicates();
+		m_ladspaDirLineEdit->setText(updated.join(QLatin1Char(',')));
 	}
 }
 

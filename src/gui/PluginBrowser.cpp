@@ -28,13 +28,13 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
-#include <QFileDialog>
 #include <QHash>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMap>
 #include <QMenu>
 #include <QMessageBox>
 #include <QMouseEvent>
@@ -49,6 +49,7 @@
 #include "embed.h"
 #include "Engine.h"
 #include "InstrumentTrack.h"
+#include "MultiFolderDialog.h"
 #include "PluginCatalog.h"
 #include "PluginFactory.h"
 #include "PluginGrouping.h"
@@ -239,8 +240,8 @@ PluginBrowser::PluginBrowser( QWidget * _parent ) :
 
 	auto* addFolderBtn = addHeaderActionButton(
 		embed::getIconPixmap("add_folder"),
-		tr("Add an external plugin folder (VST2, VST3, LV2, CLAP)"),
-		tr("Add plugin folder"));
+		tr("Add external plugin folders (VST2, VST3, LV2, CLAP)"),
+		tr("Add plugin folders"));
 	connect(addFolderBtn, &QPushButton::clicked, this, &PluginBrowser::addPluginFolder);
 
 	auto* rescanBtn = addHeaderActionButton(
@@ -350,56 +351,74 @@ void PluginBrowser::updateStatusSummary()
 
 void PluginBrowser::addPluginFolder()
 {
-	const QString dir = QFileDialog::getExistingDirectory(
-		this, tr("Add Plugin Folder"), QDir::homePath());
-	if (dir.isEmpty())
+	const QStringList dirs = MultiFolderDialog::getDirectories(
+		this, tr("Add Plugin Folders"), QDir::homePath());
+	if (dirs.isEmpty())
 	{
 		return;
 	}
 
-	const QList<LibraryCategory> detected = WorkstationPaths::detectPluginFormatsInDirectory(dir);
-	if (detected.isEmpty())
+	QMap<LibraryCategory, QStringList> toAdd;
+	QStringList unsupported;
+	for (const QString& dir : dirs)
+	{
+		const QList<LibraryCategory> detected =
+			WorkstationPaths::detectPluginFormatsInDirectory(dir);
+		if (detected.isEmpty())
+		{
+			unsupported.append(QDir::toNativeSeparators(dir));
+			continue;
+		}
+
+		LibraryCategory category = detected.front();
+		if (detected.size() > 1)
+		{
+			QStringList options;
+			for (LibraryCategory candidate : detected)
+			{
+				switch (candidate)
+				{
+					case LibraryCategory::Vst2: options << tr("VST2 Plugins"); break;
+					case LibraryCategory::Vst3: options << tr("VST3 Plugins"); break;
+					case LibraryCategory::Lv2: options << tr("LV2 Plugins"); break;
+					case LibraryCategory::Clap: options << tr("CLAP Plugins"); break;
+					default: break;
+				}
+			}
+
+			bool ok = false;
+			const QString chosen = QInputDialog::getItem(
+				this,
+				tr("Select Plugin Format"),
+				tr("Choose which plugin format %1 provides:")
+					.arg(QDir::toNativeSeparators(dir)),
+				options, 0, false, &ok);
+			if (!ok)
+			{
+				continue;
+			}
+			const int idx = options.indexOf(chosen);
+			if (idx < 0 || idx >= detected.size())
+			{
+				continue;
+			}
+			category = detected[idx];
+		}
+		toAdd[category].append(dir);
+	}
+
+	for (auto it = toAdd.cbegin(); it != toAdd.cend(); ++it)
+	{
+		WorkstationPaths::instance().addAdditionalPaths(it.key(), it.value());
+	}
+
+	if (!unsupported.isEmpty())
 	{
 		QMessageBox::information(
 			this,
-			tr("Add Plugin Folder"),
-			tr("No supported plugin formats were found in %1.").arg(dir));
-		return;
-	}
-	if (detected.size() == 1)
-	{
-		WorkstationPaths::instance().addAdditionalPath(detected.front(), dir);
-		return;
-	}
-
-	QStringList options;
-	for (LibraryCategory category : detected)
-	{
-		switch (category)
-		{
-			case LibraryCategory::Vst2: options << tr("VST2 Plugins"); break;
-			case LibraryCategory::Vst3: options << tr("VST3 Plugins"); break;
-			case LibraryCategory::Lv2: options << tr("LV2 Plugins"); break;
-			case LibraryCategory::Clap: options << tr("CLAP Plugins"); break;
-			default: break;
-		}
-	}
-
-	bool ok = false;
-	const QString chosen = QInputDialog::getItem(
-		this,
-		tr("Select Plugin Format"),
-		tr("Choose which plugin format this folder provides:"),
-		options, 0, false, &ok);
-	if (!ok)
-	{
-		return;
-	}
-
-	const int idx = options.indexOf(chosen);
-	if (idx >= 0 && idx < detected.size())
-	{
-		WorkstationPaths::instance().addAdditionalPath(detected[idx], dir);
+			tr("Add Plugin Folders"),
+			tr("No supported plugin formats were found in:\n%1")
+				.arg(unsupported.join(QLatin1Char('\n'))));
 	}
 }
 

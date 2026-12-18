@@ -425,16 +425,30 @@ QStringList WorkstationPaths::resolvedPaths(LibraryCategory category, bool exist
 
 bool WorkstationPaths::addAdditionalPath(LibraryCategory category, const QString& path)
 {
-	const QString normalized = normalizeSearchPath(category, path);
-	if (normalized.isEmpty()) { return false; }
+	return addAdditionalPaths(category, { path });
+}
 
+bool WorkstationPaths::addAdditionalPaths(LibraryCategory category, const QStringList& paths)
+{
 	QStringList current = additionalPaths(category);
-	const QString newKey = canonicalDedupeKey(normalized);
+	QSet<QString> existingKeys;
 	for (const QString& existing : current)
 	{
-		if (canonicalDedupeKey(existing) == newKey) { return false; }
+		existingKeys.insert(canonicalDedupeKey(existing));
 	}
-	current.append(normalized);
+
+	bool changed = false;
+	for (const QString& path : paths)
+	{
+		const QString normalized = normalizeSearchPath(category, path);
+		if (normalized.isEmpty()) { continue; }
+		const QString key = canonicalDedupeKey(normalized);
+		if (key.isEmpty() || existingKeys.contains(key)) { continue; }
+		existingKeys.insert(key);
+		current.append(normalized);
+		changed = true;
+	}
+	if (!changed) { return false; }
 	setAdditionalPaths(category, current);
 	return true;
 }

@@ -28,7 +28,6 @@
 #include <PathUtil.h>
 #include <QApplication>
 #include <QCheckBox>
-#include <QFileDialog>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLineEdit>
@@ -57,6 +56,7 @@
 #include "InstrumentTrackWindow.h"
 #include "KeyboardShortcuts.h"
 #include "MainWindow.h"
+#include "MultiFolderDialog.h"
 #include "PatternStore.h"
 #include "Plugin.h"
 #include "PluginFactory.h"
@@ -118,8 +118,8 @@ FileBrowser::FileBrowser(Type type, const QString& directories, const QString& f
 	{
 		auto* addFolderBtn = addHeaderActionButton(
 			embed::getIconPixmap("add_folder"),
-			tr("Add folder to %1 library").arg(title),
-			tr("Add %1 folder").arg(title));
+			tr("Add folders to %1 library").arg(title),
+			tr("Add %1 folders").arg(title));
 		connect(addFolderBtn, &QPushButton::clicked, this, &FileBrowser::addLibraryFolder);
 	}
 
@@ -405,14 +405,13 @@ void FileBrowser::addLibraryFolder()
 {
 	if (!m_libraryCategory.has_value()) { return; }
 	const QString startDir = !m_userDir.isEmpty() ? m_userDir : QDir::homePath();
-	const QString chosen = QFileDialog::getExistingDirectory(
+	const QStringList chosen = MultiFolderDialog::getDirectories(
 		this,
-		tr("Add %1 Library Folder").arg(WorkstationPaths::categoryLabel(*m_libraryCategory)),
-		startDir,
-		QFileDialog::ShowDirsOnly | QFileDialog::DontResolveSymlinks);
+		tr("Add %1 Library Folders").arg(WorkstationPaths::categoryLabel(*m_libraryCategory)),
+		startDir);
 	if (!chosen.isEmpty())
 	{
-		WorkstationPaths::instance().addAdditionalPath(*m_libraryCategory, chosen);
+		WorkstationPaths::instance().addAdditionalPaths(*m_libraryCategory, chosen);
 	}
 }
 

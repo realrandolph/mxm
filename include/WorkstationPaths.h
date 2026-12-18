@@ -98,6 +98,10 @@ public:
 	//! Never creates, modifies, or deletes user files on disk.
 	bool addAdditionalPath(LibraryCategory category, const QString& path);
 
+	//! Adds several search roots for @p category in one update (empty/duplicate
+	//! paths are skipped). Never creates, modifies, or deletes user files on disk.
+	bool addAdditionalPaths(LibraryCategory category, const QStringList& paths);
+
 	//! Removes a user-configured search root for @p category.
 	//! Only updates configuration; never deletes or modifies user files on disk.
 	bool removeAdditionalPath(LibraryCategory category, const QString& path);

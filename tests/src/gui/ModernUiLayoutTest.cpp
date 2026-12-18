@@ -27,7 +27,9 @@
 #include <memory>
 #include <vector>
 
+#include <QCheckBox>
 #include <QComboBox>
+#include <QDir>
 #include <QHBoxLayout>
 #include <QImage>
 #include <QLabel>
@@ -37,7 +39,11 @@
 #include <QSet>
 #include <QSplitter>
 #include <QTest>
+#include <QFileSystemModel>
+#include <QItemSelectionModel>
+#include <QTemporaryDir>
 #include <QToolButton>
+#include <QTreeView>
 #include <QWidget>
 
 #include "AudioChannelLayout.h"
@@ -51,6 +57,7 @@
 #include "LcdWidget.h"
 #include "LedCheckBox.h"
 #include "MxmBridge.h"
+#include "MultiFolderDialog.h"
 #include "MxmPluginBridge.h"
 #include "NeoMultiSwitch.h"
 #include "NeoSlider.h"
@@ -801,6 +808,59 @@ private slots:
 		QCOMPARE(panel.findChildren<LedCheckBox*>().size(), 1);
 		QCOMPARE(panel.findChildren<Knob*>().size(), 1);
 		QVERIFY(!panel.grab().isNull());
+	}
+
+	void multiFolderDialogSupportsMultipleSelection()
+	{
+		QTemporaryDir temp;
+		QVERIFY(temp.isValid());
+		for (const char* name : { "kick", "snare", "hat" })
+		{
+			QVERIFY(QDir().mkpath(temp.filePath(QString::fromLatin1(name))));
+		}
+
+		MultiFolderDialog dialog(nullptr,
+			QStringLiteral("Add Folders"), temp.path());
+		dialog.show();
+		auto* tree = dialog.findChild<QTreeView*>();
+		QVERIFY(tree != nullptr);
+		auto* model = qobject_cast<QFileSystemModel*>(tree->model());
+		QVERIFY(model != nullptr);
+
+		const QModelIndex root = tree->rootIndex();
+		QTRY_VERIFY(model->rowCount(root) >= 3);
+		QModelIndex kickIndex;
+		QModelIndex snareIndex;
+		for (int row = 0; row < model->rowCount(root); ++row)
+		{
+			const QModelIndex index = model->index(row, 0, root);
+			const QString name = model->fileName(index);
+			if (name == QStringLiteral("kick")) { kickIndex = index; }
+			if (name == QStringLiteral("snare")) { snareIndex = index; }
+		}
+		QVERIFY(kickIndex.isValid());
+		QVERIFY(snareIndex.isValid());
+
+		tree->selectionModel()->select(kickIndex,
+			QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+		tree->selectionModel()->select(snareIndex,
+			QItemSelectionModel::Select | QItemSelectionModel::Rows);
+		QStringList selected = dialog.selectedDirectories();
+		QStringList expected = {
+			QDir::cleanPath(temp.filePath(QStringLiteral("kick"))),
+			QDir::cleanPath(temp.filePath(QStringLiteral("snare")))
+		};
+		selected.sort(Qt::CaseInsensitive);
+		expected.sort(Qt::CaseInsensitive);
+		QCOMPARE(selected, expected);
+
+		auto* includeCurrent = dialog.findChild<QCheckBox*>();
+		QVERIFY(includeCurrent != nullptr);
+		includeCurrent->setChecked(true);
+		selected = dialog.selectedDirectories();
+		QVERIFY(selected.contains(QDir::cleanPath(temp.path())));
+		QVERIFY(selected.contains(expected.at(0)));
+		QVERIFY(selected.contains(expected.at(1)));
 	}
 };
 
