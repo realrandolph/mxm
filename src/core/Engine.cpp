@@ -31,6 +31,7 @@
 #include "Lv2Manager.h"
 #include "PatternStore.h"
 #include "Plugin.h"
+#include "PluginCatalog.h"
 #include "PresetPreviewPlayHandle.h"
 #include "ProjectJournal.h"
 #include "Song.h"
@@ -120,6 +121,10 @@ bool Engine::isPluginCatalogReady()
 
 void Engine::destroy()
 {
+	// Stop plugin catalog background workers (e.g. VST2 probing) before any
+	// Engine or ConfigManager state they depend on is torn down.
+	PluginCatalog::instance().shutdown();
+
 	s_projectJournal->stopAllJournalling();
 	s_audioEngine->stopProcessing();
 

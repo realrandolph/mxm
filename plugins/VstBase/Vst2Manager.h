@@ -24,6 +24,7 @@
 #ifndef MXM_VST2_MANAGER_H
 #define MXM_VST2_MANAGER_H
 
+#include <atomic>
 #include <mutex>
 #include <optional>
 #include <vector>
@@ -105,8 +106,10 @@ private:
 
 	void runScanThread(bool forceRescan, QStringList roots, QString primaryRoot);
 	void performScan(bool forceRescan, const QStringList& roots, const QString& primaryRoot);
-	Entry probeFile(const QString& absolutePath, const QString& keyPath,
+	std::optional<Entry> probeFile(const QString& absolutePath, const QString& keyPath,
 		qint64 fileSize, qint64 modifiedMs) const;
+	void shutdown();
+	bool isShuttingDown() const;
 
 	mutable std::mutex m_mutex;
 	mutable std::vector<Entry> m_entries;
@@ -116,6 +119,7 @@ private:
 
 	std::mutex m_scanMutex;
 	QThread* m_scanThread = nullptr;
+	std::atomic<bool> m_shuttingDown{false};
 	bool m_scanRunning = false;
 	bool m_initialScanStarted = false;
 	bool m_pendingRescan = false;

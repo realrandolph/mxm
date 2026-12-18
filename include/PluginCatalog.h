@@ -87,6 +87,10 @@ public:
 	//! @p forceRescan requests re-probing search roots from WorkstationPaths.
 	using FormatProvider = std::function<void(bool forceRescan, std::vector<PluginCatalogEntry>& out)>;
 
+	//! Callback registered by format hosts to stop background work during
+	//! application shutdown before Engine subsystems are torn down.
+	using ShutdownHook = std::function<void()>;
+
 	static PluginCatalog& instance();
 
 	static QString formatLabel(PluginFormat format);
@@ -95,6 +99,13 @@ public:
 
 	//! Registers a format-specific discovery provider (replaces any prior provider for @p format).
 	void registerFormatProvider(PluginFormat format, FormatProvider provider);
+
+	//! Registers a shutdown hook. Runs immediately if shutdown() already happened.
+	void registerShutdownHook(ShutdownHook hook);
+
+	//! Runs registered shutdown hooks once, clears providers, and blocks further
+	//! scans. Safe to call multiple times.
+	void shutdown();
 
 	//! Rebuilds the catalog snapshot from currently cached provider state (fast, non-destructive).
 	void refresh();
@@ -133,8 +144,10 @@ private:
 
 	mutable std::mutex m_mutex;
 	std::map<PluginFormat, FormatProvider> m_providers;
+	std::vector<ShutdownHook> m_shutdownHooks;
 	std::vector<PluginCatalogEntry> m_entries;
 	bool m_scanning = false;
+	bool m_shutdownCompleted = false;
 };
 
 } // namespace mxm

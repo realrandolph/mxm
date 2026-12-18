@@ -145,6 +145,35 @@ private slots:
 		paths.setAdditionalPaths(LibraryCategory::Clap, oldClap);
 		paths.setAdditionalPaths(LibraryCategory::Vst2, oldVst2);
 	}
+
+	void shutdownRunsHooksOnceAndBlocksFurtherScans()
+	{
+		auto& catalog = PluginCatalog::instance();
+		int hookCalls = 0;
+		int providerCalls = 0;
+		catalog.registerShutdownHook([&hookCalls] { ++hookCalls; });
+		catalog.registerFormatProvider(
+			PluginFormat::Vst3,
+			[&providerCalls](bool, std::vector<PluginCatalogEntry>&)
+			{
+				++providerCalls;
+			});
+
+		catalog.shutdown();
+		QCOMPARE(hookCalls, 1);
+
+		catalog.shutdown();
+		QCOMPARE(hookCalls, 1);
+
+		int lateHookCalls = 0;
+		catalog.registerShutdownHook([&lateHookCalls] { ++lateHookCalls; });
+		QCOMPARE(lateHookCalls, 1);
+
+		QSignalSpy startedSpy(&catalog, &PluginCatalog::scanStarted);
+		catalog.rescan(PluginFormat::Vst3);
+		QCOMPARE(startedSpy.count(), 0);
+		QCOMPARE(providerCalls, 0);
+	}
 };
 
 QTEST_GUILESS_MAIN(PluginCatalogTest)

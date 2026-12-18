@@ -112,6 +112,10 @@ Vst2Manager::Vst2Manager()
 		PluginFormat::Vst2,
 		[this](bool forceRescan, std::vector<PluginCatalogEntry>& out)
 		{
+			if (isShuttingDown())
+			{
+				return;
+			}
 			if (forceRescan)
 			{
 				ensureCacheLoaded();
@@ -146,14 +150,25 @@ Vst2Manager::Vst2Manager()
 				out.push_back(std::move(catalogEntry));
 			}
 		});
+
+	PluginCatalog::instance().registerShutdownHook([this] { shutdown(); });
 }
 
 Vst2Manager::~Vst2Manager()
 {
+	shutdown();
+}
+
+void Vst2Manager::shutdown()
+{
+	m_shuttingDown.store(true, std::memory_order_release);
+
 	QThread* thread = nullptr;
 	{
 		std::lock_guard<std::mutex> lock(m_scanMutex);
 		m_pendingRescan = false;
+		m_pendingRoots.clear();
+		m_pendingPrimaryRoot.clear();
 		thread = m_scanThread;
 		m_scanThread = nullptr;
 	}
@@ -164,6 +179,11 @@ Vst2Manager::~Vst2Manager()
 	}
 }
 
+bool Vst2Manager::isShuttingDown() const
+{
+	return m_shuttingDown.load(std::memory_order_acquire);
+}
+
 Vst2Manager& Vst2Manager::instance()
 {
 	static Vst2Manager manager;
@@ -172,16 +192,23 @@ Vst2Manager& Vst2Manager::instance()
 
 void Vst2Manager::ensureStarted()
 {
-	ensureCacheLoaded();
-
-	if (Engine::getSong() == nullptr || Engine::audioEngine() == nullptr)
+	if (isShuttingDown())
 	{
 		return;
 	}
+	ensureCacheLoaded();
 
 	bool startInitialScan = false;
 	{
 		std::lock_guard<std::mutex> lock(m_scanMutex);
+		if (isShuttingDown())
+		{
+			return;
+		}
+		if (Engine::getSong() == nullptr || Engine::audioEngine() == nullptr)
+		{
+			return;
+		}
 		if (!m_initialScanStarted)
 		{
 			m_initialScanStarted = true;
@@ -196,14 +223,32 @@ void Vst2Manager::ensureStarted()
 
 void Vst2Manager::requestScan(bool forceRescan)
 {
+	if (isShuttingDown())
+	{
+		return;
+	}
 	ensureCacheLoaded();
+
+	std::lock_guard<std::mutex> lock(m_scanMutex);
+	if (isShuttingDown())
+	{
+		m_pendingRescan = false;
+		m_pendingRoots.clear();
+		m_pendingPrimaryRoot.clear();
+		return;
+	}
 	if (Engine::getSong() == nullptr || Engine::audioEngine() == nullptr)
 	{
 		return;
 	}
 	const SearchRoots searchRoots = captureSearchRoots();
-
-	std::lock_guard<std::mutex> lock(m_scanMutex);
+	if (isShuttingDown())
+	{
+		m_pendingRescan = false;
+		m_pendingRoots.clear();
+		m_pendingPrimaryRoot.clear();
+		return;
+	}
 	m_initialScanStarted = true;
 
 	if (m_scanRunning)
@@ -481,14 +526,31 @@ void Vst2Manager::runScanThread(bool forceRescan, QStringList roots,
 {
 	for (;;)
 	{
-		performScan(forceRescan, roots, primaryRoot);
-
-		QMetaObject::invokeMethod(&PluginCatalog::instance(), []()
+		if (!isShuttingDown())
 		{
-			PluginCatalog::instance().refresh();
-		}, Qt::QueuedConnection);
+			performScan(forceRescan, roots, primaryRoot);
+		}
+
+		if (!isShuttingDown())
+		{
+			QMetaObject::invokeMethod(&PluginCatalog::instance(), [this]()
+			{
+				if (!isShuttingDown())
+				{
+					PluginCatalog::instance().refresh();
+				}
+			}, Qt::QueuedConnection);
+		}
 
 		std::lock_guard<std::mutex> lock(m_scanMutex);
+		if (isShuttingDown())
+		{
+			m_pendingRescan = false;
+			m_pendingRoots.clear();
+			m_pendingPrimaryRoot.clear();
+			m_scanRunning = false;
+			break;
+		}
 		if (m_pendingRescan)
 		{
 			m_pendingRescan = false;
@@ -496,6 +558,7 @@ void Vst2Manager::runScanThread(bool forceRescan, QStringList roots,
 			roots = m_pendingRoots;
 			primaryRoot = m_pendingPrimaryRoot;
 			m_pendingRoots.clear();
+			m_pendingPrimaryRoot.clear();
 			continue;
 		}
 		m_scanRunning = false;
@@ -506,6 +569,11 @@ void Vst2Manager::runScanThread(bool forceRescan, QStringList roots,
 void Vst2Manager::performScan(bool forceRescan, const QStringList& roots,
 	const QString& primaryRoot)
 {
+	if (isShuttingDown())
+	{
+		return;
+	}
+
 	std::vector<Entry> previous;
 	{
 		std::lock_guard<std::mutex> lock(m_mutex);
@@ -528,6 +596,10 @@ void Vst2Manager::performScan(bool forceRescan, const QStringList& roots,
 	QSet<QString> seenFiles;
 	for (const QString& root : roots)
 	{
+		if (isShuttingDown())
+		{
+			return;
+		}
 		if (root.isEmpty())
 		{
 			continue;
@@ -536,6 +608,10 @@ void Vst2Manager::performScan(bool forceRescan, const QStringList& roots,
 		QDirIterator it(root, filters, QDir::Files, QDirIterator::Subdirectories);
 		while (it.hasNext())
 		{
+			if (isShuttingDown())
+			{
+				return;
+			}
 			const QString rawAbsolute = QDir::cleanPath(it.next());
 			const QString dedupeKey = canonicalEntryKey(rawAbsolute);
 			if (seenFiles.contains(dedupeKey))
@@ -578,23 +654,51 @@ void Vst2Manager::performScan(bool forceRescan, const QStringList& roots,
 			}
 			if (!reused)
 			{
-				entry = probeFile(normalizedAbsolute, keyPath, fileSize, modifiedMs);
+				const std::optional<Entry> probed = probeFile(
+					normalizedAbsolute, keyPath, fileSize, modifiedMs);
+				if (!probed)
+				{
+					return;
+				}
+				entry = *probed;
 			}
 			results.push_back(std::move(entry));
 		}
 	}
 
+	if (isShuttingDown())
+	{
+		return;
+	}
 	sortEntries(results);
+	if (isShuttingDown())
+	{
+		return;
+	}
 	{
 		std::lock_guard<std::mutex> lock(m_mutex);
+		if (isShuttingDown())
+		{
+			return;
+		}
 		m_entries = results;
+	}
+	if (isShuttingDown())
+	{
+		return;
 	}
 	saveCache(results);
 }
 
-Vst2Manager::Entry Vst2Manager::probeFile(const QString& absolutePath,
-	const QString& keyPath, qint64 fileSize, qint64 modifiedMs) const
+std::optional<Vst2Manager::Entry> Vst2Manager::probeFile(
+	const QString& absolutePath, const QString& keyPath, qint64 fileSize,
+	qint64 modifiedMs) const
 {
+	if (isShuttingDown())
+	{
+		return std::nullopt;
+	}
+
 	Entry entry;
 	entry.absolutePath = absolutePath;
 	entry.file = keyPath;
@@ -602,7 +706,12 @@ Vst2Manager::Entry Vst2Manager::probeFile(const QString& absolutePath,
 	entry.modifiedMs = modifiedMs;
 
 	// Explicitly headless: probing must never create a native plugin window even
-	// when the application GUI is running.
+	// when the application GUI is running. VstPlugin dereferences Engine and
+	// ConfigManager state, so never enter it once shutdown has started.
+	if (isShuttingDown())
+	{
+		return std::nullopt;
+	}
 	VstPlugin plugin(absolutePath, true, false);
 	if (plugin.failed())
 	{

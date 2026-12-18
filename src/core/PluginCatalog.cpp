@@ -100,15 +100,65 @@ std::optional<PluginFormat> PluginCatalog::formatForLibraryCategory(LibraryCateg
 
 void PluginCatalog::registerFormatProvider(PluginFormat format, FormatProvider provider)
 {
+	std::lock_guard lock(m_mutex);
+	if (m_shutdownCompleted)
+	{
+		return;
+	}
+	if (provider)
+	{
+		m_providers[format] = std::move(provider);
+	}
+	else
+	{
+		m_providers.erase(format);
+	}
+}
+
+void PluginCatalog::registerShutdownHook(ShutdownHook hook)
+{
+	if (!hook)
+	{
+		return;
+	}
+
+	bool runImmediately = false;
 	{
 		std::lock_guard lock(m_mutex);
-		if (provider)
+		if (m_shutdownCompleted)
 		{
-			m_providers[format] = std::move(provider);
+			runImmediately = true;
 		}
 		else
 		{
-			m_providers.erase(format);
+			m_shutdownHooks.push_back(std::move(hook));
+		}
+	}
+	if (runImmediately)
+	{
+		hook();
+	}
+}
+
+void PluginCatalog::shutdown()
+{
+	std::vector<ShutdownHook> hooks;
+	{
+		std::lock_guard lock(m_mutex);
+		if (m_shutdownCompleted)
+		{
+			return;
+		}
+		m_shutdownCompleted = true;
+		hooks = std::move(m_shutdownHooks);
+		m_shutdownHooks.clear();
+		m_providers.clear();
+	}
+	for (auto& hook : hooks)
+	{
+		if (hook)
+		{
+			hook();
 		}
 	}
 }
@@ -125,6 +175,14 @@ void PluginCatalog::rescan(std::optional<PluginFormat> format)
 
 void PluginCatalog::scanInternal(bool forceRescan, std::optional<PluginFormat> targetFormat)
 {
+	{
+		std::lock_guard lock(m_mutex);
+		if (m_shutdownCompleted)
+		{
+			return;
+		}
+	}
+
 	m_scanning = true;
 	emit scanStarted();
 
