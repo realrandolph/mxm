@@ -120,26 +120,26 @@ private:
 	Kind m_kind;
 };
 
-QString cssColor(const QColor& color)
+void addCentered(QWidget* host, QWidget* child)
 {
-	return color.alpha() == 255
-		? color.name(QColor::HexRgb)
-		: QStringLiteral("rgba(%1, %2, %3, %4)")
-			.arg(color.red()).arg(color.green()).arg(color.blue()).arg(color.alpha());
+	auto* layout = new QVBoxLayout(host);
+	layout->setContentsMargins(0, 0, 0, 0);
+	layout->setSpacing(0);
+	layout->addWidget(child, 0, Qt::AlignHCenter);
 }
 
 QString toolButtonStyle(const QColor& bg, const QColor& fg, const QColor& border,
 	const QColor& hoverBg, int fontSize, int padding,
 	const QColor& hoverFg = {}, const QColor& hoverBorder = {})
 {
-	QString hover = QStringLiteral("background: %1;").arg(cssColor(hoverBg));
-	if (hoverFg.isValid()) { hover += QStringLiteral(" color: %1;").arg(cssColor(hoverFg)); }
-	if (hoverBorder.isValid()) { hover += QStringLiteral(" border-color: %1;").arg(cssColor(hoverBorder)); }
+	QString hover = QStringLiteral("background: %1;").arg(theme::cssColor(hoverBg));
+	if (hoverFg.isValid()) { hover += QStringLiteral(" color: %1;").arg(theme::cssColor(hoverFg)); }
+	if (hoverBorder.isValid()) { hover += QStringLiteral(" border-color: %1;").arg(theme::cssColor(hoverBorder)); }
 	return QStringLiteral(
 		"QToolButton { background: %1; color: %2; border: 1px solid %3;"
 		" border-radius: 3px; font-size: %4px; font-weight: bold; padding: 0px %5px; }"
 		"QToolButton:hover { %6 }")
-		.arg(cssColor(bg), cssColor(fg), cssColor(border))
+		.arg(theme::cssColor(bg), theme::cssColor(fg), theme::cssColor(border))
 		.arg(fontSize).arg(padding).arg(hover);
 }
 
@@ -166,19 +166,13 @@ MixerChannelView::MixerChannelView(QWidget* parent, MixerView* mixerView, int ch
 	, m_mixerView(mixerView)
 	, m_channelIndex(channelIndex)
 {
-	auto receiveArrowContainer = new QWidget{};
-	auto receiveArrowLayout = new QVBoxLayout{receiveArrowContainer};
+	auto* receiveArrowContainer = new QWidget{};
 	m_receiveArrow = new RouteArrowWidget{RouteArrowWidget::Kind::ReceiveBadge, receiveArrowContainer};
-	receiveArrowLayout->setContentsMargins(0, 0, 0, 0);
-	receiveArrowLayout->setSpacing(0);
-	receiveArrowLayout->addWidget(m_receiveArrow, 0, Qt::AlignHCenter);
+	addCentered(receiveArrowContainer, m_receiveArrow);
 
-	auto sendButtonContainer = new QWidget{};
-	auto sendButtonLayout = new QVBoxLayout{sendButtonContainer};
+	auto* sendButtonContainer = new QWidget{};
 	m_sendButton = new SendButtonIndicator{this, this, mixerView};
-	sendButtonLayout->setContentsMargins(0, 0, 0, 0);
-	sendButtonLayout->setSpacing(0);
-	sendButtonLayout->addWidget(m_sendButton, 0, Qt::AlignHCenter);
+	addCentered(sendButtonContainer, m_sendButton);
 
 	m_receiveArrowOrSendButton = new QStackedWidget{this};
 	m_receiveArrowOrSendButton->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
@@ -327,11 +321,11 @@ void MixerChannelView::contextMenuEvent(QContextMenuEvent*)
 	{
 		auto sendsMenu = QMenu{tr("Sends"), this};
 		sendsMenu.setToolTipsVisible(true);
-		for (int i = 0; i < static_cast<int>(Engine::mixer()->numChannels()); ++i)
+		auto* mixer = Engine::mixer();
+		for (int i = 0; i < static_cast<int>(mixer->numChannels()); ++i)
 		{
 			if (i == m_channelIndex) { continue; }
 
-			auto* mixer = Engine::mixer();
 			auto* route = mixer->channelSendRoute(m_channelIndex, i);
 			const auto destinationName = mixer->mixerChannel(i)->m_name;
 			const auto reason = route ? QString{}

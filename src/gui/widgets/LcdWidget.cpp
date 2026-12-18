@@ -60,14 +60,9 @@ LcdWidget::LcdWidget(int numDigits, QWidget* parent, const QString& name, bool l
 
 LcdWidget::LcdWidget(int numDigits, const QString& style, QWidget* parent, const QString& name, bool leadingZero)
 	: QWidget(parent)
-	, m_label()
 	, m_textColor(theme::textSecondary())
 	, m_textShadowColor(Qt::transparent)
-	, m_phosphorColor(phosphorColorForStyle(style))
-	, m_cellWidth(11)
-	, m_cellHeight(20)
 	, m_numDigits(numDigits)
-	, m_marginWidth(5)
 	, m_seamlessLeft(false)
 	, m_seamlessRight(false)
 	, m_leadingZero(leadingZero)
@@ -96,19 +91,17 @@ void LcdWidget::setValue(int value)
 
 void LcdWidget::setValue(float value)
 {
-	if (-1 < value && value < 0)
-	{
-		QString s = QString::number(static_cast<int>(value));
-		s.prepend('-');
-		if (m_display != s)
-		{
-			m_display = s;
-			update();
-		}
-	}
-	else
+	if (!(-1 < value && value < 0))
 	{
 		setValue(static_cast<int>(value));
+		return;
+	}
+	QString s = QString::number(static_cast<int>(value));
+	s.prepend('-');
+	if (m_display != s)
+	{
+		m_display = s;
+		update();
 	}
 }
 
@@ -123,69 +116,67 @@ void LcdWidget::paintEvent(QPaintEvent*)
 	p.setRenderHint(QPainter::Antialiasing, true);
 	p.setRenderHint(QPainter::TextAntialiasing, true);
 
-	const int marginX1 = m_seamlessLeft ? 0 : 1 + m_marginWidth;
-	const int marginX2 = m_seamlessRight ? 0 : 1 + m_marginWidth;
-	const int bayWidth = m_cellWidth * m_numDigits + marginX1 + marginX2;
-	const int bayHeight = m_cellHeight + 2;
-	const int bayX = (width() - bayWidth) / 2;
-	const QRectF bayRect(bayX + 0.5, 0.5, bayWidth - 1.0, bayHeight - 1.0);
+	const int marginX1 = marginX(m_seamlessLeft);
+	const int bayW = bayWidth();
+	const int bayH = bayHeight();
+	const int bayX = (width() - bayW) / 2;
+	const QRectF bayRect(bayX + 0.5, 0.5, bayW - 1.0, bayH - 1.0);
+	const bool seamless = m_seamlessLeft || m_seamlessRight;
 
 	// Recessed obsidian VFD bay
-	p.setPen(Qt::NoPen);
-	p.setBrush(theme::voidBg());
-	if (!m_seamlessLeft && !m_seamlessRight)
-	{
-		p.drawRoundedRect(bayRect, 3.0, 3.0);
-	}
+	if (!seamless) { theme::fillRoundedRect(p, bayRect, 3.0, theme::voidBg()); }
 	else
 	{
+		p.setPen(Qt::NoPen);
+		p.setBrush(theme::voidBg());
 		p.drawRect(bayRect);
 	}
 
 	// Luminous phosphor inner ambient wash when powered on
-	const QColor glowColor = isEnabled() ? m_phosphorColor : theme::textMuted();
+	const bool enabled = isEnabled();
+	const QColor glowColor = enabled ? m_phosphorColor : theme::textMuted();
 	QLinearGradient wash(bayRect.topLeft(), bayRect.bottomLeft());
-	wash.setColorAt(0.0, theme::withAlpha(glowColor, isEnabled() ? 38 : 6));
-	wash.setColorAt(0.55, theme::withAlpha(glowColor, isEnabled() ? 14 : 0));
+	wash.setColorAt(0.0, theme::withAlpha(glowColor, enabled ? 38 : 6));
+	wash.setColorAt(0.55, theme::withAlpha(glowColor, enabled ? 14 : 0));
 	wash.setColorAt(1.0, Qt::transparent);
 	p.fillRect(bayRect.adjusted(1, 1, -1, -1), wash);
 
 	// Recessed hairline border with subtle illuminated phosphor tint when active
-	if (!m_seamlessLeft && !m_seamlessRight)
+	if (!seamless)
 	{
-		p.setBrush(Qt::NoBrush);
-		p.setPen(QPen(isEnabled() ? theme::withAlpha(glowColor, 95) : theme::withAlpha(theme::hairline(), 110), 1.0));
-		p.drawRoundedRect(bayRect, 3.0, 3.0);
+		theme::drawRoundedRect(p, bayRect, 3.0, Qt::NoBrush,
+			QPen(enabled ? theme::withAlpha(glowColor, 95)
+				: theme::withAlpha(theme::hairline(), 110), 1.0));
 	}
 
 	// Tabular monospace digit rendering
-	const int digitPixelSize = std::max(10, m_cellHeight - 4);
-	p.setFont(theme::tabularMonoFont(digitPixelSize, true));
-
+	p.setFont(theme::tabularMonoFont(std::max(10, m_cellHeight - 4), true));
 	const QRectF textRect(bayX + marginX1, 1.0, m_cellWidth * m_numDigits, m_cellHeight);
+	const int flags = Qt::AlignRight | Qt::AlignVCenter;
 
 	// Very subtle unlit ghost segments ("888...") so active digits stay unmistakably crisp
-	const QString ghost(m_numDigits, QLatin1Char('8'));
-	p.setPen(theme::withAlpha(glowColor, isEnabled() ? 10 : 6));
-	p.drawText(textRect, Qt::AlignRight | Qt::AlignVCenter, ghost);
+	p.setPen(theme::withAlpha(glowColor, enabled ? 10 : 6));
+	p.drawText(textRect, flags, QString(m_numDigits, QLatin1Char('8')));
 
 	// Lush CRT/VFD neon phosphor bloom + sharp hot core numerals
 	if (!m_display.isEmpty())
 	{
-		if (isEnabled())
+		if (enabled)
 		{
 			p.setPen(theme::withAlpha(glowColor, 46));
-			p.drawText(textRect.translated(-1.2, 0.0), Qt::AlignRight | Qt::AlignVCenter, m_display);
-			p.drawText(textRect.translated(1.2, 0.0), Qt::AlignRight | Qt::AlignVCenter, m_display);
-			p.drawText(textRect.translated(0.0, -1.2), Qt::AlignRight | Qt::AlignVCenter, m_display);
-			p.drawText(textRect.translated(0.0, 1.2), Qt::AlignRight | Qt::AlignVCenter, m_display);
-
+			for (const QPointF& offset : {QPointF(-1.2, 0.0), QPointF(1.2, 0.0),
+				QPointF(0.0, -1.2), QPointF(0.0, 1.2)})
+			{
+				p.drawText(textRect.translated(offset.x(), offset.y()), flags, m_display);
+			}
 			p.setPen(theme::withAlpha(glowColor, 96));
-			p.drawText(textRect.translated(0.0, 0.6), Qt::AlignRight | Qt::AlignVCenter, m_display);
-			p.drawText(textRect.translated(0.0, -0.6), Qt::AlignRight | Qt::AlignVCenter, m_display);
+			for (const qreal dy : {0.6, -0.6})
+			{
+				p.drawText(textRect.translated(0.0, dy), flags, m_display);
+			}
 		}
-		p.setPen(isEnabled() ? glowColor.lighter(128) : theme::textMuted());
-		p.drawText(textRect, Qt::AlignRight | Qt::AlignVCenter, m_display);
+		p.setPen(enabled ? glowColor.lighter(128) : theme::textMuted());
+		p.drawText(textRect, flags, m_display);
 	}
 
 	// Cockpit micro-legend below the bay
@@ -193,8 +184,8 @@ void LcdWidget::paintEvent(QPaintEvent*)
 	{
 		p.setFont(theme::microLegendFont(font(), 9, true));
 		p.setPen(m_textColor);
-		const QRectF labelRect(0, bayHeight + 1, width(), height() - bayHeight - 1);
-		p.drawText(labelRect, Qt::AlignHCenter | Qt::AlignVCenter, m_label);
+		p.drawText(QRectF(0, bayH + 1, width(), height() - bayH - 1),
+			Qt::AlignHCenter | Qt::AlignVCenter, m_label);
 	}
 }
 
@@ -212,28 +203,23 @@ void LcdWidget::setMarginWidth(int width)
 
 void LcdWidget::updateSize()
 {
-	const int marginX1 = m_seamlessLeft ? 0 : 1 + m_marginWidth;
-	const int marginX2 = m_seamlessRight ? 0 : 1 + m_marginWidth;
-	const int bayWidth = m_cellWidth * m_numDigits + marginX1 + marginX2;
-	const int bayHeight = m_cellHeight + 2;
-
+	const int bayW = bayWidth();
+	const int bayH = bayHeight();
 	if (m_label.isEmpty())
 	{
-		setFixedSize(bayWidth, bayHeight);
+		setFixedSize(bayW, bayH);
 	}
 	else
 	{
 		const QFontMetrics fm(theme::microLegendFont(font(), 9, true));
 		const int labelWidth = fm.horizontalAdvance(m_label) + 4;
-		setFixedSize(std::max(bayWidth, labelWidth), bayHeight + fm.height() + 1);
+		setFixedSize(std::max(bayW, labelWidth), bayH + fm.height() + 1);
 	}
-
 	update();
 }
 
 void LcdWidget::initUi(const QString& name, const QString& style)
 {
-	setEnabled(true);
 	setWindowTitle(name);
 
 	m_phosphorColor = phosphorColorForStyle(style);

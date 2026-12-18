@@ -29,6 +29,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QCloseEvent>
+#include <QCoreApplication>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QKeySequence>
@@ -90,6 +91,69 @@
 namespace mxm::gui
 {
 
+namespace
+{
+
+SubWindow* subWindowFor(QWidget* w)
+{
+	if (auto* win = qobject_cast<SubWindow*>(w)) { return win; }
+	return w ? qobject_cast<SubWindow*>(w->parentWidget()) : nullptr;
+}
+
+constexpr const char* kMainWindowContext = "mxm::gui::MainWindow";
+
+struct WindowTool
+{
+	const char* icon;
+	const char* menuIcon;
+	const char* toolbarLabel;
+	const char* menuLabel;
+	const char* slot;
+	Qt::Key key;
+	int index;
+};
+
+constexpr WindowTool kWindowTools[] = {
+	{"songeditor", "songeditor", QT_TRANSLATE_NOOP("mxm::gui::MainWindow", "Song Editor"),
+		QT_TRANSLATE_NOOP("mxm::gui::MainWindow", "Song Editor"),
+		"1toggleSongEditorWin()", Qt::Key_1, 1},
+	{"pattern_track_btn", "pattern_track", QT_TRANSLATE_NOOP("mxm::gui::MainWindow", "Pattern Editor"),
+		QT_TRANSLATE_NOOP("mxm::gui::MainWindow", "Pattern Editor"),
+		"1togglePatternEditorWin()", Qt::Key_2, 2},
+	{"piano", "piano", QT_TRANSLATE_NOOP("mxm::gui::MainWindow", "Piano Roll"),
+		QT_TRANSLATE_NOOP("mxm::gui::MainWindow", "Piano Roll"),
+		"1togglePianoRollWin()", Qt::Key_3, 3},
+	{"automation", "automation", QT_TRANSLATE_NOOP("mxm::gui::MainWindow", "Automation Editor"),
+		QT_TRANSLATE_NOOP("mxm::gui::MainWindow", "Automation Editor"),
+		"1toggleAutomationEditorWin()", Qt::Key_4, 4},
+	{"mixer", "mixer", QT_TRANSLATE_NOOP("mxm::gui::MainWindow", "Mixer"),
+		QT_TRANSLATE_NOOP("mxm::gui::MainWindow", "Mixer"),
+		"1toggleMixerWin()", Qt::Key_5, 5},
+	{"controller", "controller", QT_TRANSLATE_NOOP("mxm::gui::MainWindow", "Show/hide controller rack"),
+		QT_TRANSLATE_NOOP("mxm::gui::MainWindow", "Controller Rack"),
+		"1toggleControllerRack()", Qt::Key_6, 6},
+	{"project_notes", "project_notes", QT_TRANSLATE_NOOP("mxm::gui::MainWindow", "Show/hide project notes"),
+		QT_TRANSLATE_NOOP("mxm::gui::MainWindow", "Project Notes"),
+		"1toggleProjectNotesWin()", Qt::Key_7, 7},
+};
+
+void selectExportFile(FileDialog& dialog, const QString& defaultBaseName, const QString& suffix)
+{
+	const QString& projectFileName = Engine::getSong()->projectFileName();
+	if (!projectFileName.isEmpty())
+	{
+		const QFileInfo info(projectFileName);
+		dialog.setDirectory(info.absolutePath());
+		dialog.selectFile(info.completeBaseName() + suffix);
+	}
+	else
+	{
+		dialog.setDirectory(ConfigManager::inst()->userProjectsDir());
+		dialog.selectFile(defaultBaseName + suffix);
+	}
+}
+
+} // namespace
 
 MainWindow::MainWindow() :
 	m_workspace( nullptr ),
@@ -135,18 +199,8 @@ MainWindow::MainWindow() :
 
 	auto splitter = new QSplitter(Qt::Horizontal, w);
 	splitter->setChildrenCollapsible(false);
-	connect(sideBar, &SideBar::panelVisibilityChanged, this, [this](bool) {
-		if (m_autoTileWorkspace)
-		{
-			QTimer::singleShot(0, this, [this] { applyDefaultWorkspaceLayout(); });
-		}
-	});
-	connect(splitter, &QSplitter::splitterMoved, this, [this](int, int) {
-		if (m_autoTileWorkspace)
-		{
-			QTimer::singleShot(0, this, [this] { applyDefaultWorkspaceLayout(); });
-		}
-	});
+	connect(sideBar, &SideBar::panelVisibilityChanged, this, &MainWindow::scheduleWorkspaceLayout);
+	connect(splitter, &QSplitter::splitterMoved, this, &MainWindow::scheduleWorkspaceLayout);
 
 	emit initProgress(tr("Preparing plugin browser"));
 	m_pluginBrowser = new PluginBrowser(splitter);
@@ -177,18 +231,9 @@ MainWindow::MainWindow() :
 	emit initProgress(tr("Loading background picture"));
 	QString backgroundPicFile = ConfigManager::inst()->backgroundPicFile();
 	QImage backgroundPic;
-	if( !backgroundPicFile.isEmpty() )
-	{
-		backgroundPic = QImage( backgroundPicFile );
-	}
-	if( !backgroundPicFile.isNull() )
-	{
-		m_workspace->setBackground( backgroundPic );
-	}
-	else
-	{
-		m_workspace->setBackground( Qt::NoBrush );
-	}
+	if (!backgroundPicFile.isEmpty()) { backgroundPic = QImage(backgroundPicFile); }
+	if (backgroundPicFile.isNull()) { m_workspace->setBackground(Qt::NoBrush); }
+	else { m_workspace->setBackground(backgroundPic); }
 
 	m_workspace->setOption( QMdiArea::DontMaximizeSubWindowOnActivation );
 	m_workspace->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -383,19 +428,11 @@ void MainWindow::finalize()
 	}
 
 	// window-toolbar
-	const struct WindowTool { const char* icon; QString label; const char* slot; Qt::Key key; } windowTools[] = {
-		{"songeditor", tr("Song Editor"), SLOT(toggleSongEditorWin()), Qt::Key_1},
-		{"pattern_track_btn", tr("Pattern Editor"), SLOT(togglePatternEditorWin()), Qt::Key_2},
-		{"piano", tr("Piano Roll"), SLOT(togglePianoRollWin()), Qt::Key_3},
-		{"automation", tr("Automation Editor"), SLOT(toggleAutomationEditorWin()), Qt::Key_4},
-		{"mixer", tr("Mixer"), SLOT(toggleMixerWin()), Qt::Key_5},
-		{"controller", tr("Show/hide controller rack"), SLOT(toggleControllerRack()), Qt::Key_6},
-		{"project_notes", tr("Show/hide project notes"), SLOT(toggleProjectNotesWin()), Qt::Key_7},
-	};
 	toolbarCol = 1;
-	for (const auto& tool : windowTools)
+	for (const auto& tool : kWindowTools)
 	{
-		auto* button = makeTool(tool.icon, tool.label + QString(" (Ctrl+%1)").arg(toolbarCol), tool.slot);
+		const QString label = QCoreApplication::translate(kMainWindowContext, tool.toolbarLabel);
+		auto* button = makeTool(tool.icon, label + QString(" (Ctrl+%1)").arg(toolbarCol), tool.slot);
 		button->setShortcut(keySequence(Qt::CTRL, tool.key));
 		m_toolBarLayout->addWidget(button, 1, toolbarCol++);
 	}
@@ -525,6 +562,12 @@ SubWindow* MainWindow::addWindowedWidget(QWidget *w, Qt::WindowFlags windowFlags
 	return win;
 }
 
+void MainWindow::scheduleWorkspaceLayout()
+{
+	if (!m_autoTileWorkspace) { return; }
+	QTimer::singleShot(0, this, [this] { applyDefaultWorkspaceLayout(); });
+}
+
 void MainWindow::applyDefaultWorkspaceLayout(bool revealDefaults)
 {
 	if (!m_workspace || !m_workspace->viewport()) { return; }
@@ -561,9 +604,11 @@ void MainWindow::applyDefaultWorkspaceLayout(bool revealDefaults)
 			win->setProgrammaticGeometry(target);
 			return;
 		}
-		if (!win->isVisible()) { return; }
-		if (win->isMaximized() || win->isMinimized() || win->isFullScreen()) { return; }
-		win->setProgrammaticGeometry(target);
+		if (win->isVisible() && !win->isMaximized()
+			&& !win->isMinimized() && !win->isFullScreen())
+		{
+			win->setProgrammaticGeometry(target);
+		}
 	};
 
 	const int w = vp.width();
@@ -596,19 +641,13 @@ void MainWindow::resetDefaultWorkspaceLayout()
 void MainWindow::showEvent(QShowEvent* se)
 {
 	QMainWindow::showEvent(se);
-	if (m_autoTileWorkspace)
-	{
-		QTimer::singleShot(0, this, [this] { applyDefaultWorkspaceLayout(); });
-	}
+	scheduleWorkspaceLayout();
 }
 
 void MainWindow::resizeEvent(QResizeEvent* re)
 {
 	QMainWindow::resizeEvent(re);
-	if (m_autoTileWorkspace && isVisible())
-	{
-		QTimer::singleShot(0, this, [this] { applyDefaultWorkspaceLayout(); });
-	}
+	if (isVisible()) { scheduleWorkspaceLayout(); }
 }
 
 
@@ -715,18 +754,8 @@ void MainWindow::clearKeyModifiers()
 
 void MainWindow::saveWidgetState(QWidget* w, QDomElement& de)
 {
-	// TODO: Only use one of these
-	auto win = qobject_cast<SubWindow*>(w);
-	if (!win)
-	{
-		// Fall back on parent
-		win = qobject_cast<SubWindow*>(w->parentWidget());
-		if (!win)
-		{
-			// Still could not find the window - soft fail
-			return;
-		}
-	}
+	auto* win = subWindowFor(w);
+	if (!win) { return; }
 
 	de.setAttribute("visible", bool{win->widget() && win->widget()->isVisible()});
 	de.setAttribute("maximized", win->isMaximized());
@@ -740,16 +769,8 @@ void MainWindow::saveWidgetState(QWidget* w, QDomElement& de)
 
 void MainWindow::restoreWidgetState(QWidget* w, const QDomElement& de)
 {
-	// TODO: Only use one of these
-	auto win = qobject_cast<SubWindow*>(w);
-	if (!win)
-	{
-		// Fall back on parent
-		win = qobject_cast<SubWindow*>(w->parentWidget());
-
-		// Still could not find the window - soft fail
-		if (!win) { return; }
-	}
+	auto* win = subWindowFor(w);
+	if (!win) { return; }
 
 	QRect normalGeometry{
 		de.attribute("x").toInt(),
@@ -1098,19 +1119,11 @@ void MainWindow::updateViewMenu()
 {
 	m_viewMenu->clear();
 	// TODO: get current visibility for these and indicate in menu?
-	const struct ViewTool { const char* icon; QString label; const char* slot; int index; } viewTools[] = {
-		{"songeditor", tr("Song Editor"), SLOT(toggleSongEditorWin()), 1},
-		{"pattern_track", tr("Pattern Editor"), SLOT(togglePatternEditorWin()), 2},
-		{"piano", tr("Piano Roll"), SLOT(togglePianoRollWin()), 3},
-		{"automation", tr("Automation Editor"), SLOT(toggleAutomationEditorWin()), 4},
-		{"mixer", tr("Mixer"), SLOT(toggleMixerWin()), 5},
-		{"controller", tr("Controller Rack"), SLOT(toggleControllerRack()), 6},
-		{"project_notes", tr("Project Notes"), SLOT(toggleProjectNotesWin()), 7},
-	};
-	for (const auto& tool : viewTools)
+	for (const auto& tool : kWindowTools)
 	{
-		m_viewMenu->addAction(embed::getIconPixmap(tool.icon),
-			tool.label + QString("\tCtrl+%1").arg(tool.index), this, tool.slot);
+		const QString label = QCoreApplication::translate(kMainWindowContext, tool.menuLabel);
+		m_viewMenu->addAction(embed::getIconPixmap(tool.menuIcon),
+			label + QString("\tCtrl+%1").arg(tool.index), this, tool.slot);
 	}
 
 	m_viewMenu->addSeparator();
@@ -1158,32 +1171,22 @@ void MainWindow::updateViewMenu()
 
 void MainWindow::updateConfig( QAction * _who )
 {
-	QString tag = _who->data().toString();
-	bool checked = _who->isChecked();
+	const QString tag = _who->data().toString();
+	const bool checked = _who->isChecked();
 
 	if (tag == "tooltips")
 	{
-		ConfigManager::inst()->setValue( "tooltips", "disabled",
-						 QString::number(!checked) );
-
+		ConfigManager::inst()->setValue("tooltips", "disabled", QString::number(!checked));
 		if (checked) { qApp->removeEventFilter(this); }
 		else { qApp->installEventFilter(this); }
-
+		return;
 	}
-	else if ( tag == "smoothscroll" )
+	const char* key = tag == "smoothscroll" ? "smoothscroll"
+		: tag == "oneinstrument" ? "oneinstrumenttrackwindow"
+		: tag == "printnotelabels" ? "printnotelabels" : nullptr;
+	if (key)
 	{
-		ConfigManager::inst()->setValue( "ui", "smoothscroll",
-						 QString::number(checked) );
-	}
-	else if ( tag == "oneinstrument" )
-	{
-		ConfigManager::inst()->setValue( "ui", "oneinstrumenttrackwindow",
-						 QString::number(checked) );
-	}
-	else if ( tag == "printnotelabels" )
-	{
-		ConfigManager::inst()->setValue( "ui", "printnotelabels",
-						 QString::number(checked) );
+		ConfigManager::inst()->setValue("ui", key, QString::number(checked));
 	}
 }
 
@@ -1207,35 +1210,22 @@ void MainWindow::toggleControllerRack()
 
 void MainWindow::updatePlayPauseIcons()
 {
-	getGUI()->songEditor()->setPauseIcon( false );
-	getGUI()->automationEditor()->setPauseIcon( false );
-	getGUI()->patternEditor()->setPauseIcon( false );
-	getGUI()->pianoRoll()->setPauseIcon( false );
+	auto* gui = getGUI();
+	Editor* editors[] = {gui->songEditor(), gui->automationEditor(),
+		gui->patternEditor(), gui->pianoRoll()};
+	for (Editor* editor : editors) { editor->setPauseIcon(false); }
+	if (!Engine::getSong()->isPlaying()) { return; }
 
-	if( Engine::getSong()->isPlaying() )
+	Editor* active = nullptr;
+	switch (Engine::getSong()->playMode())
 	{
-		switch( Engine::getSong()->playMode() )
-		{
-			case Song::PlayMode::Song:
-				getGUI()->songEditor()->setPauseIcon( true );
-				break;
-
-			case Song::PlayMode::AutomationClip:
-				getGUI()->automationEditor()->setPauseIcon( true );
-				break;
-
-			case Song::PlayMode::Pattern:
-				getGUI()->patternEditor()->setPauseIcon( true );
-				break;
-
-			case Song::PlayMode::MidiClip:
-				getGUI()->pianoRoll()->setPauseIcon( true );
-				break;
-
-			default:
-				break;
-		}
+		case Song::PlayMode::Song: active = gui->songEditor(); break;
+		case Song::PlayMode::AutomationClip: active = gui->automationEditor(); break;
+		case Song::PlayMode::Pattern: active = gui->patternEditor(); break;
+		case Song::PlayMode::MidiClip: active = gui->pianoRoll(); break;
+		default: break;
 	}
+	if (active) { active->setPauseIcon(true); }
 }
 
 
@@ -1533,19 +1523,7 @@ void MainWindow::onExportProjectMidi()
 	QStringList types;
 	types << tr("MIDI File (*.mid)");
 	efd.setNameFilters( types );
-	QString base_filename;
-	QString const & projectFileName = Engine::getSong()->projectFileName();
-	if( !projectFileName.isEmpty() )
-	{
-		efd.setDirectory( QFileInfo( projectFileName ).absolutePath() );
-		base_filename = QFileInfo( projectFileName ).completeBaseName();
-	}
-	else
-	{
-		efd.setDirectory( ConfigManager::inst()->userProjectsDir() );
-		base_filename = tr( "untitled" );
-	}
-	efd.selectFile( base_filename + ".mid" );
+	selectExportFile(efd, tr("untitled"), ".mid");
 	efd.setDefaultSuffix( "mid");
 	efd.setWindowTitle( tr( "Select file for project-export..." ) );
 
@@ -1591,18 +1569,7 @@ void MainWindow::exportProject(bool multiExport)
 			++idx;
 		}
 		efd.setNameFilters( types );
-		QString baseFilename;
-		if( !projectFileName.isEmpty() )
-		{
-			efd.setDirectory( QFileInfo( projectFileName ).absolutePath() );
-			baseFilename = QFileInfo( projectFileName ).completeBaseName();
-		}
-		else
-		{
-			efd.setDirectory( ConfigManager::inst()->userProjectsDir() );
-			baseFilename = tr( "untitled" );
-		}
-		efd.selectFile( baseFilename + ProjectRenderer::fileEncodeDevices[0].m_extension );
+		selectExportFile(efd, tr("untitled"), ProjectRenderer::fileEncodeDevices[0].m_extension);
 		efd.setWindowTitle( tr( "Select file for project-export..." ) );
 	}
 
@@ -1758,15 +1725,12 @@ void MainWindow::MovableQMdiArea::mouseMoveEvent(QMouseEvent* event)
 		return;
 	}
 
-	int minXBoundary = window()->width() - 100;
-	int maxXBoundary = 100;
-	int minYBoundary = window()->height() - 100;
-	int maxYBoundary = 100;
-
-	int minX = minXBoundary;
-	int maxX = maxXBoundary;
-	int minY = minYBoundary;
-	int maxY = maxYBoundary;
+	const int minXBoundary = window()->width() - 100;
+	const int maxXBoundary = 100;
+	const int minYBoundary = window()->height() - 100;
+	const int maxYBoundary = 100;
+	int minX = minXBoundary, maxX = maxXBoundary;
+	int minY = minYBoundary, maxY = maxYBoundary;
 
 	auto subWindows = subWindowList();
 	for (auto* curWindow : subWindows)

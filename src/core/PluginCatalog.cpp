@@ -42,6 +42,16 @@
 namespace mxm
 {
 
+namespace
+{
+
+QString categoryForType(Plugin::Type type)
+{
+	return PluginCatalog::tr(type == Plugin::Type::Instrument ? "Instrument" : "Effect");
+}
+
+} // namespace
+
 PluginCatalog& PluginCatalog::instance()
 {
 	static PluginCatalog s_instance;
@@ -53,10 +63,7 @@ PluginCatalog::PluginCatalog(QObject* parent)
 {
 	connect(&WorkstationPaths::instance(), &WorkstationPaths::pathsChanged, this,
 		[this](LibraryCategory category) {
-			if (const auto fmt = formatForLibraryCategory(category))
-			{
-				rescan(*fmt);
-			}
+			if (const auto fmt = formatForLibraryCategory(category)) { rescan(*fmt); }
 		});
 }
 
@@ -85,43 +92,21 @@ std::optional<PluginFormat> PluginCatalog::formatForLibraryCategory(LibraryCateg
 void PluginCatalog::registerFormatProvider(PluginFormat format, FormatProvider provider)
 {
 	std::lock_guard lock(m_mutex);
-	if (m_shutdownCompleted)
-	{
-		return;
-	}
-	if (provider)
-	{
-		m_providers[format] = std::move(provider);
-	}
-	else
-	{
-		m_providers.erase(format);
-	}
+	if (m_shutdownCompleted) { return; }
+	if (provider) { m_providers[format] = std::move(provider); }
+	else { m_providers.erase(format); }
 }
 
 void PluginCatalog::registerShutdownHook(ShutdownHook hook)
 {
-	if (!hook)
-	{
-		return;
-	}
-
+	if (!hook) { return; }
 	bool runImmediately = false;
 	{
 		std::lock_guard lock(m_mutex);
-		if (m_shutdownCompleted)
-		{
-			runImmediately = true;
-		}
-		else
-		{
-			m_shutdownHooks.push_back(std::move(hook));
-		}
+		if (m_shutdownCompleted) { runImmediately = true; }
+		else { m_shutdownHooks.push_back(std::move(hook)); }
 	}
-	if (runImmediately)
-	{
-		hook();
-	}
+	if (runImmediately) { hook(); }
 }
 
 void PluginCatalog::shutdown()
@@ -129,22 +114,14 @@ void PluginCatalog::shutdown()
 	std::vector<ShutdownHook> hooks;
 	{
 		std::lock_guard lock(m_mutex);
-		if (m_shutdownCompleted)
-		{
-			return;
-		}
+		if (m_shutdownCompleted) { return; }
 		m_shutdownCompleted = true;
 		hooks = std::move(m_shutdownHooks);
 		m_shutdownHooks.clear();
 		m_providers.clear();
 	}
 	for (auto& hook : hooks)
-	{
-		if (hook)
-		{
-			hook();
-		}
-	}
+		if (hook) { hook(); }
 }
 
 void PluginCatalog::refresh()
@@ -161,19 +138,14 @@ void PluginCatalog::scanInternal(bool forceRescan, std::optional<PluginFormat> t
 {
 	{
 		std::lock_guard lock(m_mutex);
-		if (m_shutdownCompleted)
-		{
-			return;
-		}
+		if (m_shutdownCompleted) { return; }
 	}
-
 	m_scanning = true;
 	emit scanStarted();
 
 	// Bring up the plugin factory before snapshotting providers so sub-plugin
 	// features can register their format providers while libraries load.
 	getPluginFactory();
-
 	std::map<PluginFormat, FormatProvider> providersCopy;
 	{
 		std::lock_guard lock(m_mutex);
@@ -182,25 +154,16 @@ void PluginCatalog::scanInternal(bool forceRescan, std::optional<PluginFormat> t
 
 	const int totalStages = 3 + static_cast<int>(providersCopy.size());
 	int stage = 0;
-
 	std::vector<PluginCatalogEntry> collected;
-
 	emit scanProgress(++stage, totalStages, tr("Indexing native & sub-plugins"));
 	collectNativeAndSubPluginEntries(collected);
-
 	emit scanProgress(++stage, totalStages, tr("Indexing LV2 plugins"));
 	collectLv2Entries(forceRescan && (!targetFormat || *targetFormat == PluginFormat::Lv2), collected);
-
 	for (const auto& [fmt, provider] : providersCopy)
 	{
 		emit scanProgress(++stage, totalStages, tr("Scanning %1 plugins").arg(formatLabel(fmt)));
-		if (provider)
-		{
-			const bool rescanThis = forceRescan && (!targetFormat || *targetFormat == fmt);
-			provider(rescanThis, collected);
-		}
+		provider(forceRescan && (!targetFormat || *targetFormat == fmt), collected);
 	}
-
 	emit scanProgress(++stage, totalStages, tr("Checking configured search paths"));
 	collectVst2AndClapPathDiagnostics(collected);
 
@@ -214,19 +177,15 @@ void PluginCatalog::scanInternal(bool forceRescan, std::optional<PluginFormat> t
 		if (key.empty() || !seenIds.insert(key).second) { continue; }
 		deduplicated.push_back(std::move(entry));
 	}
-
 	std::sort(deduplicated.begin(), deduplicated.end(),
 		[](const PluginCatalogEntry& a, const PluginCatalogEntry& b) {
 			const int cmp = QString::compare(a.name, b.name, Qt::CaseInsensitive);
-			if (cmp != 0) { return cmp < 0; }
-			return a.id < b.id;
+			return cmp != 0 ? cmp < 0 : a.id < b.id;
 		});
-
 	{
 		std::lock_guard lock(m_mutex);
 		m_entries = std::move(deduplicated);
 	}
-
 	m_scanning = false;
 	emit catalogUpdated();
 }
@@ -236,76 +195,73 @@ void PluginCatalog::collectNativeAndSubPluginEntries(std::vector<PluginCatalogEn
 	auto* factory = getPluginFactory();
 	if (!factory) { return; }
 
+	static const QStringList dedicatedDescriptors = {
+		QStringLiteral("lv2instrument"), QStringLiteral("lv2effect"),
+		QStringLiteral("vst3instrument"), QStringLiteral("vst3effect"),
+		QStringLiteral("vsteffect"), QStringLiteral("vestige")
+	};
 	auto collectType = [&](Plugin::Type type) {
 		for (const Plugin::Descriptor* desc : factory->descriptors(type))
 		{
 			if (!desc || !desc->name) { continue; }
 			const QString descName = QString::fromUtf8(desc->name);
+			if (dedicatedDescriptors.contains(descName)) { continue; }
+			const QString displayName = desc->displayName
+				? QString::fromUtf8(desc->displayName) : descName;
+			const QString category = categoryForType(type);
 
-			// LV2, VST2 and VST3 are indexed with richer diagnostics by their dedicated providers.
-			if (descName == QStringLiteral("lv2instrument") || descName == QStringLiteral("lv2effect")
-				|| descName == QStringLiteral("vst3instrument") || descName == QStringLiteral("vst3effect")
-				|| descName == QStringLiteral("vsteffect") || descName == QStringLiteral("vestige"))
+			if (!desc->subPluginFeatures)
 			{
+				out.push_back(PluginCatalogEntry{
+					.id = QStringLiteral("mxm:%1").arg(descName),
+					.name = displayName,
+					.vendor = QStringLiteral("MXM"),
+					.category = category,
+					.format = PluginFormat::Native,
+					.pluginType = type,
+					.status = PluginStatus::Available,
+					.hostDescriptorName = descName });
 				continue;
 			}
 
-			if (desc->subPluginFeatures)
+			Plugin::Descriptor::SubPluginFeatures::KeyList keys;
+			desc->subPluginFeatures->listSubPluginKeys(desc, keys);
+			const PluginFormat format = descName == QStringLiteral("ladspaeffect")
+				? PluginFormat::Ladspa : PluginFormat::Native;
+			const QString formatKey = formatLabel(format).toLower();
+			for (const auto& key : keys)
 			{
-				Plugin::Descriptor::SubPluginFeatures::KeyList keys;
-				desc->subPluginFeatures->listSubPluginKeys(desc, keys);
-
-				PluginFormat fmt = PluginFormat::Native;
-				if (descName == QStringLiteral("ladspaeffect")) { fmt = PluginFormat::Ladspa; }
-
-				for (const auto& key : keys)
+				const QString file = key.attributes.value(QStringLiteral("file"));
+				const QString plugin = key.attributes.value(QStringLiteral("plugin"));
+				const QString canonicalLoc = file.isEmpty()
+					? key.name : WorkstationPaths::normalizePath(file);
+				QString vendor;
+				if (format == PluginFormat::Ladspa)
 				{
-					PluginCatalogEntry entry;
-					const QString file = key.attributes.value(QStringLiteral("file"));
-					const QString plugin = key.attributes.value(QStringLiteral("plugin"));
-					const QString canonicalLoc = file.isEmpty()
-						? key.name : WorkstationPaths::normalizePath(file);
-					entry.id = QStringLiteral("%1:%2:%3").arg(formatLabel(fmt).toLower(), canonicalLoc, plugin);
-					entry.name = key.displayName();
-					if (fmt == PluginFormat::Ladspa)
+					if (auto* manager = Engine::getLADSPAManager())
 					{
-						if (auto* manager = Engine::getLADSPAManager())
-						{
-							QString ladspaFile = file;
+						QString ladspaFile = file;
 #ifdef MXM_BUILD_WIN32
-							ladspaFile += QStringLiteral(".dll");
+						ladspaFile += QStringLiteral(".dll");
 #else
-							ladspaFile += QStringLiteral(".so");
+						ladspaFile += QStringLiteral(".so");
 #endif
-							entry.vendor = manager->getMaker(
-								ladspa_key_t(ladspaFile, plugin));
-						}
+						vendor = manager->getMaker(ladspa_key_t(ladspaFile, plugin));
 					}
-					entry.format = fmt;
-					entry.pluginType = type;
-					entry.status = PluginStatus::Available;
-					entry.category = (type == Plugin::Type::Instrument) ? tr("Instrument") : tr("Effect");
-					entry.location = file.isEmpty() ? file : canonicalLoc;
-					entry.hostDescriptorName = descName;
-					out.push_back(std::move(entry));
 				}
-			}
-			else
-			{
-				PluginCatalogEntry entry;
-				entry.id = QStringLiteral("mxm:%1").arg(descName);
-				entry.name = desc->displayName ? QString::fromUtf8(desc->displayName) : descName;
-				entry.vendor = QStringLiteral("MXM");
-				entry.category = (type == Plugin::Type::Instrument) ? tr("Instrument") : tr("Effect");
-				entry.format = PluginFormat::Native;
-				entry.pluginType = type;
-				entry.status = PluginStatus::Available;
-				entry.hostDescriptorName = descName;
-				out.push_back(std::move(entry));
+				out.push_back(PluginCatalogEntry{
+					.id = QStringLiteral("%1:%2:%3").arg(formatKey, canonicalLoc, plugin),
+					.name = key.displayName(),
+					.vendor = vendor,
+					.category = category,
+					.format = format,
+					.pluginType = type,
+					.status = PluginStatus::Available,
+					.location = file.isEmpty() ? file : canonicalLoc,
+					.hostDescriptorName = descName });
 			}
 		}
 	};
-
 	collectType(Plugin::Type::Instrument);
 	collectType(Plugin::Type::Effect);
 }
@@ -315,54 +271,44 @@ void PluginCatalog::collectLv2Entries(bool forceRescan, std::vector<PluginCatalo
 #ifdef MXM_HAVE_LV2
 	auto* lv2 = Engine::getLv2Manager();
 	if (!lv2) { return; }
-	if (forceRescan)
-	{
-		lv2->rescan();
-	}
-	else if (!lv2->isPluginIndexReady())
-	{
-		lv2->initPlugins();
-	}
+	if (forceRescan) { lv2->rescan(); }
+	else if (!lv2->isPluginIndexReady()) { lv2->initPlugins(); }
 
 	for (auto it = lv2->begin(); it != lv2->end(); ++it)
 	{
 		const std::string& uri = it->first;
 		const auto& info = it->second;
 		const LilvPlugin* plug = info.plugin();
-
-		PluginCatalogEntry entry;
-		entry.id = QStringLiteral("lv2:%1").arg(QString::fromStdString(uri));
-		entry.name = plug ? qStringFromPluginNode(plug, lilv_plugin_get_name) : QString::fromStdString(uri);
+		QString vendor;
+		QString location;
 		if (plug)
 		{
-			entry.vendor = qStringFromPluginNode(plug, lilv_plugin_get_author_name);
+			vendor = qStringFromPluginNode(plug, lilv_plugin_get_author_name);
 			if (const LilvNode* bundle = lilv_plugin_get_bundle_uri(plug))
-			{
-				entry.location = QString::fromUtf8(lilv_node_as_uri(bundle));
-			}
+				location = QString::fromUtf8(lilv_node_as_uri(bundle));
 		}
-		entry.format = PluginFormat::Lv2;
-		entry.pluginType = info.type();
-		entry.category = (info.type() == Plugin::Type::Instrument) ? tr("Instrument") : tr("Effect");
-		entry.hostDescriptorName = (info.type() == Plugin::Type::Instrument)
-			? QStringLiteral("lv2instrument")
-			: QStringLiteral("lv2effect");
-
-		if (info.isValid())
+		const bool blocked = !info.isValid() && info.isBlocked();
+		QString diagnostic;
+		if (!info.isValid())
 		{
-			entry.status = PluginStatus::Available;
+			diagnostic = info.diagnostic().isEmpty()
+				? tr(blocked ? "Blocked for stability" : "Unsupported or invalid LV2 plugin")
+				: info.diagnostic();
 		}
-		else if (info.isBlocked())
-		{
-			entry.status = PluginStatus::Blocked;
-			entry.diagnostic = info.diagnostic().isEmpty() ? tr("Blocked for stability") : info.diagnostic();
-		}
-		else
-		{
-			entry.status = PluginStatus::Failed;
-			entry.diagnostic = info.diagnostic().isEmpty() ? tr("Unsupported or invalid LV2 plugin") : info.diagnostic();
-		}
-		out.push_back(std::move(entry));
+		out.push_back(PluginCatalogEntry{
+			.id = QStringLiteral("lv2:%1").arg(QString::fromStdString(uri)),
+			.name = plug ? qStringFromPluginNode(plug, lilv_plugin_get_name)
+				: QString::fromStdString(uri),
+			.vendor = vendor,
+			.category = categoryForType(info.type()),
+			.format = PluginFormat::Lv2,
+			.pluginType = info.type(),
+			.status = info.isValid() ? PluginStatus::Available
+				: (blocked ? PluginStatus::Blocked : PluginStatus::Failed),
+			.location = location,
+			.diagnostic = diagnostic,
+			.hostDescriptorName = info.type() == Plugin::Type::Instrument
+				? QStringLiteral("lv2instrument") : QStringLiteral("lv2effect") });
 	}
 #else
 	Q_UNUSED(forceRescan)
@@ -373,24 +319,22 @@ void PluginCatalog::collectLv2Entries(bool forceRescan, std::vector<PluginCatalo
 void PluginCatalog::collectVst2AndClapPathDiagnostics(std::vector<PluginCatalogEntry>& out) const
 {
 	auto& wp = WorkstationPaths::instance();
-	for (LibraryCategory cat : {LibraryCategory::Vst2, LibraryCategory::Vst3, LibraryCategory::Lv2, LibraryCategory::Clap})
+	for (LibraryCategory cat : { LibraryCategory::Vst2, LibraryCategory::Vst3, LibraryCategory::Lv2, LibraryCategory::Clap })
 	{
-		const auto fmt = *formatForLibraryCategory(cat);
+		const PluginFormat fmt = *formatForLibraryCategory(cat);
 		for (const QString& userPath : wp.additionalPaths(cat))
 		{
-			QFileInfo fi(userPath);
-			if (!fi.exists() || !fi.isDir() || !fi.isReadable())
-			{
-				PluginCatalogEntry entry;
-				entry.id = QStringLiteral("missing-root:%1:%2").arg(formatLabel(fmt).toLower(), WorkstationPaths::canonicalDedupeKey(userPath));
-				entry.name = tr("Missing %1 search folder").arg(formatLabel(fmt));
-				entry.format = fmt;
-				entry.pluginType = Plugin::Type::Undefined;
-				entry.status = PluginStatus::Unavailable;
-				entry.location = userPath;
-				entry.diagnostic = tr("Configured directory does not exist or is unreadable.");
-				out.push_back(std::move(entry));
-			}
+			const QFileInfo fi(userPath);
+			if (fi.exists() && fi.isDir() && fi.isReadable()) { continue; }
+			out.push_back(PluginCatalogEntry{
+				.id = QStringLiteral("missing-root:%1:%2").arg(
+					formatLabel(fmt).toLower(), WorkstationPaths::canonicalDedupeKey(userPath)),
+				.name = tr("Missing %1 search folder").arg(formatLabel(fmt)),
+				.format = fmt,
+				.pluginType = Plugin::Type::Undefined,
+				.status = PluginStatus::Unavailable,
+				.location = userPath,
+				.diagnostic = tr("Configured directory does not exist or is unreadable.") });
 		}
 	}
 
@@ -399,24 +343,21 @@ void PluginCatalog::collectVst2AndClapPathDiagnostics(std::vector<PluginCatalogE
 		std::lock_guard lock(m_mutex);
 		return m_providers.find(PluginFormat::Clap) != m_providers.end();
 	}();
-	if (!hasClapProvider)
+	if (hasClapProvider) { return; }
+	for (const QString& root : wp.resolvedPaths(LibraryCategory::Clap, true))
 	{
-		for (const QString& root : wp.resolvedPaths(LibraryCategory::Clap, true))
+		QDirIterator it(root, { QStringLiteral("*.clap") }, QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+		while (it.hasNext())
 		{
-			QDirIterator it(root, {QStringLiteral("*.clap")}, QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
-			while (it.hasNext())
-			{
-				const QString clapPath = WorkstationPaths::normalizePath(it.next());
-				PluginCatalogEntry entry;
-				entry.id = QStringLiteral("clap:%1").arg(WorkstationPaths::canonicalDedupeKey(clapPath));
-				entry.name = QFileInfo(clapPath).completeBaseName();
-				entry.format = PluginFormat::Clap;
-				entry.pluginType = Plugin::Type::Undefined;
-				entry.status = PluginStatus::Unavailable;
-				entry.location = clapPath;
-				entry.diagnostic = tr("CLAP plugin detected; native CLAP hosting is pending (#6).");
-				out.push_back(std::move(entry));
-			}
+			const QString clapPath = WorkstationPaths::normalizePath(it.next());
+			out.push_back(PluginCatalogEntry{
+				.id = QStringLiteral("clap:%1").arg(WorkstationPaths::canonicalDedupeKey(clapPath)),
+				.name = QFileInfo(clapPath).completeBaseName(),
+				.format = PluginFormat::Clap,
+				.pluginType = Plugin::Type::Undefined,
+				.status = PluginStatus::Unavailable,
+				.location = clapPath,
+				.diagnostic = tr("CLAP plugin detected; native CLAP hosting is pending (#6).") });
 		}
 	}
 }
@@ -430,22 +371,23 @@ QVector<PluginCatalogEntry> PluginCatalog::query(
 	std::lock_guard lock(m_mutex);
 	QVector<PluginCatalogEntry> result;
 	const QString needle = searchText.trimmed();
-
 	for (const auto& entry : m_entries)
 	{
-		if (type && entry.pluginType != *type) { continue; }
-		if (format && entry.format != *format) { continue; }
-		if (status && entry.status != *status) { continue; }
-		if (!needle.isEmpty())
+		if ((type && entry.pluginType != *type)
+			|| (format && entry.format != *format)
+			|| (status && entry.status != *status))
 		{
-			const bool matched =
-				entry.name.contains(needle, Qt::CaseInsensitive) ||
-				entry.vendor.contains(needle, Qt::CaseInsensitive) ||
-				entry.category.contains(needle, Qt::CaseInsensitive) ||
-				formatLabel(entry.format).contains(needle, Qt::CaseInsensitive) ||
-				entry.location.contains(needle, Qt::CaseInsensitive) ||
-				entry.diagnostic.contains(needle, Qt::CaseInsensitive);
-			if (!matched) { continue; }
+			continue;
+		}
+		if (!needle.isEmpty()
+			&& !entry.name.contains(needle, Qt::CaseInsensitive)
+			&& !entry.vendor.contains(needle, Qt::CaseInsensitive)
+			&& !entry.category.contains(needle, Qt::CaseInsensitive)
+			&& !formatLabel(entry.format).contains(needle, Qt::CaseInsensitive)
+			&& !entry.location.contains(needle, Qt::CaseInsensitive)
+			&& !entry.diagnostic.contains(needle, Qt::CaseInsensitive))
+		{
+			continue;
 		}
 		result.append(entry);
 	}
@@ -457,35 +399,26 @@ QVector<PluginCatalogEntry> PluginCatalog::diagnostics() const
 	std::lock_guard lock(m_mutex);
 	QVector<PluginCatalogEntry> result;
 	for (const auto& entry : m_entries)
-	{
-		if (entry.status != PluginStatus::Available)
-		{
-			result.append(entry);
-		}
-	}
+		if (entry.status != PluginStatus::Available) { result.append(entry); }
 	return result;
 }
 
 int PluginCatalog::availableCount() const
 {
 	std::lock_guard lock(m_mutex);
-	int count = 0;
-	for (const auto& entry : m_entries)
-	{
-		if (entry.status == PluginStatus::Available) { ++count; }
-	}
-	return count;
+	return static_cast<int>(std::count_if(m_entries.begin(), m_entries.end(),
+		[](const PluginCatalogEntry& entry) {
+			return entry.status == PluginStatus::Available;
+		}));
 }
 
 int PluginCatalog::diagnosticCount() const
 {
 	std::lock_guard lock(m_mutex);
-	int count = 0;
-	for (const auto& entry : m_entries)
-	{
-		if (entry.status != PluginStatus::Available) { ++count; }
-	}
-	return count;
+	return static_cast<int>(std::count_if(m_entries.begin(), m_entries.end(),
+		[](const PluginCatalogEntry& entry) {
+			return entry.status != PluginStatus::Available;
+		}));
 }
 
 } // namespace mxm

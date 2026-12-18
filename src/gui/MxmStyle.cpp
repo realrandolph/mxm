@@ -130,24 +130,21 @@ void MxmStyle::drawPrimitive(PrimitiveElement element,
 
 		if (element == QStyle::PE_PanelLineEdit)
 		{
-			painter->setPen(Qt::NoPen);
-			painter->setBrush(enabled ? theme::recessedBg() : theme::chassisBg());
-			painter->drawRoundedRect(r, 3.0, 3.0);
+			theme::fillRoundedRect(*painter, r, 3.0,
+				enabled ? theme::recessedBg() : theme::chassisBg());
 		}
 
 		if (focused && enabled)
 		{
-			painter->setBrush(Qt::NoBrush);
-			painter->setPen(QPen(theme::withAlpha(theme::neonMagenta(), 65), 2.5));
-			painter->drawRoundedRect(r, 3.0, 3.0);
-			painter->setPen(QPen(theme::neonMagenta(), 1.0));
-			painter->drawRoundedRect(r, 3.0, 3.0);
+			theme::drawRoundedRect(*painter, r, 3.0, Qt::NoBrush,
+				QPen(theme::withAlpha(theme::neonMagenta(), 65), 2.5));
+			theme::drawRoundedRect(*painter, r, 3.0, Qt::NoBrush,
+				QPen(theme::neonMagenta(), 1.0));
 		}
 		else
 		{
-			painter->setBrush(Qt::NoBrush);
-			painter->setPen(QPen(enabled ? theme::hairline() : theme::withAlpha(theme::hairline(), 120), 1.0));
-			painter->drawRoundedRect(r, 3.0, 3.0);
+			theme::drawRoundedRect(*painter, r, 3.0, Qt::NoBrush,
+				QPen(enabled ? theme::hairline() : theme::withAlpha(theme::hairline(), 120), 1.0));
 		}
 
 		painter->restore();
@@ -197,29 +194,17 @@ QIcon MxmStyle::standardIcon(StandardPixmap standardIcon,
 			p.setRenderHint(QPainter::Antialiasing, true);
 			p.setPen(QPen(color, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
 
-			if (horizontal)
+			const auto point = [horizontal](qreal x, qreal y) {
+				return horizontal ? QPointF(x, y) : QPointF(y, x);
+			};
+			for (const qreal off : {3.2, 7.2})
 			{
-				for (const qreal xOff : {3.2, 7.2})
-				{
-					const QPointF pts[3] = {
-						QPointF(xOff, 3.4),
-						QPointF(xOff + 3.2, 7.0),
-						QPointF(xOff, 10.6)
-					};
-					p.drawPolyline(pts, 3);
-				}
-			}
-			else
-			{
-				for (const qreal yOff : {3.2, 7.2})
-				{
-					const QPointF pts[3] = {
-						QPointF(3.4, yOff),
-						QPointF(7.0, yOff + 3.2),
-						QPointF(10.6, yOff)
-					};
-					p.drawPolyline(pts, 3);
-				}
+				const QPointF pts[3] = {
+					point(off, 3.4),
+					point(off + 3.2, 7.0),
+					point(off, 10.6)
+				};
+				p.drawPolyline(pts, 3);
 			}
 			p.end();
 			QPixmap pm = QPixmap::fromImage(img);

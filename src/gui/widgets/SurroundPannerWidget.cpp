@@ -56,14 +56,41 @@ constexpr int CardPadding = 8;
 constexpr int SidePanelWidth = 104;
 constexpr int StageGap = 8;
 
-auto blendColor(const QColor& a, const QColor& b, float t) -> QColor
+QFont sizedFont(const QFont& base, int pixelSize)
 {
-	const float c = std::clamp(t, 0.f, 1.f);
-	return QColor(
-		static_cast<int>(a.red() + (b.red() - a.red()) * c),
-		static_cast<int>(a.green() + (b.green() - a.green()) * c),
-		static_cast<int>(a.blue() + (b.blue() - a.blue()) * c),
-		static_cast<int>(a.alpha() + (b.alpha() - a.alpha()) * c));
+	QFont f(base);
+	f.setPixelSize(pixelSize);
+	return f;
+}
+
+QFont boldSizedFont(const QFont& base, int pixelSize)
+{
+	QFont f = sizedFont(base, pixelSize);
+	f.setBold(true);
+	return f;
+}
+
+template <typename Predicate>
+bool anyChannel(const AudioChannelLayout& layout, Predicate&& matches)
+{
+	for (ch_cnt_t ch = 0; ch < layout.channels(); ++ch)
+	{
+		if (matches(layout.role(ch))) { return true; }
+	}
+	return false;
+}
+
+auto normalizedModel(const QPointer<FloatModel>& model, float low, float high) -> float
+{
+	return model ? std::clamp(model->value() * 0.01f, low, high) : 0.f;
+}
+
+void setValueFromTrackPos(const QRectF& track, const QPointF& pos, const QPointer<FloatModel>& model)
+{
+	if (!model || track.height() <= 1.0) { return; }
+	const float ratio = std::clamp(
+		static_cast<float>((track.bottom() - pos.y()) / track.height()), 0.f, 1.f);
+	model->setValue(ratio * 100.f);
 }
 
 bool containsNear(const QRectF& rect, const QPointF& pos)
@@ -95,26 +122,19 @@ SurroundPannerWidget::SurroundPannerWidget(QWidget* parent)
 void SurroundPannerWidget::setModels(FloatModel* panXModel, FloatModel* panYModel,
 	FloatModel* lfeModel, FloatModel* heightModel)
 {
-	if (m_panXModel) { disconnect(m_panXModel, nullptr, this, nullptr); }
-	if (m_panYModel) { disconnect(m_panYModel, nullptr, this, nullptr); }
-	if (m_lfeModel) { disconnect(m_lfeModel, nullptr, this, nullptr); }
-	if (m_heightModel) { disconnect(m_heightModel, nullptr, this, nullptr); }
-
+	for (FloatModel* old : {m_panXModel.data(), m_panYModel.data(),
+		m_lfeModel.data(), m_heightModel.data()})
+	{
+		if (old) { disconnect(old, nullptr, this, nullptr); }
+	}
 	m_panXModel = panXModel;
 	m_panYModel = panYModel;
 	m_lfeModel = lfeModel;
 	m_heightModel = heightModel;
-
-	const auto connectModel = [this](FloatModel* m) {
-		if (m)
-		{
-			connect(m, &FloatModel::dataChanged, this, qOverload<>(&QWidget::update));
-		}
-	};
-	connectModel(m_panXModel);
-	connectModel(m_panYModel);
-	connectModel(m_lfeModel);
-	connectModel(m_heightModel);
+	for (FloatModel* model : {panXModel, panYModel, lfeModel, heightModel})
+	{
+		if (model) { connect(model, &FloatModel::dataChanged, this, qOverload<>(&QWidget::update)); }
+	}
 	update();
 }
 
@@ -137,20 +157,12 @@ auto SurroundPannerWidget::minimumSizeHint() const -> QSize
 
 auto SurroundPannerWidget::hasLfeChannel() const -> bool
 {
-	for (ch_cnt_t ch = 0; ch < m_layout.channels(); ++ch)
-	{
-		if (m_layout.role(ch) == SpeakerRole::Lfe) { return true; }
-	}
-	return false;
+	return anyChannel(m_layout, [](SpeakerRole role) { return role == SpeakerRole::Lfe; });
 }
 
 auto SurroundPannerWidget::hasHeightChannels() const -> bool
 {
-	for (ch_cnt_t ch = 0; ch < m_layout.channels(); ++ch)
-	{
-		if (isHeightSpeakerRole(m_layout.role(ch))) { return true; }
-	}
-	return false;
+	return anyChannel(m_layout, [](SpeakerRole role) { return isHeightSpeakerRole(role); });
 }
 
 auto SurroundPannerWidget::stageRect() const -> QRectF
@@ -163,25 +175,29 @@ auto SurroundPannerWidget::stageRect() const -> QRectF
 	return {x, y, side, side};
 }
 
-auto SurroundPannerWidget::lfeTrackRect() const -> QRectF
+auto SurroundPannerWidget::stageFieldRect() const -> QRectF
 {
+	return stageRect().adjusted(15.0, 15.0, -15.0, -15.0);
+}
+
+auto SurroundPannerWidget::sliderTrackRect(qreal rightOffset) const -> QRectF
+{
+	constexpr qreal trackWidth = 13.0;
 	const qreal panelLeft = width() - CardPadding - SidePanelWidth;
-	const qreal trackWidth = 13.0;
-	const qreal x = panelLeft + SidePanelWidth - trackWidth - 2.0;
 	const qreal top = CardPadding + 32.0;
 	const qreal bottom = height() - CardPadding - 28.0;
-	return {x, top, trackWidth, std::max<qreal>(36.0, bottom - top)};
+	return {panelLeft + SidePanelWidth - rightOffset - trackWidth, top, trackWidth,
+		std::max<qreal>(36.0, bottom - top)};
+}
+
+auto SurroundPannerWidget::lfeTrackRect() const -> QRectF
+{
+	return sliderTrackRect(2.0);
 }
 
 auto SurroundPannerWidget::heightTrackRect() const -> QRectF
 {
-	const qreal panelLeft = width() - CardPadding - SidePanelWidth;
-	const qreal trackWidth = 13.0;
-	const qreal rightOffset = hasLfeChannel() ? (trackWidth + 7.0) : 2.0;
-	const qreal x = panelLeft + SidePanelWidth - rightOffset - trackWidth;
-	const qreal top = CardPadding + 32.0;
-	const qreal bottom = height() - CardPadding - 28.0;
-	return {x, top, trackWidth, std::max<qreal>(36.0, bottom - top)};
+	return sliderTrackRect(hasLfeChannel() ? 20.0 : 2.0);
 }
 
 auto SurroundPannerWidget::centerButtonRect() const -> QRectF
@@ -190,29 +206,14 @@ auto SurroundPannerWidget::centerButtonRect() const -> QRectF
 	return {panelLeft, height() - CardPadding - 20.0, SidePanelWidth, 20.0};
 }
 
-auto SurroundPannerWidget::normalizedPanX() const -> float
-{
-	return m_panXModel ? std::clamp(m_panXModel->value() * 0.01f, -1.f, 1.f) : 0.f;
-}
-
-auto SurroundPannerWidget::normalizedPanY() const -> float
-{
-	return m_panYModel ? std::clamp(m_panYModel->value() * 0.01f, -1.f, 1.f) : 0.f;
-}
-
-auto SurroundPannerWidget::normalizedPanZ() const -> float
-{
-	return m_heightModel ? std::clamp(m_heightModel->value() * 0.01f, 0.f, 1.f) : 0.f;
-}
-
-auto SurroundPannerWidget::normalizedLfe() const -> float
-{
-	return m_lfeModel ? std::clamp(m_lfeModel->value() * 0.01f, 0.f, 1.f) : 0.f;
-}
+auto SurroundPannerWidget::normalizedPanX() const -> float { return normalizedModel(m_panXModel, -1.f, 1.f); }
+auto SurroundPannerWidget::normalizedPanY() const -> float { return normalizedModel(m_panYModel, -1.f, 1.f); }
+auto SurroundPannerWidget::normalizedPanZ() const -> float { return normalizedModel(m_heightModel, 0.f, 1.f); }
+auto SurroundPannerWidget::normalizedLfe() const -> float { return normalizedModel(m_lfeModel, 0.f, 1.f); }
 
 auto SurroundPannerWidget::stagePointFor(float x, float y) const -> QPointF
 {
-	const QRectF r = stageRect().adjusted(15.0, 15.0, -15.0, -15.0);
+	const QRectF r = stageFieldRect();
 	const qreal px = r.center().x() + static_cast<qreal>(x) * (r.width() * 0.5);
 	const qreal py = r.center().y() - static_cast<qreal>(y) * (r.height() * 0.5);
 	return {px, py};
@@ -234,7 +235,7 @@ void SurroundPannerWidget::endJournalling(FloatModel* model)
 
 void SurroundPannerWidget::updateStageFromPos(const QPointF& pos, Qt::KeyboardModifiers mods)
 {
-	const QRectF r = stageRect().adjusted(15.0, 15.0, -15.0, -15.0);
+	const QRectF r = stageFieldRect();
 	if (r.width() <= 1.0 || r.height() <= 1.0) { return; }
 
 	float nx = 0.f;
@@ -265,20 +266,34 @@ void SurroundPannerWidget::updateStageFromPos(const QPointF& pos, Qt::KeyboardMo
 
 void SurroundPannerWidget::updateLfeFromPos(const QPointF& pos)
 {
-	if (!m_lfeModel) { return; }
-	const QRectF tr = lfeTrackRect();
-	if (tr.height() <= 1.0) { return; }
-	const float ratio = std::clamp(static_cast<float>((tr.bottom() - pos.y()) / tr.height()), 0.f, 1.f);
-	m_lfeModel->setValue(ratio * 100.f);
+	setValueFromTrackPos(lfeTrackRect(), pos, m_lfeModel);
 }
 
 void SurroundPannerWidget::updateHeightFromPos(const QPointF& pos)
 {
-	if (!m_heightModel) { return; }
-	const QRectF tr = heightTrackRect();
-	if (tr.height() <= 1.0) { return; }
-	const float ratio = std::clamp(static_cast<float>((tr.bottom() - pos.y()) / tr.height()), 0.f, 1.f);
-	m_heightModel->setValue(ratio * 100.f);
+	setValueFromTrackPos(heightTrackRect(), pos, m_heightModel);
+}
+
+auto SurroundPannerWidget::sliderAt(const QPointF& pos) const -> DragTarget
+{
+	if (hasHeightChannels() && containsNear(heightTrackRect(), pos)) { return DragTarget::HeightSlider; }
+	if (hasLfeChannel() && containsNear(lfeTrackRect(), pos)) { return DragTarget::LfeSlider; }
+	return DragTarget::None;
+}
+
+void SurroundPannerWidget::setHoverState(bool stage, bool lfe, bool height, bool center)
+{
+	if (stage == m_hoverStage && lfe == m_hoverLfe
+		&& height == m_hoverHeight && center == m_hoverCenterBtn)
+	{
+		return;
+	}
+	m_hoverStage = stage;
+	m_hoverLfe = lfe;
+	m_hoverHeight = height;
+	m_hoverCenterBtn = center;
+	setCursor((stage || lfe || height || center) ? Qt::PointingHandCursor : Qt::ArrowCursor);
+	update();
 }
 
 void SurroundPannerWidget::paintEvent(QPaintEvent*)
@@ -294,9 +309,7 @@ void SurroundPannerWidget::paintEvent(QPaintEvent*)
 	QLinearGradient cardGrad(outer.topLeft(), outer.bottomLeft());
 	cardGrad.setColorAt(0.0, theme::chassisBg());
 	cardGrad.setColorAt(1.0, theme::recessedBg());
-	p.setPen(QPen(theme::hairline(), 1.0));
-	p.setBrush(cardGrad);
-	p.drawRoundedRect(outer, 7.0, 7.0);
+	theme::drawRoundedRect(p, outer, 7.0, cardGrad, QPen(theme::hairline(), 1.0));
 
 	// Subtle top inner specular hairline
 	p.setPen(QPen(theme::withAlpha(Qt::white, 18), 1.0));
@@ -312,10 +325,8 @@ void SurroundPannerWidget::paintEvent(QPaintEvent*)
 	stageGrad.setColorAt(0.0, theme::chassisBg());
 	stageGrad.setColorAt(0.7, theme::recessedBg());
 	stageGrad.setColorAt(1.0, theme::voidBg());
-
-	p.setPen(QPen(m_hoverStage ? theme::hairlineBright() : theme::hairline(), 1.0));
-	p.setBrush(stageGrad);
-	p.drawRoundedRect(stage, 6.0, 6.0);
+	theme::drawRoundedRect(p, stage, 6.0, stageGrad,
+		QPen(m_hoverStage ? theme::hairlineBright() : theme::hairline(), 1.0));
 
 	// Concentric range rings & axis hairlines
 	p.save();
@@ -324,12 +335,10 @@ void SurroundPannerWidget::paintEvent(QPaintEvent*)
 	p.setClipPath(stageClip);
 
 	p.setBrush(Qt::NoBrush);
-	QPen ringPen(theme::hairline(), 1.0, Qt::DashLine);
-	p.setPen(ringPen);
+	p.setPen(QPen(theme::hairline(), 1.0, Qt::DashLine));
 	p.drawEllipse(center, radius * 0.5, radius * 0.5);
 	p.setPen(QPen(theme::hairline(), 1.0));
 	p.drawEllipse(center, radius, radius);
-
 	p.setPen(QPen(theme::withAlpha(theme::hairline(), 180), 1.0));
 	p.drawLine(QPointF(stage.left() + 6.0, center.y()), QPointF(stage.right() - 6.0, center.y()));
 	p.drawLine(QPointF(center.x(), stage.top() + 6.0), QPointF(center.x(), stage.bottom() - 6.0));
@@ -359,75 +368,71 @@ void SurroundPannerWidget::paintEvent(QPaintEvent*)
 	std::array<float, MaxChannelsPerAudioBuffer> gains{};
 	computeSurroundPanGains(m_layout, panX, panY, lfeVal,
 		std::span<float>{gains.data(), m_layout.channels()}, panZ);
-
 	const QPointF puckPos = stagePointFor(panX, panY);
 
-	// Soft glowing energy rays from puck to illuminated speakers
+	struct SpeakerNode
+	{
+		ch_cnt_t channel;
+		QPointF pos;
+		float gain;
+		bool overhead;
+		QColor accent;
+	};
+	std::array<SpeakerNode, MaxChannelsPerAudioBuffer> nodes{};
+	int nodeCount = 0;
 	for (ch_cnt_t ch = 0; ch < m_layout.channels(); ++ch)
 	{
-		const auto role = m_layout.role(ch);
-		const auto pos = speakerPosition2D(role);
+		const auto pos = speakerPosition2D(m_layout.role(ch));
 		if (!pos.spatial) { continue; }
-		const float g = std::clamp(gains[ch], 0.f, 1.f);
-		if (g < 0.04f) { continue; }
-		const QPointF sp = stagePointFor(pos.x, pos.y);
-		QColor rayCol = isHeightSpeakerRole(role) ? theme::synthViolet() : panGreen;
-		rayCol.setAlpha(static_cast<int>(g * 90.f));
-		p.setPen(QPen(rayCol, 1.2 + g * 1.4));
-		p.drawLine(puckPos, sp);
+		const bool overhead = isHeightSpeakerRole(m_layout.role(ch));
+		nodes[nodeCount++] = {ch, stagePointFor(pos.x, pos.y),
+			std::clamp(gains[ch], 0.f, 1.f), overhead,
+			overhead ? theme::synthViolet() : panGreen};
+	}
+
+	// Soft glowing energy rays from puck to illuminated speakers
+	for (int i = 0; i < nodeCount; ++i)
+	{
+		const SpeakerNode& node = nodes[i];
+		if (node.gain < 0.04f) { continue; }
+		QColor rayCol = node.accent;
+		rayCol.setAlpha(static_cast<int>(node.gain * 90.f));
+		p.setPen(QPen(rayCol, 1.2 + node.gain * 1.4));
+		p.drawLine(puckPos, node.pos);
 	}
 
 	// Draw speaker nodes with dynamic luminosity
-	QFont spFont = font();
-	spFont.setPixelSize(8);
-	spFont.setBold(true);
-	p.setFont(spFont);
-
-	for (ch_cnt_t ch = 0; ch < m_layout.channels(); ++ch)
+	p.setFont(boldSizedFont(font(), 8));
+	for (int i = 0; i < nodeCount; ++i)
 	{
-		const auto role = m_layout.role(ch);
-		const auto pos = speakerPosition2D(role);
-		if (!pos.spatial) { continue; }
-		const float g = std::clamp(gains[ch], 0.f, 1.f);
-		const QPointF sp = stagePointFor(pos.x, pos.y);
-		const bool overhead = isHeightSpeakerRole(role);
-
-		const QColor activeAccent = overhead ? theme::synthViolet() : panGreen;
-		const QColor idleBorder = theme::hairlineBright();
-		const QColor idleFill = theme::recessedBg();
-
+		const SpeakerNode& node = nodes[i];
+		const float g = node.gain;
 		if (g > 0.05f)
 		{
-			QRadialGradient halo(sp, 14.0);
-			QColor h = activeAccent;
-			h.setAlpha(static_cast<int>(g * 120.f));
-			halo.setColorAt(0.0, h);
+			QRadialGradient halo(node.pos, 14.0);
+			halo.setColorAt(0.0, theme::withAlpha(node.accent, static_cast<int>(g * 120.f)));
 			halo.setColorAt(1.0, Qt::transparent);
 			p.setPen(Qt::NoPen);
 			p.setBrush(halo);
-			p.drawEllipse(sp, 14.0, 14.0);
+			p.drawEllipse(node.pos, 14.0, 14.0);
 		}
-
-		const QColor fillCol = blendColor(idleFill, activeAccent.darker(220), g);
-		const QColor borderCol = blendColor(idleBorder, activeAccent, g);
-		const QColor textCol = blendColor(theme::textSecondary(), theme::textPrimary(), g);
-
-		const QRectF badgeRect(sp.x() - 10.5, sp.y() - 6.5, 21.0, 13.0);
-		p.setPen(QPen(borderCol, 1.1));
-		p.setBrush(fillCol);
-		p.drawRoundedRect(badgeRect, overhead ? 2.5 : 4.0, overhead ? 2.5 : 4.0);
-
+		const QColor fillCol = theme::blendColor(theme::recessedBg(), node.accent.darker(220), g);
+		const QColor borderCol = theme::blendColor(theme::hairlineBright(), node.accent, g);
+		const QColor textCol = theme::blendColor(theme::textSecondary(), theme::textPrimary(), g);
+		const QRectF badgeRect(node.pos.x() - 10.5, node.pos.y() - 6.5, 21.0, 13.0);
+		const qreal corner = node.overhead ? 2.5 : 4.0;
+		theme::drawRoundedRect(p, badgeRect, corner, fillCol, QPen(borderCol, 1.1));
 		p.setPen(textCol);
-		p.drawText(badgeRect, Qt::AlignCenter, speakerRoleShortLabel(role, ch));
+		p.drawText(badgeRect, Qt::AlignCenter, speakerRoleShortLabel(m_layout.role(node.channel), node.channel));
 	}
 
 	// Dashed tether from center listener to sound source puck
-	QPen tetherPen(theme::withAlpha(panGreen, 135), 1.1, Qt::DotLine);
-	p.setPen(tetherPen);
+	p.setPen(QPen(theme::withAlpha(panGreen, 135), 1.1, Qt::DotLine));
 	p.drawLine(center, puckPos);
 
 	// Luminous draggable puck
-	const qreal glowRadius = (m_dragTarget == DragTarget::Stage || m_hoverStage) ? 16.0 : 13.0;
+	const bool stageActive = m_dragTarget == DragTarget::Stage;
+	const qreal glowRadius = (stageActive || m_hoverStage) ? 16.0 : 13.0;
 	QRadialGradient puckGlow(puckPos, glowRadius);
 	puckGlow.setColorAt(0.0, theme::withAlpha(panGreen, 150));
 	puckGlow.setColorAt(0.5, theme::withAlpha(panGreen, 55));
@@ -436,7 +441,7 @@ void SurroundPannerWidget::paintEvent(QPaintEvent*)
 	p.setBrush(puckGlow);
 	p.drawEllipse(puckPos, glowRadius, glowRadius);
 
-	const qreal puckR = (m_dragTarget == DragTarget::Stage) ? 6.5 : 5.8;
+	const qreal puckR = stageActive ? 6.5 : 5.8;
 	p.setPen(QPen(theme::textPrimary(), 1.5));
 	p.setBrush(panGreen);
 	p.drawEllipse(puckPos, puckR, puckR);
@@ -455,18 +460,12 @@ void SurroundPannerWidget::paintEvent(QPaintEvent*)
 
 	// Layout pill header
 	const QRectF pillRect(panelLeft, CardPadding, SidePanelWidth, 18.0);
-	p.setPen(QPen(theme::hairlineBright(), 1.0));
-	p.setBrush(theme::surfaceBg());
-	p.drawRoundedRect(pillRect, 4.0, 4.0);
-
+	theme::drawRoundedRect(p, pillRect, 4.0, theme::surfaceBg(), QPen(theme::hairlineBright(), 1.0));
 	p.setPen(Qt::NoPen);
 	p.setBrush(showHeight ? theme::synthViolet() : theme::phosphorGreen());
 	p.drawEllipse(QPointF(pillRect.left() + 8.0, pillRect.center().y()), 2.6, 2.6);
 
-	QFont pillFont = font();
-	pillFont.setPixelSize(9);
-	pillFont.setBold(true);
-	p.setFont(pillFont);
+	p.setFont(boldSizedFont(font(), 9));
 	p.setPen(theme::textPrimary());
 	p.drawText(pillRect.adjusted(14.0, 0.0, -4.0, 0.0), Qt::AlignVCenter | Qt::AlignLeft,
 		m_layout.displayName());
@@ -474,12 +473,10 @@ void SurroundPannerWidget::paintEvent(QPaintEvent*)
 	// Live X / Y / Z / LFE numeric telemetry (tabular monospace for zero jitter)
 	const QFont labelFont = theme::microLegendFont(font(), 8, true);
 	const QFont valueFont = theme::tabularMonoFont(9, true);
-
 	const int pctX = static_cast<int>(std::round(panX * 100.f));
 	const int pctY = static_cast<int>(std::round(panY * 100.f));
 	const int pctZ = static_cast<int>(std::round(panZ * 100.f));
 	const int pctLfe = static_cast<int>(std::round(lfeVal * 100.f));
-
 	const QString xText = pctX == 0 ? tr("C")
 		: (pctX < 0 ? tr("L%1").arg(-pctX) : tr("R%1").arg(pctX));
 	const QString yText = pctY == 0 ? tr("MID")
@@ -519,10 +516,8 @@ void SurroundPannerWidget::paintEvent(QPaintEvent*)
 		p.setPen(hovered ? theme::textPrimary() : theme::textSecondary());
 		p.drawText(QRectF(track.left() - 3.0, track.top() - 11.0, track.width() + 6.0, 10.0),
 			Qt::AlignCenter, tag);
-
-		p.setPen(QPen(hovered ? accentHigh : theme::hairline(), 1.0));
-		p.setBrush(theme::voidBg());
-		p.drawRoundedRect(track, 3.5, 3.5);
+		theme::drawRoundedRect(p, track, 3.5, theme::voidBg(),
+			QPen(hovered ? accentHigh : theme::hairline(), 1.0));
 
 		const QRectF inner = track.adjusted(2.0, 2.0, -2.0, -2.0);
 		if (val > 0.005f)
@@ -532,15 +527,12 @@ void SurroundPannerWidget::paintEvent(QPaintEvent*)
 			QLinearGradient grad(inner.bottomLeft(), inner.topLeft());
 			grad.setColorAt(0.0, accentLow);
 			grad.setColorAt(1.0, accentHigh);
-			p.setPen(Qt::NoPen);
-			p.setBrush(grad);
-			p.drawRoundedRect(fillRect, 2.0, 2.0);
+			theme::fillRoundedRect(p, fillRect, 2.0, grad);
 		}
-
 		const qreal handleY = inner.bottom() - inner.height() * static_cast<qreal>(val);
-		p.setPen(Qt::NoPen);
-		p.setBrush(theme::textPrimary());
-		p.drawRoundedRect(QRectF(track.left() + 1.5, handleY - 1.8, track.width() - 3.0, 3.6), 1.5, 1.5);
+		theme::fillRoundedRect(p,
+			QRectF(track.left() + 1.5, handleY - 1.8, track.width() - 3.0, 3.6), 1.5,
+			theme::textPrimary());
 	};
 
 	if (showHeight)
@@ -556,13 +548,10 @@ void SurroundPannerWidget::paintEvent(QPaintEvent*)
 
 	// Center reset pill button
 	const QRectF btn = centerButtonRect();
-	p.setPen(QPen(m_hoverCenterBtn ? panGreen : theme::hairline(), 1.0));
-	p.setBrush(m_hoverCenterBtn ? theme::surfaceBg() : theme::recessedBg());
-	p.drawRoundedRect(btn, 4.0, 4.0);
-
-	QFont btnFont = font();
-	btnFont.setPixelSize(9);
-	p.setFont(btnFont);
+	theme::drawRoundedRect(p, btn, 4.0,
+		m_hoverCenterBtn ? theme::surfaceBg() : theme::recessedBg(),
+		QPen(m_hoverCenterBtn ? panGreen : theme::hairline(), 1.0));
+	p.setFont(sizedFont(font(), 9));
 	p.setPen(m_hoverCenterBtn ? theme::textPrimary() : theme::textSecondary());
 	p.drawText(btn, Qt::AlignCenter, tr("Center"));
 }
@@ -589,20 +578,20 @@ void SurroundPannerWidget::mousePressEvent(QMouseEvent* event)
 		return;
 	}
 
-	if (hasHeightChannels() && containsNear(heightTrackRect(), pos))
+	const DragTarget slider = sliderAt(pos);
+	if (slider != DragTarget::None)
 	{
-		m_dragTarget = DragTarget::HeightSlider;
-		beginJournalling(m_heightModel);
-		updateHeightFromPos(pos);
-		event->accept();
-		return;
-	}
-
-	if (hasLfeChannel() && containsNear(lfeTrackRect(), pos))
-	{
-		m_dragTarget = DragTarget::LfeSlider;
-		beginJournalling(m_lfeModel);
-		updateLfeFromPos(pos);
+		m_dragTarget = slider;
+		if (slider == DragTarget::HeightSlider)
+		{
+			beginJournalling(m_heightModel);
+			updateHeightFromPos(pos);
+		}
+		else
+		{
+			beginJournalling(m_lfeModel);
+			updateLfeFromPos(pos);
+		}
 		event->accept();
 		return;
 	}
@@ -628,64 +617,44 @@ void SurroundPannerWidget::mouseMoveEvent(QMouseEvent* event)
 {
 	const QPointF pos = positionF(event);
 
-	if (m_dragTarget == DragTarget::Stage)
+	switch (m_dragTarget)
 	{
-		updateStageFromPos(pos, event->modifiers());
-		event->accept();
-		return;
+	case DragTarget::Stage: updateStageFromPos(pos, event->modifiers()); break;
+	case DragTarget::LfeSlider: updateLfeFromPos(pos); break;
+	case DragTarget::HeightSlider: updateHeightFromPos(pos); break;
+	case DragTarget::None: break;
 	}
-	if (m_dragTarget == DragTarget::LfeSlider)
+	if (m_dragTarget != DragTarget::None)
 	{
-		updateLfeFromPos(pos);
-		event->accept();
-		return;
-	}
-	if (m_dragTarget == DragTarget::HeightSlider)
-	{
-		updateHeightFromPos(pos);
 		event->accept();
 		return;
 	}
 
-	const bool nextHoverStage = stageRect().contains(pos);
-	const bool nextHoverLfe = hasLfeChannel() && containsNear(lfeTrackRect(), pos);
-	const bool nextHoverHeight = hasHeightChannels() && containsNear(heightTrackRect(), pos);
-	const bool nextHoverBtn = centerButtonRect().contains(pos);
-	if (nextHoverStage != m_hoverStage || nextHoverLfe != m_hoverLfe
-		|| nextHoverHeight != m_hoverHeight || nextHoverBtn != m_hoverCenterBtn)
-	{
-		m_hoverStage = nextHoverStage;
-		m_hoverLfe = nextHoverLfe;
-		m_hoverHeight = nextHoverHeight;
-		m_hoverCenterBtn = nextHoverBtn;
-		setCursor((m_hoverStage || m_hoverLfe || m_hoverHeight || m_hoverCenterBtn)
-			? Qt::PointingHandCursor : Qt::ArrowCursor);
-		update();
-	}
+	setHoverState(stageRect().contains(pos),
+		hasLfeChannel() && containsNear(lfeTrackRect(), pos),
+		hasHeightChannels() && containsNear(heightTrackRect(), pos),
+		centerButtonRect().contains(pos));
 }
 
 void SurroundPannerWidget::mouseReleaseEvent(QMouseEvent* event)
 {
-	if (event->button() == Qt::LeftButton && m_dragTarget != DragTarget::None)
+	if (event->button() != Qt::LeftButton || m_dragTarget == DragTarget::None)
 	{
-		if (m_dragTarget == DragTarget::Stage)
-		{
-			endJournalling(m_panXModel);
-			endJournalling(m_panYModel);
-		}
-		else if (m_dragTarget == DragTarget::LfeSlider)
-		{
-			endJournalling(m_lfeModel);
-		}
-		else if (m_dragTarget == DragTarget::HeightSlider)
-		{
-			endJournalling(m_heightModel);
-		}
-		m_dragTarget = DragTarget::None;
-		event->accept();
+		QWidget::mouseReleaseEvent(event);
 		return;
 	}
-	QWidget::mouseReleaseEvent(event);
+	switch (m_dragTarget)
+	{
+	case DragTarget::Stage:
+		endJournalling(m_panXModel);
+		endJournalling(m_panYModel);
+		break;
+	case DragTarget::LfeSlider: endJournalling(m_lfeModel); break;
+	case DragTarget::HeightSlider: endJournalling(m_heightModel); break;
+	case DragTarget::None: break;
+	}
+	m_dragTarget = DragTarget::None;
+	event->accept();
 }
 
 void SurroundPannerWidget::mouseDoubleClickEvent(QMouseEvent* event)
@@ -696,15 +665,11 @@ void SurroundPannerWidget::mouseDoubleClickEvent(QMouseEvent* event)
 		return;
 	}
 	const QPointF pos = positionF(event);
-	if (hasHeightChannels() && containsNear(heightTrackRect(), pos))
+	const DragTarget slider = sliderAt(pos);
+	if (slider != DragTarget::None)
 	{
-		if (m_heightModel) { m_heightModel->setValue(0.f); }
-		event->accept();
-		return;
-	}
-	if (hasLfeChannel() && containsNear(lfeTrackRect(), pos))
-	{
-		if (m_lfeModel) { m_lfeModel->setValue(0.f); }
+		FloatModel* model = slider == DragTarget::HeightSlider ? m_heightModel : m_lfeModel;
+		if (model) { model->setValue(0.f); }
 		event->accept();
 		return;
 	}
@@ -722,28 +687,26 @@ void SurroundPannerWidget::wheelEvent(QWheelEvent* event)
 	const float step = (event->angleDelta().y() > 0 ? 1.f : -1.f)
 		* ((event->modifiers() & Qt::ShiftModifier) ? 1.f : 5.f);
 	const QPointF pos = event->position();
-	if (hasHeightChannels() && (containsNear(heightTrackRect(), pos)
+	const DragTarget slider = sliderAt(pos);
+	const auto nudge = [&](const QPointer<FloatModel>& model, float low, float high) {
+		if (model) { model->setValue(std::clamp(model->value() + step, low, high)); }
+	};
+	if (hasHeightChannels() && (slider == DragTarget::HeightSlider
 		|| ((event->modifiers() & Qt::AltModifier) && stageRect().contains(pos))))
 	{
-		if (m_heightModel)
-		{
-			m_heightModel->setValue(std::clamp(m_heightModel->value() + step, 0.f, 100.f));
-		}
+		nudge(m_heightModel, 0.f, 100.f);
 		event->accept();
 		return;
 	}
-	if (hasLfeChannel() && containsNear(lfeTrackRect(), pos))
+	if (slider == DragTarget::LfeSlider)
 	{
-		if (m_lfeModel)
-		{
-			m_lfeModel->setValue(std::clamp(m_lfeModel->value() + step, 0.f, 100.f));
-		}
+		nudge(m_lfeModel, 0.f, 100.f);
 		event->accept();
 		return;
 	}
 	if (stageRect().contains(pos) && m_panYModel)
 	{
-		m_panYModel->setValue(std::clamp(m_panYModel->value() + step, -100.f, 100.f));
+		nudge(m_panYModel, -100.f, 100.f);
 		event->accept();
 		return;
 	}
@@ -774,24 +737,22 @@ void SurroundPannerWidget::contextMenuEvent(QContextMenuEvent* event)
 		});
 		sub->addAction(tr("Connect to controller..."), this, [m] {
 			ControllerConnectionDialog d(getGUI()->mainWindow(), m);
-			if (d.exec() == 1)
+			if (d.exec() != 1) { return; }
+			if (auto* chosen = d.chosenController())
 			{
-				if (d.chosenController())
+				if (auto* connection = m->controllerConnection())
 				{
-					if (m->controllerConnection())
-					{
-						m->controllerConnection()->setController(d.chosenController());
-					}
-					else
-					{
-						m->setControllerConnection(new ControllerConnection(d.chosenController()));
-					}
+					connection->setController(chosen);
 				}
-				else if (m->controllerConnection())
+				else
 				{
-					delete m->controllerConnection();
-					m->setControllerConnection(nullptr);
+					m->setControllerConnection(new ControllerConnection(chosen));
 				}
+			}
+			else if (auto* connection = m->controllerConnection())
+			{
+				delete connection;
+				m->setControllerConnection(nullptr);
 			}
 		});
 	};
@@ -806,15 +767,7 @@ void SurroundPannerWidget::contextMenuEvent(QContextMenuEvent* event)
 
 void SurroundPannerWidget::leaveEvent(QEvent* event)
 {
-	if (m_hoverStage || m_hoverLfe || m_hoverHeight || m_hoverCenterBtn)
-	{
-		m_hoverStage = false;
-		m_hoverLfe = false;
-		m_hoverHeight = false;
-		m_hoverCenterBtn = false;
-		setCursor(Qt::ArrowCursor);
-		update();
-	}
+	setHoverState(false, false, false, false);
 	QWidget::leaveEvent(event);
 }
 

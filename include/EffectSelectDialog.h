@@ -59,47 +59,38 @@ public:
 protected:
 	bool filterAcceptsRow(int source_row, const QModelIndex& source_parent) const override
 	{
-		auto* itemModel = qobject_cast<QStandardItemModel*>(sourceModel());
-		if (sourceModel() == nullptr)
-		{
-			return false;
-		}
-
-		const QModelIndex nameIndex = sourceModel()->index(source_row, 0, source_parent);
-		const QModelIndex typeIndex = sourceModel()->index(source_row, 1, source_parent);
+		QAbstractItemModel* model = sourceModel();
+		if (model == nullptr) { return false; }
+		auto* itemModel = qobject_cast<QStandardItemModel*>(model);
+		const QModelIndex nameIndex = model->index(source_row, 0, source_parent);
 		QStandardItem* item = itemModel ? itemModel->itemFromIndex(nameIndex) : nullptr;
-
-		// Family rows are accepted when any descendant matches all filters.
 		if (item != nullptr && item->hasChildren())
 		{
+			// Family rows are accepted when any descendant matches all filters.
 			for (int row = 0; row < item->rowCount(); ++row)
-			{
-				if (filterAcceptsRow(row, nameIndex))
-				{
-					return true;
-				}
-			}
+				if (filterAcceptsRow(row, nameIndex)) { return true; }
 			return false;
 		}
 
-		const QString name = sourceModel()->data(nameIndex, Qt::DisplayRole).toString();
-		const QString type = sourceModel()->data(typeIndex, Qt::DisplayRole).toString();
-
-		const QRegularExpression nameExpression = filterRegularExpression();
-		bool nameFilterPassed = nameExpression.pattern().isEmpty()
-			|| nameExpression.match(name).hasMatch();
+		const QRegularExpression expression = filterRegularExpression();
+		const bool hasNameFilter = !expression.pattern().isEmpty();
+		const auto matchesName = [&](const QModelIndex& index)
+		{
+			return !hasNameFilter || expression.match(
+				model->data(index, Qt::DisplayRole).toString()).hasMatch();
+		};
+		bool nameFilterPassed = matchesName(nameIndex);
 		for (QModelIndex ancestor = source_parent;
 			!nameFilterPassed && ancestor.isValid(); ancestor = ancestor.parent())
 		{
-			const QString ancestorName = sourceModel()->data(
-				ancestor, Qt::DisplayRole).toString();
-			nameFilterPassed = nameExpression.match(ancestorName).hasMatch();
+			nameFilterPassed = matchesName(ancestor);
 		}
+		if (!nameFilterPassed) { return false; }
 
-		const bool typeFilterPassed = m_effectTypeFilter.isEmpty()
+		const QString type = model->data(
+			model->index(source_row, 1, source_parent), Qt::DisplayRole).toString();
+		return m_effectTypeFilter.isEmpty()
 			|| QString::compare(type, m_effectTypeFilter, Qt::CaseInsensitive) == 0;
-
-		return nameFilterPassed && typeFilterPassed;
 	}
 
 private:
@@ -128,10 +119,10 @@ private:
 
 	QStandardItemModel m_sourceModel;
 	DualColumnFilterProxyModel m_model;
-	QWidget* m_descriptionWidget;
-	QTreeView* m_pluginList;
-	QScrollArea* m_scrollArea;
-	QLineEdit* m_filterEdit;
+	QWidget* m_descriptionWidget = nullptr;
+	QTreeView* m_pluginList = nullptr;
+	QScrollArea* m_scrollArea = nullptr;
+	QLineEdit* m_filterEdit = nullptr;
 	QPushButton* m_diagButton = nullptr;
 };
 

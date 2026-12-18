@@ -86,14 +86,20 @@ QRectF NeoMultiSwitch::segmentsRect() const
 
 int NeoMultiSwitch::segmentAt(const QPointF& pos) const
 {
-	if (m_choices.isEmpty() || !segmentsRect().contains(pos))
-	{
-		return -1;
-	}
 	const QRectF rect = segmentsRect();
+	if (m_choices.isEmpty() || !rect.contains(pos)) { return -1; }
 	const double segmentWidth = rect.width() / m_choices.size();
-	const int index = static_cast<int>((pos.x() - rect.left()) / segmentWidth);
-	return std::clamp(index, 0, static_cast<int>(m_choices.size()) - 1);
+	return std::clamp(static_cast<int>((pos.x() - rect.left()) / segmentWidth),
+		0, static_cast<int>(m_choices.size()) - 1);
+}
+
+void NeoMultiSwitch::stepValue(int delta)
+{
+	if (model())
+	{
+		model()->setValue(std::clamp(model()->value() + delta,
+			model()->minValue(), model()->maxValue()));
+	}
 }
 
 void NeoMultiSwitch::mousePressEvent(QMouseEvent* event)
@@ -129,21 +135,16 @@ void NeoMultiSwitch::mouseMoveEvent(QMouseEvent* event)
 
 void NeoMultiSwitch::leaveEvent(QEvent* event)
 {
-	m_hoveredIndex = -1;
-	update();
+	if (m_hoveredIndex != -1) { m_hoveredIndex = -1; update(); }
 	QWidget::leaveEvent(event);
 }
 
 void NeoMultiSwitch::wheelEvent(QWheelEvent* event)
 {
-	if (!model())
-	{
-		return;
-	}
+	if (!model()) { return; }
 	const int direction = (event->angleDelta().y() < 0 ? 1 : -1)
 		* (event->inverted() ? -1 : 1);
-	model()->setValue(std::clamp(model()->value() + direction,
-		model()->minValue(), model()->maxValue()));
+	stepValue(direction);
 	event->accept();
 }
 
@@ -156,30 +157,15 @@ void NeoMultiSwitch::keyPressEvent(QKeyEvent* event)
 	}
 	switch (event->key())
 	{
-	case Qt::Key_Left:
-	case Qt::Key_Down:
-		model()->setValue(std::clamp(model()->value() - 1,
-			model()->minValue(), model()->maxValue()));
-		event->accept();
-		return;
-	case Qt::Key_Right:
-	case Qt::Key_Up:
-		model()->setValue(std::clamp(model()->value() + 1,
-			model()->minValue(), model()->maxValue()));
-		event->accept();
-		return;
-	case Qt::Key_Home:
-		model()->setValue(model()->minValue());
-		event->accept();
-		return;
-	case Qt::Key_End:
-		model()->setValue(model()->maxValue());
-		event->accept();
-		return;
+	case Qt::Key_Left: case Qt::Key_Down: stepValue(-1); break;
+	case Qt::Key_Right: case Qt::Key_Up: stepValue(1); break;
+	case Qt::Key_Home: model()->setValue(model()->minValue()); break;
+	case Qt::Key_End: model()->setValue(model()->maxValue()); break;
 	default:
-		break;
+		QWidget::keyPressEvent(event);
+		return;
 	}
-	QWidget::keyPressEvent(event);
+	event->accept();
 }
 
 void NeoMultiSwitch::contextMenuEvent(QContextMenuEvent* event)
@@ -205,18 +191,20 @@ void NeoMultiSwitch::paintEvent(QPaintEvent*)
 	const bool enabled = isEnabled();
 	const int selected = model() ? model()->value() : -1;
 
-	p.setPen(QPen(enabled ? (hasFocus() ? theme::semanticColor(theme::SemanticState::Focus)
-		: theme::hairline()) : theme::hairline(), 1.0));
-	p.setBrush(enabled ? theme::recessedBg() : theme::chassisBg());
-	p.drawRoundedRect(segments, 3.0, 3.0);
+	theme::drawRoundedRect(p, segments, 3.0,
+		enabled ? theme::recessedBg() : theme::chassisBg(),
+		QPen(enabled ? (hasFocus() ? theme::semanticColor(theme::SemanticState::Focus)
+			: theme::hairline()) : theme::hairline(), 1.0));
 
-	if (m_choices.isEmpty())
-	{
-		return;
-	}
+	if (m_choices.isEmpty()) { return; }
 
 	const double segmentWidth = segments.width() / m_choices.size();
-	p.setFont(labelFont);
+	QFont normalFont = labelFont;
+	normalFont.setBold(false);
+	QFont boldFont = labelFont;
+	boldFont.setBold(true);
+	const QFontMetrics normalMetrics(normalFont);
+	const QFontMetrics boldMetrics(boldFont);
 	for (int i = 0; i < m_choices.size(); ++i)
 	{
 		const QRectF seg(segments.left() + i * segmentWidth, segments.top(),
@@ -232,31 +220,25 @@ void NeoMultiSwitch::paintEvent(QPaintEvent*)
 
 		if (isSelected)
 		{
-			p.setPen(Qt::NoPen);
-			p.setBrush(theme::withAlpha(theme::neonCyan(), enabled ? 48 : 20));
-			p.drawRoundedRect(seg.adjusted(1.0, 1.0, -1.0, -1.0), 2.0, 2.0);
+			theme::fillRoundedRect(p, seg.adjusted(1.0, 1.0, -1.0, -1.0), 2.0,
+				theme::withAlpha(theme::neonCyan(), enabled ? 48 : 20));
 			// Non-color selection cue: bold label plus 2 px left accent bar.
-			p.setPen(Qt::NoPen);
-			p.setBrush(enabled ? theme::neonCyan() : theme::textMuted());
-			p.drawRoundedRect(QRectF(seg.left() + 1.5, seg.top() + 4.0, 2.0,
-				std::max(2.0, seg.height() - 8.0)), 1.0, 1.0);
+			theme::fillRoundedRect(p, QRectF(seg.left() + 1.5, seg.top() + 4.0, 2.0,
+				std::max(2.0, seg.height() - 8.0)), 1.0,
+				enabled ? theme::neonCyan() : theme::textMuted());
 		}
 		else if (isHovered)
 		{
-			p.setPen(Qt::NoPen);
-			p.setBrush(theme::hoverBg());
-			p.drawRoundedRect(seg.adjusted(1.0, 1.0, -1.0, -1.0), 2.0, 2.0);
+			theme::fillRoundedRect(p, seg.adjusted(1.0, 1.0, -1.0, -1.0), 2.0, theme::hoverBg());
 		}
 
-		QFont segmentFont = labelFont;
-		segmentFont.setBold(isSelected);
-		p.setFont(segmentFont);
+		p.setFont(isSelected ? boldFont : normalFont);
 		p.setPen(!enabled ? theme::textMuted()
 			: (isSelected ? theme::textPrimary() : theme::textSecondary()));
 		const QRectF textRect = seg.adjusted(isSelected ? 5.0 : 4.0, 0.0, -4.0, 0.0);
-		const QString elided = QFontMetrics(segmentFont).elidedText(
-			m_choices[i].trimmed(), Qt::ElideRight, std::max(0, static_cast<int>(textRect.width())));
-		p.drawText(textRect, Qt::AlignCenter, elided);
+		const QFontMetrics& metrics = isSelected ? boldMetrics : normalMetrics;
+		p.drawText(textRect, Qt::AlignCenter, metrics.elidedText(
+			m_choices[i].trimmed(), Qt::ElideRight, std::max(0, static_cast<int>(textRect.width()))));
 	}
 
 	p.setFont(labelFont);

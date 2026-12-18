@@ -30,6 +30,7 @@
 
 #include "MxmBridge.h"
 #include "mxm_export.h"
+#include "mxmconfig.h"
 
 class QTimer;
 
@@ -76,7 +77,6 @@ protected:
 private:
 	void attach();
 	void detach();
-	[[maybe_unused]] bool embedEditor();
 
 	bridge::IPlugin* m_plugin;
 	QWidget* m_editorHost = nullptr;
@@ -90,6 +90,19 @@ private:
 	[[maybe_unused]] bool m_embedDone = false;
 	bool m_resizingFromPlugin = false;
 };
+
+namespace native
+{
+	void configureWindow(QWidget* window);
+	void showWindow(QWidget* window, QWidget* host);
+#if defined(MXM_HAVE_PLUGIN_EDITOR_X11) || defined(MXM_HAVE_LV2_UI)
+	void mapWindow(WId window, bool sync = false);
+	bool isAvailable();
+	QSize windowSize(WId window);
+	void resizeWindow(WId window, int width, int height);
+	void flush();
+#endif
+}
 
 } // namespace gui
 } // namespace mxm

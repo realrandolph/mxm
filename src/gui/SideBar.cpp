@@ -95,9 +95,7 @@ protected:
 			activeBg.setColorAt(0.0, theme::withAlpha(theme::neonCyan(), 64));
 			activeBg.setColorAt(0.4, theme::withAlpha(theme::neonCyan(), 20));
 			activeBg.setColorAt(1.0, theme::elevatedBg());
-			p.setPen(Qt::NoPen);
-			p.setBrush(activeBg);
-			p.drawRoundedRect(r, 4.0, 4.0);
+			theme::fillRoundedRect(p, r, 4.0, activeBg);
 
 			QPainterPath framePath;
 			framePath.addRoundedRect(r, 4.0, 4.0);
@@ -111,9 +109,8 @@ protected:
 		}
 		else if (hovered)
 		{
-			p.setPen(QPen(theme::hairlineBright(), 1.0));
-			p.setBrush(theme::surfaceBg());
-			p.drawRoundedRect(r, 4.0, 4.0);
+			theme::drawRoundedRect(p, r, 4.0, theme::surfaceBg(),
+				QPen(theme::hairlineBright(), 1.0));
 		}
 
 		// Draw upright icon
@@ -199,40 +196,27 @@ void SideBar::updateRailWidth()
 
 void SideBar::toggleButton(QAbstractButton* button)
 {
+	const bool wasVisible = m_activeWidget != nullptr;
 	SideBarWidget* nextActive = nullptr;
-
 	for (QToolButton* curBtn : m_buttons)
 	{
 		SideBarWidget* curWidget = m_widgets.value(curBtn, nullptr);
 		if (curBtn == button)
 		{
-			if (curBtn->isChecked())
-			{
-				nextActive = curWidget;
-			}
+			if (curBtn->isChecked()) { nextActive = curWidget; }
 		}
 		else
 		{
 			curBtn->setChecked(false);
 		}
-
-		if (curWidget && curWidget != nextActive)
-		{
-			curWidget->hide();
-		}
+		if (curWidget && curWidget != nextActive) { curWidget->hide(); }
 	}
 
-	const bool wasVisible = (m_activeWidget != nullptr);
 	m_activeWidget = nextActive;
-	if (m_activeWidget)
+	if (m_activeWidget) { m_activeWidget->show(); }
+	if (wasVisible != (m_activeWidget != nullptr))
 	{
-		m_activeWidget->show();
-	}
-
-	const bool isNowVisible = (m_activeWidget != nullptr);
-	if (wasVisible != isNowVisible)
-	{
-		emit panelVisibilityChanged(isNowVisible);
+		emit panelVisibilityChanged(m_activeWidget != nullptr);
 	}
 }
 

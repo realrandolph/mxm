@@ -220,6 +220,7 @@ private:
 	void onParameterModelChanged(int index);
 	void queueAllPendingParameters();
 	void syncModelsFromPlugin();
+	void markParameterPending(std::size_t index);
 	int parameterIndex(uint32_t id) const;
 	void applyPluginValue(int index, float normalized);
 	float normalizedValue(int index) const;
@@ -242,6 +243,8 @@ private:
 
 	struct Parameter
 	{
+		enum class ValueKind : uint8_t { Float, Bool, Int, Choice };
+
 		uint32_t id = 0;
 		int32_t stepCount = 0;
 		int32_t flags = 0;
@@ -249,6 +252,7 @@ private:
 		QString group;
 		QStringList choices;
 		ParameterControlStyle controlStyle = ParameterControlStyle::Knob;
+		ValueKind valueKind = ValueKind::Float;
 		AutomatableModel* model = nullptr;
 		QMetaObject::Connection dataChangedConnection;
 	};

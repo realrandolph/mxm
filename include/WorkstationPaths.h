@@ -83,6 +83,9 @@ public:
 	//! and platform case sensitivity rules.
 	static QString canonicalDedupeKey(const QString& path);
 
+	//! Resolves a VST2 key path against the configured primary VST directory.
+	static QString resolveVst2Path(const QString& path);
+
 	//! Normalizes a user-selected search path for @p category. For LV2, a
 	//! selected .lv2 bundle directory is mapped to its parent search root.
 	static QString normalizeSearchPath(LibraryCategory category, const QString& path);

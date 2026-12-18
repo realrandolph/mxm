@@ -58,6 +58,15 @@
 namespace mxm::gui
 {
 
+namespace
+{
+AutoLilvNode makeUri(LilvWorld* world, const char* uriStr)
+{
+	LilvWorld* lookup = world ? world : Engine::getLv2Manager()->world();
+	return AutoLilvNode(lilv_new_uri(lookup, uriStr));
+}
+}
+
 
 Lv2ViewProc::Lv2ViewProc(QWidget* parent, Lv2Proc* proc, LilvWorld* world, int colNum) :
 	LinkedModelGroupView (parent, proc, colNum)
@@ -110,17 +119,18 @@ Lv2ViewProc::Lv2ViewProc(QWidget* parent, Lv2Proc* proc, LilvWorld* world, int c
 		}
 	};
 
-	AutoLilvNode commentUri = uri(LILV_NS_RDFS "comment");
-	AutoLilvNode pgGroupUri = uri(LV2_PORT_GROUPS__group);
-	AutoLilvNode lv2NameUri = uri(LV2_CORE__name);
-	AutoLilvNode rdfsLabelUri = uri(LILV_NS_RDFS "label");
 	LilvWorld* const lookupWorld = m_world ? m_world : Engine::getLv2Manager()->world();
+	AutoLilvNode commentUri = makeUri(lookupWorld, LILV_NS_RDFS "comment");
+	AutoLilvNode pgGroupUri = makeUri(lookupWorld, LV2_PORT_GROUPS__group);
+	AutoLilvNode lv2NameUri = makeUri(lookupWorld, LV2_CORE__name);
+	AutoLilvNode rdfsLabelUri = makeUri(lookupWorld, LILV_NS_RDFS "label");
+	AutoLilvNode notOnGuiUri = makeUri(lookupWorld, LV2_PORT_PROPS__notOnGUI);
 
 	proc->foreach_port(
-		[this, &commentUri, &pgGroupUri, &lv2NameUri, &rdfsLabelUri, lookupWorld](const Lv2Ports::PortBase* port)
+		[this, &commentUri, &pgGroupUri, &lv2NameUri, &rdfsLabelUri, &notOnGuiUri, lookupWorld](const Lv2Ports::PortBase* port)
 		{
 			if(!lilv_port_has_property(port->m_plugin, port->m_port,
-										uri(LV2_PORT_PROPS__notOnGUI).get()))
+										notOnGuiUri.get()))
 			{
 				SetupTheWidget setup;
 				setup.m_parent = this;
@@ -153,15 +163,6 @@ Lv2ViewProc::Lv2ViewProc(QWidget* parent, Lv2Proc* proc, LilvWorld* world, int c
 				}
 			}
 		});
-}
-
-
-
-
-AutoLilvNode Lv2ViewProc::uri(const char *uriStr) const
-{
-	LilvWorld* world = m_world ? m_world : Engine::getLv2Manager()->world();
-	return AutoLilvNode(lilv_new_uri(world, uriStr));
 }
 
 
@@ -211,7 +212,7 @@ Lv2ViewBase::Lv2ViewBase(QWidget* meAsWidget, Lv2ControlBase *ctrlBase) :
 	// expression syntax tree, so the AutoLilvNode gets freed after the function
 	// has been called
 	AutoLilvNodes props(lilv_plugin_get_value(ctrlBase->getPlugin(),
-				uri(LILV_NS_RDFS "comment").get()));
+				makeUri(ctrlBase->world(), LILV_NS_RDFS "comment").get()));
 	LILV_FOREACH(nodes, itr, props.get())
 	{
 		const LilvNode* node = lilv_nodes_get(props.get(), itr);
@@ -269,24 +270,17 @@ void Lv2ViewBase::toggleUI()
 	if (!m_ctrlBase || !m_ctrlBase->getPlugin() || !m_ctrlBase->control(0))
 	{
 		qWarning() << "LV2 UI: Show GUI was requested without a plugin instance";
-		QSignalBlocker blocker(m_toggleUIButton);
-		m_toggleUIButton->setChecked(false);
+		closeNativeUi();
 		return;
 	}
 
 	const char* pluginUri = lilv_node_as_uri(lilv_plugin_get_uri(m_ctrlBase->getPlugin()));
 	auto uiHost = std::make_unique<Lv2UiHost>(m_pluginWidget, m_ctrlBase->getPlugin(),
-		m_ctrlBase->world(), m_ctrlBase, [this]()
-		{
-			QSignalBlocker blocker(m_toggleUIButton);
-			if (m_toggleUIButton) { m_toggleUIButton->setChecked(false); }
-			m_uiHost.reset();
-		});
+		m_ctrlBase->world(), m_ctrlBase, [this]() { closeNativeUi(); });
 	if (!uiHost->isValid())
 	{
 		qWarning() << "LV2 UI: failed to instantiate native UI for" << pluginUri;
-		QSignalBlocker blocker(m_toggleUIButton);
-		m_toggleUIButton->setChecked(false);
+		closeNativeUi();
 		return;
 	}
 
@@ -300,14 +294,14 @@ void Lv2ViewBase::toggleUI()
 
 void Lv2ViewBase::closeNativeUi()
 {
-#ifdef MXM_HAVE_LV2_UI
-	m_uiHost.reset();
-#endif
 	if (m_toggleUIButton)
 	{
 		QSignalBlocker blocker(m_toggleUIButton);
 		m_toggleUIButton->setChecked(false);
 	}
+#ifdef MXM_HAVE_LV2_UI
+	m_uiHost.reset();
+#endif
 }
 
 
@@ -341,24 +335,6 @@ void Lv2ViewBase::modelChanged(Lv2ControlBase *ctrlBase)
 	m_ctrlBase->setUiCloseCallback([this]() { closeNativeUi(); });
 
 	LinkedModelGroupsView::modelChanged(ctrlBase);
-}
-
-
-
-
-AutoLilvNode Lv2ViewBase::uri(const char *uriStr) const
-{
-	LilvWorld* world = (m_ctrlBase && m_ctrlBase->world())
-		? m_ctrlBase->world() : Engine::getLv2Manager()->world();
-	return AutoLilvNode(lilv_new_uri(world, uriStr));
-}
-
-
-
-
-void Lv2ViewBase::onHelpWindowClosed()
-{
-	m_helpButton->setChecked(true);
 }
 
 

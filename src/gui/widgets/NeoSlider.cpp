@@ -96,10 +96,7 @@ QString NeoSlider::currentValueToText()
 
 void NeoSlider::paintEvent(QPaintEvent*)
 {
-	if (!model())
-	{
-		return;
-	}
+	if (!model()) { return; }
 
 	QPainter p(this);
 	p.setRenderHint(QPainter::Antialiasing, true);
@@ -109,13 +106,12 @@ void NeoSlider::paintEvent(QPaintEvent*)
 	const double range = static_cast<double>(mod->maxValue()) - static_cast<double>(mod->minValue());
 	const double value = static_cast<double>(mod->inverseScaledValue(mod->value()))
 		- static_cast<double>(mod->minValue());
-	const double normalized = range == 0.0
-		? 0.0
-		: std::clamp(value / range, 0.0, 1.0);
+	const double normalized = range == 0.0 ? 0.0 : std::clamp(value / range, 0.0, 1.0);
 
 	const bool enabled = isEnabled();
 	const bool hovered = underMouse();
 	const bool focused = hasFocus();
+	const bool horizontal = m_orientation == Orientation::Horizontal;
 	const QColor accent = enabled ? theme::neonCyan() : theme::textMuted();
 
 	const QFont labelFont = adjustedToPixelSize(font(), SMALL_FONT_SIZE);
@@ -124,15 +120,17 @@ void NeoSlider::paintEvent(QPaintEvent*)
 	const QFontMetrics valueMetrics(valueFont);
 	const QString valueText = formattedValue();
 
-	if (m_orientation == Orientation::Horizontal)
+	QRectF trackRect;
+	QRectF handleRect;
+	if (horizontal)
 	{
 		const int margin = 4;
 		const int rowH = std::max(labelMetrics.height(), valueMetrics.height());
 		const int valueW = std::min(width() - margin * 2, valueMetrics.horizontalAdvance(valueText) + 2);
 		const QRect labelRect(margin, 2, std::max(0, width() - margin * 2 - valueW - 6), rowH);
 		const QRect valueRect(width() - margin - valueW, 2, valueW, rowH);
-		const QRectF trackRect(margin, height() - 16, std::max(1, width() - margin * 2), 8.0);
-		const QRectF handleRect(
+		trackRect = QRectF(margin, height() - 16, std::max(1, width() - margin * 2), 8.0);
+		handleRect = QRectF(
 			std::clamp(trackRect.left() + trackRect.width() * normalized - 5.0,
 				trackRect.left() - 1.0, trackRect.right() - 9.0),
 			trackRect.center().y() - 7.0, 10.0, 14.0);
@@ -141,42 +139,10 @@ void NeoSlider::paintEvent(QPaintEvent*)
 		p.setPen(enabled ? theme::textSecondary() : theme::textMuted());
 		p.drawText(labelRect, Qt::AlignLeft | Qt::AlignVCenter,
 			labelMetrics.elidedText(m_label, Qt::ElideRight, labelRect.width()));
-
 		p.setFont(valueFont);
 		p.setPen(enabled ? theme::textPrimary() : theme::textMuted());
 		p.drawText(valueRect, Qt::AlignRight | Qt::AlignVCenter,
 			valueMetrics.elidedText(valueText, Qt::ElideLeft, valueRect.width()));
-
-		// Track
-		p.setPen(QPen(focused ? theme::semanticColor(theme::SemanticState::Focus)
-			: (hovered ? theme::hairlineBright() : theme::hairline()), 1.0));
-		p.setBrush(theme::recessedBg());
-		p.drawRoundedRect(trackRect, 4.0, 4.0);
-
-		// Fill
-		if (normalized > 0.0)
-		{
-			const QRectF fillRect(trackRect.left(), trackRect.top(),
-				std::max(4.0, trackRect.width() * normalized), trackRect.height());
-			QLinearGradient fill(fillRect.topLeft(), fillRect.bottomLeft());
-			fill.setColorAt(0.0, accent.lighter(120));
-			fill.setColorAt(1.0, theme::withAlpha(accent, 170));
-			p.setPen(Qt::NoPen);
-			p.setBrush(fill);
-			p.drawRoundedRect(fillRect.adjusted(1.0, 1.0, -1.0, -1.0), 3.0, 3.0);
-		}
-
-		// Handle
-		QLinearGradient handleGradient(handleRect.topLeft(), handleRect.bottomRight());
-		handleGradient.setColorAt(0.0, enabled ? theme::elevatedBg() : theme::chassisBg());
-		handleGradient.setColorAt(1.0, enabled ? theme::surfaceBg() : theme::recessedBg());
-		p.setBrush(handleGradient);
-		p.setPen(QPen(enabled ? (hovered ? theme::neonCyan() : theme::textSecondary())
-			: theme::textMuted(), 1.0));
-		p.drawRoundedRect(handleRect, 2.5, 2.5);
-		p.setPen(QPen(enabled ? theme::textPrimary() : theme::textMuted(), 1.5));
-		p.drawLine(QPointF(handleRect.center().x(), handleRect.top() + 3.0),
-			QPointF(handleRect.center().x(), handleRect.bottom() - 3.0));
 	}
 	else
 	{
@@ -185,9 +151,9 @@ void NeoSlider::paintEvent(QPaintEvent*)
 		const int labelH = labelMetrics.height();
 		const QRect valueRect(margin, 1, width() - margin * 2, valueH);
 		const QRect labelRect(margin, height() - labelH - 1, width() - margin * 2, labelH);
-		const QRectF trackRect(width() * 0.5 - 4.0, valueH + 5.0, 8.0,
+		trackRect = QRectF(width() * 0.5 - 4.0, valueH + 5.0, 8.0,
 			std::max(1.0, height() - valueH - labelH - 12.0));
-		const QRectF handleRect(trackRect.center().x() - 10.0,
+		handleRect = QRectF(trackRect.center().x() - 10.0,
 			std::clamp(trackRect.bottom() - trackRect.height() * normalized - 3.0,
 				trackRect.top() - 3.0, trackRect.bottom() - 3.0),
 			20.0, 6.0);
@@ -196,41 +162,42 @@ void NeoSlider::paintEvent(QPaintEvent*)
 		p.setPen(enabled ? theme::textPrimary() : theme::textMuted());
 		p.drawText(valueRect, Qt::AlignHCenter | Qt::AlignVCenter,
 			valueMetrics.elidedText(valueText, Qt::ElideRight, valueRect.width()));
-
 		p.setFont(labelFont);
 		p.setPen(enabled ? theme::textSecondary() : theme::textMuted());
 		p.drawText(labelRect, Qt::AlignHCenter | Qt::AlignVCenter,
 			labelMetrics.elidedText(m_label, Qt::ElideRight, labelRect.width()));
-
-		p.setPen(QPen(focused ? theme::semanticColor(theme::SemanticState::Focus)
-			: (hovered ? theme::hairlineBright() : theme::hairline()), 1.0));
-		p.setBrush(theme::recessedBg());
-		p.drawRoundedRect(trackRect, 4.0, 4.0);
-
-		if (normalized > 0.0)
-		{
-			const double fillH = std::max(4.0, trackRect.height() * normalized);
-			const QRectF fillRect(trackRect.left(), trackRect.bottom() - fillH,
-				trackRect.width(), fillH);
-			QLinearGradient fill(fillRect.topLeft(), fillRect.bottomLeft());
-			fill.setColorAt(0.0, theme::withAlpha(accent, 170));
-			fill.setColorAt(1.0, accent.lighter(120));
-			p.setPen(Qt::NoPen);
-			p.setBrush(fill);
-			p.drawRoundedRect(fillRect.adjusted(1.0, 1.0, -1.0, -1.0), 3.0, 3.0);
-		}
-
-		QLinearGradient handleGradient(handleRect.topLeft(), handleRect.bottomRight());
-		handleGradient.setColorAt(0.0, enabled ? theme::elevatedBg() : theme::chassisBg());
-		handleGradient.setColorAt(1.0, enabled ? theme::surfaceBg() : theme::recessedBg());
-		p.setBrush(handleGradient);
-		p.setPen(QPen(enabled ? (hovered ? theme::neonCyan() : theme::textSecondary())
-			: theme::textMuted(), 1.0));
-		p.drawRoundedRect(handleRect, 2.5, 2.5);
-		p.setPen(QPen(enabled ? theme::textPrimary() : theme::textMuted(), 1.5));
-		p.drawLine(QPointF(handleRect.left() + 3.0, handleRect.center().y()),
-			QPointF(handleRect.right() - 3.0, handleRect.center().y()));
 	}
+
+	// Track well
+	theme::drawRoundedRect(p, trackRect, 4.0, theme::recessedBg(),
+		QPen(focused ? theme::semanticColor(theme::SemanticState::Focus)
+			: (hovered ? theme::hairlineBright() : theme::hairline()), 1.0));
+
+	// Value fill
+	if (normalized > 0.0)
+	{
+		const QRectF fillRect = horizontal
+			? QRectF(trackRect.left(), trackRect.top(),
+				std::max(4.0, trackRect.width() * normalized), trackRect.height())
+			: QRectF(trackRect.left(), trackRect.bottom() - std::max(4.0, trackRect.height() * normalized),
+				trackRect.width(), std::max(4.0, trackRect.height() * normalized));
+		QLinearGradient fill(fillRect.topLeft(), fillRect.bottomLeft());
+		fill.setColorAt(0.0, horizontal ? accent.lighter(120) : theme::withAlpha(accent, 170));
+		fill.setColorAt(1.0, horizontal ? theme::withAlpha(accent, 170) : accent.lighter(120));
+		theme::fillRoundedRect(p, fillRect.adjusted(1.0, 1.0, -1.0, -1.0), 3.0, fill);
+	}
+
+	// Handle
+	QLinearGradient handleGrad(handleRect.topLeft(), handleRect.bottomRight());
+	handleGrad.setColorAt(0.0, enabled ? theme::elevatedBg() : theme::chassisBg());
+	handleGrad.setColorAt(1.0, enabled ? theme::surfaceBg() : theme::recessedBg());
+	theme::drawRoundedRect(p, handleRect, 2.5, handleGrad,
+		QPen(enabled ? (hovered ? theme::neonCyan() : theme::textSecondary()) : theme::textMuted(), 1.0));
+	p.setPen(QPen(enabled ? theme::textPrimary() : theme::textMuted(), 1.5));
+	const QPointF center = handleRect.center();
+	p.drawLine(horizontal
+		? QLineF(center.x(), handleRect.top() + 3.0, center.x(), handleRect.bottom() - 3.0)
+		: QLineF(handleRect.left() + 3.0, center.y(), handleRect.right() - 3.0, center.y()));
 }
 
 } // namespace mxm::gui

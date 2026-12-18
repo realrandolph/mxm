@@ -73,11 +73,15 @@ private:
 	};
 
 	auto stageRect() const -> QRectF;
+	auto stageFieldRect() const -> QRectF;
+	auto sliderTrackRect(qreal rightOffset) const -> QRectF;
 	auto lfeTrackRect() const -> QRectF;
 	auto heightTrackRect() const -> QRectF;
 	auto centerButtonRect() const -> QRectF;
 	auto hasLfeChannel() const -> bool;
 	auto hasHeightChannels() const -> bool;
+	auto sliderAt(const QPointF& pos) const -> DragTarget;
+	void setHoverState(bool stage, bool lfe, bool height, bool center);
 
 	auto normalizedPanX() const -> float;
 	auto normalizedPanY() const -> float;

@@ -67,7 +67,6 @@ public:
 	~Lv2ViewProc() override = default;
 
 private:
-	AutoLilvNode uri(const char *uriStr) const;
 	LilvWorld* m_world = nullptr;
 };
 
@@ -111,9 +110,7 @@ protected:
 	void modelChanged(Lv2ControlBase* ctrlBase);
 
 private:
-	AutoLilvNode uri(const char *uriStr) const;
 	LinkedModelGroupView* getGroupView() override { return m_procView; }
-	void onHelpWindowClosed();
 	void closeNativeUi();
 
 	Lv2ViewProc* m_procView = nullptr;

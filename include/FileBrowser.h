@@ -40,6 +40,7 @@
 #include "mxmconfig.h"
 
 class QCheckBox;
+class QFileInfo;
 class QLineEdit;
 class QProgressBar;
 
@@ -98,6 +99,8 @@ private:
 
 	void addItems(const QString & path, QTreeWidgetItem* parent = nullptr);
 
+	QStringList activeSearchRoots(bool includeAdditional) const;
+	QTreeWidgetItem* createPathItem(const QFileInfo& info, const QString& directoryPath, bool populate);
 	void saveDirectoriesStates();
 
 	void onSearch(const QString& filter);

@@ -88,20 +88,12 @@ void Knob::initUi( const QString & _name )
 	// drawKnob method uses the line color to draw the lines. By assigning the palette colors
 	// as the line colors here the knob lines will be drawn in this color unless the stylesheet
 	// overrides that color.
-	switch (knobNum())
+	const QColor active = knobNum() == KnobType::Vintage32 ? theme::bebopAmber()
+		: (knobNum() == KnobType::Styled ? QColor() : theme::neonCyan());
+	if (active.isValid())
 	{
-	case KnobType::Small17:
-	case KnobType::Bright26:
-	case KnobType::Dark28:
-		m_lineActiveColor = theme::neonCyan();
-		m_arcActiveColor = theme::neonCyan();
-		break;
-	case KnobType::Vintage32:
-		m_lineActiveColor = theme::bebopAmber();
-		m_arcActiveColor = theme::bebopAmber();
-		break;
-	default:
-		break;
+		m_lineActiveColor = active;
+		m_arcActiveColor = active;
 	}
 	m_lineInactiveColor = theme::textMuted();
 	m_arcInactiveColor = theme::withAlpha(theme::textMuted(), 90);
@@ -127,12 +119,6 @@ void Knob::onKnobNumUpdated()
 	{
 		updateFixedSize();
 	}
-}
-
-
-const QString& Knob::getLabel() const
-{
-	return m_label;
 }
 
 
@@ -180,53 +166,8 @@ void Knob::updateFixedSize()
 
 void Knob::setTotalAngle( float angle )
 {
-	if( angle < 10.0 )
-	{
-		m_totalAngle = 10.0;
-	}
-	else
-	{
-		m_totalAngle = angle;
-	}
-
+	m_totalAngle = std::max( 10.0f, angle );
 	update();
-}
-
-
-
-
-float Knob::innerRadius() const
-{
-	return m_innerRadius;
-}
-
-
-
-void Knob::setInnerRadius( float r )
-{
-	m_innerRadius = r;
-}
-
-
-
-float Knob::outerRadius() const
-{
-	return m_outerRadius;
-}
-
-
-
-void Knob::setOuterRadius( float r )
-{
-	m_outerRadius = r;
-}
-
-
-
-
-KnobType Knob::knobNum() const
-{
-	return m_knobNum;
 }
 
 
@@ -241,83 +182,6 @@ void Knob::setknobNum( KnobType k )
 	}
 }
 
-
-
-
-QPointF Knob::centerPoint() const
-{
-	return m_centerPoint;
-}
-
-
-
-float Knob::centerPointX() const
-{
-	return m_centerPoint.x();
-}
-
-
-
-void Knob::setCenterPointX( float c )
-{
-	m_centerPoint.setX( c );
-}
-
-
-
-float Knob::centerPointY() const
-{
-	return m_centerPoint.y();
-}
-
-
-
-void Knob::setCenterPointY( float c )
-{
-	m_centerPoint.setY( c );
-}
-
-
-
-float Knob::lineWidth() const
-{
-	return m_lineWidth;
-}
-
-
-
-void Knob::setLineWidth( float w )
-{
-	m_lineWidth = w;
-}
-
-
-
-QColor Knob::outerColor() const
-{
-	return m_outerColor;
-}
-
-
-
-void Knob::setOuterColor( const QColor & c )
-{
-	m_outerColor = c;
-}
-
-
-
-QColor Knob::textColor() const
-{
-	return m_textColor;
-}
-
-
-
-void Knob::setTextColor( const QColor & c )
-{
-	m_textColor = c;
-}
 
 
 
@@ -340,12 +204,9 @@ bool Knob::updateAngle()
 	{
 		angle = angleFromValue( model()->inverseScaledValue( model()->value() ), model()->minValue(), model()->maxValue(), m_totalAngle );
 	}
-	if( qAbs( angle - m_angle ) > 0 )
-	{
-		m_angle = angle;
-		return true;
-	}
-	return false;
+	if( angle == m_angle ) { return false; }
+	m_angle = angle;
+	return true;
 }
 
 
@@ -387,18 +248,11 @@ void Knob::drawKnob(QPainter* p)
 		: 0.0;
 	const qreal glowIntensity = enabled ? std::pow(normPos, 1.15) : 0.0;
 
-	auto blendColor = [](const QColor& from, const QColor& to, qreal t) {
-		return QColor::fromRgbF(
-			from.redF() + (to.redF() - from.redF()) * t,
-			from.greenF() + (to.greenF() - from.greenF()) * t,
-			from.blueF() + (to.blueF() - from.blueF()) * t,
-			from.alphaF() + (to.alphaF() - from.alphaF()) * t);
-	};
 	const QColor arcColor = enabled
-		? blendColor(theme::hairlineBright(), m_arcActiveColor, std::min(1.0, 0.25 + 0.75 * normPos))
+		? theme::blendColor(theme::hairlineBright(), m_arcActiveColor, std::min(1.0, 0.25 + 0.75 * normPos))
 		: m_arcInactiveColor;
 	const QColor lineColor = enabled
-		? blendColor(theme::textSecondary(), m_lineActiveColor, std::min(1.0, 0.25 + 0.75 * normPos))
+		? theme::blendColor(theme::textSecondary(), m_lineActiveColor, std::min(1.0, 0.25 + 0.75 * normPos))
 		: m_lineInactiveColor;
 
 	// Reserve outer margin >= 2.35 * arcWidth so multi-pass neon bloom fades smoothly without edge clipping
@@ -504,15 +358,9 @@ QString VolumeKnob::currentValueToText()
 	//       allowing the model's context menu entries to display the correct units (usually "%").
 	//       This workaround should be revisited after the parameter text refactor (#8379).
 	if (valueToVolumeRatio == 0.) { return QStringLiteral("-∞ dBFS"); }
-
-	if (roundedValue > 0)
-	{
-		return QStringLiteral("%1 dBFS").arg(ampToDbfs(valueToVolumeRatio), 3, 'f', 2);
-	}
-	else
-	{
-		return QStringLiteral("%1 dBFS (inverted)").arg(ampToDbfs(valueToVolumeRatio), 3, 'f', 2);
-	}
+	return QStringLiteral("%1 dBFS%2")
+		.arg(ampToDbfs(valueToVolumeRatio), 3, 'f', 2)
+		.arg(roundedValue > 0 ? QString() : QStringLiteral(" (inverted)"));
 }
 
 QString VolumeKnob::getDynamicFloatingText(const QString& currentValue) const

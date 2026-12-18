@@ -61,6 +61,7 @@ protected:
 private:
 	QRectF segmentsRect() const;
 	int segmentAt(const QPointF& pos) const;
+	void stepValue(int delta);
 
 	QStringList m_choices;
 	QString m_label;

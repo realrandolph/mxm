@@ -129,6 +129,9 @@ private:
 
 	int trackIndexFromSelectionPoint(int yPos);
 	int indexOfTrackView(const TrackView* tv);
+	TimePos timePosAtX(int x) const;
+	void positionMasterStatus(TextFloat* status, AutomatableSlider* slider);
+	void maybeShowMasterStatus(TextFloat* status, AutomatableSlider* slider);
 
 	Song * m_song;
 

@@ -33,6 +33,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <functional>
+#include <utility>
 #include <vector>
 
 #include "AudioChannelLayout.h"
@@ -119,35 +120,27 @@ inline auto buildFlatAudioBuses(int channels, BusDirection direction,
 	const bool input = direction == BusDirection::Input;
 	const QString prefix = input ? QStringLiteral("input") : QStringLiteral("output");
 	const QString label = input ? QStringLiteral("Input") : QStringLiteral("Output");
-	const auto makeLayout = [](int count)
+	for (int offset = 0; offset < channels;)
 	{
-		return count == 1 ? AudioChannelLayout::mono() : AudioChannelLayout::stereo();
-	};
-
-	const int mainChannels = std::min(channels, 2);
-	AudioBusInfo main;
-	main.index = 0;
-	main.id = prefix + QLatin1Char(':') + mainSuffix;
-	main.name = mainName.isEmpty() ? QStringLiteral("Main %1").arg(label) : mainName;
-	main.channels = mainChannels;
-	main.isMain = true;
-	main.layout = makeLayout(mainChannels);
-	buses.push_back(main);
-
-	int offset = mainChannels;
-	int aux = 0;
-	while (offset < channels)
-	{
-		const int auxChannels = std::min(channels - offset, 2);
+		const bool main = buses.empty();
+		const int count = std::min(channels - offset, 2);
 		AudioBusInfo bus;
 		bus.index = static_cast<int32_t>(buses.size());
-		bus.id = prefix + QStringLiteral(":aux:") + QString::number(aux);
-		bus.name = QStringLiteral("Aux %1 %2").arg(label).arg(++aux);
-		bus.channels = auxChannels;
-		bus.isMain = false;
-		bus.layout = makeLayout(auxChannels);
-		buses.push_back(bus);
-		offset += auxChannels;
+		bus.channels = count;
+		bus.isMain = main;
+		bus.layout = count == 1 ? AudioChannelLayout::mono() : AudioChannelLayout::stereo();
+		if (main)
+		{
+			bus.id = prefix + QLatin1Char(':') + mainSuffix;
+			bus.name = mainName.isEmpty() ? QStringLiteral("Main %1").arg(label) : mainName;
+		}
+		else
+		{
+			bus.id = prefix + QStringLiteral(":aux:") + QString::number(buses.size() - 1);
+			bus.name = QStringLiteral("Aux %1 %2").arg(label).arg(buses.size());
+		}
+		buses.push_back(std::move(bus));
+		offset += count;
 	}
 	return buses;
 }
@@ -161,19 +154,18 @@ inline auto flatAudioBusLimitations(const QString& formatName,
 	{
 		limitations << QStringLiteral(
 			"%1 reports a flat audio channel list. Channels after the main "
-			"stereo pair are exposed as stereo auxiliary buses.")
-			.arg(formatName);
+			"stereo pair are exposed as stereo auxiliary buses.").arg(formatName);
 	}
-	if (inputChannels % 2 != 0 && inputChannels > 1)
+	const auto addOddChannelWarning = [&](const char* side, int count)
 	{
-		limitations << QStringLiteral("The last %1 input auxiliary bus is mono.")
-			.arg(formatName);
-	}
-	if (outputChannels % 2 != 0 && outputChannels > 1)
-	{
-		limitations << QStringLiteral("The last %1 output auxiliary bus is mono.")
-			.arg(formatName);
-	}
+		if (count % 2 != 0 && count > 1)
+		{
+			limitations << QStringLiteral("The last %1 %2 auxiliary bus is mono.")
+				.arg(formatName).arg(QString::fromLatin1(side));
+		}
+	};
+	addOddChannelWarning("input", inputChannels);
+	addOddChannelWarning("output", outputChannels);
 	return limitations;
 }
 

@@ -106,6 +106,9 @@ private:
 	bool m_seamlessRight;
 	bool m_leadingZero;
 
+	int marginX(bool seamless) const { return seamless ? 0 : 1 + m_marginWidth; }
+	int bayWidth() const { return m_cellWidth * m_numDigits + marginX(m_seamlessLeft) + marginX(m_seamlessRight); }
+	int bayHeight() const { return m_cellHeight + 2; }
 	void initUi( const QString& name, const QString &style ); //!< to be called by ctors
 
 };

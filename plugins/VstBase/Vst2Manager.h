@@ -40,11 +40,6 @@ class QThread;
 namespace mxm
 {
 
-class Vst2Manager;
-
-//! Background VST2 scanning worker.
-class Vst2ScanThread;
-
 //! Discovers, probes and caches VST2 plugins using the isolated remote helper.
 class VSTBASE_EXPORT Vst2Manager
 {
@@ -122,11 +117,7 @@ private:
 	std::atomic<bool> m_shuttingDown{false};
 	bool m_scanRunning = false;
 	bool m_initialScanStarted = false;
-	bool m_pendingRescan = false;
-	QStringList m_pendingRoots;
-	QString m_pendingPrimaryRoot;
-
-	friend class Vst2ScanThread;
+	std::optional<SearchRoots> m_pendingScan;
 };
 
 } // namespace mxm

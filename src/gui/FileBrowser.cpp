@@ -29,6 +29,7 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QHBoxLayout>
+#include <QVBoxLayout>
 #include <QHeaderView>
 #include <QLineEdit>
 #include <QMdiArea>
@@ -41,7 +42,10 @@
 #include <QShortcut>
 #include <QStringList>
 #include <algorithm>
+#include <array>
 #include <cassert>
+#include <cstddef>
+#include <initializer_list>
 
 #include "AudioEngine.h"
 #include "ConfigManager.h"
@@ -146,6 +150,29 @@ auto sortTopLevelItems(QTreeWidget* tree) -> void
 	}
 }
 
+TrackContainer* trackContainerFor(bool songEditor)
+{
+	if (!songEditor) { return Engine::patternStore(); }
+	return Engine::getSong();
+}
+
+struct FileDragInfo
+{
+	const char* mimeType;
+	const char* iconName;
+};
+
+constexpr FileDragInfo kFileDragInfo[] = {
+	{"projectfile", "project_file"},
+	{"presetfile", "preset_file"},
+	{"samplefile", "sample_file"},
+	{"soundfontfile", "soundfont_file"},
+	{"patchfile", "sample_file"},
+	{"importedproject", "midi_file"},
+	{"vstpluginfile", "vst_plugin_file"},
+	{nullptr, nullptr},
+};
+
 } // namespace
 
 FileBrowser::FileBrowser(Type type, const QString& directories, const QString& filter, const QString& title, const QPixmap& pm,
@@ -236,56 +263,58 @@ FileBrowser::FileBrowser(Type type, const QString& directories, const QString& f
 void FileBrowser::addContentCheckBox()
 {
 	// user dir and factory dir checkboxes will display individually depending on whether they are empty.
-	const bool user_checkbox = !m_userDir.isEmpty();
-	const bool factory = !m_factoryDir.isEmpty();
-
-	auto filterWidget = new QWidget(contentParent());
-
-	auto* outerLayout = new QBoxLayout(QBoxLayout::Direction::TopToBottom, filterWidget);
+	auto* filterWidget = new QWidget(contentParent());
+	auto* outerLayout = new QVBoxLayout(filterWidget);
 	outerLayout->setSpacing(0);
 
-	QBoxLayout* filterWidgetLayout = nullptr;
-	if (user_checkbox || factory){
-		filterWidgetLayout = new QBoxLayout(QBoxLayout::Direction::LeftToRight);
-		filterWidgetLayout->setContentsMargins(0, 0, 0, 0);
-		filterWidgetLayout->setSpacing(0);
-
-		outerLayout->addLayout(filterWidgetLayout);
-	}
-
-	auto* hiddenWidgetLayout = new QBoxLayout(QBoxLayout::Direction::LeftToRight);
-	hiddenWidgetLayout->setContentsMargins(0, 0, 0, 0);
-	hiddenWidgetLayout->setSpacing(0);
-
-	outerLayout->addLayout(hiddenWidgetLayout);
-
-	auto configCheckBox = [this](QBoxLayout* boxLayout, QCheckBox* box, Qt::CheckState checkState)
+	QBoxLayout* contentRow = nullptr;
+	if (!m_userDir.isEmpty() || !m_factoryDir.isEmpty())
 	{
-		box->setCheckState(checkState);
+		contentRow = new QHBoxLayout();
+		contentRow->setContentsMargins(0, 0, 0, 0);
+		contentRow->setSpacing(0);
+		outerLayout->addLayout(contentRow);
+	}
+	auto* hiddenRow = new QHBoxLayout();
+	hiddenRow->setContentsMargins(0, 0, 0, 0);
+	hiddenRow->setSpacing(0);
+	outerLayout->addLayout(hiddenRow);
 
+	auto addCheckBox = [this](QBoxLayout* row, const QString& text, Qt::CheckState state) {
+		auto* box = new QCheckBox(text);
+		box->setCheckState(state);
 #if (QT_VERSION >= QT_VERSION_CHECK(6, 7, 0))
 		connect(box, &QCheckBox::checkStateChanged, this, &FileBrowser::reloadTree);
 #else
 		connect(box, &QCheckBox::stateChanged, this, &FileBrowser::reloadTree);
 #endif
-
-		boxLayout->addWidget(box);
+		row->addWidget(box);
+		return box;
 	};
 
-	if (user_checkbox) {
-		m_showUserContent = new QCheckBox(tr("User content"));
-		configCheckBox(filterWidgetLayout, m_showUserContent, Qt::Checked);
+	if (contentRow && !m_userDir.isEmpty())
+	{
+		m_showUserContent = addCheckBox(contentRow, tr("User content"), Qt::Checked);
 	}
-
-	if (factory) {
-		m_showFactoryContent = new QCheckBox(tr("Factory content"));
-		configCheckBox(filterWidgetLayout, m_showFactoryContent, Qt::Checked);
+	if (contentRow && !m_factoryDir.isEmpty())
+	{
+		m_showFactoryContent = addCheckBox(contentRow, tr("Factory content"), Qt::Checked);
 	}
-
-	m_showHiddenContent = new QCheckBox(tr("Hidden content"));
-	configCheckBox(hiddenWidgetLayout, m_showHiddenContent, Qt::Unchecked);
-
+	m_showHiddenContent = addCheckBox(hiddenRow, tr("Hidden content"), Qt::Unchecked);
 	addContentWidget(filterWidget);
+}
+
+QTreeWidgetItem* FileBrowser::createPathItem(const QFileInfo& info,
+	const QString& directoryPath, bool populate)
+{
+	if (info.isDir())
+	{
+		auto* dir = new Directory(info.fileName(), directoryPath, m_filter);
+		if (populate) { dir->update(); }
+		return dir;
+	}
+	if (info.isFile()) { return new FileItem(info.fileName(), info.path()); }
+	return nullptr;
 }
 
 void FileBrowser::saveDirectoriesStates()
@@ -310,6 +339,21 @@ void FileBrowser::saveDirectoriesStates()
 	}
 }
 	
+QStringList FileBrowser::activeSearchRoots(bool includeAdditional) const
+{
+	QStringList roots = m_directories.isEmpty()
+		? QStringList{} : m_directories.split('*');
+	const bool showUser = !m_showUserContent || m_showUserContent->isChecked();
+	const bool showFactory = !m_showFactoryContent || m_showFactoryContent->isChecked();
+	if (!showUser) { roots.removeAll(m_userDir); }
+	if (!showFactory) { roots.removeAll(m_factoryDir); }
+	if (includeAdditional && showUser && m_libraryCategory.has_value())
+	{
+		roots << WorkstationPaths::instance().additionalPaths(*m_libraryCategory);
+	}
+	return roots;
+}
+
 void FileBrowser::onSearch(const QString& filter)
 {
 	if (filter.isEmpty())
@@ -319,14 +363,7 @@ void FileBrowser::onSearch(const QString& filter)
 		return;
 	}
 
-	auto directories = m_directories.split('*');
-	if (m_showUserContent && !m_showUserContent->isChecked()) { directories.removeAll(m_userDir); }
-	if (m_showFactoryContent && !m_showFactoryContent->isChecked()) { directories.removeAll(m_factoryDir); }
-	if (m_libraryCategory.has_value() && (!m_showUserContent || m_showUserContent->isChecked()))
-	{
-		directories << WorkstationPaths::instance().additionalPaths(*m_libraryCategory);
-	}
-	directories = WorkstationPaths::deduplicatePaths(directories);
+	const auto directories = WorkstationPaths::deduplicatePaths(activeSearchRoots(true));
 	if (directories.isEmpty()) { return; }
 
 	auto directoryFilters = QDir::AllEntries | QDir::NoDotAndDotDot;
@@ -346,11 +383,10 @@ void FileBrowser::onSearch(const QString& filter)
 void FileBrowser::onSearchMatch(const QString& path)
 {
 	const auto fileInfo = QFileInfo{path};
-	auto item = static_cast<QTreeWidgetItem*>(nullptr);
-	if (fileInfo.isDir()) { item = new Directory(fileInfo.fileName(), fileInfo.dir().path(), m_filter); }
-	else if (fileInfo.isFile()) { item = new FileItem(fileInfo.fileName(), fileInfo.dir().path()); }
-
-	m_searchTreeWidget->addTopLevelItem(item);
+	if (auto* item = createPathItem(fileInfo, fileInfo.dir().path(), false))
+	{
+		m_searchTreeWidget->addTopLevelItem(item);
+	}
 }
 
 void FileBrowser::onSearchStarted()
@@ -372,17 +408,7 @@ void FileBrowser::reloadTree()
 
 	m_fileBrowserTreeWidget->clear();
 
-	auto paths = m_directories.isEmpty() ? QStringList{} : m_directories.split('*');
-
-	if (m_showUserContent && !m_showUserContent->isChecked())
-	{
-		paths.removeAll(m_userDir);
-	}
-
-	if (m_showFactoryContent && !m_showFactoryContent->isChecked())
-	{
-		paths.removeAll(m_factoryDir);
-	}
+	auto paths = activeSearchRoots(false);
 
 	switch (m_type)
 	{
@@ -395,17 +421,9 @@ void FileBrowser::reloadTree()
 			}
 
 			auto info = QFileInfo{PathUtil::toAbsolute(path)};
-
-			if (info.isDir())
+			if (auto* item = createPathItem(info, info.absolutePath(), true))
 			{
-				auto dir = new Directory(info.fileName(), info.absolutePath(), m_filter);
-				dir->update();
-				m_fileBrowserTreeWidget->addTopLevelItem(dir);
-			}
-			else if (info.isFile())
-			{
-				auto file = new FileItem(info.fileName(), info.path());
-				m_fileBrowserTreeWidget->addTopLevelItem(file);
+				m_fileBrowserTreeWidget->addTopLevelItem(item);
 			}
 		}
 		break;
@@ -435,10 +453,8 @@ void FileBrowser::reloadTree()
 			}
 		};
 
-		const bool showUser = m_showUserContent == nullptr
-			|| m_showUserContent->isChecked();
-		const bool showFactory = m_showFactoryContent == nullptr
-			|| m_showFactoryContent->isChecked();
+		const bool showUser = !m_showUserContent || m_showUserContent->isChecked();
+		const bool showFactory = !m_showFactoryContent || m_showFactoryContent->isChecked();
 		const auto addExtraRoots = [&](QTreeWidgetItem* parent) {
 			if (!m_libraryCategory.has_value()) { return; }
 			for (const QString& extraPath :
@@ -462,21 +478,16 @@ void FileBrowser::reloadTree()
 				return group;
 			};
 
-			QTreeWidgetItem* userGroup = nullptr;
-			QTreeWidgetItem* factoryGroup = nullptr;
-			if (showUser)
-			{
-				userGroup = makeGroup(tr("User %1").arg(title()),
+			QTreeWidgetItem* userGroup = showUser
+				? makeGroup(tr("User %1").arg(title()),
 					QStringLiteral("user"), embed::getIconPixmap("folder"),
-					m_userGroupExpanded);
-			}
-			if (showFactory)
-			{
-				factoryGroup = makeGroup(tr("Factory %1").arg(title()),
-					QStringLiteral("factory"),
-					embed::getIconPixmap("factory_files"),
-					m_factoryGroupExpanded);
-			}
+					m_userGroupExpanded)
+				: nullptr;
+			QTreeWidgetItem* factoryGroup = showFactory
+				? makeGroup(tr("Factory %1").arg(title()),
+					QStringLiteral("factory"), embed::getIconPixmap("factory_files"),
+					m_factoryGroupExpanded)
+				: nullptr;
 
 			const QString factoryPath = QDir::cleanPath(m_factoryDir);
 			for (const auto& path : paths)
@@ -850,6 +861,16 @@ void FileBrowserTreeWidget::contextMenuEvent(QContextMenuEvent* e)
 		contextMenu.addAction(action);
 		contextMenu.addActions(actions);
 	};
+	const auto addFavoriteAction = [&](const QString& fullName, const QString& path, bool folder) {
+		const bool favorite = ConfigManager::inst()->isFavoriteItem(fullName);
+		const QString label = folder
+			? (favorite ? tr("Remove favorite folder") : tr("Add favorite folder"))
+			: (favorite ? tr("Remove favorite file") : tr("Add favorite file"));
+		contextMenu.addAction(QIcon(embed::getIconPixmap("star")), label, [path, favorite] {
+			if (favorite) { ConfigManager::inst()->removeFavoriteItem(path); }
+			else { ConfigManager::inst()->addFavoriteItem(path); }
+		});
+	};
 
 	switch (item->type())
 	{
@@ -860,17 +881,7 @@ void FileBrowserTreeWidget::contextMenuEvent(QContextMenuEvent* e)
 			[file] { FileRevealer::reveal(file->fullName()); });
 
 		const auto path = QFileInfo{file->fullName()}.absoluteFilePath();
-
-		if (ConfigManager::inst()->isFavoriteItem(file->fullName()))
-		{
-			contextMenu.addAction(
-				QIcon(embed::getIconPixmap("star")), tr("Remove favorite file"), [path] { ConfigManager::inst()->removeFavoriteItem(path); });
-		}
-		else
-		{
-			contextMenu.addAction(
-				QIcon(embed::getIconPixmap("star")), tr("Add favorite file"), [path] { ConfigManager::inst()->addFavoriteItem(path); });
-		}
+		addFavoriteAction(file->fullName(), path, false);
 
 		if (file->isTrack())
 		{
@@ -892,14 +903,7 @@ void FileBrowserTreeWidget::contextMenuEvent(QContextMenuEvent* e)
 			FileRevealer::openDir(dirFullName);
 		});
 
-		if (ConfigManager::inst()->isFavoriteItem(dirFullName))
-		{
-			contextMenu.addAction(QIcon(embed::getIconPixmap("star")), tr("Remove favorite folder"), [path] { ConfigManager::inst()->removeFavoriteItem(path); });
-		}
-		else
-		{
-			contextMenu.addAction(QIcon(embed::getIconPixmap("star")), tr("Add favorite folder"), [path] { ConfigManager::inst()->addFavoriteItem(path); });
-		}
+		addFavoriteAction(dirFullName, path, true);
 
 		if (m_libraryCategory.has_value() && !customRootPath.isEmpty())
 		{
@@ -920,12 +924,8 @@ void FileBrowserTreeWidget::contextMenuEvent(QContextMenuEvent* e)
 
 void FileBrowserTreeWidget::openInSlicerT(FileItem* item, bool songEditor)
 {
-	// Get the right TrackContainer. Ternary doesn't compile due to a type mismatch
-	// (similar to FileBrowserTreeWidget::openInNewInstrumentTrack)
-	TrackContainer* tc = Engine::getSong();
-	if (!songEditor) { tc = Engine::patternStore(); }
-
-	auto* track = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, tc));
+	auto* track = dynamic_cast<InstrumentTrack*>(
+		Track::create(Track::Type::Instrument, trackContainerFor(songEditor)));
 
 	track->loadInstrument("slicert");
 	track->instrument()->loadFile(item->fullName());
@@ -934,22 +934,13 @@ void FileBrowserTreeWidget::openInSlicerT(FileItem* item, bool songEditor)
 QList<QAction*> FileBrowserTreeWidget::getContextActions(FileItem* file, bool songEditor)
 {
 	QList<QAction*> result = QList<QAction*>();
-	const bool fileIsSample = file->type() == FileItem::FileType::Sample;
-
-	auto fileCanBeInstrument = false;
-	switch (file->type()) {
-	case FileItem::FileType::Preset:
-	case FileItem::FileType::Sample:
-	case FileItem::FileType::SoundFont:
-	case FileItem::FileType::Patch:
-	case FileItem::FileType::VstPlugin:
-		fileCanBeInstrument = true;
-
-	case FileItem::FileType::Project:
-	case FileItem::FileType::Midi:
-	case FileItem::FileType::Unknown:
-		break;
-	}
+	const auto type = file->type();
+	const bool fileIsSample = type == FileItem::FileType::Sample;
+	const bool fileCanBeInstrument = type == FileItem::FileType::Preset
+		|| type == FileItem::FileType::Sample
+		|| type == FileItem::FileType::SoundFont
+		|| type == FileItem::FileType::Patch
+		|| type == FileItem::FileType::VstPlugin;
 
 	if (fileCanBeInstrument)
 	{
@@ -1104,45 +1095,13 @@ void FileBrowserTreeWidget::mouseMoveEvent( QMouseEvent * me )
 		mouseReleaseEvent( nullptr );
 
 		auto f = dynamic_cast<FileItem*>(itemAt(m_pressPos));
-		if( f != nullptr )
+		if (f != nullptr && f->type() != FileItem::FileType::Unknown)
 		{
-			switch( f->type() )
-			{
-				case FileItem::FileType::Preset:
-					new StringPairDrag( f->handling() == FileItem::FileHandling::LoadAsPreset ?
-							"presetfile" : "pluginpresetfile",
-							f->fullName(),
-							embed::getIconPixmap( "preset_file" ), this );
-					break;
-
-				case FileItem::FileType::Sample:
-					new StringPairDrag( "samplefile", f->fullName(),
-							embed::getIconPixmap( "sample_file" ), this );
-					break;
-				case FileItem::FileType::SoundFont:
-					new StringPairDrag( "soundfontfile", f->fullName(),
-							embed::getIconPixmap( "soundfont_file" ), this );
-					break;
-				case FileItem::FileType::Patch:
-					new StringPairDrag( "patchfile", f->fullName(),
-							embed::getIconPixmap( "sample_file" ), this );
-					break;
-				case FileItem::FileType::VstPlugin:
-					new StringPairDrag( "vstpluginfile", f->fullName(),
-							embed::getIconPixmap( "vst_plugin_file" ), this );
-					break;
-				case FileItem::FileType::Midi:
-					new StringPairDrag( "importedproject", f->fullName(),
-							embed::getIconPixmap( "midi_file" ), this );
-					break;
-				case FileItem::FileType::Project:
-					new StringPairDrag( "projectfile", f->fullName(),
-							embed::getIconPixmap( "project_file" ), this );
-					break;
-
-				default:
-					break;
-			}
+			const auto& info = kFileDragInfo[static_cast<int>(f->type())];
+			const bool pluginPreset = f->type() == FileItem::FileType::Preset
+				&& f->handling() != FileItem::FileHandling::LoadAsPreset;
+			new StringPairDrag(pluginPreset ? "pluginpresetfile" : info.mimeType,
+				f->fullName(), embed::getIconPixmap(info.iconName), this);
 		}
 	}
 }
@@ -1254,10 +1213,7 @@ void FileBrowserTreeWidget::openInNewInstrumentTrack(TrackContainer* tc, FileIte
 
 void FileBrowserTreeWidget::openInNewInstrumentTrack(FileItem* item, bool songEditor)
 {
-	// Get the correct TrackContainer. Ternary doesn't compile here
-	TrackContainer* tc = Engine::getSong();
-	if (!songEditor) { tc = Engine::patternStore(); }
-	openInNewInstrumentTrack(tc, item);
+	openInNewInstrumentTrack(trackContainerFor(songEditor), item);
 }
 
 
@@ -1389,11 +1345,8 @@ FileItem::FileItem(QTreeWidget* parent, const QString& name, const QString& path
 }
 
 FileItem::FileItem(const QString& name, const QString& path)
-	: FileBrowserWidgetItem(QStringList{name}, TypeFileItem)
-	, m_path(path)
+	: FileItem(nullptr, name, path)
 {
-	determineFileType();
-	initPixmaps();
 }
 
 
@@ -1401,40 +1354,17 @@ FileItem::FileItem(const QString& name, const QString& path)
 
 void FileItem::initPixmaps()
 {
-	static auto s_projectFilePixmap = embed::getIconPixmap("project_file", 16, 16);
-	static auto s_presetFilePixmap = embed::getIconPixmap("preset_file", 16, 16);
-	static auto s_sampleFilePixmap = embed::getIconPixmap("sample_file", 16, 16);
-	static auto s_soundfontFilePixmap = embed::getIconPixmap("soundfont_file", 16, 16);
-	static auto s_vstPluginFilePixmap = embed::getIconPixmap("vst_plugin_file", 16, 16);
-	static auto s_midiFilePixmap = embed::getIconPixmap("midi_file", 16, 16);
-	static auto s_unknownFilePixmap = embed::getIconPixmap("unknown_file");
-
-	switch( m_type )
-	{
-		case FileType::Project:
-			setIcon(0, s_projectFilePixmap);
-			break;
-		case FileType::Preset:
-			setIcon(0, s_presetFilePixmap);
-			break;
-		case FileType::SoundFont:
-			setIcon(0, s_soundfontFilePixmap);
-			break;
-		case FileType::VstPlugin:
-			setIcon(0, s_vstPluginFilePixmap);
-			break;
-		case FileType::Sample:
-		case FileType::Patch:			// TODO
-			setIcon(0, s_sampleFilePixmap);
-			break;
-		case FileType::Midi:
-			setIcon(0, s_midiFilePixmap);
-			break;
-		case FileType::Unknown:
-		default:
-			setIcon(0, s_unknownFilePixmap);
-			break;
-	}
+	static const std::array<QPixmap, 8> kPixmaps = {
+		embed::getIconPixmap("project_file", 16, 16),
+		embed::getIconPixmap("preset_file", 16, 16),
+		embed::getIconPixmap("sample_file", 16, 16),
+		embed::getIconPixmap("soundfont_file", 16, 16),
+		embed::getIconPixmap("sample_file", 16, 16),
+		embed::getIconPixmap("midi_file", 16, 16),
+		embed::getIconPixmap("vst_plugin_file", 16, 16),
+		embed::getIconPixmap("unknown_file"),
+	};
+	setIcon(0, kPixmaps[static_cast<std::size_t>(m_type)]);
 }
 
 
@@ -1445,34 +1375,26 @@ void FileItem::determineFileType()
 	m_handling = FileHandling::NotSupported;
 
 	const QString ext = extension();
-	if( ext == "mmp" || ext == "mpt" || ext == "mmpz" )
+	const auto isExt = [&ext](std::initializer_list<const char*> candidates) {
+		return std::any_of(candidates.begin(), candidates.end(),
+			[&ext](const char* candidate) { return ext == candidate; });
+	};
+	const auto classify = [this](FileType type, FileHandling handling) {
+		m_type = type;
+		m_handling = handling;
+	};
+	if (isExt({"mmp", "mpt", "mmpz"}))
 	{
-		m_type = FileType::Project;
-		m_handling = FileHandling::LoadAsProject;
+		classify(FileType::Project, FileHandling::LoadAsProject);
 	}
-	else if( ext == "xpf" || ext == "xml" )
+	else if (isExt({"xpf", "xml"})) { classify(FileType::Preset, FileHandling::LoadAsPreset); }
+	else if (ext == "xiz" && !getPluginFactory()->pluginSupportingExtension(ext).isNull())
 	{
-		m_type = FileType::Preset;
-		m_handling = FileHandling::LoadAsPreset;
+		classify(FileType::Preset, FileHandling::LoadByPlugin);
 	}
-	else if( ext == "xiz" && ! getPluginFactory()->pluginSupportingExtension(ext).isNull() )
-	{
-		m_type = FileType::Preset;
-		m_handling = FileHandling::LoadByPlugin;
-	}
-	else if( ext == "sf2" || ext == "sf3" )
-	{
-		m_type = FileType::SoundFont;
-	}
-	else if( ext == "pat" )
-	{
-		m_type = FileType::Patch;
-	}
-	else if( ext == "mid" || ext == "midi" || ext == "rmi" )
-	{
-		m_type = FileType::Midi;
-		m_handling = FileHandling::ImportAsProject;
-	}
+	else if (isExt({"sf2", "sf3"})) { classify(FileType::SoundFont, FileHandling::NotSupported); }
+	else if (ext == "pat") { classify(FileType::Patch, FileHandling::NotSupported); }
+	else if (isExt({"mid", "midi", "rmi"})) { classify(FileType::Midi, FileHandling::ImportAsProject); }
 #ifdef MXM_HAVE_VST
 	else if (
 #	if defined(MXM_BUILD_LINUX)
@@ -1481,33 +1403,18 @@ void FileItem::determineFileType()
 #	if defined(MXM_HAVE_VST_32) || defined(MXM_HAVE_VST_64)
 		ext == "dll" ||
 #	endif
-		false
-	)
-	{
-		m_type = FileType::VstPlugin;
-		m_handling = FileHandling::LoadByPlugin;
-	}
+		false) { classify(FileType::VstPlugin, FileHandling::LoadByPlugin); }
 #endif
-	else if ( ext == "lv2" )
-	{
-		m_type = FileType::Preset;
-		m_handling = FileHandling::LoadByPlugin;
-	}
-	else
-	{
-		m_type = FileType::Unknown;
-	}
+	else if (ext == "lv2") { classify(FileType::Preset, FileHandling::LoadByPlugin); }
+	else { classify(FileType::Unknown, FileHandling::NotSupported); }
 
-	if( m_handling == FileHandling::NotSupported &&
-		!ext.isEmpty() && ! getPluginFactory()->pluginSupportingExtension(ext).isNull() )
+	if (m_handling == FileHandling::NotSupported && !ext.isEmpty()
+		&& !getPluginFactory()->pluginSupportingExtension(ext).isNull())
 	{
 		m_handling = FileHandling::LoadByPlugin;
 		// classify as sample if not classified by anything yet but can
 		// be handled by a certain plugin
-		if( m_type == FileType::Unknown )
-		{
-			m_type = FileType::Sample;
-		}
+		if (m_type == FileType::Unknown) { m_type = FileType::Sample; }
 	}
 }
 

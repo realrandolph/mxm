@@ -193,6 +193,42 @@ inline QColor withAlpha(const QColor& c, int alpha)
 	return out;
 }
 
+//! Linear RGB(A) interpolation between two colors.
+inline QColor blendColor(const QColor& from, const QColor& to, qreal t)
+{
+	t = std::clamp(t, 0.0, 1.0);
+	return QColor::fromRgbF(
+		from.redF() + (to.redF() - from.redF()) * t,
+		from.greenF() + (to.greenF() - from.greenF()) * t,
+		from.blueF() + (to.blueF() - from.blueF()) * t,
+		from.alphaF() + (to.alphaF() - from.alphaF()) * t);
+}
+
+//! Qt stylesheet color literal preserving alpha when translucent.
+inline QString cssColor(const QColor& c)
+{
+	return c.alpha() == 255 ? c.name(QColor::HexRgb)
+		: QStringLiteral("rgba(%1, %2, %3, %4)")
+			.arg(c.red()).arg(c.green()).arg(c.blue()).arg(c.alpha());
+}
+
+//! Fill a rounded panel without a border.
+inline void fillRoundedRect(QPainter& p, const QRectF& rect, qreal radius, const QBrush& brush)
+{
+	p.setPen(Qt::NoPen);
+	p.setBrush(brush);
+	p.drawRoundedRect(rect, radius, radius);
+}
+
+//! Draw a rounded panel with explicit border pen.
+inline void drawRoundedRect(QPainter& p, const QRectF& rect, qreal radius,
+	const QBrush& brush, const QPen& pen)
+{
+	p.setPen(pen);
+	p.setBrush(brush);
+	p.drawRoundedRect(rect, radius, radius);
+}
+
 //! Subtle 45-degree chamfered rectangle path (top-left and bottom-right cuts by default).
 inline QPainterPath chamferedRectPath(const QRectF& rect, qreal chamfer, bool allCorners = false)
 {
@@ -222,24 +258,39 @@ inline QPainterPath chamferedRectPath(const QRectF& rect, qreal chamfer, bool al
 	return path;
 }
 
+namespace detail
+{
+
+template <typename Draw>
+inline void drawNeonPasses(QPainter& p, const QColor& color, qreal coreWidth,
+	qreal glowStrength, int coreLighter, int outerAlpha, int midAlpha, int innerAlpha,
+	qreal outerScale, qreal midScale, qreal innerScale,
+	Qt::PenCapStyle cap, Qt::PenJoinStyle join, Draw&& draw)
+{
+	if (glowStrength > 0.01)
+	{
+		const int alphas[] = { outerAlpha, midAlpha, innerAlpha };
+		const qreal scales[] = { outerScale, midScale, innerScale };
+		for (int i = 0; i < 3; ++i)
+		{
+			if (scales[i] <= 0.0) { continue; }
+			p.setPen(QPen(withAlpha(color, std::clamp(static_cast<int>(alphas[i] * glowStrength), 0, 255)),
+				coreWidth * scales[i], Qt::SolidLine, cap, join));
+			draw();
+		}
+	}
+	p.setPen(QPen(color.lighter(coreLighter), coreWidth, Qt::SolidLine, cap, join));
+	draw();
+}
+
+} // namespace detail
+
 //! 60fps-safe multi-pass neon glow line (wide atmospheric bloom + crisp hot core).
 inline void drawNeonLine(QPainter& p, const QLineF& line, const QColor& color,
 	qreal coreWidth = 1.5, qreal glowStrength = 1.0)
 {
-	if (glowStrength > 0.01)
-	{
-		const int outerAlpha = std::clamp(static_cast<int>(46 * glowStrength), 0, 255);
-		const int midAlpha = std::clamp(static_cast<int>(108 * glowStrength), 0, 255);
-		const int innerAlpha = std::clamp(static_cast<int>(175 * glowStrength), 0, 255);
-		p.setPen(QPen(withAlpha(color, outerAlpha), coreWidth * 5.2, Qt::SolidLine, Qt::RoundCap));
-		p.drawLine(line);
-		p.setPen(QPen(withAlpha(color, midAlpha), coreWidth * 2.9, Qt::SolidLine, Qt::RoundCap));
-		p.drawLine(line);
-		p.setPen(QPen(withAlpha(color, innerAlpha), coreWidth * 1.65, Qt::SolidLine, Qt::RoundCap));
-		p.drawLine(line);
-	}
-	p.setPen(QPen(color.lighter(118), coreWidth, Qt::SolidLine, Qt::RoundCap));
-	p.drawLine(line);
+	detail::drawNeonPasses(p, color, coreWidth, glowStrength, 118, 46, 108, 175,
+		5.2, 2.9, 1.65, Qt::RoundCap, Qt::BevelJoin, [&] { p.drawLine(line); });
 }
 
 //! 60fps-safe multi-pass neon glow arc (angles in 1/16th degree units, matching QPainter::drawArc).
@@ -247,20 +298,9 @@ inline void drawNeonArc(QPainter& p, const QRectF& rect, int startAngle16, int s
 	const QColor& color, qreal coreWidth = 2.0, qreal glowStrength = 1.0)
 {
 	if (spanAngle16 == 0) { return; }
-	if (glowStrength > 0.01)
-	{
-		const int outerAlpha = std::clamp(static_cast<int>(44 * glowStrength), 0, 255);
-		const int midAlpha = std::clamp(static_cast<int>(104 * glowStrength), 0, 255);
-		const int innerAlpha = std::clamp(static_cast<int>(170 * glowStrength), 0, 255);
-		p.setPen(QPen(withAlpha(color, outerAlpha), coreWidth * 4.6, Qt::SolidLine, Qt::RoundCap));
-		p.drawArc(rect, startAngle16, spanAngle16);
-		p.setPen(QPen(withAlpha(color, midAlpha), coreWidth * 2.6, Qt::SolidLine, Qt::RoundCap));
-		p.drawArc(rect, startAngle16, spanAngle16);
-		p.setPen(QPen(withAlpha(color, innerAlpha), coreWidth * 1.55, Qt::SolidLine, Qt::RoundCap));
-		p.drawArc(rect, startAngle16, spanAngle16);
-	}
-	p.setPen(QPen(color.lighter(118), coreWidth, Qt::SolidLine, Qt::RoundCap));
-	p.drawArc(rect, startAngle16, spanAngle16);
+	detail::drawNeonPasses(p, color, coreWidth, glowStrength, 118, 44, 104, 170,
+		4.6, 2.6, 1.55, Qt::RoundCap, Qt::BevelJoin,
+		[&] { p.drawArc(rect, startAngle16, spanAngle16); });
 }
 
 //! 60fps-safe multi-pass neon glow polyline (no intermediate QPainterPath allocation).
@@ -268,20 +308,9 @@ inline void drawNeonPolyline(QPainter& p, const QPointF* points, int count,
 	const QColor& color, qreal coreWidth = 1.25, qreal glowStrength = 0.85)
 {
 	if (!points || count < 2) { return; }
-	if (glowStrength > 0.01)
-	{
-		const int outerAlpha = std::clamp(static_cast<int>(42 * glowStrength), 0, 255);
-		const int midAlpha = std::clamp(static_cast<int>(102 * glowStrength), 0, 255);
-		const int innerAlpha = std::clamp(static_cast<int>(168 * glowStrength), 0, 255);
-		p.setPen(QPen(withAlpha(color, outerAlpha), coreWidth * 5.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-		p.drawPolyline(points, count);
-		p.setPen(QPen(withAlpha(color, midAlpha), coreWidth * 3.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-		p.drawPolyline(points, count);
-		p.setPen(QPen(withAlpha(color, innerAlpha), coreWidth * 1.7, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-		p.drawPolyline(points, count);
-	}
-	p.setPen(QPen(color.lighter(122), coreWidth, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-	p.drawPolyline(points, count);
+	detail::drawNeonPasses(p, color, coreWidth, glowStrength, 122, 42, 102, 168,
+		5.6, 3.0, 1.7, Qt::RoundCap, Qt::RoundJoin,
+		[&] { p.drawPolyline(points, count); });
 }
 
 //! 60fps-safe multi-pass neon outline bloom for active pills, badges, and frames.
@@ -290,17 +319,8 @@ inline void drawNeonPath(QPainter& p, const QPainterPath& path, const QColor& co
 {
 	p.save();
 	p.setBrush(Qt::NoBrush);
-	if (glowStrength > 0.01)
-	{
-		const int outerAlpha = std::clamp(static_cast<int>(44 * glowStrength), 0, 255);
-		const int midAlpha = std::clamp(static_cast<int>(102 * glowStrength), 0, 255);
-		p.setPen(QPen(withAlpha(color, outerAlpha), coreWidth * 4.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-		p.drawPath(path);
-		p.setPen(QPen(withAlpha(color, midAlpha), coreWidth * 2.3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-		p.drawPath(path);
-	}
-	p.setPen(QPen(color.lighter(120), coreWidth, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-	p.drawPath(path);
+	detail::drawNeonPasses(p, color, coreWidth, glowStrength, 120, 44, 102, 0,
+		4.4, 2.3, 0.0, Qt::RoundCap, Qt::RoundJoin, [&] { p.drawPath(path); });
 	p.restore();
 }
 

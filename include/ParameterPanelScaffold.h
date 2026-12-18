@@ -75,11 +75,8 @@ public:
 		m_searchEdit->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 		m_searchEdit->setToolTip(searchTooltip);
 		m_searchEdit->setAccessibleName(QObject::tr("Filter plugin controls"));
-		if (onSearchChanged)
-		{
-			connect(m_searchEdit, &QLineEdit::textChanged, this,
-				[callback = std::move(onSearchChanged)] { callback(); });
-		}
+		connect(m_searchEdit, &QLineEdit::textChanged, this,
+			[callback = std::move(onSearchChanged)] { if (callback) callback(); });
 
 		m_spacer = new QWidget(parent);
 		m_spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Ignored);
@@ -93,11 +90,8 @@ public:
 		m_groupCombo->setToolTip(QObject::tr("Jump to or filter by plugin parameter group"));
 		m_groupCombo->setAccessibleName(QObject::tr("Parameter group filter"));
 		m_groupCombo->hide();
-		if (onGroupChanged)
-		{
-			connect(m_groupCombo, qOverload<int>(&QComboBox::currentIndexChanged), this,
-				[callback = std::move(onGroupChanged)] { callback(); });
-		}
+		connect(m_groupCombo, qOverload<int>(&QComboBox::currentIndexChanged), this,
+			[callback = std::move(onGroupChanged)] { if (callback) callback(); });
 
 		m_headerLayout->addWidget(m_searchEdit, 1);
 		if (spacerBeforeGroup) { m_headerLayout->addWidget(m_spacer, 1); }
@@ -118,12 +112,10 @@ public:
 	void setFilterText(const QString& text) { m_searchEdit->setText(text); }
 
 	void setSearchVisible(bool visible)
-	{
-		m_searchEdit->setVisible(visible);
-		m_spacer->setVisible(!visible);
-	}
+	{ m_searchEdit->setVisible(visible); m_spacer->setVisible(!visible); }
 
-	void setGroups(const QStringList& groups, const QString& allLabel)
+	void setGroups(const QStringList& groups, const QString& allLabel,
+		const QStringList& displayLabels = {})
 	{
 		const QSignalBlocker blocker(m_groupCombo);
 		m_groupCombo->clear();
@@ -133,7 +125,8 @@ public:
 			return;
 		}
 		m_groupCombo->addItem(allLabel, QString());
-		for (const QString& group : groups) { m_groupCombo->addItem(group, group); }
+		for (int i = 0; i < groups.size(); ++i)
+			m_groupCombo->addItem(displayLabels.value(i, groups[i]), groups[i]);
 		m_groupCombo->setCurrentIndex(0);
 		m_groupCombo->show();
 	}

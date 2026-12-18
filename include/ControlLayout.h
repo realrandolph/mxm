@@ -136,6 +136,7 @@ private:
 	int doLayout(const QRect &rect, bool testOnly) const;
 	int smartSpacing(QStyle::PixelMetric pm) const;
 	QLabel* ensureGroupHeader(const QString& key, const QString& title, int depth) const;
+	void refreshFilter();
 	ControlLayoutMap::const_iterator pairAt(int index) const;
 
 	ControlLayoutMap m_itemMap;

@@ -40,26 +40,18 @@
 #include <QItemSelectionModel>
 #include <QLabel>
 #include <QLineEdit>
-#include <QPair>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QScrollArea>
 #include <QStandardItem>
 #include <QTreeView>
 #include <QVBoxLayout>
-#include <algorithm>
-#include <functional>
 
 namespace mxm::gui
 {
 
 EffectSelectDialog::EffectSelectDialog(QWidget* parent) :
 	QDialog(parent),
-	m_effectKeys(),
-	m_currentSelection(),
-	m_sourceModel(),
-	m_model(),
-	m_descriptionWidget(nullptr),
 	m_pluginList(new QTreeView(this)),
 	m_scrollArea(new QScrollArea(this))
 {
@@ -79,30 +71,26 @@ EffectSelectDialog::EffectSelectDialog(QWidget* parent) :
 
 	QVBoxLayout* leftSectionLayout = new QVBoxLayout();
 
-	QVector<QPair<QString, QString>> filters;
-	filters.append({ tr("All"), QString() });
+	const auto addFilterButton = [this, leftSectionLayout](
+		const QString& label, const QString& filter)
+	{
+		QPushButton* button = new QPushButton(label, this);
+		button->setFixedSize(56, 44);
+		button->setFocusPolicy(Qt::NoFocus);
+		button->setAccessibleName(tr("Filter effects by %1").arg(label));
+		leftSectionLayout->addWidget(button);
+		connect(button, &QPushButton::clicked, this, [this, filter] {
+			m_model.setEffectTypeFilter(filter);
+			if (!filter.isEmpty() || !m_filterEdit->text().isEmpty())
+				m_pluginList->expandAll();
+			updateSelection();
+		});
+	};
+	addFilterButton(tr("All"), QString());
 	for (PluginFormat format : WorkstationPaths::pluginFormats())
 	{
 		const QString filter = WorkstationPaths::effectFilterLabel(format);
-		if (!filter.isEmpty()) { filters.append({ filter, filter }); }
-	}
-
-	for (const auto& filter : filters)
-	{
-		QPushButton* button = new QPushButton(filter.first, this);
-		button->setFixedSize(56, 44);
-		button->setFocusPolicy(Qt::NoFocus);
-		button->setAccessibleName(tr("Filter effects by %1").arg(filter.first));
-		leftSectionLayout->addWidget(button);
-
-		connect(button, &QPushButton::clicked, this, [this, searchString = filter.second] {
-			m_model.setEffectTypeFilter(searchString);
-			if (!searchString.isEmpty() || !m_filterEdit->text().isEmpty())
-			{
-				m_pluginList->expandAll();
-			}
-			updateSelection();
-		});
+		if (!filter.isEmpty()) addFilterButton(filter, filter);
 	}
 
 	leftSectionLayout->addStretch();// Add stretch to the button layout to push buttons to the top
@@ -110,13 +98,11 @@ EffectSelectDialog::EffectSelectDialog(QWidget* parent) :
 
 	m_filterEdit = new QLineEdit(this);
 	connect(m_filterEdit, &QLineEdit::textChanged, this, [this](const QString& text) {
-		m_model.setFilterRegularExpression(QRegularExpression(text, QRegularExpression::CaseInsensitiveOption));
-		if (!text.isEmpty())
-		{
-			m_pluginList->expandAll();
-		}
+		m_model.setFilterRegularExpression(QRegularExpression(
+			text, QRegularExpression::CaseInsensitiveOption));
+		if (!text.isEmpty()) m_pluginList->expandAll();
+		updateSelection();
 	});
-	connect(m_filterEdit, &QLineEdit::textChanged, this, &EffectSelectDialog::updateSelection);
 	m_filterEdit->setFocus();
 	m_filterEdit->setFocusPolicy(Qt::StrongFocus);
 	m_filterEdit->setPlaceholderText(tr("Search"));
@@ -152,10 +138,15 @@ EffectSelectDialog::EffectSelectDialog(QWidget* parent) :
 	rescanBtn->setToolTip(tr("Rescan all plugin search paths"));
 	connect(rescanBtn, &QPushButton::clicked, this, [] { PluginCatalog::instance().rescan(); });
 
-	const int issueCount = PluginCatalog::instance().diagnosticCount();
-	m_diagButton = new QPushButton(issueCount > 0 ? tr("Diagnostics (%1)").arg(issueCount) : tr("Catalog..."), this);
+	const auto updateDiagButton = [this]
+	{
+		const int count = PluginCatalog::instance().diagnosticCount();
+		m_diagButton->setText(count > 0 ? tr("Diagnostics (%1)").arg(count) : tr("Catalog..."));
+	};
+	m_diagButton = new QPushButton(this);
 	m_diagButton->setFocusPolicy(Qt::NoFocus);
 	m_diagButton->setToolTip(tr("Inspect plugin catalog and failed/unavailable plugin diagnostics"));
+	updateDiagButton();
 	connect(m_diagButton, &QPushButton::clicked, this, [this] { PluginBrowser::showDiagnosticsDialog(this); });
 
 	QDialogButtonBox* buttonBox = new QDialogButtonBox(Qt::Horizontal, this);
@@ -176,8 +167,6 @@ EffectSelectDialog::EffectSelectDialog(QWidget* parent) :
 	rightSectionLayout->addLayout(bottomRow);
 	mainLayout->addLayout(rightSectionLayout);
 
-	setLayout(mainLayout);
-
 	auto selectionModel = new QItemSelectionModel(&m_model);
 	m_pluginList->setSelectionModel(selectionModel);
 	connect(selectionModel, &QItemSelectionModel::currentRowChanged,
@@ -185,22 +174,15 @@ EffectSelectDialog::EffectSelectDialog(QWidget* parent) :
 
 	connect(m_pluginList, &QTreeView::doubleClicked, this, [this](const QModelIndex& index)
 	{
-		const QModelIndex sourceIndex = m_model.mapToSource(index);
-		QStandardItem* item = m_sourceModel.itemFromIndex(sourceIndex);
-		if (item != nullptr && item->data(Qt::UserRole).isValid())
-		{
-			acceptSelection();
-		}
+		QStandardItem* item = m_sourceModel.itemFromIndex(m_model.mapToSource(index));
+		if (item != nullptr && item->data(Qt::UserRole).isValid()) acceptSelection();
 	});
 
-	connect(&PluginCatalog::instance(), &PluginCatalog::catalogUpdated, this, [this]
+	connect(&PluginCatalog::instance(), &PluginCatalog::catalogUpdated, this,
+		[this, updateDiagButton]
 	{
 		populateEffects();
-		if (m_diagButton)
-		{
-			const int n = PluginCatalog::instance().diagnosticCount();
-			m_diagButton->setText(n > 0 ? tr("Diagnostics (%1)").arg(n) : tr("Catalog..."));
-		}
+		updateDiagButton();
 		updateSelection();
 	});
 
@@ -214,136 +196,77 @@ void EffectSelectDialog::populateEffects()
 {
 	m_effectKeys.clear();
 	m_sourceModel.clear();
-
-	QHash<QString, QString> vendorById;
-	for (const PluginCatalogEntry& entry : PluginCatalog::instance().query())
-	{
-		if (!entry.id.isEmpty() && !entry.vendor.isEmpty()) { vendorById.insert(entry.id, entry.vendor); }
-	}
-
 	m_sourceModel.setColumnCount(2);
 	m_sourceModel.setHorizontalHeaderItem(0, new QStandardItem(tr("Name")));
 	m_sourceModel.setHorizontalHeaderItem(1, new QStandardItem(tr("Type")));
 
+	const QHash<QString, QString> vendors = plugin_tree::catalogVendorLookup();
 	const QString nativeLabel = PluginCatalog::formatLabel(PluginFormat::Native);
 	QVector<EffectKey> candidateKeys;
 	QVector<PluginGroupEntry> entries;
 	for (const auto desc : getPluginFactory()->descriptors(Plugin::Type::Effect))
 	{
-		if (!desc->subPluginFeatures)
-		{
-			const EffectKey key(desc, desc->name);
-			candidateKeys.push_back(key);
-			entries.push_back({key.displayName(), nativeLabel, nativeLabel});
-			continue;
-		}
-
-		const QString format = QString::fromUtf8(desc->displayName);
-		EffectKeyList keys;
-		desc->subPluginFeatures->listSubPluginKeys(desc, keys);
-		for (const EffectKey& key : keys)
-		{
-			candidateKeys.push_back(key);
-			entries.push_back({key.displayName(), format,
-				vendorById.value(catalogLookupIdForSubPlugin(desc, key))});
-		}
+		const auto plugins = plugin_tree::collectDescriptorPlugins(
+			desc, vendors, nativeLabel, false);
+		candidateKeys += plugins.keys;
+		entries += plugins.entries;
 	}
 
-	const auto appendPluginRow = [this, &candidateKeys, &nativeLabel](QStandardItem* parent,
-		const PluginTreeNode& node)
+	const auto appendRow = [this](QStandardItem* parent, QStandardItem* nameItem,
+		QStandardItem* typeItem)
 	{
-		const EffectKey& key = candidateKeys[node.entryIndex];
-		const int keyIndex = static_cast<int>(m_effectKeys.size());
-		m_effectKeys.append(key);
-
-		QString name;
-		QString type;
-		if (key.desc->subPluginFeatures)
-		{
-			name = key.displayName();
-			type = key.desc->displayName;
-		}
-		else
-		{
-			name = key.desc->displayName;
-			type = nativeLabel;
-		}
-
-		auto* nameItem = new QStandardItem(name);
-		nameItem->setEditable(false);
-		nameItem->setData(keyIndex, Qt::UserRole);
-		auto* typeItem = new QStandardItem(type);
-		typeItem->setEditable(false);
-
-		if (parent != nullptr)
-		{
-			parent->appendRow({nameItem, typeItem});
-		}
-		else
-		{
-			m_sourceModel.appendRow({nameItem, typeItem});
-		}
+		if (parent != nullptr) { parent->appendRow({nameItem, typeItem}); }
+		else { m_sourceModel.appendRow({nameItem, typeItem}); }
+	};
+	const auto makeItem = [](const QString& text)
+	{
+		auto* item = new QStandardItem(text);
+		item->setEditable(false);
+		return item;
 	};
 
 	// The effect chooser spans formats so the same effect exposed as both
 	// LV2 and LADSPA (for example) can be grouped together even when
 	// format authors report different vendor strings.
 	const QVector<PluginTreeNode> tree = buildPluginGroupTree(entries, true);
-
-	const auto renderNodes = [&](auto&& self, QStandardItem* parent,
-		const QVector<PluginTreeNode>& nodes) -> void
-	{
-		for (const PluginTreeNode& node : nodes)
+	plugin_tree::renderTree(tree, static_cast<QStandardItem*>(nullptr),
+		[&](QStandardItem* parent, const PluginTreeNode& node)
 		{
-			if (node.kind == PluginTreeNode::Kind::Item)
-			{
-				appendPluginRow(parent, node);
-				continue;
-			}
-			auto* nameItem = new QStandardItem(node.label);
-			nameItem->setEditable(false);
+			const EffectKey& key = candidateKeys[node.entryIndex];
+			const int keyIndex = static_cast<int>(m_effectKeys.size());
+			m_effectKeys.append(key);
+			auto* nameItem = makeItem(key.displayName());
+			nameItem->setData(keyIndex, Qt::UserRole);
+			auto* typeItem = makeItem(key.desc->subPluginFeatures
+				? QString::fromUtf8(key.desc->displayName) : nativeLabel);
+			appendRow(parent, nameItem, typeItem);
+		},
+		[&](QStandardItem* parent, const PluginTreeNode& node)
+		{
+			auto* nameItem = makeItem(node.label);
 			nameItem->setFlags(nameItem->flags() & ~Qt::ItemIsSelectable);
 			nameItem->setToolTip(node.toolTip);
-
-			auto* typeItem = new QStandardItem(
-				node.formats.join(QStringLiteral(", ")));
-			typeItem->setEditable(false);
+			auto* typeItem = makeItem(node.formats.join(QStringLiteral(", ")));
 			typeItem->setFlags(typeItem->flags() & ~Qt::ItemIsSelectable);
-
-			if (parent != nullptr)
-			{
-				parent->appendRow({nameItem, typeItem});
-			}
-			else
-			{
-				m_sourceModel.appendRow({nameItem, typeItem});
-			}
-			self(self, nameItem, node.children);
-		}
-	};
-	renderNodes(renderNodes, nullptr, tree);
+			appendRow(parent, nameItem, typeItem);
+			return nameItem;
+		});
 }
 
 Effect* EffectSelectDialog::instantiateSelectedPlugin(EffectChain* parent)
 {
-	Effect* result = nullptr;
 	if (!m_currentSelection.name.isEmpty() && m_currentSelection.desc)
 	{
-		result = Effect::instantiate(m_currentSelection.desc->name, parent, &m_currentSelection);
+		if (Effect* result = Effect::instantiate(
+			m_currentSelection.desc->name, parent, &m_currentSelection))
+			return result;
 	}
-	if (!result)
-	{
-		result = new DummyEffect(parent, QDomElement());
-	}
-	return result;
+	return new DummyEffect(parent, QDomElement());
 }
 
 void EffectSelectDialog::acceptSelection()
 {
-	if (m_currentSelection.isValid())
-	{
-		accept();
-	}
+	if (m_currentSelection.isValid()) accept();
 }
 
 void EffectSelectDialog::rowChanged(const QModelIndex& idx, const QModelIndex&)
@@ -353,139 +276,107 @@ void EffectSelectDialog::rowChanged(const QModelIndex& idx, const QModelIndex&)
 
 	const QModelIndex sourceIndex = m_model.mapToSource(idx);
 	QStandardItem* item = sourceIndex.isValid()
-		? m_sourceModel.itemFromIndex(sourceIndex)
-		: nullptr;
+		? m_sourceModel.itemFromIndex(sourceIndex) : nullptr;
 	const int keyIndex = (item != nullptr && item->data(Qt::UserRole).isValid())
-		? item->data(Qt::UserRole).toInt()
-		: -1;
-	if (keyIndex < 0 || keyIndex >= static_cast<int>(m_effectKeys.size()))
+		? item->data(Qt::UserRole).toInt() : -1;
+	m_currentSelection = (keyIndex >= 0
+		&& keyIndex < static_cast<int>(m_effectKeys.size()))
+		? m_effectKeys[keyIndex] : EffectKey();
+	if (!m_currentSelection.desc) { return; }
+
+	m_descriptionWidget = new QWidget;
+	auto hbox = new QHBoxLayout(m_descriptionWidget);
+	hbox->setAlignment(Qt::AlignTop);
+	Plugin::Descriptor const& descriptor = *(m_currentSelection.desc);
+
+	if (const PixmapLoader* pixLoa = m_currentSelection.logo())
 	{
-		// Invalidate current selection
-		m_currentSelection = Plugin::Descriptor::SubPluginFeatures::Key();
+		auto* logoLabel = new QLabel(m_descriptionWidget);
+		logoLabel->setPixmap(pixLoa->pixmap());
+		logoLabel->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Minimum);
+		logoLabel->setMaximumSize(64, 64);
+		hbox->addWidget(logoLabel);
+	}
+
+	auto textualInfoWidget = new QWidget(m_descriptionWidget);
+	textualInfoWidget->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+	hbox->addWidget(textualInfoWidget);
+	auto textWidgetLayout = new QVBoxLayout(textualInfoWidget);
+	textWidgetLayout->setContentsMargins(4, 4, 4, 4);
+	textWidgetLayout->setSpacing(8);
+
+	if (m_currentSelection.desc->subPluginFeatures)
+	{
+		auto subWidget = new QWidget(textualInfoWidget);
+		auto subLayout = new QVBoxLayout(subWidget);
+		subLayout->setContentsMargins(0, 0, 0, 0);
+		subLayout->setSpacing(8);
+		m_currentSelection.desc->subPluginFeatures->
+			fillDescriptionWidget(subWidget, &m_currentSelection);
+		for (QWidget* w : subWidget->findChildren<QWidget*>())
+		{
+			if (w->parent() != subWidget) continue;
+			subLayout->addWidget(w);
+			subLayout->setAlignment(w, QFlags<Qt::AlignmentFlag>(
+				Qt::AlignTop | Qt::AlignLeft));
+		}
+		textWidgetLayout->addWidget(subWidget);
 	}
 	else
 	{
-		m_currentSelection = m_effectKeys[keyIndex];
+		// HACK: Markup inside translation strings due to RTL not being handled correctly.
+		// Move the markup out of the translation strings and into the QString template as soon as RTL layout works properly
+		auto labelText = QString{
+			"<p>%1%2</p>"
+			"<p>%3%4</p>"
+			"<p>%5%6</p>"
+		}.arg(
+			tr("<b>Name: </b>"), descriptor.displayName,
+			tr("<b>Author: </b>"), QString::fromUtf8(descriptor.author)
+				.replace("/dot/", ".").replace("/at/", "@").toHtmlEscaped(),
+			tr("<b>Description: </b>"), qApp->translate("PluginBrowser", descriptor.description)
+				.toHtmlEscaped()
+		);
+		auto* label = new QLabel(labelText, m_descriptionWidget);
+		label->setWordWrap(true);
+		textWidgetLayout->addWidget(label);
 	}
-	if (m_currentSelection.desc)
-	{
-		m_descriptionWidget = new QWidget;
 
-		auto hbox = new QHBoxLayout(m_descriptionWidget);
-		hbox->setAlignment(Qt::AlignTop);
-
-		Plugin::Descriptor const& descriptor = *(m_currentSelection.desc);
-
-		const PixmapLoader* pixLoa = m_currentSelection.logo();
-		if (pixLoa)
-		{
-			auto logoLabel = new QLabel(m_descriptionWidget);
-			logoLabel->setPixmap(pixLoa->pixmap());
-			logoLabel->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Minimum);
-			logoLabel->setMaximumSize(64, 64);
-
-			hbox->addWidget(logoLabel);
-		}
-
-		auto textualInfoWidget = new QWidget(m_descriptionWidget);
-		textualInfoWidget->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-		hbox->addWidget(textualInfoWidget);
-
-		auto textWidgetLayout = new QVBoxLayout(textualInfoWidget);
-		textWidgetLayout->setContentsMargins(4, 4, 4, 4);
-		textWidgetLayout->setSpacing(8);
-
-		if (m_currentSelection.desc->subPluginFeatures)
-		{
-			auto subWidget = new QWidget(textualInfoWidget);
-			auto subLayout = new QVBoxLayout(subWidget);
-			subLayout->setContentsMargins(0, 0, 0, 0);
-			subLayout->setSpacing(8);
-
-			m_currentSelection.desc->subPluginFeatures->
-				fillDescriptionWidget(subWidget, &m_currentSelection);
-			for (QWidget* w : subWidget->findChildren<QWidget*>())
-			{
-				if (w->parent() == subWidget)
-				{
-					subLayout->addWidget(w);
-					subLayout->setAlignment(w, QFlags<Qt::AlignmentFlag>(Qt::AlignTop | Qt::AlignLeft));
-				}
-			}
-			textWidgetLayout->addWidget(subWidget);
-		}
-		else
-		{
-			// HACK: Markup inside translation strings due to RTL not being handled correctly.
-			// Move the markup out of the translation strings and into the QString template as soon as RTL layout works properly
-			auto labelText = QString{
-				"<p>%1%2</p>"
-				"<p>%3%4</p>"
-				"<p>%5%6</p>"
-			}.arg(
-				tr("<b>Name: </b>"), descriptor.displayName,
-				tr("<b>Author: </b>"), QString::fromUtf8(descriptor.author)
-					.replace("/dot/", ".").replace("/at/", "@").toHtmlEscaped(),
-				tr("<b>Description: </b>"), qApp->translate("PluginBrowser", descriptor.description)
-					.toHtmlEscaped()
-			);
-		
-			auto label = new QLabel(labelText, m_descriptionWidget);
-			label->setWordWrap(true);
-			textWidgetLayout->addWidget(label);
-		}
-
-		m_scrollArea->setWidget(m_descriptionWidget);
-		m_descriptionWidget->show();
-	}
+	m_scrollArea->setWidget(m_descriptionWidget);
+	m_descriptionWidget->show();
 }
 
 void EffectSelectDialog::updateSelection()
 {
-	if (m_pluginList->selectionModel()->selection().size() > 0
-		&& m_pluginList->selectionModel()->currentIndex().isValid())
-	{
+	auto* selection = m_pluginList->selectionModel();
+	if (!selection->selection().isEmpty() && selection->currentIndex().isValid())
 		return;
-	}
 
-	std::function<QModelIndex(const QModelIndex&)> findFirstSelectable =
-		[&](const QModelIndex& parent) -> QModelIndex
+	const auto findFirstSelectable = [&](auto&& self,
+		const QModelIndex& parent) -> QModelIndex
 	{
-		const int rows = m_model.rowCount(parent);
-		for (int row = 0; row < rows; ++row)
+		for (int row = 0; row < m_model.rowCount(parent); ++row)
 		{
 			const QModelIndex index = m_model.index(row, 0, parent);
-			const QModelIndex child = findFirstSelectable(index);
-			if (child.isValid())
-			{
-				return child;
-			}
-			if (m_model.flags(index) & Qt::ItemIsSelectable)
-			{
-				return index;
-			}
+			const QModelIndex child = self(self, index);
+			if (child.isValid()) return child;
+			if (m_model.flags(index) & Qt::ItemIsSelectable) return index;
 		}
 		return {};
 	};
 
-	const QModelIndex first = findFirstSelectable(QModelIndex());
+	const QModelIndex first = findFirstSelectable(findFirstSelectable, QModelIndex());
 	if (!first.isValid())
 	{
-		m_pluginList->selectionModel()->clearSelection();
+		selection->clearSelection();
 		rowChanged(QModelIndex(), QModelIndex());
 		return;
 	}
-
-	QModelIndex parent = first.parent();
-	while (parent.isValid())
-	{
+	for (QModelIndex parent = first.parent(); parent.isValid(); parent = parent.parent())
 		m_pluginList->expand(parent);
-		parent = parent.parent();
-	}
 
-	m_pluginList->selectionModel()->select(first,
-		QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
-	m_pluginList->selectionModel()->setCurrentIndex(first,
+	selection->select(first, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+	selection->setCurrentIndex(first,
 		QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
 	m_pluginList->scrollTo(first);
 	rowChanged(first, QModelIndex());

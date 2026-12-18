@@ -33,6 +33,7 @@
 #include <QListWidget>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QSet>
 
 #include <vector>
 
@@ -91,6 +92,51 @@ inline void labelWidget(QWidget * w, const QString & txt)
 
 	boxLayout->addWidget(title);
 }
+
+namespace
+{
+
+QString appendUniqueCommaPaths(const QString& existingList, const QStringList& chosen)
+{
+	QStringList updated;
+	const QString existing = existingList.trimmed();
+	if (!existing.isEmpty()) { updated.append(existing); }
+	for (const QString& path : chosen)
+	{
+		const QString converted = QDir::fromNativeSeparators(path);
+		if (!updated.contains(converted)) { updated.append(converted); }
+	}
+	return updated.join(QLatin1Char(','));
+}
+
+QListWidgetItem* addAdditionalPathItem(QListWidget* listWidget, const QString& path)
+{
+	auto* item = new QListWidgetItem(QDir::toNativeSeparators(path), listWidget);
+	item->setData(Qt::UserRole, path);
+	return item;
+}
+
+void appendAdditionalPaths(QListWidget* listWidget, LibraryCategory category,
+	const QStringList& chosen)
+{
+	QSet<QString> keys;
+	for (int i = 0; i < listWidget->count(); ++i)
+	{
+		keys.insert(WorkstationPaths::canonicalDedupeKey(
+			listWidget->item(i)->data(Qt::UserRole).toString()));
+	}
+	for (const QString& chosenPath : chosen)
+	{
+		const QString normalized = WorkstationPaths::normalizeSearchPath(category, chosenPath);
+		if (normalized.isEmpty()) { continue; }
+		const QString key = WorkstationPaths::canonicalDedupeKey(normalized);
+		if (keys.contains(key)) { continue; }
+		keys.insert(key);
+		addAdditionalPathItem(listWidget, normalized);
+	}
+}
+
+} // namespace
 
 SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 	m_tooltips(!settingInt("tooltips", "disabled")),
@@ -443,21 +489,18 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 	m_audioIfaceSetupWidgets[AudioDummy::name()] =
 			new AudioDummy::setupWidget(as_w);
 
-	for(AswMap::iterator it = m_audioIfaceSetupWidgets.begin();
-		it != m_audioIfaceSetupWidgets.end(); ++it)
+	for (const QString& iface : m_audioIfaceSetupWidgets.keys())
 	{
-		m_audioIfaceNames[
-			AudioDeviceSetupWidget::tr(it.key().toUtf8())] = it.key();
+		m_audioIfaceNames[AudioDeviceSetupWidget::tr(iface.toUtf8())] = iface;
 	}
-	for(trMap::iterator it = m_audioIfaceNames.begin();
-		it != m_audioIfaceNames.end(); ++it)
+	for (const QString& label : m_audioIfaceNames.keys())
 	{
-		if (auto* audioWidget = m_audioIfaceSetupWidgets.value(it.value()))
+		if (auto* audioWidget = m_audioIfaceSetupWidgets.value(m_audioIfaceNames.value(label)))
 		{
 			audioWidget->hide();
 			as_w_layout->addWidget(audioWidget);
 		}
-		m_audioInterfaces->addItem(it.key());
+		m_audioInterfaces->addItem(label);
 	}
 
 	// If no preferred audio device is saved, save the current one.
@@ -644,19 +687,16 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 	m_midiIfaceSetupWidgets[MidiDummy::name()] =
 			MidiSetupWidget::create<MidiDummy>(ms_w);
 
-	for(MswMap::iterator it = m_midiIfaceSetupWidgets.begin();
-		it != m_midiIfaceSetupWidgets.end(); ++it)
+	for (const QString& iface : m_midiIfaceSetupWidgets.keys())
 	{
-		m_midiIfaceNames[
-			MidiSetupWidget::tr(it.key().toUtf8())] = it.key();
+		m_midiIfaceNames[MidiSetupWidget::tr(iface.toUtf8())] = iface;
 	}
-	for(trMap::iterator it = m_midiIfaceNames.begin();
-		it != m_midiIfaceNames.end(); ++it)
+	for (const QString& label : m_midiIfaceNames.keys())
 	{
-		QWidget * midiWidget = m_midiIfaceSetupWidgets[it.value()];
+		QWidget* midiWidget = m_midiIfaceSetupWidgets.value(m_midiIfaceNames.value(label));
 		midiWidget->hide();
 		ms_w_layout->addWidget(midiWidget);
-		m_midiInterfaces->addItem(it.key());
+		m_midiInterfaces->addItem(label);
 	}
 
 	QString midiDevName = ConfigManager::inst()->value("audioengine", "mididev");
@@ -752,32 +792,24 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 		pathSelectorsLayout->addSpacing(10);
 	};
 
-	auto directoryPicker = [this](const QString& title) {
-		return [this, title](const QString& start) {
-			return FileDialog::getExistingDirectory(this, title, start);
-		};
+	auto addDirectoryEntry = [&](const QString& caption, QString& value,
+		const QString& chooserTitle, const char* pixmap = "project_open") {
+		addPathEntry(caption, value, [this, chooserTitle](const QString& start) {
+			return FileDialog::getExistingDirectory(this, chooserTitle, start);
+		}, pixmap);
 	};
 
-	addPathEntry(tr("MXM working directory"), m_workingDir,
-		directoryPicker(tr("Choose the MXM working directory")));
-	addPathEntry(tr("VST plugins directory"), m_vstDir,
-		directoryPicker(tr("Choose your VST plugins directory")));
+	addDirectoryEntry(tr("MXM working directory"), m_workingDir, tr("Choose the MXM working directory"));
+	addDirectoryEntry(tr("VST plugins directory"), m_vstDir, tr("Choose your VST plugins directory"));
 	addPathEntry(tr("LADSPA plugins directories"), m_ladspaDir,
 		[this](const QString& start) {
 			const QString startDir = start.section(QLatin1Char(','), 0, 0).trimmed();
 			const QStringList chosen = MultiFolderDialog::getDirectories(this,
 				tr("Choose additional LADSPA plugins directories"),
 				startDir.isEmpty() ? QDir::homePath() : startDir);
-			if (chosen.isEmpty()) { return QString(); }
-			QStringList updated;
-			const QString existing = start.trimmed();
-			if (!existing.isEmpty()) { updated.append(existing); }
-			for (const QString& path : chosen) { updated.append(QDir::fromNativeSeparators(path)); }
-			updated.removeDuplicates();
-			return updated.join(QLatin1Char(','));
+			return chosen.isEmpty() ? QString() : appendUniqueCommaPaths(start, chosen);
 		}, "add_folder");
-	addPathEntry(tr("SF2 directory"), m_sf2Dir,
-		directoryPicker(tr("Choose your SF2 directory")));
+	addDirectoryEntry(tr("SF2 directory"), m_sf2Dir, tr("Choose your SF2 directory"));
 #ifdef MXM_HAVE_FLUIDSYNTH
 	addPathEntry(tr("Default SF2"), m_sf2File,
 		[this](const QString& start) {
@@ -785,23 +817,18 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 				tr("Choose your default SF2"), start, "SoundFont 2 files (*.sf2)");
 		});
 #endif
-	addPathEntry(tr("GIG directory"), m_gigDir,
-		directoryPicker(tr("Choose your GIG directory")));
-	addPathEntry(tr("Theme directory"), m_themeDir,
-		directoryPicker(tr("Choose your theme directory")));
+	addDirectoryEntry(tr("GIG directory"), m_gigDir, tr("Choose your GIG directory"));
+	addDirectoryEntry(tr("Theme directory"), m_themeDir, tr("Choose your theme directory"));
 	addPathEntry(tr("Background artwork"), m_backgroundPicFile,
 		[this](const QString& start) {
-			QString fileTypes;
+			QStringList fileTypes;
 			for (const QByteArray& format : QImageReader::supportedImageFormats()) {
-				if (format != format.toUpper()) {
-					if (!fileTypes.isEmpty()) { fileTypes += " "; }
-					fileTypes += "*." + QString(format);
-				}
+				if (format != format.toUpper()) { fileTypes << "*." + QString(format); }
 			}
 			return FileDialog::getOpenFileName(this,
 				tr("Choose your background picture"),
 				start.isEmpty() ? m_themeDir : start,
-				"Picture files (" + fileTypes + ")");
+				"Picture files (" + fileTypes.join(QLatin1Char(' ')) + ")");
 		});
 
 	auto addMultiPathSection = [&](const QString& groupTitle, const QList<LibraryCategory>& categories) {
@@ -838,8 +865,7 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 			catLayout->addLayout(headerRow);
 
 			QStringList builtIns = WorkstationPaths::instance().standardPaths(cat);
-			const QStringList envPaths = WorkstationPaths::instance().environmentPaths(cat);
-			for (const QString& ep : envPaths)
+			for (const QString& ep : WorkstationPaths::instance().environmentPaths(cat))
 			{
 				builtIns << (ep + tr(" (env)"));
 			}
@@ -859,8 +885,7 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 			listWidget->setAccessibleName(tr("Additional %1 folders").arg(WorkstationPaths::categoryLabel(cat)));
 			for (const QString& p : WorkstationPaths::instance().additionalPaths(cat))
 			{
-				auto* item = new QListWidgetItem(QDir::toNativeSeparators(p), listWidget);
-				item->setData(Qt::UserRole, p);
+				auto* item = addAdditionalPathItem(listWidget, p);
 				if (!QFileInfo(p).isDir())
 				{
 					item->setToolTip(tr("Directory currently unavailable on disk"));
@@ -874,30 +899,10 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 				removeBtn->setEnabled(row >= 0);
 			});
 			connect(addBtn, &QPushButton::clicked, this, [this, cat, listWidget] {
-				const QStringList chosen = MultiFolderDialog::getDirectories(
+				appendAdditionalPaths(listWidget, cat, MultiFolderDialog::getDirectories(
 					this,
 					tr("Add %1 Folders").arg(WorkstationPaths::categoryLabel(cat)),
-					QDir::homePath());
-				for (const QString& chosenPath : chosen)
-				{
-					const QString norm = WorkstationPaths::normalizeSearchPath(cat, chosenPath);
-					if (norm.isEmpty()) { continue; }
-					const QString key = WorkstationPaths::canonicalDedupeKey(norm);
-					bool duplicate = false;
-					for (int i = 0; i < listWidget->count(); ++i)
-					{
-						if (WorkstationPaths::canonicalDedupeKey(
-							listWidget->item(i)->data(Qt::UserRole).toString()) == key)
-						{
-							duplicate = true;
-							break;
-						}
-					}
-					if (duplicate) { continue; }
-					auto* item = new QListWidgetItem(
-						QDir::toNativeSeparators(norm), listWidget);
-					item->setData(Qt::UserRole, norm);
-				}
+					QDir::homePath()));
 			});
 			connect(removeBtn, &QPushButton::clicked, this, [listWidget] {
 				delete listWidget->takeItem(listWidget->currentRow());
@@ -929,28 +934,22 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 
 	// Add all main widgets to the layout of the settings widget
 	// This is needed so that we automatically get the correct sizes.
-	settingsLayout->addWidget(general_w);
-	settingsLayout->addWidget(performance_w);
-	settingsLayout->addWidget(audio_w);
-	settingsLayout->addWidget(midi_w);
-	settingsLayout->addWidget(paths_w);
+	for (QWidget* page : {general_w, performance_w, audio_w, midi_w, paths_w})
+	{
+		settingsLayout->addWidget(page);
+	}
 
 	// Major tabs ordering.
-	m_tabBar->addTab(general_w,
-			tr("General"), 0, false, true, false)->setIcon(
-					embed::getIconPixmap("setup_general"));
-	m_tabBar->addTab(performance_w,
-			tr("Performance"), 1, false, true, false)->setIcon(
-					embed::getIconPixmap("setup_performance"));
-	m_tabBar->addTab(audio_w,
-			tr("Audio"), 2, false, true, false)->setIcon(
-					embed::getIconPixmap("setup_audio"));
-	m_tabBar->addTab(midi_w,
-			tr("MIDI"), 3, false, true, false)->setIcon(
-					embed::getIconPixmap("setup_midi"));
-	m_tabBar->addTab(paths_w,
-			tr("Paths"), 4, true, true, false)->setIcon(
-					embed::getIconPixmap("setup_directories"));
+	auto addTab = [this](QWidget* page, const QString& title, int index, bool stretch,
+		const char* icon) {
+		m_tabBar->addTab(page, title, index, stretch, true, false)
+			->setIcon(embed::getIconPixmap(icon));
+	};
+	addTab(general_w, tr("General"), 0, false, "setup_general");
+	addTab(performance_w, tr("Performance"), 1, false, "setup_performance");
+	addTab(audio_w, tr("Audio"), 2, false, "setup_audio");
+	addTab(midi_w, tr("MIDI"), 3, false, "setup_midi");
+	addTab(paths_w, tr("Paths"), 4, true, "setup_directories");
 
 	m_tabBar->setActiveTab(static_cast<int>(tab_to_open));
 
@@ -1071,17 +1070,12 @@ void SetupDialog::accept()
 	ConfigManager::inst()->setBackgroundPicFile(m_backgroundPicFile);
 
 	// Tell all audio-settings-widgets to save their settings.
-	for(AswMap::iterator it = m_audioIfaceSetupWidgets.begin();
-		it != m_audioIfaceSetupWidgets.end(); ++it)
+	for (auto* widget : m_audioIfaceSetupWidgets)
 	{
-		if (it.value()) { it.value()->saveSettings(); }
+		if (widget) { widget->saveSettings(); }
 	}
 	// Tell all MIDI-settings-widgets to save their settings.
-	for(MswMap::iterator it = m_midiIfaceSetupWidgets.begin();
-		it != m_midiIfaceSetupWidgets.end(); ++it)
-	{
-		it.value()->saveSettings();
-	}
+	for (auto* widget : m_midiIfaceSetupWidgets) { widget->saveSettings(); }
 	// Persist workstation additional library & plugin search paths.
 	for (auto it = m_additionalPathLists.cbegin(); it != m_additionalPathLists.cend(); ++it)
 	{
@@ -1126,10 +1120,9 @@ void SetupDialog::resetAutoSave()
 
 void SetupDialog::audioInterfaceChanged(const QString & iface)
 {
-	for(AswMap::iterator it = m_audioIfaceSetupWidgets.begin();
-		it != m_audioIfaceSetupWidgets.end(); ++it)
+	for (auto* widget : m_audioIfaceSetupWidgets)
 	{
-		if (it.value()) { it.value()->hide(); }
+		if (widget) { widget->hide(); }
 	}
 
 	const auto device = m_audioIfaceNames.value(iface);
@@ -1211,11 +1204,7 @@ void SetupDialog::resetBufferSize()
 
 void SetupDialog::midiInterfaceChanged(const QString & iface)
 {
-	for(MswMap::iterator it = m_midiIfaceSetupWidgets.begin();
-		it != m_midiIfaceSetupWidgets.end(); ++it)
-	{
-		it.value()->hide();
-	}
+	for (auto* widget : m_midiIfaceSetupWidgets) { widget->hide(); }
 
 	m_midiIfaceSetupWidgets[m_midiIfaceNames[iface]]->show();
 }

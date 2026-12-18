@@ -173,13 +173,12 @@ void SubWindow::changeEvent( QEvent *event )
 	{
 		adjustTitleBar();
 	}
-	else if (event->type() == QEvent::WindowStateChange
-		&& !m_programmaticGeometry && isVisible())
+	else if (event->type() == QEvent::WindowStateChange)
 	{
 		const auto stateMask = Qt::WindowMinimized | Qt::WindowMaximized | Qt::WindowFullScreen;
 		if ((windowState() & stateMask) != (oldState & stateMask))
 		{
-			emit userGeometryChanged();
+			notifyUserGeometryChanged();
 		}
 	}
 }
@@ -218,30 +217,6 @@ void SubWindow::showEvent(QShowEvent* e)
 
 
 
-bool SubWindow::isDetachable() const
-{
-	return m_isDetachable;
-}
-
-
-
-
-void SubWindow::setDetachable(bool on)
-{
-	m_isDetachable = on;
-}
-
-
-
-
-bool SubWindow::isDetached() const
-{
-	return widget()->windowFlags().testFlag(Qt::Window);
-}
-
-
-
-
 void SubWindow::setDetached(bool on)
 {
 	if (on) { detach(); }
@@ -257,68 +232,6 @@ void SubWindow::elideText( QLabel *label, QString text )
 	int width = label->width() - 2;
 	QString clippedText = metrix.elidedText( text, Qt::ElideRight, width );
 	label->setText( clippedText );
-}
-
-
-
-
-/**
- * @brief SubWindow::getTrueNormalGeometry
- * 
- *  same as QWidet::normalGeometry, but works properly under X11
- *  see https://bugreports.qt.io/browse/QTBUG-256
- */
-QRect SubWindow::getTrueNormalGeometry() const
-{
-	return m_trackedNormalGeom;
-}
-
-
-
-
-QBrush SubWindow::activeColor() const
-{
-	return m_activeColor;
-}
-
-
-
-
-QColor SubWindow::textShadowColor() const
-{
-	return m_textShadowColor;
-}
-
-
-
-
-QColor SubWindow::borderColor() const
-{
-	return m_borderColor;
-}
-
-
-
-
-void SubWindow::setActiveColor( const QBrush & b )
-{
-	m_activeColor = b;
-}
-
-
-
-
-void SubWindow::setTextShadowColor( const QColor & c )
-{
-	m_textShadowColor = c;
-}
-
-
-
-
-void SubWindow::setBorderColor( const QColor &c )
-{
-	m_borderColor = c;
 }
 
 
@@ -445,16 +358,23 @@ void SubWindow::setProgrammaticWindowState(Qt::WindowStates state)
 	m_programmaticGeometry = wasProgrammatic;
 }
 
+bool SubWindow::isNormalWindowState() const
+{
+	return !isMaximized() && !isMinimized() && !isFullScreen();
+}
+
+void SubWindow::notifyUserGeometryChanged()
+{
+	if (!m_programmaticGeometry && isVisible()) { emit userGeometryChanged(); }
+}
+
 void SubWindow::moveEvent(QMoveEvent* event)
 {
 	QMdiSubWindow::moveEvent(event);
-	if (!isMaximized() && !isMinimized() && !isFullScreen())
+	if (isNormalWindowState())
 	{
 		m_trackedNormalGeom.moveTopLeft(event->pos());
-		if (!m_programmaticGeometry && isVisible())
-		{
-			emit userGeometryChanged();
-		}
+		notifyUserGeometryChanged();
 	}
 }
 
@@ -467,24 +387,15 @@ void SubWindow::adjustTitleBar()
 	// might show up behind the actual maximized content of the child widget.
 	if (isMaximized())
 	{
-		m_closeBtn->hide();
-		m_maximizeBtn->hide();
-		m_restoreBtn->hide();
+		for (QPushButton* button : {m_closeBtn, m_maximizeBtn, m_restoreBtn}) { button->hide(); }
 		m_windowTitle->hide();
-
 		return;
 	}
 
 	// The sub window is not maximized, i.e. the title must be shown
 	// as well as some buttons.
-
-	// Title adjustments
+	for (QPushButton* button : {m_maximizeBtn, m_restoreBtn, m_detachBtn}) { button->hide(); }
 	m_windowTitle->show();
-
-	// button adjustments
-	m_maximizeBtn->hide();
-	m_restoreBtn->hide();
-	m_detachBtn->hide();
 	m_closeBtn->show();
 
 	const int rightSpace = 4;
@@ -573,13 +484,10 @@ void SubWindow::resizeEvent( QResizeEvent * event )
 
 	// if the window was resized and ISN'T minimized/maximized/fullscreen,
 	// then save the current size
-	if (!isMaximized() && !isMinimized() && !isFullScreen())
+	if (isNormalWindowState())
 	{
 		m_trackedNormalGeom.setSize(event->size());
-		if (!m_programmaticGeometry && isVisible())
-		{
-			emit userGeometryChanged();
-		}
+		notifyUserGeometryChanged();
 	}
 }
 
@@ -598,24 +506,22 @@ bool SubWindow::eventFilter(QObject* obj, QEvent* event)
 		case QEvent::Close:
 			if (isDetached())
 			{
-				QString detachBehavior = ConfigManager::inst()->value("ui", "detachbehavior", "show");
+				const QString detachBehavior = ConfigManager::inst()->value("ui", "detachbehavior", "show");
 				if (detachBehavior == "show")
 				{
 					attach();
 					event->ignore();
 					return true;
 				}
-				else if (detachBehavior == "hide")
+				if (detachBehavior == "hide")
 				{
 					attach();
 					hide();
 					event->ignore();
-					return QMdiSubWindow::eventFilter(obj, event);
 				}
 				else if (detachBehavior == "detached")
 				{
 					event->accept();
-					return QMdiSubWindow::eventFilter(obj, event);
 				}
 			}
 			else

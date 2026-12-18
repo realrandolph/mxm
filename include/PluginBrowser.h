@@ -25,10 +25,13 @@
 #ifndef MXM_GUI_PLUGIN_BROWSER_H
 #define MXM_GUI_PLUGIN_BROWSER_H
 
+#include <QHash>
 #include <QPixmap>
+#include <QVector>
 
 #include "SideBarWidget.h"
 #include "Plugin.h"
+#include "PluginGrouping.h"
 
 class QLabel;
 class QLineEdit;
@@ -37,6 +40,40 @@ class QTreeWidget;
 
 namespace mxm::gui
 {
+
+namespace plugin_tree
+{
+
+using Key = Plugin::Descriptor::SubPluginFeatures::Key;
+
+//! Catalog vendor metadata indexed by catalog entry id.
+QHash<QString, QString> catalogVendorLookup();
+
+struct DescriptorPlugins
+{
+	Plugin::Descriptor::SubPluginFeatures::KeyList keys;
+	QVector<PluginGroupEntry> entries;
+};
+
+//! Collects leaf keys and group entries for a plain or sub-plugin descriptor.
+DescriptorPlugins collectDescriptorPlugins(const Plugin::Descriptor* desc,
+	const QHash<QString, QString>& vendors, const QString& nativeLabel,
+	bool sortKeys);
+
+//! Recursively renders grouped plugin nodes into a Qt item tree.
+template <typename Parent, typename AddItem, typename AddBranch>
+void renderTree(const QVector<PluginTreeNode>& nodes, Parent parent,
+	AddItem&& addItem, AddBranch&& addBranch)
+{
+	for (const PluginTreeNode& node : nodes)
+	{
+		if (node.kind == PluginTreeNode::Kind::Item) { addItem(parent, node); }
+		else { renderTree(node.children, addBranch(parent, node), addItem, addBranch); }
+	}
+}
+
+} // namespace plugin_tree
+
 
 class PluginBrowser : public SideBarWidget
 {
@@ -58,7 +95,6 @@ private slots:
 
 private:
 	void addPlugins();
-	void updateRootVisibility( int index );
 	void updateRootVisibilities();
 	void updateStatusSummary();
 
@@ -76,7 +112,7 @@ class PluginDescWidget : public QWidget
 public:
 	using PluginKey = Plugin::Descriptor::SubPluginFeatures::Key;
 	PluginDescWidget( const PluginKey & _pk, QWidget * _parent );
-	QString name() const;
+	QString name() const { return m_pluginKey.displayName(); }
 	void openInNewInstrumentTrack(QString value);
 
 protected:

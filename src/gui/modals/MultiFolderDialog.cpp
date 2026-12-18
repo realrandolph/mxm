@@ -42,6 +42,30 @@
 namespace mxm::gui
 {
 
+namespace
+{
+
+QString resolveExistingDirectory(const QString& path)
+{
+	QString candidate = path.trimmed();
+	if (candidate.isEmpty()) { candidate = QDir::homePath(); }
+	candidate = QDir::cleanPath(QDir(candidate).absolutePath());
+	const QFileInfo info(candidate);
+	if (!info.exists() || !info.isDir())
+	{
+		candidate = QDir::cleanPath(QDir(QDir::homePath()).absolutePath());
+	}
+	return candidate;
+}
+
+QString parentDirectory(const QString& path)
+{
+	QDir dir(path);
+	return dir.cdUp() ? dir.absolutePath() : QString();
+}
+
+} // namespace
+
 MultiFolderDialog::MultiFolderDialog(QWidget* parent, const QString& caption,
 	const QString& directory) :
 	QDialog(parent)
@@ -160,70 +184,43 @@ QStringList MultiFolderDialog::getDirectories(QWidget* parent,
 
 void MultiFolderDialog::setCurrentDirectory(const QString& path)
 {
-	QString candidate = path.trimmed();
-	if (candidate.isEmpty())
-	{
-		candidate = QDir::homePath();
-	}
-	candidate = QDir::cleanPath(QDir(candidate).absolutePath());
-	const QFileInfo info(candidate);
-	if (!info.exists() || !info.isDir())
-	{
-		candidate = QDir::cleanPath(QDir(QDir::homePath()).absolutePath());
-	}
-
-	m_currentDirectory = candidate;
+	m_currentDirectory = resolveExistingDirectory(path);
 	m_pathEdit->setText(QDir::toNativeSeparators(m_currentDirectory));
 	const QModelIndex rootIndex = m_model->index(m_currentDirectory);
 	m_tree->setRootIndex(rootIndex);
 	m_tree->clearSelection();
 	m_tree->setColumnWidth(0, 320);
 	m_includeCurrent->setChecked(false);
-
-	QDir currentDir(m_currentDirectory);
-	m_upButton->setEnabled(currentDir.cdUp());
+	m_upButton->setEnabled(!parentDirectory(m_currentDirectory).isEmpty());
 	updateAcceptState();
 }
 
 void MultiFolderDialog::goUp()
 {
-	QDir dir(m_currentDirectory);
-	if (dir.cdUp())
-	{
-		setCurrentDirectory(dir.absolutePath());
-	}
+	const QString parent = parentDirectory(m_currentDirectory);
+	if (!parent.isEmpty()) { setCurrentDirectory(parent); }
 }
 
 QStringList MultiFolderDialog::selectedDirectories() const
 {
+	QStringList selectedPaths;
+	const QModelIndexList selected = m_tree->selectionModel()->selectedRows(0);
+	for (const QModelIndex& index : selected)
+	{
+		if (!index.isValid() || !m_model->isDir(index)) { continue; }
+		const QString path = QDir::cleanPath(m_model->filePath(index));
+		if (!path.isEmpty()) { selectedPaths.append(path); }
+	}
+	selectedPaths.sort(Qt::CaseInsensitive);
+	selectedPaths.removeDuplicates();
+
 	QStringList result;
 	if (m_includeCurrent->isChecked())
 	{
 		result.append(QDir::cleanPath(m_currentDirectory));
 	}
-
-	QStringList selectedPaths;
-	const QModelIndexList selected = m_tree->selectionModel()->selectedRows(0);
-	for (const QModelIndex& index : selected)
-	{
-		if (!index.isValid() || !m_model->isDir(index))
-		{
-			continue;
-		}
-		const QString path = QDir::cleanPath(m_model->filePath(index));
-		if (!path.isEmpty() && !selectedPaths.contains(path))
-		{
-			selectedPaths.append(path);
-		}
-	}
-	selectedPaths.sort(Qt::CaseInsensitive);
-	for (const QString& path : selectedPaths)
-	{
-		if (!result.contains(path))
-		{
-			result.append(path);
-		}
-	}
+	result.append(selectedPaths);
+	result.removeDuplicates();
 	return result;
 }
 

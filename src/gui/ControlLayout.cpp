@@ -106,28 +106,25 @@ ControlLayout::~ControlLayout()
 	m_groupHeaders.clear();
 }
 
+void ControlLayout::refreshFilter()
+{
+	invalidate();
+	update();
+	if (auto* pw = parentWidget()) { pw->updateGeometry(); }
+}
+
 void ControlLayout::setFilterText(const QString& text)
 {
 	if (m_filterText == text) { return; }
 	m_filterText = text;
-	invalidate();
-	update();
-	if (auto* pw = parentWidget())
-	{
-		pw->updateGeometry();
-	}
+	refreshFilter();
 }
 
 void ControlLayout::setGroupFilter(const QString& group)
 {
 	if (m_groupFilter == group) { return; }
 	m_groupFilter = group;
-	invalidate();
-	update();
-	if (auto* pw = parentWidget())
-	{
-		pw->updateGeometry();
-	}
+	refreshFilter();
 }
 
 QStringList ControlLayout::groups() const
@@ -277,24 +274,16 @@ QLabel* ControlLayout::ensureGroupHeader(const QString& key, const QString& titl
 	if (created || !label->property("groupDepth").isValid()
 		|| label->property("groupDepth").toInt() != depth)
 	{
+		const bool primary = depth == 0;
 		label->setProperty("groupDepth", depth);
 		label->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-		if (depth == 0)
-		{
-			label->setFont(theme::microLegendFont(pw->font(), 9, true));
-			label->setStyleSheet(QStringLiteral(
-				"color: %1; background: transparent; "
-				"border: none; border-bottom: 1px solid %2; "
-				"padding: 2px 2px 2px 2px;")
-				.arg(theme::neonCyan().name(), theme::hairline().name()));
-		}
-		else
-		{
-			label->setFont(theme::microLegendFont(pw->font(), 9, false));
-			label->setStyleSheet(QStringLiteral(
-				"color: %1; background: transparent; "
-				"border: none; padding: 1px 2px 1px 2px;").arg(theme::textSecondary().name()));
-		}
+		label->setFont(theme::microLegendFont(pw->font(), 9, primary));
+		label->setStyleSheet(primary
+			? QStringLiteral("color: %1; background: transparent; border: none; "
+				"border-bottom: 1px solid %2; padding: 2px;")
+				.arg(theme::cssColor(theme::neonCyan()), theme::cssColor(theme::hairline()))
+			: QStringLiteral("color: %1; background: transparent; border: none; padding: 1px 2px;")
+				.arg(theme::cssColor(theme::textSecondary())));
 	}
 	return label;
 }
@@ -396,129 +385,75 @@ int ControlLayout::doLayout(const QRect &rect, bool testOnly) const
 	};
 
 	const bool hasGroups = !m_groupOrder.isEmpty();
-	if (!hasGroups)
+	QHash<QString, std::vector<QLayoutItem*>> buckets;
+	for (auto itr = m_itemMap.cbegin(); itr != m_itemMap.cend(); ++itr)
 	{
-		if (!testOnly)
-		{
-			for (auto& hdr : m_groupHeaders)
-			{
-				if (hdr) { hdr->hide(); }
-			}
-		}
+		QLayoutItem* item = itr.value();
+		QWidget* wid = item ? item->widget() : nullptr;
+		if (!wid) { continue; }
 
-		std::vector<QLayoutItem*> visibleItems;
-		visibleItems.reserve(static_cast<std::size_t>(m_itemMap.size()));
-		for (auto itr = m_itemMap.cbegin(); itr != m_itemMap.cend(); ++itr)
+		const QString itemGroup = hasGroups ? m_itemGroups.value(wid) : QString();
+		const bool groupMatches = !hasGroups || groupFilter.isEmpty()
+			|| (groupFilter == QLatin1String("__general__")
+				? itemGroup.isEmpty()
+				: (itemGroup == groupFilter
+					|| itemGroup.startsWith(groupFilter + QStringLiteral(" / "))));
+		const bool textMatches = needle.isEmpty()
+			|| itr.key().contains(needle, Qt::CaseInsensitive)
+			|| itemGroup.contains(needle, Qt::CaseInsensitive);
+		if (!groupMatches || !textMatches)
 		{
-			QLayoutItem* item = itr.value();
-			QWidget* wid = item ? item->widget() : nullptr;
-			if (!wid) { continue; }
-
-			const bool matches = needle.isEmpty() || itr.key().contains(needle, Qt::CaseInsensitive);
-			if (!matches)
-			{
-				if (!testOnly) { wid->hide(); }
-				continue;
-			}
-			if (!testOnly) { wid->show(); }
-			visibleItems.push_back(item);
+			if (!testOnly) { wid->hide(); }
+			continue;
 		}
-		layoutItems(visibleItems);
+		if (!testOnly) { wid->show(); }
+		buckets[itemGroup].push_back(item);
 	}
-	else
+
+	QStringList orderedKeys = m_groupOrder;
+	if (buckets.contains(QString()) && !buckets[QString()].empty())
 	{
-		QHash<QString, std::vector<QLayoutItem*>> buckets;
-		for (auto itr = m_itemMap.cbegin(); itr != m_itemMap.cend(); ++itr)
+		orderedKeys.prepend(QString());
+	}
+
+	const auto headerHeightFor = [&](int depth)
+	{
+		const QFont headerFont = parentWidget()
+			? theme::microLegendFont(parentWidget()->font(), 9, depth == 0)
+			: QFont();
+		return std::max(depth == 0 ? 18 : 16,
+			QFontMetrics(headerFont).height() + (depth == 0 ? 6 : 4));
+	};
+
+	QSet<QString> shownHeaderKeys;
+	bool renderedAny = false;
+	for (const QString& key : orderedKeys)
+	{
+		const auto it = buckets.constFind(key);
+		if (it == buckets.cend() || it.value().empty()) { continue; }
+
+		if (hasGroups)
 		{
-			QLayoutItem* item = itr.value();
-			QWidget* wid = item ? item->widget() : nullptr;
-			if (!wid) { continue; }
-
-			const QString itemGroup = m_itemGroups.value(wid);
-			const bool groupMatches = groupFilter.isEmpty()
-				|| (groupFilter == QLatin1String("__general__")
-					? itemGroup.isEmpty()
-					: (itemGroup == groupFilter
-						|| itemGroup.startsWith(groupFilter + QStringLiteral(" / "))));
-			const bool textMatches = needle.isEmpty()
-				|| itr.key().contains(needle, Qt::CaseInsensitive)
-				|| itemGroup.contains(needle, Qt::CaseInsensitive);
-
-			if (!groupMatches || !textMatches)
-			{
-				if (!testOnly) { wid->hide(); }
-				continue;
-			}
-			if (!testOnly) { wid->show(); }
-			buckets[itemGroup].push_back(item);
-		}
-
-		QStringList orderedKeys = m_groupOrder;
-		if (buckets.contains(QString()) && !buckets[QString()].empty())
-		{
-			orderedKeys.prepend(QString());
-		}
-
-		const auto headerHeightFor = [&](int depth)
-		{
-			const QFont headerFont = parentWidget()
-				? theme::microLegendFont(parentWidget()->font(), 9, depth == 0)
-				: QFont();
-			return std::max(depth == 0 ? 18 : 16, QFontMetrics(headerFont).height() + (depth == 0 ? 6 : 4));
-		};
-
-		QSet<QString> shownHeaderKeys;
-		bool renderedAny = false;
-		for (const QString& key : orderedKeys)
-		{
-			const auto it = buckets.constFind(key);
-			if (it == buckets.cend() || it.value().empty()) { continue; }
-
-			QStringList segments;
-			if (key.isEmpty())
-			{
-				segments.append(QString());
-			}
-			else
-			{
-				for (QString segment : key.split(QStringLiteral(" / "), Qt::SkipEmptyParts))
-				{
-					segment = segment.trimmed();
-					if (!segment.isEmpty())
-					{
-						segments.append(segment);
-					}
-				}
-				if (segments.isEmpty())
-				{
-					segments.append(QString());
-				}
-			}
+			QStringList segments = key.isEmpty()
+				? QStringList{QString()}
+				: key.split(QStringLiteral(" / "), Qt::SkipEmptyParts);
+			for (QString& segment : segments) { segment = segment.trimmed(); }
+			segments.removeAll(QString());
+			if (segments.isEmpty()) { segments.append(QString()); }
 
 			for (int depth = 0; depth < segments.size(); ++depth)
 			{
 				QString headerPath;
-				if (segments[depth].isEmpty())
-				{
-					headerPath = QString();
-				}
-				else
+				if (!segments[depth].isEmpty())
 				{
 					headerPath = segments.mid(0, depth + 1).join(QStringLiteral(" / "));
 				}
-				if (shownHeaderKeys.contains(headerPath))
-				{
-					continue;
-				}
+				if (shownHeaderKeys.contains(headerPath)) { continue; }
 				shownHeaderKeys.insert(headerPath);
 				const QString displayTitle = segments[depth].isEmpty()
-					? tr("General")
-					: segments[depth];
+					? tr("General") : segments[depth];
 				const int headerH = headerHeightFor(depth);
-				if (renderedAny)
-				{
-					y += depth == 0 ? 8 : 2;
-				}
+				if (renderedAny) { y += depth == 0 ? 8 : 2; }
 				const int indent = depth * 8;
 				if (!testOnly)
 				{
@@ -532,18 +467,15 @@ int ControlLayout::doLayout(const QRect &rect, bool testOnly) const
 				y += headerH + 4;
 				renderedAny = true;
 			}
-			layoutItems(it.value());
 		}
+		layoutItems(it.value());
+	}
 
-		if (!testOnly)
+	if (!testOnly)
+	{
+		for (auto it = m_groupHeaders.begin(); it != m_groupHeaders.end(); ++it)
 		{
-			for (auto it = m_groupHeaders.begin(); it != m_groupHeaders.end(); ++it)
-			{
-				if (it.value() && !shownHeaderKeys.contains(it.key()))
-				{
-					it.value()->hide();
-				}
-			}
+			if (it.value() && !shownHeaderKeys.contains(it.key())) { it.value()->hide(); }
 		}
 	}
 
