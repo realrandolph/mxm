@@ -333,13 +333,12 @@ QStringList WorkstationPaths::standardPaths(LibraryCategory category) const
 	}
 #else
 	const char* subdir = nullptr;
-	const char* dotDir = nullptr;
 	switch (category)
 	{
-		case LibraryCategory::Vst2: subdir = "VST"; dotDir = "vst"; break;
-		case LibraryCategory::Vst3: subdir = "VST3"; dotDir = "vst3"; break;
-		case LibraryCategory::Lv2: subdir = "LV2"; dotDir = "lv2"; break;
-		case LibraryCategory::Clap: subdir = "CLAP"; dotDir = "clap"; break;
+		case LibraryCategory::Vst2: subdir = "VST"; break;
+		case LibraryCategory::Vst3: subdir = "VST3"; break;
+		case LibraryCategory::Lv2: subdir = "LV2"; break;
+		case LibraryCategory::Clap: subdir = "CLAP"; break;
 		default: break;
 	}
 	if (subdir != nullptr)
@@ -348,7 +347,7 @@ QStringList WorkstationPaths::standardPaths(LibraryCategory category) const
 		const QString relative = QStringLiteral("Library/Audio/Plug-Ins/") + QLatin1String(subdir);
 		paths << home + QLatin1Char('/') + relative << QStringLiteral("/") + relative;
 #else
-		const QString name = QLatin1String(dotDir);
+		const QString name = QString::fromLatin1(subdir).toLower();
 		paths << home + QStringLiteral("/.") + name
 		      << QStringLiteral("/usr/local/lib/") + name
 		      << QStringLiteral("/usr/lib/") + name;
