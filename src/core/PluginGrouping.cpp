@@ -26,6 +26,7 @@
 #include <algorithm>
 
 #include <QCoreApplication>
+#include <QFileInfo>
 #include <QHash>
 #include <QRegularExpression>
 #include <QSet>
@@ -244,6 +245,9 @@ PluginGroupInfo classifyPluginFamily(const QString& displayName,
 		if (suffixLength <= 0) { break; }
 		cutEnd = tokens[tokenIndex].end - suffixLength;
 		stripped = true;
+		// Stop once a partial suffix is stripped from inside a token so earlier
+		// tokens (e.g. "Stereo" in "ACME Stereo Comp-SC") are not eaten too.
+		if (suffixLength < tokens[tokenIndex].text.size()) { break; }
 		--tokenIndex;
 	}
 	if (!stripped) { return result; }
@@ -529,8 +533,11 @@ QString catalogLookupIdForSubPlugin(const Plugin::Descriptor* desc,
 	{
 		const QString file = key.attributes.value(QStringLiteral("file"));
 		const QString plugin = key.attributes.value(QStringLiteral("plugin"));
+		const bool hasPathSeparator = file.contains(QLatin1Char('/'))
+			|| file.contains(QLatin1Char('\\')) || QFileInfo(file).isAbsolute();
 		const QString canonicalLoc = file.isEmpty()
-			? key.name : WorkstationPaths::normalizePath(file);
+			? key.name
+			: (hasPathSeparator ? WorkstationPaths::normalizePath(file) : file);
 		return QStringLiteral("ladspa:") + canonicalLoc + QLatin1Char(':') + plugin;
 	}
 	if (descName == QStringLiteral("vestige")

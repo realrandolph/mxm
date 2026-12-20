@@ -52,7 +52,6 @@
 #include "DataFile.h"
 #include "DeprecationHelper.h"
 #include "Engine.h"
-#include "FileBrowser.h"
 #include "FileRevealer.h"
 #include "GuiApplication.h"
 #include "ImportFilter.h"
@@ -73,7 +72,6 @@
 #include "Song.h"
 #include "StringPairDrag.h"
 #include "TextFloat.h"
-#include "ThreadPool.h"
 #include "Track.h"
 #include "embed.h"
 
@@ -176,7 +174,7 @@ constexpr FileDragInfo kFileDragInfo[] = {
 } // namespace
 
 FileBrowser::FileBrowser(Type type, const QString& directories, const QString& filter, const QString& title, const QPixmap& pm,
-	QWidget* parent, bool, const QString& userDir, const QString& factoryDir,
+	QWidget* parent, const QString& userDir, const QString& factoryDir,
 	std::optional<LibraryCategory> libraryCategory)
 	: SideBarWidget(title, pm, parent)
 	, m_type(type)
@@ -199,6 +197,8 @@ FileBrowser::FileBrowser(Type type, const QString& directories, const QString& f
 	m_filterEdit = new QLineEdit(searchWidget);
 	m_filterEdit->setPlaceholderText(tr("Search"));
 	m_filterEdit->setClearButtonEnabled(true);
+	m_filterEdit->setToolTip(tr("Search files in %1").arg(title));
+	m_filterEdit->setAccessibleName(tr("Search %1").arg(title));
 	m_filterEdit->addAction(embed::getIconPixmap("zoom"), QLineEdit::LeadingPosition);
 
 	connect(m_filterEdit, &QLineEdit::textEdited, this, &FileBrowser::onSearch);
@@ -234,6 +234,8 @@ FileBrowser::FileBrowser(Type type, const QString& directories, const QString& f
 
 	m_searchIndicator = new QProgressBar(this);
 	m_searchIndicator->setRange(0, 1);
+	m_searchIndicator->setAccessibleName(tr("Search progress"));
+	m_searchIndicator->hide();
 	addContentWidget(m_searchIndicator);
 
 	// Whenever the FileBrowser has focus, Ctrl+F should direct focus to its filter box.
@@ -242,7 +244,7 @@ FileBrowser::FileBrowser(Type type, const QString& directories, const QString& f
 
 	if (m_type == Type::Favorites)
 	{
-		connect(ConfigManager::inst(), &ConfigManager::favoritesChanged, [this] {
+		connect(ConfigManager::inst(), &ConfigManager::favoritesChanged, this, [this] {
 			m_directories = ConfigManager::inst()->favoriteItems().join("*");
 			reloadTree();
 		});
@@ -280,9 +282,12 @@ void FileBrowser::addContentCheckBox()
 	hiddenRow->setSpacing(0);
 	outerLayout->addLayout(hiddenRow);
 
-	auto addCheckBox = [this](QBoxLayout* row, const QString& text, Qt::CheckState state) {
+	auto addCheckBox = [this](QBoxLayout* row, const QString& text, Qt::CheckState state,
+		const QString& tooltip) {
 		auto* box = new QCheckBox(text);
 		box->setCheckState(state);
+		box->setToolTip(tooltip);
+		box->setAccessibleName(text);
 #if (QT_VERSION >= QT_VERSION_CHECK(6, 7, 0))
 		connect(box, &QCheckBox::checkStateChanged, this, &FileBrowser::reloadTree);
 #else
@@ -294,13 +299,16 @@ void FileBrowser::addContentCheckBox()
 
 	if (contentRow && !m_userDir.isEmpty())
 	{
-		m_showUserContent = addCheckBox(contentRow, tr("User content"), Qt::Checked);
+		m_showUserContent = addCheckBox(contentRow, tr("User content"), Qt::Checked,
+			tr("Show user library folders"));
 	}
 	if (contentRow && !m_factoryDir.isEmpty())
 	{
-		m_showFactoryContent = addCheckBox(contentRow, tr("Factory content"), Qt::Checked);
+		m_showFactoryContent = addCheckBox(contentRow, tr("Factory content"), Qt::Checked,
+			tr("Show bundled factory content"));
 	}
-	m_showHiddenContent = addCheckBox(hiddenRow, tr("Hidden content"), Qt::Unchecked);
+	m_showHiddenContent = addCheckBox(hiddenRow, tr("Hidden content"), Qt::Unchecked,
+		tr("Include hidden files and folders"));
 	addContentWidget(filterWidget);
 }
 
@@ -364,10 +372,16 @@ void FileBrowser::onSearch(const QString& filter)
 	}
 
 	const auto directories = WorkstationPaths::deduplicatePaths(activeSearchRoots(true));
-	if (directories.isEmpty()) { return; }
+	if (directories.isEmpty())
+	{
+		m_searchTreeWidget->clear();
+		m_searchTreeWidget->show();
+		m_fileBrowserTreeWidget->hide();
+		return;
+	}
 
 	auto directoryFilters = QDir::AllEntries | QDir::NoDotAndDotDot;
-	if (m_showHiddenContent) { directoryFilters |= QDir::Hidden; }
+	if (m_showHiddenContent && m_showHiddenContent->isChecked()) { directoryFilters |= QDir::Hidden; }
 
 	const auto searchTask = FileSearchJob::Task{.filter = filter,
 		.paths = directories,
@@ -392,11 +406,13 @@ void FileBrowser::onSearchMatch(const QString& path)
 void FileBrowser::onSearchStarted()
 {
 	m_searchIndicator->setRange(0, 0);
+	m_searchIndicator->show();
 }
 
 void FileBrowser::onSearchFinished()
 {
 	m_searchIndicator->setRange(0, 1);
+	m_searchIndicator->hide();
 }
 
 void FileBrowser::reloadTree()
@@ -845,9 +861,12 @@ void FileBrowserTreeWidget::contextMenuEvent(QContextMenuEvent* e)
 
 	const auto fontMetrics = QFontMetrics{qApp->font()};
 	const auto maxHeaderWidth = 50 * fontMetrics.averageCharWidth();
-	const auto elidedPath = fontMetrics.elidedText(PathUtil::toShortestRelative(item->fullName()), Qt::TextElideMode::ElideMiddle, maxHeaderWidth);
+	const QString headerPath = (item->type() == TypeDirectoryItem && !item->data(0, Qt::UserRole).toString().isEmpty())
+		? item->data(0, Qt::UserRole).toString()
+		: item->fullName();
+	const auto elidedPath = fontMetrics.elidedText(PathUtil::toShortestRelative(headerPath), Qt::TextElideMode::ElideMiddle, maxHeaderWidth);
 
-	auto header = new QAction{elidedPath};
+	auto header = new QAction{elidedPath, &contextMenu};
 	header->setDisabled(true);
 
 	contextMenu.addAction(header);
@@ -856,7 +875,7 @@ void FileBrowserTreeWidget::contextMenuEvent(QContextMenuEvent* e)
 	const auto addActionsGroup = [&](QString name, QList<QAction*> actions) -> void {
 		if (actions.isEmpty()) { return; }
 
-		auto* action = new QAction(name, nullptr);
+		auto* action = new QAction(name, &contextMenu);
 		action->setDisabled(true);
 		contextMenu.addAction(action);
 		contextMenu.addActions(actions);
@@ -888,8 +907,8 @@ void FileBrowserTreeWidget::contextMenuEvent(QContextMenuEvent* e)
 			contextMenu.addAction(tr("Send to active instrument-track"), [&] { sendToActiveInstrumentTrack(file); });
 		}
 
-		addActionsGroup(tr("Song Editor"), getContextActions(file, true));
-		addActionsGroup(tr("Pattern Editor"), getContextActions(file, false));
+		addActionsGroup(tr("Song Editor"), getContextActions(file, true, &contextMenu));
+		addActionsGroup(tr("Pattern Editor"), getContextActions(file, false, &contextMenu));
 
 		break;
 	}
@@ -931,7 +950,7 @@ void FileBrowserTreeWidget::openInSlicerT(FileItem* item, bool songEditor)
 	track->instrument()->loadFile(item->fullName());
 }
 
-QList<QAction*> FileBrowserTreeWidget::getContextActions(FileItem* file, bool songEditor)
+QList<QAction*> FileBrowserTreeWidget::getContextActions(FileItem* file, bool songEditor, QObject* actionParent)
 {
 	QList<QAction*> result = QList<QAction*>();
 	const auto type = file->type();
@@ -949,14 +968,14 @@ QList<QAction*> FileBrowserTreeWidget::getContextActions(FileItem* file, bool so
 			: tr("Send to new instrument track");
 		const auto shortcutMod = songEditor ? "" : UI_CTRL_KEY + QString(" + ");
 
-		auto* toInstrument = new QAction(instrumentAction + tr(" (%2Enter)").arg(shortcutMod));
+		auto* toInstrument = new QAction(instrumentAction + tr(" (%2Enter)").arg(shortcutMod), actionParent);
 		connect(toInstrument, &QAction::triggered, [=, this] { openInNewInstrumentTrack(file, songEditor); });
 		result.append(toInstrument);
 	}
 
 	if (songEditor && fileIsSample)
 	{
-		auto toSampleTrack = new QAction(tr("Send to new sample track (Shift + Enter)"));
+		auto toSampleTrack = new QAction(tr("Send to new sample track (Shift + Enter)"), actionParent);
 		connect(toSampleTrack, &QAction::triggered,
 			[=, this]{ openInNewSampleTrack(file); });
 		result.append(toSampleTrack);
@@ -964,7 +983,7 @@ QList<QAction*> FileBrowserTreeWidget::getContextActions(FileItem* file, bool so
 
 	if (fileIsSample && !PluginFactory::instance()->pluginInfo("slicert").isNull())
 	{
-		auto openInSlicer = new QAction(tr("Send to new SlicerT instance"));
+		auto openInSlicer = new QAction(tr("Send to new SlicerT instance"), actionParent);
 		connect(openInSlicer, &QAction::triggered,
 			[=, this]{ openInSlicerT(file, songEditor); });
 		result.append(openInSlicer);
@@ -988,16 +1007,8 @@ void FileBrowserTreeWidget::mousePressEvent(QMouseEvent * me )
 
 	if (i)
 	{
-		// TODO: Restrict to visible selection
-//		if ( pos.x() > header()->cellPos( header()->mapToActual( 0 ) )
-//			+ treeStepSize() * ( i->depth() + ( rootIsDecorated() ?
-//						1 : 0 ) ) + itemMargin() ||
-//				pos.x() < header()->cellPos(
-//						header()->mapToActual( 0 ) ) )
-//		{
-			m_pressPos = pos;
-			m_mousePressed = true;
-//		}
+		m_pressPos = pos;
+		m_mousePressed = true;
 	}
 
 	auto f = dynamic_cast<FileItem*>(i);

@@ -111,8 +111,24 @@ void sortEntries(std::vector<Vst2Manager::Entry>& entries)
 
 PluginCatalogEntry toCatalogEntry(const Vst2Manager::Entry& entry)
 {
+	const QString idKey = !entry.canonicalKey.isEmpty()
+		? entry.canonicalKey : canonicalEntryKey(entry.absolutePath);
+	if (!entry.valid)
+	{
+		return PluginCatalogEntry{
+			.id = QStringLiteral("vst2:") + idKey,
+			.name = entry.name.isEmpty() ? QFileInfo(entry.file).baseName() : entry.name,
+			.vendor = entry.vendor,
+			.category = QStringLiteral("Plugin"),
+			.format = PluginFormat::Vst2,
+			.pluginType = Plugin::Type::Undefined,
+			.status = PluginStatus::Failed,
+			.location = entry.absolutePath,
+			.diagnostic = entry.diagnostic.isEmpty()
+				? QStringLiteral("Failed to load VST2 plugin") : entry.diagnostic };
+	}
 	return PluginCatalogEntry{
-		.id = QStringLiteral("vst2:") + canonicalEntryKey(entry.absolutePath),
+		.id = QStringLiteral("vst2:") + idKey,
 		.name = entry.name.isEmpty() ? QFileInfo(entry.file).baseName() : entry.name,
 		.vendor = entry.vendor,
 		.category = entry.isSynth ? QStringLiteral("Instrument") : QStringLiteral("Effect"),
@@ -138,7 +154,7 @@ Vst2Manager::Vst2Manager()
 				requestScan(true);
 			}
 			else { ensureStarted(); }
-			for (const Entry& entry : validEntries())
+			for (const Entry& entry : entries())
 				out.push_back(toCatalogEntry(entry));
 		});
 	PluginCatalog::instance().registerShutdownHook([this] { shutdown(); });
@@ -291,6 +307,7 @@ void Vst2Manager::ensureCacheLoaded() const
 		Entry entry;
 		entry.absolutePath = WorkstationPaths::normalizePath(it.key());
 		if (entry.absolutePath.isEmpty()) { continue; }
+		entry.canonicalKey = canonicalEntryKey(entry.absolutePath);
 		entry.file = record.value(QStringLiteral("file")).toString();
 		if (entry.file.isEmpty()) { entry.file = entry.absolutePath; }
 		for (const auto& field : kDoubleCacheFields)
@@ -375,8 +392,7 @@ std::optional<Vst2Manager::Entry> Vst2Manager::entryForFile(const QString& file)
 	std::lock_guard<std::mutex> lock(m_mutex);
 	for (const Entry& entry : m_entries)
 	{
-		if (!entry.absolutePath.isEmpty()
-			&& canonicalEntryKey(entry.absolutePath) == canonicalFile)
+		if (!entry.canonicalKey.isEmpty() && entry.canonicalKey == canonicalFile)
 		{
 			return entry;
 		}
@@ -505,6 +521,7 @@ std::optional<Vst2Manager::Entry> Vst2Manager::probeFile(
 	if (isShuttingDown()) { return std::nullopt; }
 	Entry entry;
 	entry.absolutePath = absolutePath;
+	entry.canonicalKey = canonicalEntryKey(absolutePath);
 	entry.file = keyPath;
 	entry.fileSize = fileSize;
 	entry.modifiedMs = modifiedMs;

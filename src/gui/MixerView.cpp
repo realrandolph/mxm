@@ -115,6 +115,7 @@ MixerView::MixerView(Mixer* mixer) :
 		m_mixerChannelViews[i] = new MixerChannelView(m_channelAreaWidget, this, i);
 		connectToSoloAndMute(i);
 		chLayout->addWidget(m_mixerChannelViews[i]);
+		m_racksLayout->addWidget(m_mixerChannelViews[i]->m_effectRackView);
 	}
 
 	// add the scrolling section to the main layout
@@ -147,6 +148,8 @@ MixerView::MixerView(Mixer* mixer) :
 	// show the add new mixer channel button
 	auto newChannelBtn = new QPushButton(embed::getIconPixmap("new_channel"), QString(), this);
 	newChannelBtn->setObjectName("newChannelBtn");
+	newChannelBtn->setToolTip(tr("Add mixer channel"));
+	newChannelBtn->setAccessibleName(tr("Add mixer channel"));
 	newChannelBtn->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Expanding);
 	newChannelBtn->setFixedWidth(mixerChannelSize.width());
 	newChannelBtn->setFocusPolicy(Qt::NoFocus);
@@ -209,7 +212,11 @@ void MixerView::refreshDisplay()
 
 		auto * mixerChannelView = m_mixerChannelViews[i];
 		chLayout->removeWidget(mixerChannelView);
-		m_racksLayout->removeWidget(mixerChannelView->m_effectRackView);
+		if (auto* rack = mixerChannelView->m_effectRackView)
+		{
+			m_racksLayout->removeWidget(rack);
+			delete rack;
+		}
 
 		delete mixerChannelView;
 	}
@@ -449,7 +456,12 @@ void MixerView::deleteChannel(int index)
 	mixer->deleteChannel(index);
 
 	chLayout->removeWidget(m_mixerChannelViews[index]);
-	m_racksLayout->removeWidget(m_mixerChannelViews[index]);
+	if (auto* rack = m_mixerChannelViews[index]->m_effectRackView)
+	{
+		m_racksLayout->removeWidget(rack);
+		rack->hide();
+		rack->deleteLater();
+	}
 	// delete MixerChannelView later to prevent a crash when deleting from context menu
 	m_mixerChannelViews[index]->hide();
 	m_mixerChannelViews[index]->deleteLater();

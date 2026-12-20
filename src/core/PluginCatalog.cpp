@@ -140,7 +140,7 @@ void PluginCatalog::scanInternal(bool forceRescan, std::optional<PluginFormat> t
 		std::lock_guard lock(m_mutex);
 		if (m_shutdownCompleted) { return; }
 	}
-	m_scanning = true;
+	m_scanning.store(true, std::memory_order_release);
 	emit scanStarted();
 
 	// Bring up the plugin factory before snapshotting providers so sub-plugin
@@ -186,7 +186,7 @@ void PluginCatalog::scanInternal(bool forceRescan, std::optional<PluginFormat> t
 		std::lock_guard lock(m_mutex);
 		m_entries = std::move(deduplicated);
 	}
-	m_scanning = false;
+	m_scanning.store(false, std::memory_order_release);
 	emit catalogUpdated();
 }
 
@@ -233,8 +233,11 @@ void PluginCatalog::collectNativeAndSubPluginEntries(std::vector<PluginCatalogEn
 			{
 				const QString file = key.attributes.value(QStringLiteral("file"));
 				const QString plugin = key.attributes.value(QStringLiteral("plugin"));
+				const bool hasPathSeparator = file.contains(QLatin1Char('/'))
+					|| file.contains(QLatin1Char('\\')) || QFileInfo(file).isAbsolute();
 				const QString canonicalLoc = file.isEmpty()
-					? key.name : WorkstationPaths::normalizePath(file);
+					? key.name
+					: (hasPathSeparator ? WorkstationPaths::normalizePath(file) : file);
 				QString vendor;
 				if (format == PluginFormat::Ladspa)
 				{

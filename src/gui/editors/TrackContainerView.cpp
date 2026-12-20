@@ -61,6 +61,7 @@ InstrumentLoaderThread::InstrumentLoaderThread( QObject *parent, InstrumentTrack
 	m_name( name )
 {
 	m_containerThread = thread();
+	connect( this, &QThread::finished, this, &QObject::deleteLater );
 }
 
 
@@ -70,6 +71,7 @@ void InstrumentLoaderThread::run()
 {
 	Instrument *i = m_it->loadInstrument(m_name, nullptr,
 										 true /*always DnD*/);
+	if (!i) { return; }
 	QObject *parent = i->parent();
 	i->setParent( 0 );
 	i->moveToThread( m_containerThread );
@@ -136,6 +138,14 @@ TrackContainerView::TrackContainerView( TrackContainer * _tc ) :
 	{
 		refreshOrganizationBar();
 		realignTracks();
+		for (TrackView* tv : m_trackViews)
+		{
+			if (tv)
+			{
+				tv->update();
+				if (auto* tcw = tv->getTrackContentWidget()) { tcw->update(); }
+			}
+		}
 	});
 	refreshOrganizationBar();
 }
@@ -280,7 +290,11 @@ void TrackContainerView::refreshOrganizationBar()
 
 	while (QLayoutItem* item = m_orgBarLayout->takeAt(0))
 	{
-		delete item->widget();
+		if (QWidget* w = item->widget())
+		{
+			w->hide();
+			w->deleteLater();
+		}
 		delete item;
 	}
 
@@ -308,6 +322,7 @@ void TrackContainerView::refreshOrganizationBar()
 		bool muted, bool solo, auto setMuted, auto setSolo)
 	{
 		auto* muteBtn = new QPushButton(QStringLiteral("M"), parent);
+		muteBtn->setObjectName(QStringLiteral("orgMuteBtn"));
 		muteBtn->setCheckable(true);
 		muteBtn->setChecked(muted);
 		muteBtn->setFixedWidth(22);
@@ -316,6 +331,7 @@ void TrackContainerView::refreshOrganizationBar()
 		connect(muteBtn, &QPushButton::toggled, this, [setMuted](bool on) { setMuted(on); });
 
 		auto* soloBtn = new QPushButton(QStringLiteral("S"), parent);
+		soloBtn->setObjectName(QStringLiteral("orgSoloBtn"));
 		soloBtn->setCheckable(true);
 		soloBtn->setChecked(solo);
 		soloBtn->setFixedWidth(22);

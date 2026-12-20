@@ -48,6 +48,7 @@ public:
 	{
 		QString file;          //!< key path: relative under primary vstDir, else absolute
 		QString absolutePath;  //!< normalized absolute path used as cache key
+		QString canonicalKey;  //!< cached canonical dedupe key (avoids disk syscalls under m_mutex)
 		QString name;
 		QString vendor;
 		QString product;

@@ -207,22 +207,22 @@ MainWindow::MainWindow() :
 	emit initProgress(tr("Preparing file browsers"));
 
 	sideBar->appendTab(new FileBrowser(FileBrowser::Type::Favorites, ConfigManager::inst()->favoriteItems().join("*"), FileItem::defaultFilters(), tr("Favorites"),
-		embed::getIconPixmap("star"), splitter, false, "", ""));
+		embed::getIconPixmap("star"), splitter, "", ""));
 	sideBar->appendTab(m_pluginBrowser);
 
 	sideBar->appendTab(new FileBrowser(FileBrowser::Type::Normal,
 		confMgr->userProjectsDir() + "*" + confMgr->factoryProjectsDir(), "*.mmp *.mmpz *.xml *.mid *.mpt",
-		tr("Projects"), embed::getIconPixmap("project_file"), splitter, false,
+		tr("Projects"), embed::getIconPixmap("project_file"), splitter,
 		confMgr->userProjectsDir(), confMgr->factoryProjectsDir(), LibraryCategory::Projects));
 
 	sideBar->appendTab(new FileBrowser(FileBrowser::Type::Normal,
 		confMgr->userSamplesDir() + "*" + confMgr->factorySamplesDir(), FileItem::defaultFilters(), tr("Samples"),
-		embed::getIconPixmap("sample_file"), splitter, false,
+		embed::getIconPixmap("sample_file"), splitter,
 		confMgr->userSamplesDir(), confMgr->factorySamplesDir(), LibraryCategory::Samples));
 
 	sideBar->appendTab(new FileBrowser(FileBrowser::Type::Normal,
 		confMgr->userPresetsDir() + "*" + confMgr->factoryPresetsDir(), "*.xpf *.cs.xml *.xiz *.lv2", tr("Presets"),
-		embed::getIconPixmap("preset_file"), splitter, false,
+		embed::getIconPixmap("preset_file"), splitter,
 		confMgr->userPresetsDir(), confMgr->factoryPresetsDir(), LibraryCategory::Presets));
 
 	m_workspace = new MovableQMdiArea(splitter);

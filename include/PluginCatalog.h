@@ -24,6 +24,7 @@
 #ifndef MXM_PLUGIN_CATALOG_H
 #define MXM_PLUGIN_CATALOG_H
 
+#include <atomic>
 #include <functional>
 #include <map>
 #include <mutex>
@@ -117,7 +118,7 @@ public:
 
 	int availableCount() const;
 	int diagnosticCount() const;
-	bool isScanning() const { return m_scanning; }
+	bool isScanning() const { return m_scanning.load(std::memory_order_acquire); }
 
 signals:
 	void scanStarted();
@@ -136,7 +137,7 @@ private:
 	std::map<PluginFormat, FormatProvider> m_providers;
 	std::vector<ShutdownHook> m_shutdownHooks;
 	std::vector<PluginCatalogEntry> m_entries;
-	bool m_scanning = false;
+	std::atomic<bool> m_scanning{false};
 	bool m_shutdownCompleted = false;
 };
 

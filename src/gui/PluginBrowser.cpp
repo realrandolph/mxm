@@ -528,12 +528,13 @@ PluginDescWidget::PluginDescWidget(const PluginKey &_pk,
 							QWidget * _parent ) :
 	QWidget( _parent ),
 	m_pluginKey( _pk ),
-	m_logo( _pk.logo()->pixmap() ),
+	m_logo( _pk.logo() ? _pk.logo()->pixmap() : QPixmap() ),
 	m_mouseOver( false )
 {
 	setMinimumHeight(std::max(28, fontMetrics().height() + 10));
 	setMouseTracking( true );
 	setCursor( Qt::PointingHandCursor );
+	setAccessibleName(_pk.displayName());
 	setToolTip(_pk.desc->subPluginFeatures
 		? _pk.description()
 		: tr(_pk.desc->description));
@@ -568,12 +569,14 @@ void PluginDescWidget::paintEvent( QPaintEvent * )
 void PluginDescWidget::enterEvent(QEnterEvent* event)
 {
 	m_mouseOver = true;
+	update();
 	QWidget::enterEvent(event);
 }
 
 void PluginDescWidget::leaveEvent( QEvent * _e )
 {
 	m_mouseOver = false;
+	update();
 	QWidget::leaveEvent( _e );
 }
 
@@ -608,7 +611,7 @@ void PluginDescWidget::openInNewInstrumentTrack(QString value)
 		return;
 	}
 	Engine::setDndPluginKey(&m_pluginKey);
-	auto ilt = new InstrumentLoaderThread(this, it, value);
+	auto ilt = new InstrumentLoaderThread(it, it, value);
 	ilt->start();
 }
 

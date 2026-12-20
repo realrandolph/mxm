@@ -76,11 +76,10 @@ public:
 	//! @param title The name of the file browser, shown when it is selected in the side bar
 	//! @param pm The pixmap icon to show in the sidebar
 	//! @param parent The parent widget
-	//! @param dirs_as_items Legacy compatibility parameter (ignored; directories are populated from disk)
 	//! @param userDir The user content directory
 	//! @param factoryDir The factory content directory
 	FileBrowser(Type type, const QString& directories, const QString& filter, const QString& title, const QPixmap& pm,
-		QWidget* parent, bool dirs_as_items = false, const QString& userDir = "", const QString& factoryDir = "",
+		QWidget* parent, const QString& userDir = "", const QString& factoryDir = "",
 		std::optional<LibraryCategory> libraryCategory = std::nullopt);
 
 	~FileBrowser() override = default;
@@ -180,7 +179,7 @@ private:
 	QRecursiveMutex m_pphMutex;
 	std::optional<LibraryCategory> m_libraryCategory;
 
-	QList<QAction*> getContextActions(FileItem* item, bool songEditor);
+	QList<QAction*> getContextActions(FileItem* item, bool songEditor, QObject* actionParent);
 
 
 private slots:
