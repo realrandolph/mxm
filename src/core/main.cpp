@@ -33,9 +33,11 @@
 #include <QTimer>
 #include <QTranslator>
 #include <QApplication>
+#include <QDeadlineTimer>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QTextStream>
+#include <QWindow>
 
 #ifdef MXM_HAVE_SUIL
 #include <suil/suil.h>
@@ -928,8 +930,17 @@ int main( int argc, char * * argv )
 			return true;
 		};
 
-		QTimer::singleShot(0, getGUI()->mainWindow(), [finishStartup]
+		auto* startupTimer = new QTimer(getGUI()->mainWindow());
+		startupTimer->setInterval(16);
+		QObject::connect(startupTimer, &QTimer::timeout, getGUI()->mainWindow(),
+			[startupTimer, finishStartup, deadline = QDeadlineTimer(1000)]
 		{
+			// Give the window manager a chance to present the main window before
+			// loading can open modal dialogs. Do not wait indefinitely if minimized.
+			const auto* window = getGUI()->mainWindow()->windowHandle();
+			if (window && !window->isExposed() && !deadline.hasExpired()) { return; }
+			startupTimer->stop();
+			startupTimer->deleteLater();
 			// Project plugins can be resolved directly from the LV2 world while its
 			// browser index is incomplete. Do not make project loading wait for it.
 			if (!finishStartup()) { return; }
@@ -946,6 +957,7 @@ int main( int argc, char * * argv )
 				});
 			catalogTimer->start();
 		});
+		startupTimer->start();
 	}
 
 	const int ret = app->exec();

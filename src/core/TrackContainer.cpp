@@ -230,7 +230,11 @@ void TrackContainer::loadSettings( const QDomElement & _this )
 						gui::getGUI()->mainWindow());
 			pd->setWindowModality( Qt::ApplicationModal );
 			pd->setWindowTitle( tr( "Please wait..." ) );
-			pd->show();
+			// Avoid flashing an empty modal dialog for projects that load quickly.
+			pd->setMinimumDuration(500);
+			pd->setAutoClose(false);
+			pd->setAutoReset(false);
+			pd->setValue(0);
 		}
 	}
 
@@ -240,7 +244,6 @@ void TrackContainer::loadSettings( const QDomElement & _this )
 	{
 		if( pd != nullptr )
 		{
-			pd->setValue( pd->value() + 1 );
 			QCoreApplication::instance()->processEvents(
 						QEventLoop::AllEvents, 100 );
 			if( pd->wasCanceled() )
@@ -279,6 +282,7 @@ void TrackContainer::loadSettings( const QDomElement & _this )
 							  arg( pd->value() + 1 ).arg( Engine::getSong()->getLoadingTrackCount() ) );
 				}
 				Track::create( node.toElement(), this );
+				if (pd) { pd->setValue(pd->value() + 1); }
 			}
 		}
 		node = node.nextSibling();
