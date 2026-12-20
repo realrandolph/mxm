@@ -577,12 +577,8 @@ void MainWindow::applyDefaultWorkspaceLayout(bool revealDefaults)
 	auto* gui = getGUI();
 	if (!gui) { return; }
 
-	auto subWinFor = [](QWidget* w) -> SubWindow* {
-		return w ? qobject_cast<SubWindow*>(w->parentWidget()) : nullptr;
-	};
-
-	SubWindow* songWin = subWinFor(gui->songEditor());
-	SubWindow* mixerWin = subWinFor(gui->mixerView());
+	SubWindow* songWin = subWindowFor(gui->songEditor());
+	SubWindow* mixerWin = subWindowFor(gui->mixerView());
 	if (!songWin || !mixerWin) { return; }
 
 	QMdiSubWindow* previousActive = m_workspace->activeSubWindow();
@@ -1156,7 +1152,7 @@ void MainWindow::updateViewMenu()
 
 	// Look & feel options that are safe to toggle at runtime.
 	auto addUiToggle = [this](const QString& text, const char* key) {
-		auto* action = new QAction(text, this);
+		auto* action = new QAction(text, m_viewMenu);
 		action->setData(key);
 		action->setCheckable(true);
 		action->setChecked(ConfigManager::inst()->value("ui", key).toInt());
@@ -1174,15 +1170,7 @@ void MainWindow::updateConfig( QAction * _who )
 	const QString tag = _who->data().toString();
 	const bool checked = _who->isChecked();
 
-	if (tag == "tooltips")
-	{
-		ConfigManager::inst()->setValue("tooltips", "disabled", QString::number(!checked));
-		if (checked) { qApp->removeEventFilter(this); }
-		else { qApp->installEventFilter(this); }
-		return;
-	}
 	const char* key = tag == "smoothscroll" ? "smoothscroll"
-		: tag == "oneinstrument" ? "oneinstrumenttrackwindow"
 		: tag == "printnotelabels" ? "printnotelabels" : nullptr;
 	if (key)
 	{

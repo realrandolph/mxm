@@ -110,6 +110,10 @@ Fader::Fader(FloatModel* model, const QString& name, QWidget* parent, const QPix
 	Fader(model, name, parent, modelIsLinear)
 {
 	m_knob = knob;
+	if (!m_knob.isNull())
+	{
+		m_knobSize = m_knob.size() / m_knob.devicePixelRatio();
+	}
 }
 
 void Fader::adjust(const Qt::KeyboardModifiers & modifiers, AdjustmentDirection direction)
@@ -199,6 +203,7 @@ void Fader::mousePressEvent(QMouseEvent* mouseEvent)
 		{
 			thisModel->addJournalCheckPoint();
 			thisModel->saveJournallingState(false);
+			m_journallingSuspended = true;
 		}
 
 		const int localY = pos.y();
@@ -252,8 +257,9 @@ void Fader::mouseDoubleClickEvent(QMouseEvent* mouseEvent)
 
 void Fader::mouseReleaseEvent(QMouseEvent* mouseEvent)
 {
-	if (mouseEvent && mouseEvent->button() == Qt::LeftButton)
+	if (mouseEvent && mouseEvent->button() == Qt::LeftButton && m_journallingSuspended)
 	{
+		m_journallingSuspended = false;
 		AutomatableModel* thisModel = model();
 		if (thisModel)
 		{

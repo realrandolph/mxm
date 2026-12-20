@@ -210,6 +210,7 @@ private:
 	QColor m_unityMarker {63, 63, 63, 255};
 
 	bool m_renderUnityLine {true};
+	bool m_journallingSuspended {false};
 } ;
 
 

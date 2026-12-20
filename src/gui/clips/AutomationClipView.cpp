@@ -61,7 +61,7 @@ bool isActiveAutomationClip(const AutomationClip* clip)
 		return false;
 	}
 	const Track* track = clip->getTrack();
-	return track != nullptr && !track->isMuted();
+	return track != nullptr && !track->isEffectivelyMuted();
 }
 
 } // namespace
@@ -390,7 +390,7 @@ void AutomationClipView::paintEvent( QPaintEvent * )
 
 	QLinearGradient lingrad( 0, 0, 0, height() );
 	QColor c = getColorForDisplay( painter.background().color() );
-	bool muted = m_clip->getTrack()->isMuted() || m_clip->isMuted();
+	bool muted = m_clip->getTrack()->isEffectivelyMuted() || m_clip->isMuted();
 	bool current = getGUI()->automationEditor()->currentClip() == m_clip;
 
 	lingrad.setColorAt( 1, c.darker( 300 ) );

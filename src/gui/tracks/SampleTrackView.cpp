@@ -217,6 +217,7 @@ void SampleTrackView::modelChanged()
 {
 	auto st = castModel<SampleTrack>();
 	m_volumeKnob->setModel(&st->m_volumeModel);
+	m_panningKnob->setModel(&st->m_panningModel);
 	updateRecordingControls();
 
 	TrackView::modelChanged();

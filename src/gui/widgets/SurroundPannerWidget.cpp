@@ -95,14 +95,23 @@ void setValueFromTrackPos(const QRectF& track, const QPointF& pos, const QPointe
 
 bool containsNear(const QRectF& rect, const QPointF& pos)
 {
-	return rect.adjusted(-4.0, -4.0, 4.0, 4.0).contains(pos);
+	return rect.adjusted(-2.0, -4.0, 2.0, 4.0).contains(pos);
+}
+
+void resetModelJournalled(FloatModel* model)
+{
+	if (!model) { return; }
+	model->addJournalCheckPoint();
+	model->saveJournallingState(false);
+	model->setValue(0.f);
+	model->restoreJournallingState();
 }
 
 void resetPanAndHeight(FloatModel* panX, FloatModel* panY, FloatModel* height)
 {
-	if (panX) { panX->setValue(0.f); }
-	if (panY) { panY->setValue(0.f); }
-	if (height) { height->setValue(0.f); }
+	resetModelJournalled(panX);
+	resetModelJournalled(panY);
+	resetModelJournalled(height);
 }
 
 } // namespace
@@ -419,11 +428,13 @@ void SurroundPannerWidget::paintEvent(QPaintEvent*)
 		const QColor fillCol = theme::blendColor(theme::recessedBg(), node.accent.darker(220), g);
 		const QColor borderCol = theme::blendColor(theme::hairlineBright(), node.accent, g);
 		const QColor textCol = theme::blendColor(theme::textSecondary(), theme::textPrimary(), g);
-		const QRectF badgeRect(node.pos.x() - 10.5, node.pos.y() - 6.5, 21.0, 13.0);
+		const QString badgeLabel = speakerRoleShortLabel(m_layout.role(node.channel), node.channel);
+		const qreal badgeW = std::max<qreal>(22.0, p.fontMetrics().horizontalAdvance(badgeLabel) + 6.0);
+		const QRectF badgeRect(node.pos.x() - badgeW * 0.5, node.pos.y() - 6.5, badgeW, 13.0);
 		const qreal corner = node.overhead ? 2.5 : 4.0;
 		theme::drawRoundedRect(p, badgeRect, corner, fillCol, QPen(borderCol, 1.1));
 		p.setPen(textCol);
-		p.drawText(badgeRect, Qt::AlignCenter, speakerRoleShortLabel(m_layout.role(node.channel), node.channel));
+		p.drawText(badgeRect, Qt::AlignCenter, badgeLabel);
 	}
 
 	// Dashed tether from center listener to sound source puck
@@ -467,8 +478,10 @@ void SurroundPannerWidget::paintEvent(QPaintEvent*)
 
 	p.setFont(boldSizedFont(font(), 9));
 	p.setPen(theme::textPrimary());
-	p.drawText(pillRect.adjusted(14.0, 0.0, -4.0, 0.0), Qt::AlignVCenter | Qt::AlignLeft,
-		m_layout.displayName());
+	const QRectF pillTextRect = pillRect.adjusted(14.0, 0.0, -4.0, 0.0);
+	p.drawText(pillTextRect, Qt::AlignVCenter | Qt::AlignLeft,
+		p.fontMetrics().elidedText(m_layout.displayName(), Qt::ElideRight,
+			static_cast<int>(pillTextRect.width())));
 
 	// Live X / Y / Z / LFE numeric telemetry (tabular monospace for zero jitter)
 	const QFont labelFont = theme::microLegendFont(font(), 8, true);
@@ -567,13 +580,7 @@ void SurroundPannerWidget::mousePressEvent(QMouseEvent* event)
 	const QPointF pos = positionF(event);
 	if (centerButtonRect().contains(pos))
 	{
-		beginJournalling(m_panXModel);
-		beginJournalling(m_panYModel);
-		beginJournalling(m_heightModel);
 		resetPanAndHeight(m_panXModel, m_panYModel, m_heightModel);
-		endJournalling(m_panXModel);
-		endJournalling(m_panYModel);
-		endJournalling(m_heightModel);
 		event->accept();
 		return;
 	}
@@ -669,7 +676,7 @@ void SurroundPannerWidget::mouseDoubleClickEvent(QMouseEvent* event)
 	if (slider != DragTarget::None)
 	{
 		FloatModel* model = slider == DragTarget::HeightSlider ? m_heightModel : m_lfeModel;
-		if (model) { model->setValue(0.f); }
+		resetModelJournalled(model);
 		event->accept();
 		return;
 	}
@@ -721,11 +728,11 @@ void SurroundPannerWidget::contextMenuEvent(QContextMenuEvent* event)
 	});
 	if (hasHeightChannels() && m_heightModel)
 	{
-		menu.addAction(tr("Reset elevation height (0%)"), this, [this] { m_heightModel->setValue(0.f); });
+		menu.addAction(tr("Reset elevation height (0%)"), this, [this] { resetModelJournalled(m_heightModel); });
 	}
 	if (hasLfeChannel() && m_lfeModel)
 	{
-		menu.addAction(tr("Reset LFE send (0%)"), this, [this] { m_lfeModel->setValue(0.f); });
+		menu.addAction(tr("Reset LFE send (0%)"), this, [this] { resetModelJournalled(m_lfeModel); });
 	}
 	menu.addSeparator();
 

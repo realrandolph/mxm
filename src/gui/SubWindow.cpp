@@ -72,6 +72,7 @@ SubWindow::SubWindow(QWidget* parent, Qt::WindowFlags windowFlags)
 		button->setCursor(Qt::PointingHandCursor);
 		button->setAttribute(Qt::WA_NoMousePropagation);
 		button->setToolTip(tooltip);
+		button->setAccessibleName(tooltip);
 		return button;
 	};
 	m_closeBtn = createButton("close", tr("Close"));
@@ -387,7 +388,7 @@ void SubWindow::adjustTitleBar()
 	// might show up behind the actual maximized content of the child widget.
 	if (isMaximized())
 	{
-		for (QPushButton* button : {m_closeBtn, m_maximizeBtn, m_restoreBtn}) { button->hide(); }
+		for (QPushButton* button : {m_closeBtn, m_maximizeBtn, m_restoreBtn, m_detachBtn}) { button->hide(); }
 		m_windowTitle->hide();
 		return;
 	}

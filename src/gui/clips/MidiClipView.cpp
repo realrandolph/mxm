@@ -600,7 +600,7 @@ void MidiClipView::paintEvent( QPaintEvent * )
 
 	QColor c;
 	QColor noteColorBase;
-	bool const muted = m_clip->getTrack()->isMuted() || m_clip->isMuted();
+	bool const muted = m_clip->getTrack()->isEffectivelyMuted() || m_clip->isMuted();
 	bool current = getGUI()->pianoRoll()->currentMidiClip() == m_clip;
 	bool beatClip = m_clip->m_clipType == MidiClip::Type::BeatClip;
 	int midiChannel = -1;

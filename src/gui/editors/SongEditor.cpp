@@ -212,7 +212,6 @@ SongEditor::SongEditor( Song * song ) :
 	connect(this, &TrackContainerView::tracksRealigned, this, &SongEditor::updatePositionLine);
 
 	m_positionLine = new PositionLine(this, Song::PlayMode::Song);
-	static_cast<QVBoxLayout *>( layout() )->insertWidget( 1, m_timeLine );
 
 	connect( m_song, SIGNAL(playbackStateChanged()),
 			 m_positionLine, SLOT(update()));
@@ -850,10 +849,11 @@ void SongEditor::updatePosition()
 void SongEditor::updatePositionLine()
 {
 	const int x = m_timeLine->markerX(m_timeLine->timeline()->pos());
+	const int contentTop = contentWidget() ? contentWidget()->y() : m_timeLine->height();
 	if( x >= trackHeaderWidth() - 1 )
 	{
 		m_positionLine->show();
-		m_positionLine->move( x-( m_positionLine->width() - 1 ), m_timeLine->height() );
+		m_positionLine->move( x-( m_positionLine->width() - 1 ), contentTop );
 	}
 	else
 	{
@@ -934,10 +934,11 @@ bool SongEditor::knifeMode() const
 
 int SongEditor::trackIndexFromSelectionPoint(int yPos)
 {
-	const TrackView * tv = trackViewAt(yPos - m_timeLine->height());
+	const int contentTop = contentWidget() ? contentWidget()->y() : m_timeLine->height();
+	const TrackView * tv = trackViewAt(yPos - contentTop);
 	return tv ? indexOfTrackView(tv)
-			  : yPos < m_timeLine->height() ? 0
-											: trackViews().count();
+			  : yPos < contentTop ? 0
+								  : trackViews().count();
 }
 
 

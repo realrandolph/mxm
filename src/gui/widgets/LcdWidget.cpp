@@ -72,7 +72,7 @@ LcdWidget::LcdWidget(int numDigits, const QString& style, QWidget* parent, const
 
 void LcdWidget::setValue(int value)
 {
-	QString s = m_textForValue[value];
+	QString s = m_textForValue.value(value);
 	if (s.isEmpty())
 	{
 		s = QString::number(value);

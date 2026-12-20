@@ -436,9 +436,6 @@ PianoRoll::PianoRoll() :
 	setFocus();
 	setMouseTracking( true );
 
-	connect( &m_scaleModel, SIGNAL(dataChanged()),
-					this, SLOT(updateSemiToneMarkerMenu()));
-
 	connect( Engine::getSong(), SIGNAL(timeSignatureChanged(int,int)),
 						this, SLOT(update()));
 
@@ -4160,10 +4157,12 @@ void PianoRoll::paintEvent(QPaintEvent * pe )
 	// TODO: Get this out of paint event
 	int l = ( hasValidMidiClip() )? (int) m_midiClip->length() - m_midiClip->startTimeOffset() : 0;
 
-	// reset scroll-range
-	if( m_leftRightScroll->maximum() != l )
+	// reset scroll-range (preserve extended range while drag-selecting past clip end)
+	const int targetMax = (m_action == Action::SelectNotes)
+		? std::max(l, m_leftRightScroll->maximum()) : l;
+	if( m_leftRightScroll->maximum() != targetMax )
 	{
-		m_leftRightScroll->setRange( 0, l );
+		m_leftRightScroll->setRange( 0, targetMax );
 		m_leftRightScroll->setPageStep( l );
 	}
 
@@ -4328,6 +4327,7 @@ void PianoRoll::wheelEvent(QWheelEvent * we )
 		if( nv.size() > 0 )
 		{
 			const int step = (we->angleDelta().y() > 0 ? 1 : -1) * (we->inverted() ? -1 : 1);
+			m_midiClip->addJournalCheckPoint();
 
 			if( m_noteEditMode == NoteEditMode::Volume )
 			{
@@ -4349,6 +4349,7 @@ void PianoRoll::wheelEvent(QWheelEvent * we )
 				}
 				// Emit MIDI clip has changed
 				m_midiClip->dataChanged();
+				Engine::getSong()->setModified();
 			}
 			else if( m_noteEditMode == NoteEditMode::Panning )
 			{
@@ -4368,6 +4369,8 @@ void PianoRoll::wheelEvent(QWheelEvent * we )
 					// panning
 					showPanTextFloat(nv[0]->getPanning(), pos, 1000);
 				}
+				m_midiClip->dataChanged();
+				Engine::getSong()->setModified();
 			}
 			update();
 		}
@@ -5598,14 +5601,23 @@ void PianoRollWindow::setGhostMidiClip( MidiClip* clip )
 
 void PianoRollWindow::setCurrentMidiClip( MidiClip* clip )
 {
+	if (m_connectedClip)
+	{
+		if (auto* prevTrack = m_connectedClip->instrumentTrack())
+		{
+			disconnect(prevTrack, SIGNAL(nameChanged()), this, SLOT(updateAfterMidiClipChange()));
+		}
+		disconnect(m_connectedClip, SIGNAL(dataChanged()), this, SLOT(updateAfterMidiClipChange()));
+	}
+	m_connectedClip = clip;
 	m_editor->setCurrentMidiClip( clip );
 
 	if ( clip )
 	{
 		setWindowTitle( tr( "Piano-Roll - %1" ).arg( clip->name() ) );
 		m_fileToolsButton->setEnabled(true);
-		connect( clip->instrumentTrack(), SIGNAL(nameChanged()), this, SLOT(updateAfterMidiClipChange()));
-		connect( clip, SIGNAL(dataChanged()), this, SLOT(updateAfterMidiClipChange()));
+		connect( clip->instrumentTrack(), SIGNAL(nameChanged()), this, SLOT(updateAfterMidiClipChange()), Qt::UniqueConnection);
+		connect( clip, SIGNAL(dataChanged()), this, SLOT(updateAfterMidiClipChange()), Qt::UniqueConnection);
 	}
 	else
 	{

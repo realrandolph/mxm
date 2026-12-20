@@ -76,11 +76,12 @@ void Oscilloscope::updateFromEngine()
 
 void Oscilloscope::setActive(bool active)
 {
+	if (m_active == active) { return; }
 	m_active = active;
 	if (m_active)
 	{
 		connect(getGUI()->mainWindow(), &MainWindow::periodicUpdate,
-			this, &Oscilloscope::updateFromEngine);
+			this, &Oscilloscope::updateFromEngine, Qt::UniqueConnection);
 	}
 	else
 	{

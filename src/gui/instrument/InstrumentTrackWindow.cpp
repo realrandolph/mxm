@@ -420,12 +420,20 @@ void InstrumentTrackWindow::setInstrumentTrackView( InstrumentTrackView* view )
 
 void InstrumentTrackWindow::modelChanged()
 {
+	if (m_track)
+	{
+		m_track->disconnect( SIGNAL(nameChanged()), this );
+		m_track->disconnect( SIGNAL(instrumentChanged()), this );
+		if (auto* prevLayout = m_track->channelLayoutModel())
+		{
+			disconnect(prevLayout, &ComboBoxModel::dataChanged,
+				this, &InstrumentTrackWindow::updateSurroundPanner);
+		}
+	}
+
 	m_track = castModel<InstrumentTrack>();
 
 	m_nameLineEdit->setText( m_track->name() );
-
-	m_track->disconnect( SIGNAL(nameChanged()), this );
-	m_track->disconnect( SIGNAL(instrumentChanged()), this );
 
 	connect( m_track, SIGNAL(nameChanged()),
 			this, SLOT(updateName()));

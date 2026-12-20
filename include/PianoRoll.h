@@ -27,6 +27,7 @@
 #ifndef MXM_GUI_PIANO_ROLL_H
 #define MXM_GUI_PIANO_ROLL_H
 
+#include <QPointer>
 #include <QWidget>
 
 #include <functional>
@@ -641,6 +642,7 @@ private:
 	void updateStepRecordingIcon();
 
 	PianoRoll* m_editor;
+	QPointer<MidiClip> m_connectedClip;
 	QLabel* m_recordingOverlay = nullptr;
 
 	QToolButton* m_fileToolsButton;
