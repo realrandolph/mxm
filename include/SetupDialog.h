@@ -62,7 +62,7 @@ public:
 		PathsSettings
 	};
 
-	SetupDialog(ConfigTab tab_to_open = ConfigTab::GeneralSettings);
+	explicit SetupDialog(ConfigTab tab_to_open = ConfigTab::GeneralSettings, QWidget* parent = nullptr);
 	~SetupDialog() override;
 
 

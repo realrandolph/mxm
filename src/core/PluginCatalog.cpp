@@ -65,6 +65,8 @@ PluginCatalog::PluginCatalog(QObject* parent)
 		[this](LibraryCategory category) {
 			if (const auto fmt = formatForLibraryCategory(category)) { rescan(*fmt); }
 		});
+	connect(&WorkstationPaths::instance(), &WorkstationPaths::pluginPathsChanged, this,
+		[this]() { rescan(); });
 }
 
 QString PluginCatalog::formatLabel(PluginFormat format)

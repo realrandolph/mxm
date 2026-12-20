@@ -451,7 +451,7 @@ void MainWindow::finalize()
 			tr("Failed to setup audio device for playback. Try adjusting your audio device settings (e.g. the sample rate), then restart MXM."));
 
 		// if so, offer the audio settings section of the setup dialog
-		SetupDialog sd( SetupDialog::ConfigTab::AudioSettings );
+		SetupDialog sd( SetupDialog::ConfigTab::AudioSettings, this );
 		sd.exec();
 	}
 	else if (!AudioEngine::isAudioDevNameValid(ConfigManager::inst()->value("audioengine", "audiodev")))
@@ -975,7 +975,7 @@ void MainWindow::saveProjectAsDefaultTemplate()
 
 void MainWindow::showSettingsDialog()
 {
-	SetupDialog sd;
+	SetupDialog sd(SetupDialog::ConfigTab::GeneralSettings, this);
 	sd.exec();
 }
 

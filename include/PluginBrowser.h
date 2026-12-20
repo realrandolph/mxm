@@ -57,8 +57,7 @@ struct DescriptorPlugins
 
 //! Collects leaf keys and group entries for a plain or sub-plugin descriptor.
 DescriptorPlugins collectDescriptorPlugins(const Plugin::Descriptor* desc,
-	const QHash<QString, QString>& vendors, const QString& nativeLabel,
-	bool sortKeys);
+	const QHash<QString, QString>& vendors, const QString& nativeLabel);
 
 //! Recursively renders grouped plugin nodes into a Qt item tree.
 template <typename Parent, typename AddItem, typename AddBranch>

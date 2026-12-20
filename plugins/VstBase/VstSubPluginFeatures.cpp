@@ -62,7 +62,8 @@ void VstSubPluginFeatures::fillDescriptionWidget(QWidget* parent, const Key* key
 	const QString file = key->attributes.value(QStringLiteral("file"));
 	const auto entry = Vst2Manager::instance().entryForFile(file);
 	const auto addLabel = [&](const QString& text) {
-		new QLabel(text, parent);
+		auto* label = new QLabel(text, parent);
+		label->setWordWrap(true);
 	};
 	const QString name = file.isEmpty()
 		? key->name

@@ -39,21 +39,29 @@
 #include <QTreeView>
 #include <QVBoxLayout>
 
+#include "UiTheme.h"
+#include "WorkstationPaths.h"
+
 namespace mxm::gui
 {
 
 namespace
 {
 
-QString resolveExistingDirectory(const QString& path)
+QString resolveExistingDirectory(const QString& path, const QString& fallback)
 {
-	QString candidate = path.trimmed();
-	if (candidate.isEmpty()) { candidate = QDir::homePath(); }
-	candidate = QDir::cleanPath(QDir(candidate).absolutePath());
+	QString candidate = WorkstationPaths::normalizePath(path);
+	if (candidate.isEmpty())
+	{
+		candidate = fallback.isEmpty() ? QDir::homePath() : fallback;
+	}
 	const QFileInfo info(candidate);
 	if (!info.exists() || !info.isDir())
 	{
-		candidate = QDir::cleanPath(QDir(QDir::homePath()).absolutePath());
+		const QString fallbackClean = fallback.isEmpty()
+			? QDir::cleanPath(QDir(QDir::homePath()).absolutePath())
+			: fallback;
+		return fallbackClean;
 	}
 	return candidate;
 }
@@ -119,12 +127,17 @@ MultiFolderDialog::MultiFolderDialog(QWidget* parent, const QString& caption,
 	m_tree->setExpandsOnDoubleClick(false);
 	m_tree->setSortingEnabled(true);
 	m_tree->sortByColumn(0, Qt::AscendingOrder);
+	m_tree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+	m_tree->setAccessibleName(tr("Folders in current directory"));
 	layout->addWidget(m_tree, 1);
 
 	m_includeCurrent = new QCheckBox(tr("Also add the currently open folder"), this);
+	m_includeCurrent->setToolTip(tr("Include the folder shown in the path bar in addition to selected subfolders"));
+	m_includeCurrent->setAccessibleName(tr("Include currently open folder"));
 	layout->addWidget(m_includeCurrent);
 
 	m_selectionLabel = new QLabel(this);
+	m_selectionLabel->setFont(theme::tabularMonoFont(theme::FontSizeCaption));
 	layout->addWidget(m_selectionLabel);
 
 	m_buttons = new QDialogButtonBox(
@@ -184,12 +197,11 @@ QStringList MultiFolderDialog::getDirectories(QWidget* parent,
 
 void MultiFolderDialog::setCurrentDirectory(const QString& path)
 {
-	m_currentDirectory = resolveExistingDirectory(path);
+	m_currentDirectory = resolveExistingDirectory(path, m_currentDirectory);
 	m_pathEdit->setText(QDir::toNativeSeparators(m_currentDirectory));
 	const QModelIndex rootIndex = m_model->index(m_currentDirectory);
 	m_tree->setRootIndex(rootIndex);
 	m_tree->clearSelection();
-	m_tree->setColumnWidth(0, 320);
 	m_includeCurrent->setChecked(false);
 	m_upButton->setEnabled(!parentDirectory(m_currentDirectory).isEmpty());
 	updateAcceptState();

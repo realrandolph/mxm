@@ -27,6 +27,7 @@
 #include <optional>
 
 #include <QList>
+#include <QMap>
 #include <QObject>
 #include <QString>
 #include <QStringList>
@@ -128,8 +129,15 @@ public:
 	//! Replaces the persisted user-configured additional roots for @p category.
 	void setAdditionalPaths(LibraryCategory category, const QStringList& paths);
 
+	//! Replaces additional roots for multiple categories in one batch, saving
+	//! config at most once and coalescing multi-format plugin rescans.
+	//! Returns the list of categories whose persisted paths actually changed.
+	QList<LibraryCategory> setAdditionalPathsBatch(
+		const QMap<LibraryCategory, QStringList>& updates, bool saveConfig = true);
+
 signals:
 	void pathsChanged(mxm::LibraryCategory category);
+	void pluginPathsChanged();
 
 private:
 	explicit WorkstationPaths(QObject* parent = nullptr);

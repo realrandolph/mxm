@@ -29,80 +29,24 @@
 #include "Effect.h"
 
 #include <QDialog>
-#include <QRegularExpression>
-#include <QSortFilterProxyModel>
 #include <QStandardItemModel>
 
+class QDialogButtonBox;
+class QLineEdit;
 class QPushButton;
 class QScrollArea;
 class QTreeView;
-class QLineEdit;
 
 namespace mxm::gui
 {
 
-class DualColumnFilterProxyModel : public QSortFilterProxyModel
-{
-	Q_OBJECT
-public:
-	DualColumnFilterProxyModel(QObject* parent = nullptr) : QSortFilterProxyModel(parent)
-	{
-		setDynamicSortFilter(true);
-	}
-
-	void setEffectTypeFilter(const QString& filter)
-	{
-		m_effectTypeFilter = filter;
-		invalidateFilter();
-	}
-
-protected:
-	bool filterAcceptsRow(int source_row, const QModelIndex& source_parent) const override
-	{
-		QAbstractItemModel* model = sourceModel();
-		if (model == nullptr) { return false; }
-		auto* itemModel = qobject_cast<QStandardItemModel*>(model);
-		const QModelIndex nameIndex = model->index(source_row, 0, source_parent);
-		QStandardItem* item = itemModel ? itemModel->itemFromIndex(nameIndex) : nullptr;
-		if (item != nullptr && item->hasChildren())
-		{
-			// Family rows are accepted when any descendant matches all filters.
-			for (int row = 0; row < item->rowCount(); ++row)
-				if (filterAcceptsRow(row, nameIndex)) { return true; }
-			return false;
-		}
-
-		const QRegularExpression expression = filterRegularExpression();
-		const bool hasNameFilter = !expression.pattern().isEmpty();
-		const auto matchesName = [&](const QModelIndex& index)
-		{
-			return !hasNameFilter || expression.match(
-				model->data(index, Qt::DisplayRole).toString()).hasMatch();
-		};
-		bool nameFilterPassed = matchesName(nameIndex);
-		for (QModelIndex ancestor = source_parent;
-			!nameFilterPassed && ancestor.isValid(); ancestor = ancestor.parent())
-		{
-			nameFilterPassed = matchesName(ancestor);
-		}
-		if (!nameFilterPassed) { return false; }
-
-		const QString type = model->data(
-			model->index(source_row, 1, source_parent), Qt::DisplayRole).toString();
-		return m_effectTypeFilter.isEmpty()
-			|| QString::compare(type, m_effectTypeFilter, Qt::CaseInsensitive) == 0;
-	}
-
-private:
-	QString m_effectTypeFilter;
-};
-
+class DualColumnFilterProxyModel;
 
 class EffectSelectDialog : public QDialog
 {
 	Q_OBJECT
 public:
-	EffectSelectDialog(QWidget* parent);
+	explicit EffectSelectDialog(QWidget* parent);
 
 	Effect* instantiateSelectedPlugin(EffectChain* parent);
 
@@ -113,17 +57,19 @@ protected slots:
 
 private:
 	void populateEffects();
+	void configureHeaderResizeModes();
 
 	EffectKeyList m_effectKeys;
 	EffectKey m_currentSelection;
 
 	QStandardItemModel m_sourceModel;
-	DualColumnFilterProxyModel m_model;
+	DualColumnFilterProxyModel* m_model = nullptr;
 	QWidget* m_descriptionWidget = nullptr;
 	QTreeView* m_pluginList = nullptr;
 	QScrollArea* m_scrollArea = nullptr;
 	QLineEdit* m_filterEdit = nullptr;
 	QPushButton* m_diagButton = nullptr;
+	QDialogButtonBox* m_buttonBox = nullptr;
 };
 
 } // namespace mxm::gui

@@ -434,15 +434,45 @@ bool WorkstationPaths::removeAdditionalPath(LibraryCategory category, const QStr
 
 void WorkstationPaths::setAdditionalPaths(LibraryCategory category, const QStringList& paths)
 {
-	const QStringList cleaned = normalizePathsForCategory(category, paths);
-	if (cleaned == additionalPaths(category)) { return; }
-	if (auto* cfg = ConfigManager::inst())
+	setAdditionalPathsBatch({{category, paths}}, true);
+}
+
+QList<LibraryCategory> WorkstationPaths::setAdditionalPathsBatch(
+	const QMap<LibraryCategory, QStringList>& updates, bool saveConfig)
+{
+	QList<LibraryCategory> changed;
+	QList<LibraryCategory> changedPlugins;
+	auto* cfg = ConfigManager::inst();
+	for (auto it = updates.cbegin(); it != updates.cend(); ++it)
 	{
-		cfg->setValue(QStringLiteral("paths"), configItemName(category),
-			cleaned.join(QDir::listSeparator()));
-		cfg->saveConfigFile();
+		const LibraryCategory category = it.key();
+		const QStringList cleaned = normalizePathsForCategory(category, it.value());
+		if (cleaned == additionalPaths(category)) { continue; }
+		if (cfg != nullptr)
+		{
+			cfg->setValue(QStringLiteral("paths"), configItemName(category),
+				cleaned.join(QDir::listSeparator()));
+		}
+		changed.append(category);
+		if (isPluginCategory(category)) { changedPlugins.append(category); }
 	}
-	emit pathsChanged(category);
+	if (changed.isEmpty()) { return changed; }
+
+	if (saveConfig && cfg != nullptr) { cfg->saveConfigFile(); }
+
+	for (LibraryCategory category : changed)
+	{
+		if (!isPluginCategory(category)) { emit pathsChanged(category); }
+	}
+	if (changedPlugins.size() == 1)
+	{
+		emit pathsChanged(changedPlugins.front());
+	}
+	else if (changedPlugins.size() > 1)
+	{
+		emit pluginPathsChanged();
+	}
+	return changed;
 }
 
 } // namespace mxm

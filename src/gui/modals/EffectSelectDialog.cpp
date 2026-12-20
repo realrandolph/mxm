@@ -33,6 +33,7 @@
 #include "PluginGrouping.h"
 
 #include <QApplication>
+#include <QButtonGroup>
 #include <QDialogButtonBox>
 #include <QHBoxLayout>
 #include <QHash>
@@ -41,8 +42,8 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
-#include <QRegularExpression>
 #include <QScrollArea>
+#include <QSortFilterProxyModel>
 #include <QStandardItem>
 #include <QTreeView>
 #include <QVBoxLayout>
@@ -50,92 +51,165 @@
 namespace mxm::gui
 {
 
+class DualColumnFilterProxyModel : public QSortFilterProxyModel
+{
+public:
+	explicit DualColumnFilterProxyModel(QObject* parent = nullptr)
+		: QSortFilterProxyModel(parent)
+	{
+		setDynamicSortFilter(true);
+	}
+
+	void setNameFilter(const QString& filter)
+	{
+		m_nameFilter = filter;
+		invalidateFilter();
+	}
+
+	void setEffectTypeFilter(const QString& filter)
+	{
+		m_effectTypeFilter = filter;
+		invalidateFilter();
+	}
+
+	bool hasActiveFilter() const
+	{
+		return !m_nameFilter.isEmpty() || !m_effectTypeFilter.isEmpty();
+	}
+
+protected:
+	bool filterAcceptsRow(int source_row, const QModelIndex& source_parent) const override
+	{
+		QAbstractItemModel* model = sourceModel();
+		if (model == nullptr) { return false; }
+		auto* itemModel = qobject_cast<QStandardItemModel*>(model);
+		const QModelIndex nameIndex = model->index(source_row, 0, source_parent);
+		QStandardItem* item = itemModel ? itemModel->itemFromIndex(nameIndex) : nullptr;
+		if (item != nullptr && item->hasChildren())
+		{
+			// Family rows are accepted when any descendant matches all filters.
+			for (int row = 0; row < item->rowCount(); ++row)
+				if (filterAcceptsRow(row, nameIndex)) { return true; }
+			return false;
+		}
+
+		const bool hasNameFilter = !m_nameFilter.isEmpty();
+		const auto matchesName = [&](const QModelIndex& index)
+		{
+			return !hasNameFilter
+				|| model->data(index, Qt::DisplayRole).toString()
+					.contains(m_nameFilter, Qt::CaseInsensitive);
+		};
+		bool nameFilterPassed = matchesName(nameIndex);
+		for (QModelIndex ancestor = source_parent;
+			!nameFilterPassed && ancestor.isValid(); ancestor = ancestor.parent())
+		{
+			nameFilterPassed = matchesName(ancestor);
+		}
+		if (!nameFilterPassed) { return false; }
+
+		const QString type = model->data(
+			model->index(source_row, 1, source_parent), Qt::DisplayRole).toString();
+		return m_effectTypeFilter.isEmpty()
+			|| QString::compare(type, m_effectTypeFilter, Qt::CaseInsensitive) == 0;
+	}
+
+private:
+	QString m_nameFilter;
+	QString m_effectTypeFilter;
+};
+
 EffectSelectDialog::EffectSelectDialog(QWidget* parent) :
 	QDialog(parent),
+	m_model(new DualColumnFilterProxyModel(this)),
 	m_pluginList(new QTreeView(this)),
 	m_scrollArea(new QScrollArea(this))
 {
 	setWindowTitle(tr("Add effect"));
 	resize(640, 480);
-	
+
 	setWindowIcon(embed::getIconPixmap("setup_audio"));
 
 	// Query and populate effects
 	populateEffects();
 
 	// Setup filtering
-	m_model.setSourceModel(&m_sourceModel);
-	m_model.setFilterCaseSensitivity(Qt::CaseInsensitive);
+	m_model->setSourceModel(&m_sourceModel);
 
-	QHBoxLayout* mainLayout = new QHBoxLayout(this);
+	auto* mainLayout = new QHBoxLayout(this);
 
-	QVBoxLayout* leftSectionLayout = new QVBoxLayout();
+	auto* leftSectionLayout = new QVBoxLayout();
+	auto* formatGroup = new QButtonGroup(this);
+	formatGroup->setExclusive(true);
 
-	const auto addFilterButton = [this, leftSectionLayout](
-		const QString& label, const QString& filter)
+	const auto addFilterButton = [this, leftSectionLayout, formatGroup](
+		const QString& label, const QString& filter, bool checked = false)
 	{
-		QPushButton* button = new QPushButton(label, this);
-		button->setFixedSize(56, 44);
-		button->setFocusPolicy(Qt::NoFocus);
+		auto* button = new QPushButton(label, this);
+		button->setCheckable(true);
+		button->setChecked(checked);
+		button->setMinimumSize(56, 36);
+		button->setToolTip(filter.isEmpty()
+			? tr("Show effects from all formats")
+			: tr("Show only %1 effects").arg(label));
 		button->setAccessibleName(tr("Filter effects by %1").arg(label));
+		formatGroup->addButton(button);
 		leftSectionLayout->addWidget(button);
 		connect(button, &QPushButton::clicked, this, [this, filter] {
-			m_model.setEffectTypeFilter(filter);
-			if (!filter.isEmpty() || !m_filterEdit->text().isEmpty())
-				m_pluginList->expandAll();
+			m_model->setEffectTypeFilter(filter);
+			if (m_model->hasActiveFilter()) { m_pluginList->expandAll(); }
 			updateSelection();
 		});
 	};
-	addFilterButton(tr("All"), QString());
+	addFilterButton(tr("All"), QString(), true);
 	for (PluginFormat format : WorkstationPaths::pluginFormats())
 	{
 		const QString filter = WorkstationPaths::effectFilterLabel(format);
 		if (!filter.isEmpty()) addFilterButton(filter, filter);
 	}
 
-	leftSectionLayout->addStretch();// Add stretch to the button layout to push buttons to the top
+	leftSectionLayout->addStretch();
 	mainLayout->addLayout(leftSectionLayout);
 
 	m_filterEdit = new QLineEdit(this);
 	connect(m_filterEdit, &QLineEdit::textChanged, this, [this](const QString& text) {
-		m_model.setFilterRegularExpression(QRegularExpression(
-			text, QRegularExpression::CaseInsensitiveOption));
-		if (!text.isEmpty()) m_pluginList->expandAll();
+		m_model->setNameFilter(text);
+		if (m_model->hasActiveFilter()) { m_pluginList->expandAll(); }
+		else { m_pluginList->collapseAll(); }
 		updateSelection();
 	});
 	m_filterEdit->setFocus();
 	m_filterEdit->setFocusPolicy(Qt::StrongFocus);
 	m_filterEdit->setPlaceholderText(tr("Search"));
+	m_filterEdit->setAccessibleName(tr("Search effects"));
 	m_filterEdit->setClearButtonEnabled(true);
 	m_filterEdit->addAction(embed::getIconPixmap("zoom"), QLineEdit::LeadingPosition);
 
-	m_pluginList->setModel(&m_model);
+	m_pluginList->setModel(m_model);
 	m_pluginList->setEditTriggers(QAbstractItemView::NoEditTriggers);
 	m_pluginList->setSelectionBehavior(QAbstractItemView::SelectRows);
 	m_pluginList->setSelectionMode(QAbstractItemView::SingleSelection);
 	m_pluginList->setSortingEnabled(true);
-	m_pluginList->sortByColumn(0, Qt::AscendingOrder);  // Initial sort by column 0 (Name)
+	m_pluginList->sortByColumn(0, Qt::AscendingOrder);
 	m_pluginList->setRootIsDecorated(true);
 	m_pluginList->setItemsExpandable(true);
 	m_pluginList->setUniformRowHeights(true);
 	m_pluginList->setAllColumnsShowFocus(true);
-	m_pluginList->header()->setSectionResizeMode(0, QHeaderView::Stretch);
-	m_pluginList->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-	m_pluginList->setFocusPolicy(Qt::NoFocus);
+	m_pluginList->setAccessibleName(tr("Available effects"));
+	configureHeaderResizeModes();
 
 	// Scroll Area
 	m_scrollArea->setWidgetResizable(true);
-	QWidget* scrollAreaWidgetContents = new QWidget(m_scrollArea);
+	auto* scrollAreaWidgetContents = new QWidget(m_scrollArea);
 	scrollAreaWidgetContents->setObjectName("scrollAreaWidgetContents");
 	m_scrollArea->setWidget(scrollAreaWidgetContents);
 	m_scrollArea->setMaximumHeight(180);
-	m_scrollArea->setFocusPolicy(Qt::NoFocus);
 
 	// Bottom bar: Rescan + Diagnostics on left, OK/Cancel on right
 	auto* bottomRow = new QHBoxLayout();
 	auto* rescanBtn = new QPushButton(tr("Rescan"), this);
-	rescanBtn->setFocusPolicy(Qt::NoFocus);
 	rescanBtn->setToolTip(tr("Rescan all plugin search paths"));
+	rescanBtn->setAccessibleName(tr("Rescan plugins"));
 	connect(rescanBtn, &QPushButton::clicked, this, [] { PluginCatalog::instance().rescan(); });
 
 	const auto updateDiagButton = [this]
@@ -144,44 +218,43 @@ EffectSelectDialog::EffectSelectDialog(QWidget* parent) :
 		m_diagButton->setText(count > 0 ? tr("Diagnostics (%1)").arg(count) : tr("Catalog..."));
 	};
 	m_diagButton = new QPushButton(this);
-	m_diagButton->setFocusPolicy(Qt::NoFocus);
 	m_diagButton->setToolTip(tr("Inspect plugin catalog and failed/unavailable plugin diagnostics"));
+	m_diagButton->setAccessibleName(tr("Plugin catalog and diagnostics"));
 	updateDiagButton();
 	connect(m_diagButton, &QPushButton::clicked, this, [this] { PluginBrowser::showDiagnosticsDialog(this); });
 
-	QDialogButtonBox* buttonBox = new QDialogButtonBox(Qt::Horizontal, this);
-	buttonBox->setStandardButtons(QDialogButtonBox::Cancel | QDialogButtonBox::Ok);
-	buttonBox->setFocusPolicy(Qt::NoFocus);
-	connect(buttonBox, &QDialogButtonBox::accepted, this, &EffectSelectDialog::acceptSelection);
-	connect(buttonBox, &QDialogButtonBox::rejected, this, &EffectSelectDialog::reject);
+	m_buttonBox = new QDialogButtonBox(Qt::Horizontal, this);
+	m_buttonBox->setStandardButtons(QDialogButtonBox::Cancel | QDialogButtonBox::Ok);
+	connect(m_buttonBox, &QDialogButtonBox::accepted, this, &EffectSelectDialog::acceptSelection);
+	connect(m_buttonBox, &QDialogButtonBox::rejected, this, &EffectSelectDialog::reject);
 
 	bottomRow->addWidget(rescanBtn);
 	bottomRow->addWidget(m_diagButton);
 	bottomRow->addStretch(1);
-	bottomRow->addWidget(buttonBox);
+	bottomRow->addWidget(m_buttonBox);
 
-	QVBoxLayout* rightSectionLayout = new QVBoxLayout();
+	auto* rightSectionLayout = new QVBoxLayout();
 	rightSectionLayout->addWidget(m_filterEdit);
 	rightSectionLayout->addWidget(m_pluginList);
 	rightSectionLayout->addWidget(m_scrollArea);
 	rightSectionLayout->addLayout(bottomRow);
 	mainLayout->addLayout(rightSectionLayout);
 
-	auto selectionModel = new QItemSelectionModel(&m_model);
-	m_pluginList->setSelectionModel(selectionModel);
-	connect(selectionModel, &QItemSelectionModel::currentRowChanged,
+	connect(m_pluginList->selectionModel(), &QItemSelectionModel::currentRowChanged,
 			this, &EffectSelectDialog::rowChanged);
 
 	connect(m_pluginList, &QTreeView::doubleClicked, this, [this](const QModelIndex& index)
 	{
-		QStandardItem* item = m_sourceModel.itemFromIndex(m_model.mapToSource(index));
-		if (item != nullptr && item->data(Qt::UserRole).isValid()) acceptSelection();
+		QStandardItem* item = m_sourceModel.itemFromIndex(m_model->mapToSource(index));
+		if (item != nullptr && item->data(Qt::UserRole).isValid()) { acceptSelection(); }
 	});
 
 	connect(&PluginCatalog::instance(), &PluginCatalog::catalogUpdated, this,
 		[this, updateDiagButton]
 	{
 		populateEffects();
+		configureHeaderResizeModes();
+		if (m_model->hasActiveFilter()) { m_pluginList->expandAll(); }
 		updateDiagButton();
 		updateSelection();
 	});
@@ -189,7 +262,13 @@ EffectSelectDialog::EffectSelectDialog(QWidget* parent) :
 	setModal(true);
 
 	updateSelection();
-	show();
+}
+
+void EffectSelectDialog::configureHeaderResizeModes()
+{
+	if (m_pluginList == nullptr || m_pluginList->header()->count() < 2) { return; }
+	m_pluginList->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+	m_pluginList->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
 }
 
 void EffectSelectDialog::populateEffects()
@@ -207,7 +286,7 @@ void EffectSelectDialog::populateEffects()
 	for (const auto desc : getPluginFactory()->descriptors(Plugin::Type::Effect))
 	{
 		const auto plugins = plugin_tree::collectDescriptorPlugins(
-			desc, vendors, nativeLabel, false);
+			desc, vendors, nativeLabel);
 		candidateKeys += plugins.keys;
 		entries += plugins.entries;
 	}
@@ -266,7 +345,7 @@ Effect* EffectSelectDialog::instantiateSelectedPlugin(EffectChain* parent)
 
 void EffectSelectDialog::acceptSelection()
 {
-	if (m_currentSelection.isValid()) accept();
+	if (m_currentSelection.isValid()) { accept(); }
 }
 
 void EffectSelectDialog::rowChanged(const QModelIndex& idx, const QModelIndex&)
@@ -274,7 +353,7 @@ void EffectSelectDialog::rowChanged(const QModelIndex& idx, const QModelIndex&)
 	delete m_descriptionWidget;
 	m_descriptionWidget = nullptr;
 
-	const QModelIndex sourceIndex = m_model.mapToSource(idx);
+	const QModelIndex sourceIndex = m_model->mapToSource(idx);
 	QStandardItem* item = sourceIndex.isValid()
 		? m_sourceModel.itemFromIndex(sourceIndex) : nullptr;
 	const int keyIndex = (item != nullptr && item->data(Qt::UserRole).isValid())
@@ -282,6 +361,13 @@ void EffectSelectDialog::rowChanged(const QModelIndex& idx, const QModelIndex&)
 	m_currentSelection = (keyIndex >= 0
 		&& keyIndex < static_cast<int>(m_effectKeys.size()))
 		? m_effectKeys[keyIndex] : EffectKey();
+	if (m_buttonBox != nullptr)
+	{
+		if (auto* okBtn = m_buttonBox->button(QDialogButtonBox::Ok))
+		{
+			okBtn->setEnabled(m_currentSelection.isValid());
+		}
+	}
 	if (!m_currentSelection.desc) { return; }
 
 	m_descriptionWidget = new QWidget;
@@ -355,12 +441,12 @@ void EffectSelectDialog::updateSelection()
 	const auto findFirstSelectable = [&](auto&& self,
 		const QModelIndex& parent) -> QModelIndex
 	{
-		for (int row = 0; row < m_model.rowCount(parent); ++row)
+		for (int row = 0; row < m_model->rowCount(parent); ++row)
 		{
-			const QModelIndex index = m_model.index(row, 0, parent);
+			const QModelIndex index = m_model->index(row, 0, parent);
 			const QModelIndex child = self(self, index);
 			if (child.isValid()) return child;
-			if (m_model.flags(index) & Qt::ItemIsSelectable) return index;
+			if (m_model->flags(index) & Qt::ItemIsSelectable) return index;
 		}
 		return {};
 	};
@@ -375,11 +461,11 @@ void EffectSelectDialog::updateSelection()
 	for (QModelIndex parent = first.parent(); parent.isValid(); parent = parent.parent())
 		m_pluginList->expand(parent);
 
-	selection->select(first, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+	const bool changed = selection->currentIndex() != first;
 	selection->setCurrentIndex(first,
 		QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
 	m_pluginList->scrollTo(first);
-	rowChanged(first, QModelIndex());
+	if (!changed) { rowChanged(first, QModelIndex()); }
 }
 
 } // namespace mxm::gui

@@ -26,7 +26,6 @@
 
 #include <QComboBox>
 #include <QDialog>
-#include <QDialogButtonBox>
 #include <QDir>
 #include <QHash>
 #include <QHBoxLayout>
@@ -56,6 +55,7 @@
 #include "Song.h"
 #include "StringPairDrag.h"
 #include "TrackContainerView.h"
+#include "UiTheme.h"
 #include "WorkstationPaths.h"
 
 namespace mxm::gui
@@ -103,6 +103,7 @@ public:
 		topBar->addWidget(m_statusCombo);
 		layout->addLayout(topBar);
 		m_summaryLabel = new QLabel(this);
+		m_summaryLabel->setFont(theme::tabularMonoFont(theme::FontSizeCaption));
 		layout->addWidget(m_summaryLabel);
 
 		m_table = new QTableWidget(this);
@@ -116,6 +117,7 @@ public:
 		m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
 		m_table->setSelectionMode(QAbstractItemView::SingleSelection);
 		m_table->setAlternatingRowColors(true);
+		m_table->setAccessibleName(PluginBrowser::tr("Plugin catalog diagnostics table"));
 		m_table->verticalHeader()->hide();
 		for (int column = 0; column < 3; ++column)
 			m_table->horizontalHeader()->setSectionResizeMode(column, QHeaderView::ResizeToContents);
@@ -126,10 +128,13 @@ public:
 		auto* bottomBar = new QHBoxLayout();
 		auto* rescanBtn = new QPushButton(PluginBrowser::tr("Rescan Plugins"), this);
 		rescanBtn->setToolTip(PluginBrowser::tr("Re-scan all configured plugin search paths"));
+		rescanBtn->setAccessibleName(PluginBrowser::tr("Rescan plugins"));
 		auto* foldersBtn = new QPushButton(PluginBrowser::tr("Manage Folders..."), this);
 		foldersBtn->setToolTip(PluginBrowser::tr(
 			"Open Settings -> Paths to manage plugin search folders"));
+		foldersBtn->setAccessibleName(PluginBrowser::tr("Manage plugin folders"));
 		auto* closeBtn = new QPushButton(PluginBrowser::tr("Close"), this);
+		closeBtn->setAccessibleName(PluginBrowser::tr("Close plugin diagnostics"));
 		bottomBar->addWidget(rescanBtn);
 		bottomBar->addWidget(foldersBtn);
 		bottomBar->addStretch(1);
@@ -143,7 +148,7 @@ public:
 		connect(rescanBtn, &QPushButton::clicked, this, [] { PluginCatalog::instance().rescan(); });
 		connect(foldersBtn, &QPushButton::clicked, this, [this]
 		{
-			SetupDialog sd(SetupDialog::ConfigTab::PathsSettings);
+			SetupDialog sd(SetupDialog::ConfigTab::PathsSettings, this);
 			sd.exec();
 		});
 		connect(closeBtn, &QPushButton::clicked, this, &QDialog::accept);
@@ -176,10 +181,23 @@ private:
 		for (int row = 0; row < entries.size(); ++row)
 		{
 			const auto& e = entries[row];
+			const theme::SemanticState statusState =
+				e.status == PluginStatus::Available ? theme::SemanticState::Active :
+				e.status == PluginStatus::Unavailable ? theme::SemanticState::Warning :
+				theme::SemanticState::Error;
+			const QString statusText = QStringLiteral("[%1] %2")
+				.arg(theme::semanticStateCue(statusState), PluginCatalog::statusLabel(e.status));
 			const QString values[] = {e.name, PluginCatalog::formatLabel(e.format),
-				PluginCatalog::statusLabel(e.status), e.location, e.diagnostic};
+				statusText, e.location, e.diagnostic};
 			for (int column = 0; column < 5; ++column)
-				m_table->setItem(row, column, new QTableWidgetItem(values[column]));
+			{
+				auto* item = new QTableWidgetItem(values[column]);
+				if (column == 2)
+				{
+					item->setForeground(theme::semanticColor(statusState));
+				}
+				m_table->setItem(row, column, item);
+			}
 		}
 	}
 
@@ -207,23 +225,19 @@ QHash<QString, QString> catalogVendorLookup()
 }
 
 DescriptorPlugins collectDescriptorPlugins(const Plugin::Descriptor* desc,
-	const QHash<QString, QString>& vendors, const QString& nativeLabel,
-	bool sortKeys)
+	const QHash<QString, QString>& vendors, const QString& nativeLabel)
 {
 	DescriptorPlugins result;
 	const bool hasSubPlugins = desc->subPluginFeatures != nullptr;
 	if (hasSubPlugins)
 	{
 		desc->subPluginFeatures->listSubPluginKeys(desc, result.keys);
-		if (sortKeys)
-		{
-			std::sort(result.keys.begin(), result.keys.end(),
-				[](const Key& l, const Key& r)
-				{
-					return QString::compare(l.displayName(), r.displayName(),
-						Qt::CaseInsensitive) < 0;
-				});
-		}
+		std::sort(result.keys.begin(), result.keys.end(),
+			[](const Key& l, const Key& r)
+			{
+				return QString::compare(l.displayName(), r.displayName(),
+					Qt::CaseInsensitive) < 0;
+			});
 	}
 	else
 	{
@@ -289,6 +303,7 @@ PluginBrowser::PluginBrowser( QWidget * _parent ) :
 
 	m_statusLabel = new QLabel(m_view);
 	m_statusLabel->setWordWrap(true);
+	m_statusLabel->setFont(theme::tabularMonoFont(theme::FontSizeCaption));
 
 	m_descTree = new QTreeWidget( m_view );
 	m_descTree->setColumnCount( 1 );
@@ -347,9 +362,20 @@ void PluginBrowser::updateStatusSummary()
 	const int issues = catalog.diagnosticCount();
 	if (m_statusLabel)
 	{
-		m_statusLabel->setText(issues > 0
-			? tr("%1 plugins • %2 issue(s)").arg(avail).arg(issues)
-			: tr("%1 plugins available").arg(avail));
+		if (issues > 0)
+		{
+			m_statusLabel->setText(QStringLiteral("%1: %2")
+				.arg(theme::semanticStateCue(theme::SemanticState::Warning),
+					tr("%1 plugins • %2 issue(s)").arg(avail).arg(issues)));
+			m_statusLabel->setStyleSheet(QStringLiteral("color: %1;")
+				.arg(theme::cssColor(theme::semanticColor(theme::SemanticState::Warning))));
+		}
+		else
+		{
+			m_statusLabel->setText(tr("%1 plugins available").arg(avail));
+			m_statusLabel->setStyleSheet(QStringLiteral("color: %1;")
+				.arg(theme::cssColor(theme::textSecondary())));
+		}
 	}
 	if (m_diagButton)
 	{
@@ -428,26 +454,35 @@ void PluginBrowser::onFilterChanged( const QString & filter )
 	const auto applyFilter = [&](auto&& self, QTreeWidgetItem* item,
 		bool ancestorMatches) -> bool
 	{
-		const bool selfMatches = !filter.isEmpty()
-			&& (item->text(0).contains(filter, Qt::CaseInsensitive)
-				|| item->toolTip(0).contains(filter, Qt::CaseInsensitive));
-		const bool matchedByContainer = ancestorMatches || selfMatches;
 		auto* descWidget = static_cast<PluginDescWidget*>(
 			m_descTree->itemWidget(item, 0));
 		if (descWidget != nullptr)
 		{
-			const bool matches = filter.isEmpty() || matchedByContainer
+			const bool matches = filter.isEmpty() || ancestorMatches
 				|| descWidget->name().contains(filter, Qt::CaseInsensitive)
 				|| descWidget->toolTip().contains(filter, Qt::CaseInsensitive);
 			item->setHidden(!matches);
 			return matches;
 		}
 
+		// Match container titles only — avoid matching generic helper tooltips
+		// such as "Expand to show N related variants".
+		const bool selfMatches = !filter.isEmpty()
+			&& item->text(0).contains(filter, Qt::CaseInsensitive);
+		const bool matchedByContainer = ancestorMatches || selfMatches;
+
 		bool anyVisible = false;
 		for (int childIndex = 0; childIndex < item->childCount(); ++childIndex)
 			anyVisible |= self(self, item->child(childIndex), matchedByContainer);
 		item->setHidden(!anyVisible);
-		if (!filter.isEmpty() && anyVisible) { item->setExpanded(true); }
+		if (!filter.isEmpty() && anyVisible)
+		{
+			item->setExpanded(true);
+		}
+		else if (filter.isEmpty() && item->parent() != nullptr)
+		{
+			item->setExpanded(false);
+		}
 		return anyVisible;
 	};
 
@@ -497,7 +532,7 @@ void PluginBrowser::addPlugins()
 	for (const auto desc : descs)
 	{
 		const auto plugins =
-			plugin_tree::collectDescriptorPlugins(desc, vendors, nativeLabel, true);
+			plugin_tree::collectDescriptorPlugins(desc, vendors, nativeLabel);
 		if (!desc->subPluginFeatures)
 		{
 			addPlugin(plugins.keys.front(), mxmRoot);

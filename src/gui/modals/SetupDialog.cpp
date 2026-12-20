@@ -35,6 +35,7 @@
 #include <QScrollArea>
 #include <QSet>
 
+#include <algorithm>
 #include <vector>
 
 #include "AudioEngine.h"
@@ -44,6 +45,7 @@
 #include "MainWindow.h"
 #include "MidiSetupWidget.h"
 #include "MultiFolderDialog.h"
+#include "PluginCatalog.h"
 #include "ProjectJournal.h"
 #include "SetupDialog.h"
 #include "TabBar.h"
@@ -99,12 +101,24 @@ namespace
 QString appendUniqueCommaPaths(const QString& existingList, const QStringList& chosen)
 {
 	QStringList updated;
-	const QString existing = existingList.trimmed();
-	if (!existing.isEmpty()) { updated.append(existing); }
+	QSet<QString> seen;
+	const auto appendPath = [&](const QString& raw)
+	{
+		const QString trimmed = raw.trimmed();
+		if (trimmed.isEmpty()) { return; }
+		const QString converted = QDir::fromNativeSeparators(trimmed);
+		const QString key = WorkstationPaths::canonicalDedupeKey(converted);
+		if (seen.contains(key)) { return; }
+		seen.insert(key);
+		updated.append(converted);
+	};
+	for (const QString& part : existingList.split(QLatin1Char(','), Qt::SkipEmptyParts))
+	{
+		appendPath(part);
+	}
 	for (const QString& path : chosen)
 	{
-		const QString converted = QDir::fromNativeSeparators(path);
-		if (!updated.contains(converted)) { updated.append(converted); }
+		appendPath(path);
 	}
 	return updated.join(QLatin1Char(','));
 }
@@ -138,7 +152,8 @@ void appendAdditionalPaths(QListWidget* listWidget, LibraryCategory category,
 
 } // namespace
 
-SetupDialog::SetupDialog(ConfigTab tab_to_open) :
+SetupDialog::SetupDialog(ConfigTab tab_to_open, QWidget* parent) :
+	QDialog(parent),
 	m_tooltips(!settingInt("tooltips", "disabled")),
 	m_displayWaveform(settingInt("ui", "displaywaveform", "1") != 0),
 	m_printNoteLabels(settingInt("ui", "printnotelabels")),
@@ -383,6 +398,8 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 
 	auto autoSaveResetBtn = new QPushButton(embed::getIconPixmap("reload"), "", autoSaveBox);
 	autoSaveResetBtn->setFixedSize(32, 32);
+	autoSaveResetBtn->setToolTip(tr("Reset autosave interval to default"));
+	autoSaveResetBtn->setAccessibleName(tr("Reset autosave interval"));
 	connect(autoSaveResetBtn, SIGNAL(clicked()),
 		this, SLOT(resetAutoSave()));
 
@@ -598,6 +615,7 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 		this, SLOT(resetBufferSize()));
 	bufferSize_reset_btn->setToolTip(
 		tr("Reset to default value"));
+	bufferSize_reset_btn->setAccessibleName(tr("Reset buffer size to default"));
 
 	bufferSizeSubLayout->addWidget(bufferSize_reset_btn);
 	bufferSizeLayout->addLayout(bufferSizeSubLayout);
@@ -776,12 +794,15 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 		auto* pathEntryLayout = new QHBoxLayout(pathEntryGroupBox);
 
 		auto* lineEdit = new QLineEdit(value, pathEntryGroupBox);
+		lineEdit->setAccessibleName(caption);
 		connect(lineEdit, &QLineEdit::textChanged, this,
 			[&value](const QString& text) { value = text; });
 		pathEntryLayout->addWidget(lineEdit, 1);
 
 		auto* selectBtn = new QPushButton(embed::getIconPixmap(pixmap, 16, 16), "", pathEntryGroupBox);
 		selectBtn->setFixedSize(24, 24);
+		selectBtn->setToolTip(tr("Browse for %1").arg(caption));
+		selectBtn->setAccessibleName(tr("Browse %1").arg(caption));
 		connect(selectBtn, &QPushButton::clicked, this, [this, &value, lineEdit, browse] {
 			const QString chosen = browse(value);
 			if (!chosen.isEmpty()) { lineEdit->setText(chosen); }
@@ -855,9 +876,11 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 			auto* addBtn = new QPushButton(embed::getIconPixmap("add_folder", 14, 14), tr("Add Folders"), sectionBox);
 			addBtn->setCursor(Qt::PointingHandCursor);
 			addBtn->setToolTip(tr("Add additional %1 search directories").arg(WorkstationPaths::categoryLabel(cat)));
+			addBtn->setAccessibleName(tr("Add %1 folders").arg(WorkstationPaths::categoryLabel(cat)));
 			auto* removeBtn = new QPushButton(tr("Remove"), sectionBox);
 			removeBtn->setCursor(Qt::PointingHandCursor);
 			removeBtn->setToolTip(tr("Remove selected search root (files on disk are never deleted)"));
+			removeBtn->setAccessibleName(tr("Remove selected %1 folder").arg(WorkstationPaths::categoryLabel(cat)));
 			removeBtn->setEnabled(false);
 
 			headerRow->addWidget(addBtn);
@@ -876,7 +899,9 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 				sectionBox);
 			standardLbl->setWordWrap(true);
 			standardLbl->setStyleSheet(
-				QStringLiteral("color: %1; font-size: 10px;").arg(theme::textSecondary().name()));
+				QStringLiteral("color: %1; font-size: %2px;")
+					.arg(theme::cssColor(theme::textSecondary()))
+					.arg(theme::FontSizeCaption));
 			catLayout->addWidget(standardLbl);
 
 			auto* listWidget = new QListWidget(sectionBox);
@@ -888,8 +913,11 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 				auto* item = addAdditionalPathItem(listWidget, p);
 				if (!QFileInfo(p).isDir())
 				{
+					item->setText(QStringLiteral("[%1: %2] %3")
+						.arg(theme::semanticStateCue(theme::SemanticState::Warning),
+							tr("missing"), QDir::toNativeSeparators(p)));
 					item->setToolTip(tr("Directory currently unavailable on disk"));
-					item->setForeground(theme::bebopAmber());
+					item->setForeground(theme::semanticColor(theme::SemanticState::Warning));
 				}
 			}
 			m_additionalPathLists.insert(cat, listWidget);
@@ -930,7 +958,6 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 	pathsScroll->setWidgetResizable(true);
 
 	paths_layout->addWidget(pathsScroll, 1);
-	paths_layout->addStretch();
 
 	// Add all main widgets to the layout of the settings widget
 	// This is needed so that we automatically get the correct sizes.
@@ -995,11 +1022,6 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 	vlayout->addSpacing(10);
 	vlayout->addWidget(extras_w);
 	vlayout->addSpacing(10);
-
-	// Ensure that we cannot make the dialog smaller than it wants to be
-	setMinimumWidth(width());
-
-	show();
 }
 
 SetupDialog::~SetupDialog()
@@ -1058,16 +1080,18 @@ void SetupDialog::accept()
 	setStr("midi", "midiautoassign", m_assignableMidiDevices->currentText());
 	setBool("midi", "autoquantize", m_midiAutoQuantize);
 
-	ConfigManager::inst()->setWorkingDir(QDir::fromNativeSeparators(m_workingDir));
-	ConfigManager::inst()->setVSTDir(QDir::fromNativeSeparators(m_vstDir));
-	ConfigManager::inst()->setLADSPADir(QDir::fromNativeSeparators(m_ladspaDir));
-	ConfigManager::inst()->setSF2Dir(QDir::fromNativeSeparators(m_sf2Dir));
+	const QString previousVstDir = WorkstationPaths::canonicalDedupeKey(conf->vstDir());
+	const QString nextVstDir = QDir::fromNativeSeparators(m_vstDir);
+	conf->setWorkingDir(QDir::fromNativeSeparators(m_workingDir));
+	conf->setVSTDir(nextVstDir);
+	conf->setLADSPADir(QDir::fromNativeSeparators(m_ladspaDir));
+	conf->setSF2Dir(QDir::fromNativeSeparators(m_sf2Dir));
 #ifdef MXM_HAVE_FLUIDSYNTH
-	ConfigManager::inst()->setSF2File(m_sf2File);
+	conf->setSF2File(QDir::fromNativeSeparators(m_sf2File));
 #endif
-	ConfigManager::inst()->setGIGDir(QDir::fromNativeSeparators(m_gigDir));
-	ConfigManager::inst()->setThemeDir(QDir::fromNativeSeparators(m_themeDir));
-	ConfigManager::inst()->setBackgroundPicFile(m_backgroundPicFile);
+	conf->setGIGDir(QDir::fromNativeSeparators(m_gigDir));
+	conf->setThemeDir(QDir::fromNativeSeparators(m_themeDir));
+	conf->setBackgroundPicFile(QDir::fromNativeSeparators(m_backgroundPicFile));
 
 	// Tell all audio-settings-widgets to save their settings.
 	for (auto* widget : m_audioIfaceSetupWidgets)
@@ -1076,7 +1100,8 @@ void SetupDialog::accept()
 	}
 	// Tell all MIDI-settings-widgets to save their settings.
 	for (auto* widget : m_midiIfaceSetupWidgets) { widget->saveSettings(); }
-	// Persist workstation additional library & plugin search paths.
+	// Persist workstation additional library & plugin search paths in one batch.
+	QMap<LibraryCategory, QStringList> updatedPaths;
 	for (auto it = m_additionalPathLists.cbegin(); it != m_additionalPathLists.cend(); ++it)
 	{
 		QStringList updated;
@@ -1085,9 +1110,22 @@ void SetupDialog::accept()
 		{
 			updated.append(listWidget->item(i)->data(Qt::UserRole).toString());
 		}
-		WorkstationPaths::instance().setAdditionalPaths(it.key(), updated);
+		updatedPaths.insert(it.key(), updated);
 	}
-	ConfigManager::inst()->saveConfigFile();
+	const QList<LibraryCategory> changedCategories =
+		WorkstationPaths::instance().setAdditionalPathsBatch(updatedPaths, /*saveConfig=*/false);
+	conf->saveConfigFile();
+
+	const bool primaryVstDirChanged =
+		WorkstationPaths::canonicalDedupeKey(nextVstDir) != previousVstDir;
+	const int changedPluginCount = std::count_if(
+		changedCategories.cbegin(), changedCategories.cend(),
+		[](LibraryCategory cat) { return WorkstationPaths::isPluginCategory(cat); });
+	if (primaryVstDirChanged && changedPluginCount <= 1
+		&& !changedCategories.contains(LibraryCategory::Vst2))
+	{
+		PluginCatalog::instance().rescan(PluginFormat::Vst2);
+	}
 }
 
 // Performance settings slots.

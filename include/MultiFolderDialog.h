@@ -40,7 +40,7 @@ class QTreeView;
 namespace mxm::gui
 {
 
-//! Folder picker supporting ExtentendedSelection so multiple directories can
+//! Folder picker supporting ExtendedSelection so multiple directories can
 //! be added to a library/plugin index in one action.
 class MXM_EXPORT MultiFolderDialog : public QDialog
 {
