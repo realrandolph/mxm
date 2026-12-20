@@ -101,7 +101,8 @@ void LedCheckBox::paintEvent(QPaintEvent*)
 
 	const bool lit = model() && model()->value();
 	const QPointF ledCenter(LedSlotSize * 0.5, height() * 0.5);
-	theme::drawNeonDot(p, ledCenter, 3.6, m_ledColor, lit);
+	// Keep the halo inside the compact LED slot instead of clipping its sides.
+	theme::drawNeonDot(p, ledCenter, 3.6, m_ledColor, lit, 1.8);
 	// Non-color luminance/shape cue: bright center specular pip when ON, subtle hollow center when OFF.
 	if (lit)
 	{

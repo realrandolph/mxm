@@ -567,7 +567,9 @@ SubWindow* MainWindow::addWindowedWidget(QWidget *w, Qt::WindowFlags windowFlags
 void MainWindow::scheduleWorkspaceLayout()
 {
 	if (!m_autoTileWorkspace) { return; }
-	QTimer::singleShot(0, this, [this] { applyDefaultWorkspaceLayout(); });
+	QTimer::singleShot(0, this, [this] {
+		if (m_autoTileWorkspace) { applyDefaultWorkspaceLayout(); }
+	});
 }
 
 void MainWindow::applyDefaultWorkspaceLayout(bool revealDefaults)
@@ -639,7 +641,7 @@ void MainWindow::resetDefaultWorkspaceLayout()
 void MainWindow::showEvent(QShowEvent* se)
 {
 	QMainWindow::showEvent(se);
-	scheduleWorkspaceLayout();
+	if (m_autoTileWorkspace) { applyDefaultWorkspaceLayout(); }
 }
 
 void MainWindow::resizeEvent(QResizeEvent* re)

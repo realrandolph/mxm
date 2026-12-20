@@ -696,7 +696,6 @@ void MixerChannelView::updateHrtfUi()
 	}
 	if (enabled)
 	{
-		m_hrtfButton->setText(tr("HRTF %1").arg(theme::semanticStateCue(theme::SemanticState::Active)));
 		m_hrtfButton->setStyleSheet(hrtfOnStyle());
 		m_hrtfButton->setToolTip(tr("HRTF Binaural Monitoring: ON\n"
 			"Spatializing %1 surround output for stereo headphones.\n"
@@ -705,7 +704,6 @@ void MixerChannelView::updateHrtfUi()
 	}
 	else
 	{
-		m_hrtfButton->setText(tr("HRTF"));
 		m_hrtfButton->setStyleSheet(hrtfOffStyle());
 		m_hrtfButton->setToolTip(tr("HRTF Binaural Monitoring: OFF\n"
 			"Enable for headphone-accurate surround spatialization during playback."));

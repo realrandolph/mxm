@@ -359,32 +359,16 @@ void PluginBrowser::updateStatusSummary()
 {
 	const auto& catalog = PluginCatalog::instance();
 	const int avail = catalog.availableCount();
-	const int issues = catalog.diagnosticCount();
 	if (m_statusLabel)
 	{
-		if (issues > 0)
-		{
-			m_statusLabel->setText(QStringLiteral("%1: %2")
-				.arg(theme::semanticStateCue(theme::SemanticState::Warning),
-					tr("%1 plugins • %2 issue(s)").arg(avail).arg(issues)));
-			m_statusLabel->setStyleSheet(QStringLiteral("color: %1;")
-				.arg(theme::cssColor(theme::semanticColor(theme::SemanticState::Warning))));
-		}
-		else
-		{
-			m_statusLabel->setText(tr("%1 plugins available").arg(avail));
-			m_statusLabel->setStyleSheet(QStringLiteral("color: %1;")
-				.arg(theme::cssColor(theme::textSecondary())));
-		}
+		m_statusLabel->setText(tr("%1 plugins available").arg(avail));
+		m_statusLabel->setStyleSheet(QStringLiteral("color: %1;")
+			.arg(theme::cssColor(theme::textSecondary())));
 	}
 	if (m_diagButton)
 	{
-		m_diagButton->setToolTip(issues > 0
-			? tr("Plugin catalog: %1 issue(s) — open diagnostics").arg(issues)
-			: tr("View plugin catalog and scan diagnostics"));
-		m_diagButton->setAccessibleName(issues > 0
-			? tr("Open plugin catalog diagnostics (%1 issue(s))").arg(issues)
-			: tr("Open plugin catalog diagnostics"));
+		m_diagButton->setToolTip(tr("View plugin catalog and scan diagnostics"));
+		m_diagButton->setAccessibleName(tr("Open plugin catalog diagnostics"));
 	}
 }
 

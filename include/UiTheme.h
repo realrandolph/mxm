@@ -325,20 +325,21 @@ inline void drawNeonPath(QPainter& p, const QPainterPath& path, const QColor& co
 }
 
 //! Glowing status LED / diode with lush radial bloom when lit.
-inline void drawNeonDot(QPainter& p, const QPointF& center, qreal radius, const QColor& color, bool lit)
+inline void drawNeonDot(QPainter& p, const QPointF& center, qreal radius, const QColor& color, bool lit,
+	qreal haloScale = 3.2)
 {
 	p.save();
 	p.setRenderHint(QPainter::Antialiasing, true);
 	if (lit)
 	{
-		QRadialGradient halo(center, radius * 3.2);
+		QRadialGradient halo(center, radius * haloScale);
 		halo.setColorAt(0.0, withAlpha(color.lighter(125), 205));
 		halo.setColorAt(0.35, withAlpha(color, 115));
 		halo.setColorAt(0.68, withAlpha(color, 42));
 		halo.setColorAt(1.0, Qt::transparent);
 		p.setPen(Qt::NoPen);
 		p.setBrush(halo);
-		p.drawEllipse(center, radius * 3.2, radius * 3.2);
+		p.drawEllipse(center, radius * haloScale, radius * haloScale);
 
 		QRadialGradient core(center - QPointF(radius * 0.22, radius * 0.22), radius * 1.15);
 		core.setColorAt(0.0, color.lighter(185));
