@@ -25,7 +25,6 @@
 #include "MixerChannelView.h"
 
 #include <QActionGroup>
-#include <QCheckBox>
 #include <QFont>
 #include <QHBoxLayout>
 #include <QLineEdit>
@@ -47,6 +46,7 @@
 #include "GuiApplication.h"
 #include "Knob.h"
 #include "LcdWidget.h"
+#include "MainWindow.h"
 #include "mxm_math.h"
 #include "Mixer.h"
 #include "MixerView.h"
@@ -143,21 +143,45 @@ QString toolButtonStyle(const QColor& bg, const QColor& fg, const QColor& border
 		.arg(fontSize).arg(padding).arg(hover);
 }
 
-const QString kBadgeSurroundStyle = toolButtonStyle(
-	theme::withAlpha(theme::phosphorGreen(), 30), theme::phosphorGreen(),
-	theme::phosphorGreen(), theme::withAlpha(theme::phosphorGreen(), 50), 10, 6);
-const QString kBadgeMonoStyle = toolButtonStyle(
-	theme::recessedBg(), theme::textSecondary(), theme::hairlineBright(),
-	theme::hoverBg(), 10, 6);
-const QString kBadgeStereoStyle = toolButtonStyle(
-	theme::recessedBg(), theme::textPrimary(), theme::hairlineBright(),
-	theme::hoverBg(), 10, 6, theme::textPrimary(), theme::neonCyan());
-const QString kHrtfOnStyle = toolButtonStyle(
-	theme::withAlpha(theme::phosphorGreen(), 30), theme::phosphorGreen(),
-	theme::phosphorGreen(), theme::withAlpha(theme::phosphorGreen(), 50), 9, 5);
-const QString kHrtfOffStyle = toolButtonStyle(
-	theme::recessedBg(), theme::textPrimary(), theme::hairlineBright(),
-	theme::hoverBg(), 9, 5, theme::textPrimary(), theme::neonCyan());
+const QString& badgeSurroundStyle()
+{
+	static const QString s = toolButtonStyle(
+		theme::withAlpha(theme::phosphorGreen(), 30), theme::phosphorGreen(),
+		theme::phosphorGreen(), theme::withAlpha(theme::phosphorGreen(), 50), 10, 6);
+	return s;
+}
+
+const QString& badgeMonoStyle()
+{
+	static const QString s = toolButtonStyle(
+		theme::recessedBg(), theme::textSecondary(), theme::hairlineBright(),
+		theme::hoverBg(), 10, 6);
+	return s;
+}
+
+const QString& badgeStereoStyle()
+{
+	static const QString s = toolButtonStyle(
+		theme::recessedBg(), theme::textPrimary(), theme::hairlineBright(),
+		theme::hoverBg(), 10, 6, theme::textPrimary(), theme::neonCyan());
+	return s;
+}
+
+const QString& hrtfOnStyle()
+{
+	static const QString s = toolButtonStyle(
+		theme::withAlpha(theme::phosphorGreen(), 30), theme::phosphorGreen(),
+		theme::phosphorGreen(), theme::withAlpha(theme::phosphorGreen(), 50), 9, 5);
+	return s;
+}
+
+const QString& hrtfOffStyle()
+{
+	static const QString s = toolButtonStyle(
+		theme::recessedBg(), theme::textPrimary(), theme::hairlineBright(),
+		theme::hoverBg(), 9, 5, theme::textPrimary(), theme::neonCyan());
+	return s;
+}
 
 } // namespace
 
@@ -203,6 +227,7 @@ MixerChannelView::MixerChannelView(QWidget* parent, MixerView* mixerView, int ch
 	m_renameLineEdit->setFixedHeight(20);
 	m_renameLineEdit->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
 	m_renameLineEdit->setReadOnly(true);
+	m_renameLineEdit->setAccessibleName(tr("Mixer channel name"));
 	m_renameLineEdit->setAttribute(Qt::WA_TransparentForMouseEvents, true);
 	m_renameLineEdit->installEventFilter(this);
 
@@ -231,6 +256,7 @@ MixerChannelView::MixerChannelView(QWidget* parent, MixerView* mixerView, int ch
 	m_layoutBadge->setAutoRaise(false);
 	m_layoutBadge->setFixedHeight(18);
 	m_layoutBadge->setFocusPolicy(Qt::NoFocus);
+	m_layoutBadge->setAccessibleName(tr("Mixer channel layout"));
 	connect(m_layoutBadge, &QToolButton::clicked, this, &MixerChannelView::openChannelLayoutMenu);
 
 	if (isMasterChannel())
@@ -244,6 +270,7 @@ MixerChannelView::MixerChannelView(QWidget* parent, MixerView* mixerView, int ch
 		m_hrtfButton->setText(tr("HRTF"));
 		m_hrtfButton->setFixedHeight(18);
 		m_hrtfButton->setFocusPolicy(Qt::NoFocus);
+		m_hrtfButton->setAccessibleName(tr("HRTF binaural headphone monitoring"));
 		if (auto* engine = Engine::audioEngine())
 		{
 			m_hrtfButton->setChecked(engine->hrtfEnabled());
@@ -528,6 +555,7 @@ void MixerChannelView::renameFinished()
 
 	m_renameLineEdit->deselect();
 	m_renameLineEdit->setReadOnly(true);
+	m_renameLineEdit->setAccessibleName(tr("Mixer channel name"));
 	m_renameLineEdit->setAttribute(Qt::WA_TransparentForMouseEvents, true);
 
 	auto newName = m_renameLineEdit->text();
@@ -577,43 +605,14 @@ void MixerChannelView::randomizeColor()
 
 bool MixerChannelView::confirmRemoval(int index)
 {
-	// if config variable is set to false, there is no need for user confirmation
-	bool needConfirm = ConfigManager::inst()->value("ui", "mixerchanneldeletionwarning", "1").toInt();
-	if (!needConfirm) { return true; }
-
-	// is the channel is not in use, there is no need for user confirmation
 	if (!getGUI()->mixerView()->getMixer()->isChannelInUse(index)) { return true; }
 
-	QString messageRemoveTrack = tr("This Mixer Channel is being used.\n"
-									"Are you sure you want to remove this channel?\n\n"
-									"Warning: This operation can not be undone.");
-
-	QString messageTitleRemoveTrack = tr("Confirm removal");
-	QString askAgainText = tr("Don't ask again");
-	auto askAgainCheckBox = new QCheckBox(askAgainText, nullptr);
-	auto onCheckedStateChanged = [](auto state) {
-		// Invert button state, if it's checked we *shouldn't* ask again
-		ConfigManager::inst()->setValue("ui", "mixerchanneldeletionwarning", state != Qt::Unchecked ? "0" : "1");
-	};
-
-#if (QT_VERSION >= QT_VERSION_CHECK(6, 7, 0))
-	connect(askAgainCheckBox, &QCheckBox::checkStateChanged, onCheckedStateChanged);
-#else
-	connect(askAgainCheckBox, &QCheckBox::stateChanged, onCheckedStateChanged);
-#endif
-
-	QMessageBox mb;
-	mb.setText(messageRemoveTrack);
-	mb.setWindowTitle(messageTitleRemoveTrack);
-	mb.setIcon(QMessageBox::Warning);
-	mb.addButton(QMessageBox::Cancel);
-	mb.addButton(QMessageBox::Ok);
-	mb.setCheckBox(askAgainCheckBox);
-	mb.setDefaultButton(QMessageBox::Cancel);
-
-	int answer = mb.exec();
-
-	return answer == QMessageBox::Ok;
+	return MainWindow::confirmWithDontAskAgain(
+		this, "ui", "mixerchanneldeletionwarning",
+		tr("Confirm removal"),
+		tr("This Mixer Channel is being used.\n"
+			"Are you sure you want to remove this channel?\n\n"
+			"Warning: This operation can not be undone."));
 }
 
 void MixerChannelView::removeChannel()
@@ -676,8 +675,8 @@ void MixerChannelView::updateChannelLayoutUi()
 
 	const bool surround = layout.channels() > DEFAULT_CHANNELS;
 	const bool mono = layout.channels() == 1;
-	m_layoutBadge->setStyleSheet(surround ? kBadgeSurroundStyle
-		: (mono ? kBadgeMonoStyle : kBadgeStereoStyle));
+	m_layoutBadge->setStyleSheet(surround ? badgeSurroundStyle()
+		: (mono ? badgeMonoStyle() : badgeStereoStyle()));
 
 	updateHrtfUi();
 	updateGeometry();
@@ -697,7 +696,8 @@ void MixerChannelView::updateHrtfUi()
 	}
 	if (enabled)
 	{
-		m_hrtfButton->setStyleSheet(kHrtfOnStyle);
+		m_hrtfButton->setText(tr("HRTF %1").arg(theme::semanticStateCue(theme::SemanticState::Active)));
+		m_hrtfButton->setStyleSheet(hrtfOnStyle());
 		m_hrtfButton->setToolTip(tr("HRTF Binaural Monitoring: ON\n"
 			"Spatializing %1 surround output for stereo headphones.\n"
 			"Does not affect native surround project export.")
@@ -705,7 +705,8 @@ void MixerChannelView::updateHrtfUi()
 	}
 	else
 	{
-		m_hrtfButton->setStyleSheet(kHrtfOffStyle);
+		m_hrtfButton->setText(tr("HRTF"));
+		m_hrtfButton->setStyleSheet(hrtfOffStyle());
 		m_hrtfButton->setToolTip(tr("HRTF Binaural Monitoring: OFF\n"
 			"Enable for headphone-accurate surround spatialization during playback."));
 	}

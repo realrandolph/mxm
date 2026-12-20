@@ -59,6 +59,8 @@ LedCheckBox::LedCheckBox(const QString& txt, QWidget* parent,
 	, m_text(txt)
 	, m_legacyMode(legacyMode)
 {
+	if (!txt.isEmpty()) { setAccessibleName(txt); }
+	else if (!name.isEmpty()) { setAccessibleName(name); }
 	setLedColor(color);
 }
 
@@ -70,6 +72,7 @@ LedCheckBox::LedCheckBox(QWidget* parent, const QString& name, LedColor color, b
 void LedCheckBox::setText(const QString& s)
 {
 	m_text = s;
+	if (!s.isEmpty()) { setAccessibleName(s); }
 	onTextUpdated();
 }
 

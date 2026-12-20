@@ -37,6 +37,7 @@ class QMenu;
 namespace mxm
 {
 
+class IntModel;
 class Track;
 class Clip;
 
@@ -122,7 +123,7 @@ public:
 
 	//! @brief Create a menu for assigning/creating channels for this track.
 	//!
-	//! Currently instrument track and sample track supports it
+	//! Supported by tracks that return a mixerChannelModel() (instrument and sample tracks).
 	virtual QMenu* createMixerMenu(QString title, QString newMixerLabel);
 
 
@@ -133,6 +134,8 @@ public slots:
 
 
 protected:
+	//! @brief Mixer channel model for tracks routed to a mixer channel.
+	virtual IntModel* mixerChannelModel() { return nullptr; }
 	//! @brief Register that the model of this track View has changed.
 	void modelChanged() override;
 

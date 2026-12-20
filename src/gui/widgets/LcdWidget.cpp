@@ -159,25 +159,7 @@ void LcdWidget::paintEvent(QPaintEvent*)
 	p.drawText(textRect, flags, QString(m_numDigits, QLatin1Char('8')));
 
 	// Lush CRT/VFD neon phosphor bloom + sharp hot core numerals
-	if (!m_display.isEmpty())
-	{
-		if (enabled)
-		{
-			p.setPen(theme::withAlpha(glowColor, 46));
-			for (const QPointF& offset : {QPointF(-1.2, 0.0), QPointF(1.2, 0.0),
-				QPointF(0.0, -1.2), QPointF(0.0, 1.2)})
-			{
-				p.drawText(textRect.translated(offset.x(), offset.y()), flags, m_display);
-			}
-			p.setPen(theme::withAlpha(glowColor, 96));
-			for (const qreal dy : {0.6, -0.6})
-			{
-				p.drawText(textRect.translated(0.0, dy), flags, m_display);
-			}
-		}
-		p.setPen(enabled ? glowColor.lighter(128) : theme::textMuted());
-		p.drawText(textRect, flags, m_display);
-	}
+	theme::drawNeonText(p, textRect, flags, m_display, glowColor, enabled, true);
 
 	// Cockpit micro-legend below the bay
 	if (!m_label.isEmpty())
@@ -192,6 +174,7 @@ void LcdWidget::paintEvent(QPaintEvent*)
 void LcdWidget::setLabel(const QString& label)
 {
 	m_label = label;
+	if (!label.isEmpty() && accessibleName().isEmpty()) { setAccessibleName(label); }
 	updateSize();
 }
 
@@ -221,6 +204,7 @@ void LcdWidget::updateSize()
 void LcdWidget::initUi(const QString& name, const QString& style)
 {
 	setWindowTitle(name);
+	if (!name.isEmpty()) { setAccessibleName(name); }
 
 	m_phosphorColor = phosphorColorForStyle(style);
 	const bool compact = style.startsWith(QStringLiteral("11"));

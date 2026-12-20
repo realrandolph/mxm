@@ -38,6 +38,8 @@ CPULoadWidget::CPULoadWidget(QWidget* parent)
 {
 	setMinimumSize(minimumSizeHint());
 	setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+	setAccessibleName(tr("DSP load meter"));
+	setToolTip(tr("DSP total: 0%"));
 
 	connect(&m_updateTimer, &QTimer::timeout, this, &CPULoadWidget::updateCpuLoad);
 	m_updateTimer.start(100);
@@ -67,14 +69,8 @@ void CPULoadWidget::paintEvent(QPaintEvent*)
 	p.drawText(headerRect, Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("DSP"));
 
 	p.setFont(theme::tabularMonoFont(10, true));
-	p.setPen(theme::withAlpha(statusColor, 55));
-	p.drawText(headerRect.translated(-1.0, 0.0), Qt::AlignRight | Qt::AlignVCenter, QStringLiteral("%1%").arg(load));
-	p.drawText(headerRect.translated(1.0, 0.0), Qt::AlignRight | Qt::AlignVCenter, QStringLiteral("%1%").arg(load));
-	p.setPen(theme::withAlpha(statusColor, 110));
-	p.drawText(headerRect.translated(0, 0.6), Qt::AlignRight | Qt::AlignVCenter,
-		QStringLiteral("%1%").arg(load));
-	p.setPen(statusColor.lighter(128));
-	p.drawText(headerRect, Qt::AlignRight | Qt::AlignVCenter, QStringLiteral("%1%").arg(load));
+	theme::drawNeonText(p, headerRect, Qt::AlignRight | Qt::AlignVCenter,
+		QStringLiteral("%1%").arg(load), statusColor, true, false);
 
 	// Segmented glowing neon LED bar
 	constexpr int Segments = 16;

@@ -113,6 +113,8 @@ InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
 
 	// setup line edit for changing instrument track name
 	m_nameLineEdit = new QLineEdit;
+	m_nameLineEdit->setAccessibleName(tr("Instrument track name"));
+	m_nameLineEdit->setToolTip(tr("Instrument track name"));
 	connect( m_nameLineEdit, SIGNAL( textChanged( const QString& ) ),
 				this, SLOT( textChanged( const QString& ) ) );
 
@@ -138,7 +140,8 @@ InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
 	basicControlsLayout->setContentsMargins(0, 0, 0, 0);
 
 	const QFont labelFont = theme::microLegendFont(font(), 9, true);
-	const QString labelStyleSheet = QStringLiteral("color: #8f9db2; background: transparent;");
+	const QString labelStyleSheet = QStringLiteral("color: %1; background: transparent;")
+		.arg(theme::cssColor(theme::textSecondary()));
 	auto makeControlLabel = [&](const QString& text) {
 		auto* lbl = new QLabel(text, this);
 		lbl->setFont(labelFont);
@@ -245,6 +248,7 @@ InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
 	connect( saveSettingsBtn, SIGNAL(clicked()), this, SLOT(saveSettingsBtnClicked()));
 
 	saveSettingsBtn->setToolTip(tr("Save current instrument track settings in a preset file"));
+	saveSettingsBtn->setAccessibleName(tr("Save instrument preset"));
 
 	basicControlsLayout->addWidget(saveSettingsBtn, 0, 8);
 	basicControlsLayout->setAlignment(saveSettingsBtn, widgetAlignment);

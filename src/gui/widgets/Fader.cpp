@@ -83,6 +83,7 @@ Fader::Fader(FloatModel* model, const QString& name, QWidget* parent, bool model
 	}
 
 	setWindowTitle(name);
+	if (!name.isEmpty()) { setAccessibleName(name); }
 	// For now resize the widget to the size of the previous background image "fader_background.png" as it was found in the classic and default theme
 	constexpr QSize minimumSize(23, 116);
 	setMinimumSize(minimumSize);
@@ -700,8 +701,9 @@ void Fader::paintLevels(QPaintEvent* /*ev*/, QPainter& painter, bool linear)
 	// Warm amber-coral gradient makes the LFE channel immediately recognizable.
 	QLinearGradient lfeGrad(0, clipStartYCoord, 0, okEndYCoord);
 	lfeGrad.setColorAt(0, m_peakClip);
-	lfeGrad.setColorAt(mapBetweenClipAndOk.map(mappedWarnStart), QColor(0xff, 0x7a, 0x3b));
-	lfeGrad.setColorAt(1, QColor(0xf0, 0x9c, 0x1a));
+	lfeGrad.setColorAt(mapBetweenClipAndOk.map(mappedWarnStart),
+		theme::blendColor(theme::bebopAmber(), theme::signalRed(), 0.35));
+	lfeGrad.setColorAt(1, theme::bebopAmber());
 
 	// Contiguous gapless channel slices inside the unified black bay
 	const auto channelSlotRect = [&](int ch) -> QRect {
@@ -764,7 +766,7 @@ void Fader::paintLevels(QPaintEvent* /*ev*/, QPainter& painter, bool linear)
 	// Crisp 1px theme-matching hairline dividers separating adjacent channel bars
 	if (channelCount > 1)
 	{
-		const QColor dividerColor(0x1e, 0x27, 0x36);
+		const QColor dividerColor = theme::hairline();
 		for (int ch = 1; ch < channelCount; ++ch)
 		{
 			const int divX = bayRect.x() + (ch * bayRect.width()) / channelCount;

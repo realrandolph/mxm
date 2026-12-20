@@ -30,6 +30,7 @@
 
 #include "GuiApplication.h"
 #include "MainWindow.h"
+#include "UiTheme.h"
 
 namespace mxm::gui
 {
@@ -43,6 +44,7 @@ SimpleTextFloat::SimpleTextFloat() :
 	setLayout(layout);
 
 	m_textLabel = new QLabel(this);
+	m_textLabel->setFont(theme::tabularMonoFont(theme::FontSizeCaption));
 	layout->addWidget(m_textLabel);
 
 	m_showTimer = new QTimer(this);

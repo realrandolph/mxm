@@ -67,6 +67,11 @@ public:
 
 	//! Creates the shared recording-status overlay shown inside an editor.
 	static QLabel* createRecordingStatusOverlay(QWidget* parent);
+	//! Updates visibility, text, and centered placement of an editor recording overlay.
+	static void updateRecordingOverlay(QLabel* overlay, QWidget* host);
+	//! Warning confirmation dialog with a persisted "Don't ask again" checkbox.
+	static bool confirmWithDontAskAgain(QWidget* parent, const char* configClass,
+		const char* configKey, const QString& title, const QString& message);
 	//! HTML describing the current recording session, including the stop binding.
 	QString recordingStatusText() const;
 

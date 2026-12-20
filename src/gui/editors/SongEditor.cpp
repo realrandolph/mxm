@@ -81,6 +81,7 @@ public:
 		setCursor(Qt::PointingHandCursor);
 		setAttribute(Qt::WA_Hover, true);
 		setFixedSize(66, 48);
+		setAccessibleName(tr("Restore default workspace layout"));
 		setToolTip(tr("Restore default workspace layout (Ctrl+Shift+0)\n"
 			"Tiles Song Editor and Mixer while keeping other open windows on top."));
 	}
@@ -94,11 +95,12 @@ protected:
 
 		const bool hovered = underMouse();
 		const bool pressed = isDown();
+		const bool focused = hasFocus();
 		const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
 
 		// Console bay background matching adjacent telemetry bay
 		p.setPen(Qt::NoPen);
-		p.setBrush(pressed ? theme::recessedBg() : (hovered ? theme::surfaceBg() : QColor(0x13, 0x18, 0x22)));
+		p.setBrush(pressed ? theme::recessedBg() : (hovered ? theme::surfaceBg() : theme::chassisBg()));
 		p.drawRoundedRect(r, 4.0, 4.0);
 
 		if (hovered || pressed)
@@ -110,9 +112,12 @@ protected:
 			p.drawRoundedRect(r, 4.0, 4.0);
 		}
 
-		// Crisp border (glowing cyan on hover/press)
+		// Crisp border (focus/hover/press semantic ring)
 		p.setBrush(Qt::NoBrush);
-		p.setPen(QPen((hovered || pressed) ? theme::neonCyan() : QColor(0x25, 0x30, 0x44), 1.0));
+		const QColor borderColor = focused
+			? theme::semanticColor(theme::SemanticState::Focus)
+			: ((hovered || pressed) ? theme::neonCyan() : theme::hairline());
+		p.setPen(QPen(borderColor, 1.0));
 		p.drawRoundedRect(r, 4.0, 4.0);
 
 		// Crisp 2-pane studio layout wireframe icon (Song Editor top + Mixer bottom)
@@ -1121,6 +1126,7 @@ SongEditorWindow::SongEditorWindow(Song* song) :
 	snapToolBar->addAction( m_setProportionalSnapAction );
 
 	snapToolBar->addSeparator();
+	m_snapSizeLabel->setFont(theme::tabularMonoFont(theme::FontSizeCaption));
 	snapToolBar->addWidget( m_snapSizeLabel );
 
 	connect(song, SIGNAL(projectLoaded()), this, SLOT(adjustUiAfterProjectLoad()));
@@ -1201,15 +1207,20 @@ void SongEditorWindow::updateRecordingStatus()
 {
 	auto* song = Engine::getSong();
 	if (!song || !m_recordingOverlay || !m_sessionRecordAction) { return; }
-	song->recording().service();
 	const auto armed = song->recording().armedCount() > 0;
 	const auto active = song->recording().isActive();
 	const auto recording = song->recording().isCapturing();
 	const auto canRecordOrStop = armed || active;
-	m_sessionRecordAction->setEnabled(canRecordOrStop);
+	if (m_sessionRecordAction->isEnabled() != canRecordOrStop)
+	{
+		m_sessionRecordAction->setEnabled(canRecordOrStop);
+	}
 	if (m_sessionRecordButton)
 	{
-		m_sessionRecordButton->setEnabled(canRecordOrStop);
+		if (m_sessionRecordButton->isEnabled() != canRecordOrStop)
+		{
+			m_sessionRecordButton->setEnabled(canRecordOrStop);
+		}
 		const bool recordingChanged = m_sessionRecordButton->property("recording").toBool() != recording;
 		if (m_sessionRecordButton->property("armed").toBool() != armed || recordingChanged)
 		{
@@ -1220,16 +1231,11 @@ void SongEditorWindow::updateRecordingStatus()
 			m_sessionRecordButton->setDown(recording);
 		}
 	}
-	m_sessionRecordAction->setToolTip(active ? tr("Stop recording") : armed ?
+	const QString tip = active ? tr("Stop recording") : armed ?
 		tr("Record armed tracks now. Right-click for countdown or input-trigger options.") :
-		tr("Arm one or more tracks before recording."));
-	m_recordingOverlay->setVisible(active);
-	if (!active) { return; }
-
-	m_recordingOverlay->setText(getGUI()->mainWindow()->recordingStatusText());
-	m_recordingOverlay->adjustSize();
-	m_recordingOverlay->move(m_editor->rect().center() - m_recordingOverlay->rect().center());
-	m_recordingOverlay->raise();
+		tr("Arm one or more tracks before recording.");
+	if (m_sessionRecordAction->toolTip() != tip) { m_sessionRecordAction->setToolTip(tip); }
+	MainWindow::updateRecordingOverlay(m_recordingOverlay, m_editor);
 }
 
 

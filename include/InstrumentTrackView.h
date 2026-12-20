@@ -70,11 +70,9 @@ public:
 		return m_midiMenu;
 	}
 
-	// Create a menu for assigning/creating channels for this track
-	QMenu * createMixerMenu( QString title, QString newMixerLabel ) override;
-
 
 protected:
+	IntModel* mixerChannelModel() override { return model()->mixerChannelModel(); }
 	void modelChanged() override;
 	void dragEnterEvent( QDragEnterEvent * _dee ) override;
 	void dropEvent( QDropEvent * _de ) override;
@@ -90,12 +88,6 @@ private slots:
 	void midiInSelected();
 	void midiOutSelected();
 	void midiConfigChanged();
-
-	//! @brief Assign a specific mixer Channel for this track
-	void assignMixerLine(int channelIndex);
-
-	//! @brief Create and assign a new mixer Channel for this track
-	void createMixerLine();
 
 	void handleConfigChange(QString cls, QString attr, QString value);
 	

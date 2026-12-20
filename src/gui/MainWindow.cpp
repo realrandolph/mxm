@@ -28,6 +28,7 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QCheckBox>
 #include <QCloseEvent>
 #include <QCoreApplication>
 #include <QHBoxLayout>
@@ -83,6 +84,7 @@
 #include "TextFloat.h"
 #include "ToolButton.h"
 #include "ToolPlugin.h"
+#include "UiTheme.h"
 #include "VersionedSaveDialog.h"
 
 #include "mxmversion.h"
@@ -1384,10 +1386,63 @@ QLabel* MainWindow::createRecordingStatusOverlay(QWidget* parent)
 	overlay->setAlignment(Qt::AlignCenter);
 	overlay->setTextFormat(Qt::RichText);
 	overlay->setStyleSheet(QStringLiteral(
-		"QLabel#recordingCountdown { color: white; background: rgba(18,18,18,210); "
-		"border: 2px solid #d32f2f; border-radius: 12px; padding: 16px 32px; }"));
+		"QLabel#recordingCountdown { color: %1; background: %2; "
+		"border: 2px solid %3; border-radius: 12px; padding: 16px 32px; }")
+		.arg(theme::cssColor(theme::textPrimary()),
+			theme::cssColor(theme::withAlpha(theme::voidBg(), 220)),
+			theme::cssColor(theme::signalRed())));
 	overlay->hide();
 	return overlay;
+}
+
+
+void MainWindow::updateRecordingOverlay(QLabel* overlay, QWidget* host)
+{
+	auto* song = Engine::getSong();
+	if (!song || !overlay || !host) { return; }
+	const bool active = song->recording().isActive();
+	overlay->setVisible(active);
+	if (!active) { return; }
+
+	const QString html = getGUI()->mainWindow()->recordingStatusText();
+	if (overlay->text() != html)
+	{
+		overlay->setText(html);
+		overlay->adjustSize();
+	}
+	overlay->move(host->rect().center() - overlay->rect().center());
+	overlay->raise();
+}
+
+
+bool MainWindow::confirmWithDontAskAgain(QWidget* parent, const char* configClass,
+	const char* configKey, const QString& title, const QString& message)
+{
+	if (!ConfigManager::inst()->value(configClass, configKey, "1").toInt())
+	{
+		return true;
+	}
+
+	auto* askAgainCheckBox = new QCheckBox(tr("Don't ask again"), nullptr);
+	const auto onCheckedStateChanged = [configClass, configKey](auto state) {
+		ConfigManager::inst()->setValue(configClass, configKey,
+			state != Qt::Unchecked ? "0" : "1");
+	};
+#if (QT_VERSION >= QT_VERSION_CHECK(6, 7, 0))
+	QObject::connect(askAgainCheckBox, &QCheckBox::checkStateChanged, onCheckedStateChanged);
+#else
+	QObject::connect(askAgainCheckBox, &QCheckBox::stateChanged, onCheckedStateChanged);
+#endif
+
+	QMessageBox mb(parent);
+	mb.setText(message);
+	mb.setWindowTitle(title);
+	mb.setIcon(QMessageBox::Warning);
+	mb.addButton(QMessageBox::Cancel);
+	mb.addButton(QMessageBox::Ok);
+	mb.setCheckBox(askAgainCheckBox);
+	mb.setDefaultButton(QMessageBox::Cancel);
+	return mb.exec() == QMessageBox::Ok;
 }
 
 
@@ -1433,14 +1488,16 @@ QString MainWindow::recordingStatusText() const
 	if (stopHint.isEmpty()) { stopHint = tr("STOP"); }
 
 	const auto escapedText = text.toHtmlEscaped();
-	const auto tickColor = tick ? QStringLiteral("#ff5252") : QStringLiteral("#858585");
+	const auto tickColor = theme::cssColor(tick ? theme::signalRed() : theme::textSecondary());
 	const auto tickGlyph = tick ? QStringLiteral("●") : QStringLiteral("○");
 	return QStringLiteral(
-		"<div style='font-size:64pt;font-weight:bold;color:white'>%1 "
+		"<div style='font-size:64pt;font-weight:bold;color:%6'>%1 "
 		"<span style='font-size:42pt;color:%2'>%3</span></div>"
-		"<div style='font-size:11pt;font-weight:normal;color:#dddddd;margin-top:8px'>"
+		"<div style='font-size:11pt;font-weight:normal;color:%7;margin-top:8px'>"
 		"%4&nbsp;&nbsp;&nbsp; %5</div>")
-		.arg(escapedText, tickColor, tickGlyph, tr("METRONOME"), stopHint);
+		.arg(escapedText, tickColor, tickGlyph, tr("METRONOME"), stopHint,
+			theme::cssColor(theme::textPrimary()),
+			theme::cssColor(theme::textSecondary()));
 }
 
 

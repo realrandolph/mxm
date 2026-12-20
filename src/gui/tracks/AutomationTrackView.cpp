@@ -48,6 +48,7 @@
 #include "Song.h"
 #include "StringPairDrag.h"
 #include "TrackLabelButton.h"
+#include "UiTheme.h"
 
 namespace mxm::gui
 {
@@ -87,7 +88,9 @@ AutomationTrackView::AutomationTrackView( AutomationTrack * _at, TrackContainerV
 	m_targetHint = new QLabel(tr("Drop a\nparameter"), targetSlot);
 	m_targetHint->setAlignment(Qt::AlignCenter);
 	m_targetHint->setAcceptDrops(false);
-	m_targetHint->setStyleSheet("QLabel { color: #9baac0; font-size: 9px; background: transparent; }");
+	m_targetHint->setStyleSheet(QStringLiteral(
+		"QLabel { color: %1; font-size: %2px; background: transparent; }")
+		.arg(theme::cssColor(theme::textSecondary())).arg(theme::FontSizeMicro));
 	m_targetHint->setAccessibleName(tr("Automation target assignment hint"));
 	m_targetHint->setToolTip(tr("Hold %1 and drag an automatable parameter from any track or plugin onto this automation track to assign it.").arg(UI_COPY_KEY));
 	m_targetHint->show();
@@ -234,8 +237,8 @@ void AutomationTrackView::updateTargetDisplay()
 	}
 	m_targetAssigned = hasTarget;
 
-	m_targetKnob->setVisible(canShowKnob);
-	m_targetHint->setVisible(!canShowKnob);
+	if (m_targetKnob->isVisible() != canShowKnob) { m_targetKnob->setVisible(canShowKnob); }
+	if (m_targetHint->isVisible() != !canShowKnob) { m_targetHint->setVisible(!canShowKnob); }
 
 	if (hasTarget)
 	{
@@ -254,13 +257,16 @@ void AutomationTrackView::updateTargetDisplay()
 		{
 			m_targetKnob->setAccessibleDescription(path);
 		}
-		m_targetHint->setText(tr("Assigned"));
-		m_targetHint->setToolTip(tip);
+		const QString assignedText = tr("Assigned");
+		if (m_targetHint->text() != assignedText) { m_targetHint->setText(assignedText); }
+		if (m_targetHint->toolTip() != tip) { m_targetHint->setToolTip(tip); }
 	}
 	else
 	{
-		m_targetHint->setText(tr("Drop a\nparameter"));
-		m_targetHint->setToolTip(tr("Hold %1 and drag an automatable parameter from any track or plugin onto this automation track to assign it.").arg(UI_COPY_KEY));
+		const QString dropText = tr("Drop a\nparameter");
+		const QString dropTip = tr("Hold %1 and drag an automatable parameter from any track or plugin onto this automation track to assign it.").arg(UI_COPY_KEY);
+		if (m_targetHint->text() != dropText) { m_targetHint->setText(dropText); }
+		if (m_targetHint->toolTip() != dropTip) { m_targetHint->setToolTip(dropTip); }
 	}
 }
 

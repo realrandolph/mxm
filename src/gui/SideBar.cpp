@@ -60,6 +60,7 @@ public:
 		setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 		setCursor(Qt::PointingHandCursor);
 		setToolTip(label);
+		setAccessibleName(label);
 	}
 
 	QSize sizeHint() const override
@@ -111,6 +112,12 @@ protected:
 		{
 			theme::drawRoundedRect(p, r, 4.0, theme::surfaceBg(),
 				QPen(theme::hairlineBright(), 1.0));
+		}
+
+		if (hasFocus())
+		{
+			theme::drawRoundedRect(p, r.adjusted(-1.0, -1.0, 1.0, 1.0), 5.0, Qt::NoBrush,
+				QPen(theme::semanticColor(theme::SemanticState::Focus), 1.0));
 		}
 
 		// Draw upright icon

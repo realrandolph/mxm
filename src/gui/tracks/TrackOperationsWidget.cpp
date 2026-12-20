@@ -24,12 +24,10 @@
 
 #include "TrackOperationsWidget.h"
 
-#include <QCheckBox>
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QLineEdit>
 #include <QMenu>
-#include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPushButton>
@@ -42,6 +40,7 @@
 #include "embed.h"
 #include "Engine.h"
 #include "InstrumentTrackView.h"
+#include "MainWindow.h"
 #include "mxm_math.h"
 #include "KeyboardShortcuts.h"
 #include "Song.h"
@@ -86,6 +85,7 @@ TrackOperationsWidget::TrackOperationsWidget(TrackView* parent)
 	m_trackOps->setFocusPolicy( Qt::NoFocus );
 	m_trackOps->setMenu( toMenu );
 	m_trackOps->setToolTip(tr("Actions"));
+	m_trackOps->setAccessibleName(tr("Track actions"));
 	m_trackOps->setCursor(Qt::PointingHandCursor);
 
 	m_muteBtn = new AutomatableButton(operationsWidget, tr("Mute"));
@@ -125,36 +125,12 @@ void TrackOperationsWidget::paintEvent(QPaintEvent*)
 
 bool TrackOperationsWidget::confirmRemoval()
 {
-	bool needConfirm = ConfigManager::inst()->value("ui", "trackdeletionwarning", "1").toInt();
-	if (!needConfirm){ return true; }
-	
-	QString messageRemoveTrack = tr("After removing a track, it can not "
-					"be recovered. Are you sure you want to remove track \"%1\"?")
-					.arg(m_trackView->getTrack()->name());
-	QString messageTitleRemoveTrack = tr("Confirm removal");
-	QString askAgainText = tr("Don't ask again");
-	auto askAgainCheckBox = new QCheckBox(askAgainText, nullptr);
-	auto onCheckedStateChanged = [](auto state){
-		// Invert button state, if it's checked we *shouldn't* ask again
-		ConfigManager::inst()->setValue("ui", "trackdeletionwarning", state != Qt::Unchecked ? "0" : "1");
-	};
-
-#if (QT_VERSION >= QT_VERSION_CHECK(6, 7, 0))
-	connect(askAgainCheckBox, &QCheckBox::checkStateChanged, onCheckedStateChanged);
-#else
-	connect(askAgainCheckBox, &QCheckBox::stateChanged, onCheckedStateChanged);
-#endif
-
-	QMessageBox mb;
-	mb.setText(messageRemoveTrack);
-	mb.setWindowTitle(messageTitleRemoveTrack);
-	mb.setIcon(QMessageBox::Warning);
-	mb.addButton(QMessageBox::Cancel);
-	mb.addButton(QMessageBox::Ok);
-	mb.setCheckBox(askAgainCheckBox);
-	mb.setDefaultButton(QMessageBox::Cancel);
-
-	return mb.exec() == QMessageBox::Ok;
+	return MainWindow::confirmWithDontAskAgain(
+		this, "ui", "trackdeletionwarning",
+		tr("Confirm removal"),
+		tr("After removing a track, it can not "
+			"be recovered. Are you sure you want to remove track \"%1\"?")
+			.arg(m_trackView->getTrack()->name()));
 }
 
 

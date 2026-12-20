@@ -29,7 +29,6 @@
 
 #include <QApplication>
 #include <QHBoxLayout>
-#include <QMenu>
 #include <QProgressBar>
 #include <QSpacerItem>
 #include <QVBoxLayout>
@@ -41,8 +40,6 @@
 #include "embed.h"
 #include "Engine.h"
 #include "FadeButton.h"
-#include "Mixer.h"
-#include "MixerView.h"
 #include "GuiApplication.h"
 #include "Knob.h"
 #include "RecordButton.h"
@@ -52,6 +49,7 @@
 #include "StringPairDrag.h"
 #include "TrackContainerView.h"
 #include "TrackLabelButton.h"
+#include "UiTheme.h"
 
 
 namespace mxm::gui
@@ -108,9 +106,12 @@ SampleTrackView::SampleTrackView( SampleTrack * _t, TrackContainerView* tcv ) :
 	m_inputLevelMeter->setFixedSize(TRACK_AUX_SLOT_WIDTH - 2, 8);
 	m_inputLevelMeter->setToolTip(tr("Audio input level"));
 	m_inputLevelMeter->setAccessibleName(tr("Audio input level"));
-	m_inputLevelMeter->setStyleSheet(
-		"QProgressBar { border: 1px solid #283344; border-radius: 2px; background: #0d1118; }"
-		"QProgressBar::chunk { background-color: #1ee68c; border-radius: 1px; }");
+	m_inputLevelMeter->setStyleSheet(QStringLiteral(
+		"QProgressBar { border: 1px solid %1; border-radius: 2px; background: %2; }"
+		"QProgressBar::chunk { background-color: %3; border-radius: 1px; }")
+		.arg(theme::cssColor(theme::hairline()),
+			theme::cssColor(theme::recessedBg()),
+			theme::cssColor(theme::phosphorGreen())));
 	meterSlotLayout->addWidget(m_inputLevelMeter, 0, Qt::AlignCenter);
 
 	auto masterLayout = new QVBoxLayout(getTrackSettingsWidget());
@@ -165,44 +166,6 @@ SampleTrackView::~SampleTrackView()
 	}
 	m_window = nullptr;
 }
-
-
-
-//FIXME: This is identical to InstrumentTrackView::createMixerMenu
-QMenu * SampleTrackView::createMixerMenu(QString title, QString newMixerLabel)
-{
-	int channelIndex = model()->mixerChannelModel()->value();
-
-	MixerChannel *mixerChannel = Engine::mixer()->mixerChannel(channelIndex);
-
-	// If title allows interpolation, pass channel index and name
-	if (title.contains("%2"))
-	{
-		title = title.arg(channelIndex).arg(mixerChannel->m_name);
-	}
-
-	auto mixerMenu = new QMenu(title);
-
-	mixerMenu->addAction(newMixerLabel, this, SLOT(createMixerLine()));
-	mixerMenu->addSeparator();
-
-	for (int i = 0; i < Engine::mixer()->numChannels(); ++i)
-	{
-		MixerChannel * currentChannel = Engine::mixer()->mixerChannel(i);
-
-		if (currentChannel != mixerChannel)
-		{
-			const auto index = currentChannel->index();
-			QString label = tr("%1: %2").arg(index).arg(currentChannel->m_name);
-			mixerMenu->addAction(label, [this, index](){
-				assignMixerLine(index);
-			});
-		}
-	}
-
-	return mixerMenu;
-}
-
 
 
 
@@ -264,27 +227,6 @@ void SampleTrackView::dropEvent(QDropEvent *de)
 
 
 
-
-void SampleTrackView::createMixerLine()
-{
-	int channelIndex = getGUI()->mixerView()->addNewChannel();
-	auto channel = Engine::mixer()->mixerChannel(channelIndex);
-
-	channel->m_name = getTrack()->name();
-	channel->setColor(getTrack()->color());
-
-	assignMixerLine(channelIndex);
-}
-
-
-
-
-void SampleTrackView::assignMixerLine(int channelIndex)
-{
-	model()->mixerChannelModel()->setValue(channelIndex);
-
-	getGUI()->mixerView()->setCurrentMixerChannel(channelIndex);
-}
 
 void SampleTrackView::corruptStateUpdate()
 {

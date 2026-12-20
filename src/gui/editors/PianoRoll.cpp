@@ -5387,6 +5387,8 @@ PianoRollWindow::PianoRollWindow() :
 	m_fileToolsButton = new QToolButton(m_toolBar);
 	m_fileToolsButton->setIcon(embed::getIconPixmap("file"));
 	m_fileToolsButton->setPopupMode(QToolButton::InstantPopup);
+	m_fileToolsButton->setToolTip(tr("MIDI clip import and export"));
+	m_fileToolsButton->setAccessibleName(tr("MIDI clip file actions"));
 
 	// Import / export
 	auto importAction = new QAction(embed::getIconPixmap("project_import"), tr("Import clip"), m_fileToolsButton);
@@ -5430,6 +5432,8 @@ PianoRollWindow::PianoRollWindow() :
 	auto noteToolsButton = new QToolButton(m_toolBar);
 	noteToolsButton->setIcon(embed::getIconPixmap("tool"));
 	noteToolsButton->setPopupMode(QToolButton::InstantPopup);
+	noteToolsButton->setToolTip(tr("Note processing and editing tools"));
+	noteToolsButton->setAccessibleName(tr("Note tools"));
 
 	auto glueAction = new QAction(embed::getIconPixmap("glue"), tr("Glue"), noteToolsButton);
 	connect(glueAction, SIGNAL(triggered()), m_editor, SLOT(glueNotes()));
@@ -5536,6 +5540,7 @@ PianoRollWindow::PianoRollWindow() :
 	m_clearGhostButton = new QPushButton( m_toolBar );
 	m_clearGhostButton->setIcon( embed::getIconPixmap( "clear_ghost_note" ) );
 	m_clearGhostButton->setToolTip( tr( "Clear ghost notes" ) );
+	m_clearGhostButton->setAccessibleName( tr( "Clear ghost notes" ) );
 	m_clearGhostButton->setEnabled( false );
 	connect( m_clearGhostButton, SIGNAL(clicked()), m_editor, SLOT(clearGhostClip()));
 	connect( m_editor, SIGNAL(ghostClipSet(bool)), this, SLOT(ghostClipSet(bool)));
@@ -6007,17 +6012,7 @@ void PianoRollWindow::updateStepRecordingIcon()
 
 void PianoRollWindow::updateRecordingStatus()
 {
-	auto* song = Engine::getSong();
-	if (!song || !m_recordingOverlay) { return; }
-	song->recording().service();
-	const auto active = song->recording().isActive();
-	m_recordingOverlay->setVisible(active);
-	if (!active) { return; }
-
-	m_recordingOverlay->setText(getGUI()->mainWindow()->recordingStatusText());
-	m_recordingOverlay->adjustSize();
-	m_recordingOverlay->move(m_editor->rect().center() - m_recordingOverlay->rect().center());
-	m_recordingOverlay->raise();
+	MainWindow::updateRecordingOverlay(m_recordingOverlay, m_editor);
 }
 
 

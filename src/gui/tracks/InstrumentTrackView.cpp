@@ -49,9 +49,7 @@
 #include "MidiClient.h"
 #include "MidiCCRackView.h"
 #include "MidiPortMenu.h"
-#include "Mixer.h"
 #include "MixerChannelLcdSpinBox.h"
-#include "MixerView.h"
 #include "RecordButton.h"
 #include "Song.h"
 #include "TrackLabelButton.h"
@@ -246,29 +244,6 @@ InstrumentTrackWindow* InstrumentTrackView::topLevelInstrumentTrackWindow()
 
 
 
-void InstrumentTrackView::createMixerLine()
-{
-	int channelIndex = getGUI()->mixerView()->addNewChannel();
-	auto channel = Engine::mixer()->mixerChannel(channelIndex);
-
-	channel->m_name = getTrack()->name();
-	channel->setColor(getTrack()->color());
-
-	assignMixerLine(channelIndex);
-}
-
-
-
-
-void InstrumentTrackView::assignMixerLine(int channelIndex)
-{
-	model()->mixerChannelModel()->setValue( channelIndex );
-
-	getGUI()->mixerView()->setCurrentMixerChannel(channelIndex);
-}
-
-
-
 InstrumentTrackWindow * InstrumentTrackView::getInstrumentTrackWindow()
 {
 	if (!m_window)
@@ -397,41 +372,6 @@ void InstrumentTrackView::updateRecordingControls()
 
 
 
-
-//FIXME: This is identical to SampleTrackView::createMixerMenu
-QMenu * InstrumentTrackView::createMixerMenu(QString title, QString newMixerLabel)
-{
-	int channelIndex = model()->mixerChannelModel()->value();
-
-	MixerChannel *mixerChannel = Engine::mixer()->mixerChannel( channelIndex );
-
-	// If title allows interpolation, pass channel index and name
-	if ( title.contains( "%2" ) )
-	{
-		title = title.arg( channelIndex ).arg( mixerChannel->m_name );
-	}
-
-	auto mixerMenu = new QMenu(title);
-
-	mixerMenu->addAction( newMixerLabel, this, SLOT(createMixerLine()));
-	mixerMenu->addSeparator();
-
-	for (int i = 0; i < Engine::mixer()->numChannels(); ++i)
-	{
-		MixerChannel * currentChannel = Engine::mixer()->mixerChannel( i );
-
-		if ( currentChannel != mixerChannel )
-		{
-			auto index = currentChannel->index();
-			QString label = tr( "%1: %2" ).arg(index).arg(currentChannel->m_name);
-			mixerMenu->addAction(label, [this, index](){
-				assignMixerLine(index);
-			});
-		}
-	}
-
-	return mixerMenu;
-}
 
 QPixmap InstrumentTrackView::determinePixmap(InstrumentTrack* instrumentTrack)
 {

@@ -357,6 +357,32 @@ inline void drawNeonDot(QPainter& p, const QPointF& center, qreal radius, const 
 	p.restore();
 }
 
+//! 60fps-safe multi-pass neon glow text (subtle outer bloom + sharp hot core).
+inline void drawNeonText(QPainter& p, const QRectF& rect, int flags, const QString& text,
+	const QColor& color, bool lit = true, bool fourWayHalo = false)
+{
+	if (text.isEmpty()) { return; }
+	if (lit)
+	{
+		p.setPen(withAlpha(color, fourWayHalo ? 46 : 55));
+		p.drawText(rect.translated(-1.1, 0.0), flags, text);
+		p.drawText(rect.translated(1.1, 0.0), flags, text);
+		if (fourWayHalo)
+		{
+			p.drawText(rect.translated(0.0, -1.1), flags, text);
+			p.drawText(rect.translated(0.0, 1.1), flags, text);
+		}
+		p.setPen(withAlpha(color, fourWayHalo ? 96 : 110));
+		p.drawText(rect.translated(0.0, 0.6), flags, text);
+		if (fourWayHalo)
+		{
+			p.drawText(rect.translated(0.0, -0.6), flags, text);
+		}
+	}
+	p.setPen(lit ? color.lighter(128) : textMuted());
+	p.drawText(rect, flags, text);
+}
+
 //! Tabular monospace font for non-jittering numeric telemetry readouts.
 inline QFont tabularMonoFont(int pixelSize, bool bold = false)
 {

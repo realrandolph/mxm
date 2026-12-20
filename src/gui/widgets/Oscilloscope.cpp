@@ -56,6 +56,7 @@ Oscilloscope::Oscilloscope(QWidget* parent)
 
 	setActive(ConfigManager::inst()->value("ui", "displaywaveform", "1").toInt() != 0);
 	setToolTip(tr("Master Oscilloscope (click to toggle)"));
+	setAccessibleName(tr("Master oscilloscope"));
 }
 
 Oscilloscope::~Oscilloscope()
