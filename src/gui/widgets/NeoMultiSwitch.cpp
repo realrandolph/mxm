@@ -60,14 +60,16 @@ NeoMultiSwitch::NeoMultiSwitch(const QStringList& choices, const QString& label,
 
 QSize NeoMultiSwitch::sizeHint() const
 {
-	const QFont labelFont = adjustedToPixelSize(font(), SMALL_FONT_SIZE);
-	const QFontMetrics metrics(labelFont);
-	int totalWidth = 0;
+	QFont boldLabelFont = adjustedToPixelSize(font(), SMALL_FONT_SIZE);
+	boldLabelFont.setBold(true);
+	const QFontMetrics metrics(boldLabelFont);
+	int maxChoiceW = 30;
 	for (const QString& choice : m_choices)
 	{
-		totalWidth += std::max(30, metrics.horizontalAdvance(choice) + 14);
+		maxChoiceW = std::max(maxChoiceW, metrics.horizontalAdvance(choice.trimmed()) + 14);
 	}
-	totalWidth = std::min(280, std::max(totalWidth, metrics.horizontalAdvance(m_label) + 8));
+	const int uniformTotal = maxChoiceW * static_cast<int>(m_choices.size());
+	const int totalWidth = std::min(280, std::max(uniformTotal, metrics.horizontalAdvance(m_label) + 8));
 	return QSize(std::max(64, totalWidth), 38);
 }
 
@@ -95,10 +97,14 @@ int NeoMultiSwitch::segmentAt(const QPointF& pos) const
 
 void NeoMultiSwitch::stepValue(int delta)
 {
-	if (model())
+	if (IntModel* m = model())
 	{
-		model()->setValue(std::clamp(model()->value() + delta,
-			model()->minValue(), model()->maxValue()));
+		const int next = std::clamp(m->value() + delta, m->minValue(), m->maxValue());
+		if (next != m->value())
+		{
+			m->addJournalCheckPoint();
+			m->setValue(next);
+		}
 	}
 }
 
@@ -109,12 +115,12 @@ void NeoMultiSwitch::mousePressEvent(QMouseEvent* event)
 		const int index = segmentAt(position(event));
 		if (index >= 0 && model())
 		{
-			AutomatableModel* m = modelUntyped();
-			if (m)
+			const int target = model()->minValue() + index;
+			if (target != model()->value())
 			{
-				m->addJournalCheckPoint();
+				if (AutomatableModel* m = modelUntyped()) { m->addJournalCheckPoint(); }
+				model()->setValue(target);
 			}
-			model()->setValue(index);
 		}
 		event->accept();
 		return;
@@ -142,15 +148,17 @@ void NeoMultiSwitch::leaveEvent(QEvent* event)
 void NeoMultiSwitch::wheelEvent(QWheelEvent* event)
 {
 	if (!model()) { return; }
-	const int direction = (event->angleDelta().y() < 0 ? 1 : -1)
-		* (event->inverted() ? -1 : 1);
+	const int deltaY = event->angleDelta().y();
+	if (deltaY == 0) { return; }
+	const int direction = (deltaY < 0 ? 1 : -1) * (event->inverted() ? -1 : 1);
 	stepValue(direction);
 	event->accept();
 }
 
 void NeoMultiSwitch::keyPressEvent(QKeyEvent* event)
 {
-	if (!model())
+	IntModel* m = model();
+	if (!m)
 	{
 		QWidget::keyPressEvent(event);
 		return;
@@ -159,8 +167,12 @@ void NeoMultiSwitch::keyPressEvent(QKeyEvent* event)
 	{
 	case Qt::Key_Left: case Qt::Key_Down: stepValue(-1); break;
 	case Qt::Key_Right: case Qt::Key_Up: stepValue(1); break;
-	case Qt::Key_Home: model()->setValue(model()->minValue()); break;
-	case Qt::Key_End: model()->setValue(model()->maxValue()); break;
+	case Qt::Key_Home:
+		if (m->value() != m->minValue()) { m->addJournalCheckPoint(); m->setValue(m->minValue()); }
+		break;
+	case Qt::Key_End:
+		if (m->value() != m->maxValue()) { m->addJournalCheckPoint(); m->setValue(m->maxValue()); }
+		break;
 	default:
 		QWidget::keyPressEvent(event);
 		return;
@@ -189,7 +201,7 @@ void NeoMultiSwitch::paintEvent(QPaintEvent*)
 	const QRect labelRect(2, height() - labelH - 1, width() - 4, labelH);
 
 	const bool enabled = isEnabled();
-	const int selected = model() ? model()->value() : -1;
+	const int selected = model() ? (model()->value() - model()->minValue()) : -1;
 
 	theme::drawRoundedRect(p, segments, 3.0,
 		enabled ? theme::recessedBg() : theme::chassisBg(),

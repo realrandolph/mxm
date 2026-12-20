@@ -9,7 +9,7 @@ BUILD_PLUGIN(vstbase
 	../Vst2Plugin.h ../Vst2ParameterView.cpp
 	../Vst2ParameterView.h ../Vst2Manager.cpp ../Vst2Manager.h
 	../VstSubPluginFeatures.cpp ../VstSubPluginFeatures.h ../communication.h
-	MOCFILES ../VstPlugin.h
+	MOCFILES ../VstPlugin.h ../Vst2ParameterView.h
 	EXPORT_BASE_NAME vstbase
 	LINK SHARED
 )

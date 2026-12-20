@@ -34,6 +34,7 @@
 #include "mxm_export.h"
 #include "Lv2Basics.h"
 #include <memory>
+#include <QPointer>
 
 
 class QHBoxLayout;
@@ -96,7 +97,6 @@ protected:
 	~Lv2ViewBase();
 
 	// these widgets must be connected by child widgets
-	QPushButton* m_reloadPluginButton = nullptr;
 	QPushButton* m_toggleUIButton = nullptr;
 	QPushButton* m_helpButton = nullptr;
 	QHBoxLayout* m_buttonLayout = nullptr;
@@ -104,6 +104,7 @@ protected:
 	void toggleUI();
 	void toggleHelp(bool visible);
 	void closeHelpWindow();
+	void updateHeaderVisibility();
 
 	// to be called by child virtuals
 	//! Reconnect models if model changed
@@ -122,9 +123,7 @@ private:
 	std::unique_ptr<Lv2UiHost> m_uiHost;
 #endif
 
-	//! Numbers of controls per row
-	const int m_colNum = 6;
-	QMdiSubWindow* m_helpWindow = nullptr;
+	QPointer<QMdiSubWindow> m_helpWindow;
 	HelpWindowEventFilter m_helpWindowEventFilter;
 };
 

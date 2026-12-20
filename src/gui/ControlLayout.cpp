@@ -132,7 +132,16 @@ QStringList ControlLayout::groups() const
 	return m_groupOrder;
 }
 
-void ControlLayout::addControlWidget(QWidget* widget, const QString& group)
+void ControlLayout::clearGroupHeaders()
+{
+	for (auto& hdr : m_groupHeaders)
+	{
+		if (hdr) { delete hdr; }
+	}
+	m_groupHeaders.clear();
+}
+
+void ControlLayout::addControlWidget(QWidget* widget, const QString& group, const QString& filterText)
 {
 	if (!widget) { return; }
 	const QString trimmedGroup = group.trimmed();
@@ -144,14 +153,22 @@ void ControlLayout::addControlWidget(QWidget* widget, const QString& group)
 			m_groupOrder.append(trimmedGroup);
 		}
 	}
+	if (!filterText.isEmpty())
+	{
+		m_itemFilterKeys.insert(widget, filterText);
+	}
 	addWidget(widget);
 }
 
 void ControlLayout::addItem(QLayoutItem *item)
 {
 	QWidget* widget = item->widget();
-	const QString str = widget ? widget->objectName() : QStringLiteral("unnamed");
-	m_itemMap.insert(str, item);
+	const QString sortKey = widget ? widget->objectName() : QStringLiteral("unnamed");
+	const QString filterKey = (widget && m_itemFilterKeys.contains(widget))
+		? m_itemFilterKeys.value(widget) : sortKey;
+	const auto pos = std::upper_bound(m_items.begin(), m_items.end(), sortKey,
+		[](const QString& key, const ItemEntry& entry) { return key < entry.sortKey; });
+	m_items.insert(pos, ItemEntry{sortKey, filterKey, item});
 	invalidate();
 }
 
@@ -169,41 +186,35 @@ int ControlLayout::verticalSpacing() const
 
 int ControlLayout::count() const
 {
-	return m_itemMap.size();
-}
-
-ControlLayout::ControlLayoutMap::const_iterator
-ControlLayout::pairAt(int index) const
-{
-	if (index < 0 || index >= m_itemMap.size()) { return m_itemMap.cend(); }
-
-	auto itr = m_itemMap.cbegin();
-	std::advance(itr, index);
-	return itr;
+	return static_cast<int>(m_items.size());
 }
 
 QLayoutItem *ControlLayout::itemAt(int index) const
 {
-	auto itr = pairAt(index);
-	return (itr == m_itemMap.end()) ? nullptr : itr.value();
+	if (index < 0 || index >= static_cast<int>(m_items.size())) { return nullptr; }
+	return m_items[static_cast<std::size_t>(index)].item;
 }
 
 QLayoutItem *ControlLayout::itemByString(const QString &key) const
 {
-	auto itr = m_itemMap.find(key);
-	return (itr == m_itemMap.end()) ? nullptr : *itr;
+	for (const auto& entry : m_items)
+	{
+		if (entry.sortKey == key || entry.filterKey == key) { return entry.item; }
+	}
+	return nullptr;
 }
 
 QLayoutItem *ControlLayout::takeAt(int index)
 {
-	auto itr = pairAt(index);
-	if (itr == m_itemMap.end()) { return nullptr; }
-	QLayoutItem* item = m_itemMap.take(itr.key());
+	if (index < 0 || index >= static_cast<int>(m_items.size())) { return nullptr; }
+	QLayoutItem* item = m_items[static_cast<std::size_t>(index)].item;
+	m_items.erase(m_items.begin() + index);
 	if (item && item->widget())
 	{
 		m_itemGroups.remove(item->widget());
+		m_itemFilterKeys.remove(item->widget());
 	}
-	if (m_itemMap.isEmpty())
+	if (m_items.empty())
 	{
 		m_groupOrder.clear();
 		for (auto& hdr : m_groupHeaders)
@@ -244,9 +255,9 @@ QSize ControlLayout::sizeHint() const
 QSize ControlLayout::minimumSize() const
 {
 	QSize size;
-	for (const QLayoutItem *item : std::as_const(m_itemMap))
+	for (const auto& entry : m_items)
 	{
-		size = size.expandedTo(item->minimumSize());
+		if (entry.item) { size = size.expandedTo(entry.item->minimumSize()); }
 	}
 	const QMargins margins = contentsMargins();
 	size += QSize(margins.left() + margins.right(), margins.top() + margins.bottom());
@@ -361,7 +372,7 @@ int ControlLayout::doLayout(const QRect &rect, bool testOnly) const
 			int span = 1;
 			if (hint.width() > cellW && cols > 1)
 			{
-				span = std::min(cols, (hint.width() + cellW + spaceX - 1) / (cellW + spaceX));
+				span = std::min(cols, (hint.width() + cellW + 2 * spaceX - 1) / (cellW + spaceX));
 			}
 
 			if (col + span > cols && !currentRow.empty())
@@ -386,9 +397,9 @@ int ControlLayout::doLayout(const QRect &rect, bool testOnly) const
 
 	const bool hasGroups = !m_groupOrder.isEmpty();
 	QHash<QString, std::vector<QLayoutItem*>> buckets;
-	for (auto itr = m_itemMap.cbegin(); itr != m_itemMap.cend(); ++itr)
+	for (const auto& entry : m_items)
 	{
-		QLayoutItem* item = itr.value();
+		QLayoutItem* item = entry.item;
 		QWidget* wid = item ? item->widget() : nullptr;
 		if (!wid) { continue; }
 
@@ -399,7 +410,7 @@ int ControlLayout::doLayout(const QRect &rect, bool testOnly) const
 				: (itemGroup == groupFilter
 					|| itemGroup.startsWith(groupFilter + QStringLiteral(" / "))));
 		const bool textMatches = needle.isEmpty()
-			|| itr.key().contains(needle, Qt::CaseInsensitive)
+			|| entry.filterKey.contains(needle, Qt::CaseInsensitive)
 			|| itemGroup.contains(needle, Qt::CaseInsensitive);
 		if (!groupMatches || !textMatches)
 		{

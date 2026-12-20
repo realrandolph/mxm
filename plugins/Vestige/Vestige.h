@@ -36,7 +36,6 @@
 #include "InstrumentView.h"
 #include "Vst2Plugin.h"
 
-class QLabel;
 class QPushButton;
 
 namespace mxm
@@ -46,6 +45,7 @@ namespace gui
 {
 class PluginParameterPanel;
 class VestigeInstrumentView;
+class Vst2PresetBar;
 } // namespace gui
 
 
@@ -103,13 +103,8 @@ public:
 	bool preservesAspectRatio() const override { return false; }
 
 protected slots:
-	void updateMenu();
 	void openPlugin();
 	void showRouting();
-	void openPreset();
-	void savePreset();
-	void nextProgram();
-	void previousProgram();
 	void toggleGUI();
 	void noteOffAll();
 	void syncPluginView();
@@ -124,19 +119,10 @@ private:
 
 	VestigeInstrument * m_vi;
 
-	int lastPosInMenu;
-
 	PluginParameterPanel* m_panel = nullptr;
-	QLabel* m_pluginLabel = nullptr;
-	QPushButton* m_openPluginButton = nullptr;
-	QPushButton* m_openPresetButton = nullptr;
-	QPushButton* m_rolLPresetButton = nullptr;
-	QPushButton* m_rolRPresetButton = nullptr;
-	QPushButton* m_selPresetButton = nullptr;
+	Vst2PresetBar* m_presetBar = nullptr;
 	QPushButton* m_toggleGUIButton = nullptr;
 	QPushButton* m_routingButton = nullptr;
-	QPushButton* m_savePresetButton = nullptr;
-	QPushButton* m_panicButton = nullptr;
 };
 
 

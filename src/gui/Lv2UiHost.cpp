@@ -248,12 +248,17 @@ public:
 		m_window->setResizeCallback([this](const QSize& size)
 		{
 			if (m_resizingFromUi || m_noUserResize || !m_childWindow) { return; }
+			const QSize physical = native::logicalToPhysicalSize(m_window, size);
 			if (m_uiResize && m_uiResize->ui_resize)
 			{
 				m_uiResize->ui_resize(suil_instance_get_handle(m_instance),
-					size.width(), size.height());
+					physical.width(), physical.height());
 			}
-			else { native::resizeWindow(m_childWindow, size.width(), size.height()); }
+			else
+			{
+				native::resizeWindow(m_childWindow, physical.width(), physical.height());
+				native::flush();
+			}
 		});
 		native::showWindow(m_window, m_window);
 		m_parentWindow = m_window->winId();
@@ -294,7 +299,7 @@ public:
 		delete m_window;
 	}
 
-	bool isValid() const { return m_instance != nullptr && m_window != nullptr; }
+	bool isValid() const { return m_instance != nullptr && m_window != nullptr && m_childWindow != 0 && m_timer != nullptr; }
 
 	void show()
 	{
@@ -370,16 +375,20 @@ private:
 		if (!m_childWindow)
 		{
 			warnUi("Suil returned a null X11 widget");
+			if (m_eventsActive) { m_proc->endUiEvents(); m_eventsActive = false; }
+			suil_instance_free(m_instance);
+			m_instance = nullptr;
 			return false;
 		}
 		if (m_childWindow != m_parentWindow)
 		{
 			native::mapWindow(m_childWindow);
-			const QSize size = native::windowSize(m_childWindow);
-			if (size.width() > 1 && size.height() > 1)
+			const QSize physical = native::windowSize(m_childWindow);
+			if (physical.width() > 1 && physical.height() > 1)
 			{
+				const QSize logical = native::physicalToLogicalSize(m_window, physical);
 				m_resizingFromUi = true;
-				m_window->resize(size);
+				m_window->resize(logical);
 				m_resizingFromUi = false;
 			}
 		}
@@ -452,11 +461,15 @@ private:
 	{
 		auto self = static_cast<Impl*>(handle);
 		if (width <= 0 || height <= 0) { return 1; }
+		const QSize logical = native::physicalToLogicalSize(self->m_window, {width, height});
 		self->m_resizingFromUi = true;
-		self->m_window->resize(width, height);
-		if (self->m_noUserResize) { self->m_window->setFixedSize(width, height); }
+		self->m_window->resize(logical);
+		if (self->m_noUserResize) { self->m_window->setFixedSize(logical); }
 		if (self->m_childWindow && self->m_childWindow != self->m_parentWindow)
+		{
 			native::resizeWindow(self->m_childWindow, width, height);
+			native::flush();
+		}
 		self->m_resizingFromUi = false;
 		return 0;
 	}

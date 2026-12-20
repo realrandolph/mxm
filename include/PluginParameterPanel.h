@@ -45,6 +45,8 @@ class MxmPluginBridge;
 namespace gui
 {
 
+class MxmPluginEditor;
+
 /**
 	Unified embedded parameter control surface for any MxmPluginBridge plugin
 	(VST3, VST2, future CLAP, etc.), matching the LV2 control grid layout:
@@ -65,13 +67,18 @@ public:
 	explicit PluginParameterPanel(QWidget* parent = nullptr);
 	PluginParameterPanel(MxmPluginBridge* bridge, QWidget* parent = nullptr,
 		const QString& emptyText = {});
-	~PluginParameterPanel() override = default;
+	~PluginParameterPanel() override;
 
 	//! Rebind the panel to a bridge (or nullptr when no plugin is loaded).
 	void setBridge(MxmPluginBridge* bridge, const QString& emptyText = {});
 
 	//! Pinned top bar where host views append compact buttons (Show GUI, Routing..., etc.).
 	QHBoxLayout* headerLayout() const { return m_scaffold->headerLayout(); }
+	ParameterPanelScaffold* scaffold() const { return m_scaffold; }
+
+	//! Attaches a standard checkable "Show GUI" toggle button and manages the floating
+	//! MxmPluginEditor lifecycle (including close/sync cleanup) for @p bridge.
+	QPushButton* attachNativeEditorToggle(MxmPluginBridge* bridge);
 
 	//! Insert an optional compact bar directly beneath the pinned header row.
 	void addSubHeaderWidget(QWidget* widget);
@@ -93,7 +100,10 @@ public:
 
 	//! Creates a standard compact header button matching the unified plugin chrome.
 	static QPushButton* createHeaderButton(const QString& text, QWidget* parent,
-		const QString& tooltip = {}, const QString& accessibleName = {});
+		const QString& tooltip = {}, const QString& accessibleName = {})
+	{
+		return ParameterPanelScaffold::createHeaderButton(text, parent, tooltip, accessibleName);
+	}
 
 protected:
 	void showEvent(QShowEvent* event) override;
@@ -119,8 +129,11 @@ private:
 	QWidget* createControlCell(Entry& entry);
 	void rebuildGroupCombo();
 	void syncBridge();
+	void toggleNativeEditor();
 
 	MxmPluginBridge* m_bridge = nullptr;
+	QPushButton* m_nativeEditorButton = nullptr;
+	MxmPluginEditor* m_nativeEditor = nullptr;
 	QString m_emptyText;
 	QString m_activeGroupFilter;
 	QStringList m_groupOrder;

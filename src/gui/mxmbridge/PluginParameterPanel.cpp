@@ -49,6 +49,7 @@
 #include "LcdSpinBox.h"
 #include "LedCheckBox.h"
 #include "MxmPluginBridge.h"
+#include "MxmPluginEditor.h"
 #include "NeoMultiSwitch.h"
 #include "NeoSlider.h"
 #include "UiTheme.h"
@@ -410,7 +411,7 @@ PluginParameterPanel::PluginParameterPanel(QWidget* parent)
 	m_emptyLabel->setWordWrap(true);
 	m_emptyLabel->setFont(adjustedToPixelSize(m_emptyLabel->font(), SMALL_FONT_SIZE));
 	m_emptyLabel->setStyleSheet(QStringLiteral("color: %1; padding: 14px 8px;")
-		.arg(theme::semanticColor(theme::SemanticState::Muted).name()));
+		.arg(theme::cssColor(theme::textSecondary())));
 	m_emptyLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 	m_emptyLabel->hide();
 	rootLayout->addWidget(m_emptyLabel, 1);
@@ -423,7 +424,7 @@ PluginParameterPanel::PluginParameterPanel(QWidget* parent)
 	m_moreLabel = new QLabel(m_moreBar);
 	m_moreLabel->setFont(adjustedToPixelSize(m_moreLabel->font(), SMALL_FONT_SIZE));
 	m_moreLabel->setStyleSheet(QStringLiteral("color: %1;")
-		.arg(theme::semanticColor(theme::SemanticState::Muted).name()));
+		.arg(theme::cssColor(theme::textSecondary())));
 
 	m_moreButton = createHeaderButton(tr("Show more"), m_moreBar,
 		tr("Display additional plugin parameters"), tr("Show more plugin controls"));
@@ -448,15 +449,63 @@ PluginParameterPanel::PluginParameterPanel(
 	setBridge(bridge, emptyText);
 }
 
-QPushButton* PluginParameterPanel::createHeaderButton(
-	const QString& text, QWidget* parent,
-	const QString& tooltip, const QString& accessibleName)
+PluginParameterPanel::~PluginParameterPanel()
 {
-	auto* button = new QPushButton(text, parent);
-	button->setFont(adjustedToPixelSize(button->font(), SMALL_FONT_SIZE));
-	if (!tooltip.isEmpty()) { button->setToolTip(tooltip); }
-	button->setAccessibleName(accessibleName.isEmpty() ? text : accessibleName);
-	return button;
+	if (m_nativeEditor)
+	{
+		disconnect(m_nativeEditor, nullptr, this, nullptr);
+		m_nativeEditor->setIdleSyncCallback(nullptr);
+		m_nativeEditor->close();
+	}
+}
+
+QPushButton* PluginParameterPanel::attachNativeEditorToggle(MxmPluginBridge* bridge)
+{
+	if (!bridge || !bridge->hasGui()) { return nullptr; }
+	m_nativeEditorButton = createHeaderButton(
+		tr("Show GUI"), this,
+		tr("Open or close the plugin's native editor window"),
+		tr("Toggle native plugin GUI"));
+	m_nativeEditorButton->setCheckable(true);
+	m_nativeEditorButton->setChecked(false);
+	m_nativeEditorButton->setIcon(embed::getIconPixmap("zoom"));
+	connect(m_nativeEditorButton, &QPushButton::clicked, this, &PluginParameterPanel::toggleNativeEditor);
+	headerLayout()->addWidget(m_nativeEditorButton, 0);
+	m_scaffold->updateHeaderVisibility();
+	return m_nativeEditorButton;
+}
+
+void PluginParameterPanel::toggleNativeEditor()
+{
+	if (!m_bridge) { return; }
+	if (!m_nativeEditor)
+	{
+		m_nativeEditor = new MxmPluginEditor(m_bridge->plugin(), this);
+		m_nativeEditor->setIdleSyncCallback([bridge = m_bridge]() { bridge->syncGuiThread(); });
+		connect(m_nativeEditor, &MxmPluginEditor::closed, this, [this]()
+		{
+			if (m_nativeEditorButton) { m_nativeEditorButton->setChecked(false); }
+		});
+		connect(m_nativeEditor, &QObject::destroyed, this, [this]()
+		{
+			m_nativeEditor = nullptr;
+			if (m_nativeEditorButton) { m_nativeEditorButton->setChecked(false); }
+		});
+		m_nativeEditor->open();
+	}
+	else if (m_nativeEditor->isVisible())
+	{
+		m_nativeEditor->close();
+	}
+	else
+	{
+		m_nativeEditor->open();
+	}
+
+	if (m_nativeEditorButton)
+	{
+		m_nativeEditorButton->setChecked(m_nativeEditor && m_nativeEditor->isVisible());
+	}
 }
 
 void PluginParameterPanel::addSubHeaderWidget(QWidget* widget)
@@ -555,8 +604,8 @@ void PluginParameterPanel::setBridge(MxmPluginBridge* bridge, const QString& emp
 				entry.label = humanizeControlLabel(shortDisplayLabel(entry.name,
 					familyPrefix, groupPath, commonPrefix, topGroup),
 					entry.name, groupPath, topGroup);
-				entry.searchKey = (entry.name + QLatin1Char(' ') + entry.unit
-					+ QLatin1Char(' ') + entry.group).toLower();
+				entry.searchKey = (entry.name + QLatin1Char(' ') + entry.label
+					+ QLatin1Char(' ') + entry.unit + QLatin1Char(' ') + entry.group).toLower();
 				m_entries.push_back(std::move(entry));
 			}
 		};
@@ -685,6 +734,7 @@ void PluginParameterPanel::clearEntries()
 		{
 			delete item;
 		}
+		m_gridLayout->clearGroupHeaders();
 	}
 	for (auto& entry : m_entries)
 	{
@@ -731,7 +781,6 @@ QWidget* PluginParameterPanel::createControlCell(Entry& entry)
 
 	auto* box = new QWidget(m_gridContainer);
 	box->setObjectName(entry.sortKey);
-	box->setToolTip(tooltip);
 	auto* boxLayout = new QHBoxLayout(box);
 	boxLayout->setContentsMargins(2, 2, 2, 2);
 	boxLayout->setSpacing(2);
@@ -821,7 +870,7 @@ QWidget* PluginParameterPanel::createControlCell(Entry& entry)
 	}
 	else if (auto* floatModel = dynamic_cast<FloatModel*>(model))
 	{
-		const QString hintLabel = entry.name + QStringLiteral(": ");
+		const QString hintLabel = entry.name + QLatin1Char(':');
 		const QString hintUnit = entry.unit.isEmpty()
 			? QString() : QLatin1Char(' ') + entry.unit;
 		if (style == MxmPluginBridge::ParameterControlStyle::HorizontalSlider
@@ -836,8 +885,9 @@ QWidget* PluginParameterPanel::createControlCell(Entry& entry)
 			{
 				return bridge->parameterDisplayText(paramIndex);
 			});
-			slider->setHintText(hintLabel, hintUnit);
-			finish(slider);
+			// parameterDisplayText() already appends entry.unit; pass empty hintUnit to avoid doubling it.
+			slider->setHintText(hintLabel, QString());
+			slider->setAccessibleName(entry.name);
 			boxLayout->addWidget(slider, 0, Qt::AlignCenter);
 		}
 		else
@@ -846,7 +896,7 @@ QWidget* PluginParameterPanel::createControlCell(Entry& entry)
 				box, entry.name);
 			knob->setModel(floatModel);
 			knob->setHintText(hintLabel, hintUnit);
-			finish(knob);
+			knob->setAccessibleName(entry.name);
 			boxLayout->addWidget(knob, 0, Qt::AlignCenter);
 		}
 	}

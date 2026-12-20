@@ -27,8 +27,6 @@
 
 #include "EffectControlDialog.h"
 
-class QPushButton;
-
 namespace mxm
 {
 
@@ -37,23 +35,12 @@ class Vst3EffectControls;
 namespace gui
 {
 
-class MxmPluginEditor;
-class PluginParameterPanel;
-
 class Vst3EffectControlDialog : public EffectControlDialog
 {
 	Q_OBJECT
 public:
 	explicit Vst3EffectControlDialog(Vst3EffectControls* controls);
-	~Vst3EffectControlDialog() override;
-
-private:
-	void togglePluginUI();
-
-	Vst3EffectControls* m_controls;
-	PluginParameterPanel* m_panel = nullptr;
-	QPushButton* m_toggleGuiButton = nullptr;
-	MxmPluginEditor* m_editor = nullptr;
+	~Vst3EffectControlDialog() override = default;
 };
 
 } // namespace gui

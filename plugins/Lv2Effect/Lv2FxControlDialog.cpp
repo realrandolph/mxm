@@ -36,10 +36,6 @@ Lv2FxControlDialog::Lv2FxControlDialog(Lv2FxControls *controls) :
 	EffectControlDialog(controls),
 	Lv2ViewBase(this, controls)
 {
-	if (m_reloadPluginButton) {
-		connect(m_reloadPluginButton, &QPushButton::clicked,
-				this, [this](){ lv2Controls()->reload(); });
-	}
 	if (m_toggleUIButton) {
 		connect(m_toggleUIButton, &QPushButton::toggled,
 			this, [this](){ toggleUI(); });

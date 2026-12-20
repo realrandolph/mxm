@@ -59,6 +59,9 @@ public:
 	QSize minimumSizeHint() const override;
 
 protected:
+	void enterEvent(QEnterEvent* event) override;
+	void leaveEvent(QEvent* event) override;
+	void keyPressEvent(QKeyEvent* event) override;
 	void paintEvent(QPaintEvent*) override;
 	QString currentValueToText() override;
 

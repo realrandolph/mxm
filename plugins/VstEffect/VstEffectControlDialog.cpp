@@ -24,15 +24,12 @@
 
 #include "VstEffectControlDialog.h"
 
-#include <QHBoxLayout>
-#include <QLabel>
-#include <QMenu>
 #include <QPushButton>
 #include <QVBoxLayout>
 
-#include "FontHelper.h"
 #include "MxmPluginBridge.h"
 #include "PluginParameterPanel.h"
+#include "Vst2ParameterView.h"
 #include "VstEffect.h"
 #include "VstEffectControls.h"
 #include "VstPlugin.h"
@@ -51,9 +48,11 @@ VstEffectControlDialog::VstEffectControlDialog( VstEffectControls * _ctl ) :
 	rootLayout->setSpacing( 0 );
 
 	MxmPluginBridge* bridge = nullptr;
+	Vst2Plugin* vst2 = nullptr;
 	if( _ctl != nullptr && _ctl->effect() != nullptr )
 	{
 		m_plugin = _ctl->effect()->vstPlugin();
+		vst2 = _ctl->effect()->vst2Plugin();
 		bridge = _ctl->effect()->bridge().get();
 	}
 
@@ -67,109 +66,29 @@ VstEffectControlDialog::VstEffectControlDialog( VstEffectControls * _ctl ) :
 
 	setWindowTitle( m_plugin->name() );
 
-	m_togglePluginButton = PluginParameterPanel::createHeaderButton(
-		tr( "Show GUI" ), this,
-		tr( "Open or close the plugin's native editor window" ),
-		tr( "Toggle native plugin GUI" ) );
-	m_togglePluginButton->setIcon( embed::getIconPixmap( "zoom" ) );
-	connect( m_togglePluginButton, SIGNAL( clicked() ), m_plugin, SLOT( toggleUI() ) );
-	m_panel->headerLayout()->addWidget( m_togglePluginButton, 0 );
-
-	auto* presetBar = new QWidget( this );
-	auto* presetLayout = new QHBoxLayout( presetBar );
-	presetLayout->setContentsMargins( 0, 0, 0, 0 );
-	presetLayout->setSpacing( 4 );
-
-	m_presetLabel = new QLabel( presetBar );
-	m_presetLabel->setFont( adjustedToPixelSize( m_presetLabel->font(), SMALL_FONT_SIZE ) );
-	m_presetLabel->setStyleSheet( QStringLiteral( "color: #9aa6b8;" ) );
-	m_presetLabel->setSizePolicy( QSizePolicy::Expanding, QSizePolicy::Fixed );
-	presetLayout->addWidget( m_presetLabel, 1 );
-
-	m_rolLPresetButton = new QPushButton( presetBar );
-	m_rolLPresetButton->setObjectName( "btn-stepper-left" );
-	m_rolLPresetButton->setCursor( Qt::PointingHandCursor );
-	m_rolLPresetButton->setToolTip( tr( "Previous preset (-)" ) );
-	m_rolLPresetButton->setAccessibleName( tr( "Previous preset" ) );
-	m_rolLPresetButton->setShortcut( Qt::Key_Minus );
-	connect( m_rolLPresetButton, SIGNAL( clicked() ), _ctl, SLOT( rolrPreset() ) );
-	connect( m_rolLPresetButton, &QPushButton::clicked, this, &VstEffectControlDialog::updatePresetLabel );
-	presetLayout->addWidget( m_rolLPresetButton, 0 );
-
-	m_rolRPresetButton = new QPushButton( presetBar );
-	m_rolRPresetButton->setObjectName( "btn-stepper-right" );
-	m_rolRPresetButton->setCursor( Qt::PointingHandCursor );
-	m_rolRPresetButton->setToolTip( tr( "Next preset (+)" ) );
-	m_rolRPresetButton->setAccessibleName( tr( "Next preset" ) );
-	m_rolRPresetButton->setShortcut( Qt::Key_Plus );
-	connect( m_rolRPresetButton, SIGNAL( clicked() ), _ctl, SLOT( rollPreset() ) );
-	connect( m_rolRPresetButton, &QPushButton::clicked, this, &VstEffectControlDialog::updatePresetLabel );
-	presetLayout->addWidget( m_rolRPresetButton, 0 );
-
-	_ctl->m_selPresetButton = new QPushButton( presetBar );
-	_ctl->m_selPresetButton->setObjectName( "btn-stepper-down" );
-	_ctl->m_selPresetButton->setCursor( Qt::PointingHandCursor );
-	_ctl->m_selPresetButton->setToolTip( tr( "Select preset" ) );
-	_ctl->m_selPresetButton->setAccessibleName( tr( "Select preset" ) );
-	auto* menu = new QMenu( _ctl->m_selPresetButton );
-	connect( menu, SIGNAL( aboutToShow() ), _ctl, SLOT( updateMenu() ) );
-	connect( menu, &QMenu::triggered, this, &VstEffectControlDialog::updatePresetLabel );
-	_ctl->m_selPresetButton->setMenu( menu );
-	presetLayout->addWidget( _ctl->m_selPresetButton, 0 );
-
-	m_openPresetButton = PluginParameterPanel::createHeaderButton(
-		QString(), presetBar,
-		tr( "Open VST plugin preset" ),
-		tr( "Load VST preset" ) );
-	m_openPresetButton->setIcon( embed::getIconPixmap( "project_open", 14, 14 ) );
-	m_openPresetButton->setFixedSize( 24, 22 );
-	connect( m_openPresetButton, SIGNAL( clicked() ), _ctl, SLOT( openPreset() ) );
-	connect( m_openPresetButton, &QPushButton::clicked, this, &VstEffectControlDialog::updatePresetLabel );
-	presetLayout->addWidget( m_openPresetButton, 0 );
-
-	m_savePresetButton = PluginParameterPanel::createHeaderButton(
-		QString(), presetBar,
-		tr( "Save preset" ),
-		tr( "Save VST preset" ) );
-	m_savePresetButton->setIcon( embed::getIconPixmap( "project_save", 14, 14 ) );
-	m_savePresetButton->setFixedSize( 24, 22 );
-	connect( m_savePresetButton, SIGNAL( clicked() ), _ctl, SLOT( savePreset() ) );
-	presetLayout->addWidget( m_savePresetButton, 0 );
-
-	m_panel->addSubHeaderWidget( presetBar );
-	updatePresetLabel();
-}
-
-
-void VstEffectControlDialog::updatePresetLabel()
-{
-	if( !m_plugin || !m_presetLabel ) { return; }
-
-	const QString vendor = m_plugin->vendorString().trimmed();
-	const QString program = m_plugin->currentProgramName().trimmed();
-	if( !vendor.isEmpty() && !program.isEmpty() )
+	if( m_plugin->hasEditorFlag() )
 	{
-		m_presetLabel->setText( QStringLiteral( "%1 — %2" ).arg( vendor, program ) );
+		m_togglePluginButton = PluginParameterPanel::createHeaderButton(
+			tr( "Show GUI" ), this,
+			tr( "Open or close the plugin's native editor window" ),
+			tr( "Toggle native plugin GUI" ) );
+		m_togglePluginButton->setIcon( embed::getIconPixmap( "zoom" ) );
+		connect( m_togglePluginButton, &QPushButton::clicked, m_plugin, &VstPlugin::toggleUI );
+		m_panel->headerLayout()->addWidget( m_togglePluginButton, 0 );
 	}
-	else if( !program.isEmpty() )
-	{
-		m_presetLabel->setText( program );
-	}
-	else if( !vendor.isEmpty() )
-	{
-		m_presetLabel->setText( tr( "by %1" ).arg( vendor ) );
-	}
-	else
-	{
-		m_presetLabel->setText( m_plugin->name() );
-	}
+
+	m_presetBar = new Vst2PresetBar(
+		Vst2PresetBar::Options{ /*showOpenPlugin=*/false, /*showPanic=*/false, /*preferVendorPrefix=*/true },
+		this );
+	m_presetBar->setPlugin( vst2 );
+	m_panel->addSubHeaderWidget( m_presetBar );
 }
 
 
 void VstEffectControlDialog::showEvent( QShowEvent * _se )
 {
 	EffectControlDialog::showEvent( _se );
-	updatePresetLabel();
+	if( m_presetBar != nullptr ) { m_presetBar->refresh(); }
 	// Workaround for a (unexplained) bug where on project-load the effect
 	// control window has size 0 and would only restore to the proper size upon
 	// moving the window or interacting with it.

@@ -26,6 +26,7 @@
 #include <algorithm>
 
 #include <QFontMetrics>
+#include <QKeyEvent>
 #include <QPainter>
 #include <QPainterPath>
 
@@ -45,8 +46,58 @@ NeoSlider::NeoSlider(const QString& label, Orientation orientation, QWidget* par
 	, m_label(label)
 	, m_orientation(orientation)
 {
+	setFocusPolicy(Qt::StrongFocus);
 	setSizePolicy(QSizePolicy::Preferred,
 		orientation == Orientation::Horizontal ? QSizePolicy::Fixed : QSizePolicy::Preferred);
+}
+
+void NeoSlider::enterEvent(QEnterEvent* event)
+{
+	FloatModelEditorBase::enterEvent(event);
+	update();
+}
+
+void NeoSlider::leaveEvent(QEvent* event)
+{
+	FloatModelEditorBase::leaveEvent(event);
+	update();
+}
+
+void NeoSlider::keyPressEvent(QKeyEvent* event)
+{
+	FloatModel* m = model();
+	if (!m)
+	{
+		FloatModelEditorBase::keyPressEvent(event);
+		return;
+	}
+	const float range = m->maxValue() - m->minValue();
+	const float delta = ((event->modifiers() & Qt::ShiftModifier) ? 0.005f : 0.02f) * range;
+	float target = m->value();
+	switch (event->key())
+	{
+	case Qt::Key_Left:
+	case Qt::Key_Down:
+		target = std::clamp(target - delta, m->minValue(), m->maxValue());
+		break;
+	case Qt::Key_Right:
+	case Qt::Key_Up:
+		target = std::clamp(target + delta, m->minValue(), m->maxValue());
+		break;
+	case Qt::Key_Home:
+		target = m->minValue();
+		break;
+	case Qt::Key_End:
+		target = m->maxValue();
+		break;
+	default:
+		FloatModelEditorBase::keyPressEvent(event);
+		return;
+	}
+	m->addJournalCheckPoint();
+	m->setValue(target);
+	emit sliderMoved(m->value());
+	event->accept();
 }
 
 void NeoSlider::setLabel(const QString& label)

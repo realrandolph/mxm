@@ -37,6 +37,7 @@
 #include "Lv2SubPluginFeatures.h"
 #include "Mixer.h"
 #include "MxmPluginBridge.h"
+#include "ParameterPanelScaffold.h"
 #include "PluginBusRouting.h"
 #include "PluginBusRoutingView.h"
 #include "StringPairDrag.h"
@@ -209,10 +210,6 @@ Lv2InsView::Lv2InsView(Lv2Instrument *_instrument, QWidget *_parent) :
 	Lv2ViewBase(this, _instrument)
 {
 	setAutoFillBackground(true);
-	if (m_reloadPluginButton) {
-		connect(m_reloadPluginButton, &QPushButton::clicked,
-			this, [this](){ this->castModel<Lv2Instrument>()->reload();} );
-	}
 	if (m_toggleUIButton) {
 		connect(m_toggleUIButton, &QPushButton::toggled,
 			this, [this](){ toggleUI(); });
@@ -225,15 +222,16 @@ Lv2InsView::Lv2InsView(Lv2Instrument *_instrument, QWidget *_parent) :
 	Lv2Instrument* instrument = castModel<Lv2Instrument>();
 	if (instrument->pluginBridge() && m_buttonLayout)
 	{
-		auto* routingButton = new QPushButton(tr("Routing..."), this);
-		routingButton->setFont(adjustedToPixelSize(routingButton->font(), SMALL_FONT_SIZE));
-		routingButton->setToolTip(tr("Configure plugin audio bus routing"));
-		routingButton->setAccessibleName(tr("Plugin bus routing"));
+		auto* routingButton = ParameterPanelScaffold::createHeaderButton(
+			tr("Routing..."), this,
+			tr("Configure plugin audio bus routing"),
+			tr("Plugin bus routing"));
 		connect(routingButton, &QPushButton::clicked, this, [this, instrument]
 		{
 			showPluginBusRoutingDialog(this, instrument);
 		});
 		m_buttonLayout->addWidget(routingButton, 0);
+		updateHeaderVisibility();
 	}
 }
 

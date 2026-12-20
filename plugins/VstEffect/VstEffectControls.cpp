@@ -26,14 +26,11 @@
 #include "VstEffectControls.h"
 
 #include <QDomElement>
-#include <QPushButton>
 
 #include "MxmPluginBridge.h"
-#include "Vst2ParameterView.h"
 #include "Vst2Plugin.h"
 #include "VstEffect.h"
 #include "VstEffectControlDialog.h"
-#include "VstPlugin.h"
 
 namespace mxm
 {
@@ -43,8 +40,6 @@ VstEffectControls::VstEffectControls( VstEffect * _eff ) :
 	m_effect( _eff )
 {
 }
-
-
 
 
 void VstEffectControls::loadSettings( const QDomElement & _this )
@@ -58,8 +53,6 @@ void VstEffectControls::loadSettings( const QDomElement & _this )
 }
 
 
-
-
 void VstEffectControls::saveSettings( QDomDocument & _doc, QDomElement & _this )
 {
 	_this.setAttribute( "plugin", m_effect->key().attributes["file"] );
@@ -70,78 +63,15 @@ void VstEffectControls::saveSettings( QDomDocument & _doc, QDomElement & _this )
 }
 
 
-
-
 int VstEffectControls::controlCount()
 {
 	return m_effect->bridge() != nullptr ? 1 : 0;
 }
 
 
-
-
 gui::EffectControlDialog* VstEffectControls::createView()
 {
 	return new gui::VstEffectControlDialog( this );
-}
-
-
-
-
-void VstEffectControls::updateMenu()
-{
-	if( m_selPresetButton == nullptr ) { return; }
-
-	populateVst2ProgramMenu( m_selPresetButton->menu(), m_effect->vstPlugin(),
-		m_lastPosInMenu, this, [this]( int index )
-		{
-			m_lastPosInMenu = index;
-			if( Vst2Plugin* vst2 = m_effect->vst2Plugin() ) { vst2->setProgram( index ); }
-		} );
-}
-
-
-
-
-void VstEffectControls::openPreset()
-{
-	if( Vst2Plugin* vst2 = m_effect->vst2Plugin() )
-	{
-		vst2->openPreset();
-	}
-}
-
-
-
-
-void VstEffectControls::savePreset()
-{
-	if( Vst2Plugin* vst2 = m_effect->vst2Plugin() )
-	{
-		vst2->savePreset();
-	}
-}
-
-
-
-
-void VstEffectControls::rollPreset()
-{
-	if( Vst2Plugin* vst2 = m_effect->vst2Plugin() )
-	{
-		vst2->rotateProgram( 1 );
-	}
-}
-
-
-
-
-void VstEffectControls::rolrPreset()
-{
-	if( Vst2Plugin* vst2 = m_effect->vst2Plugin() )
-	{
-		vst2->rotateProgram( -1 );
-	}
 }
 
 } // namespace mxm

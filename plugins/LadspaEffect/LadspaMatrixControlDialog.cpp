@@ -43,6 +43,7 @@
 #include "LedCheckBox.h"
 #include "ParameterPanelScaffold.h"
 #include "TempoSyncKnob.h"
+#include "UiTheme.h"
 
 
 namespace mxm::gui
@@ -61,16 +62,23 @@ LadspaMatrixControlDialog::LadspaMatrixControlDialog(LadspaControls* ladspaContr
 		[this] { applyFilter(m_scaffold->filterText()); });
 	auto* headerLayout = m_scaffold->headerLayout();
 
-	if (getChannelCount() > 1)
-	{
-		m_stereoLink = new LedCheckBox(tr("Link Channels"), this, QString(), LedCheckBox::LedColor::Green, false);
-		m_stereoLink->setModel(&ladspaControls->m_stereoLinkModel);
-		m_stereoLink->setToolTip(tr("Link controls across all audio channels"));
-		m_stereoLink->setAccessibleName(tr("Link channels"));
-		headerLayout->addWidget(m_stereoLink, 0, Qt::AlignVCenter);
-	}
+	m_stereoLink = new LedCheckBox(tr("Link Channels"), this, QString(), LedCheckBox::LedColor::Green, false);
+	m_stereoLink->setToolTip(tr("Link controls across all audio channels"));
+	m_stereoLink->setAccessibleName(tr("Link channels"));
+	m_stereoLink->hide();
+	headerLayout->addWidget(m_stereoLink, 0, Qt::AlignVCenter);
 
 	m_scrollArea = m_scaffold->scrollArea();
+
+	m_emptyFilterLabel = new QLabel(this);
+	m_emptyFilterLabel->setAlignment(Qt::AlignCenter);
+	m_emptyFilterLabel->setWordWrap(true);
+	m_emptyFilterLabel->setFont(adjustedToPixelSize(m_emptyFilterLabel->font(), SMALL_FONT_SIZE));
+	m_emptyFilterLabel->setStyleSheet(QStringLiteral("color: %1; padding: 12px 8px;")
+		.arg(theme::cssColor(theme::textSecondary())));
+	m_emptyFilterLabel->hide();
+	m_scaffold->rootLayout()->addWidget(m_emptyFilterLabel, 1);
+
 	updateEffectView(ladspaControls);
 }
 
@@ -102,7 +110,6 @@ QWidget* LadspaMatrixControlDialog::createGridControlCell(LadspaControl* ladspaC
 	const QString shortLabel = QFontMetrics(labelFont).elidedText(name, Qt::ElideRight, MaxLabelWidthPx);
 
 	auto* box = new QWidget(parent);
-	box->setToolTip(name);
 	auto* boxLayout = new QHBoxLayout(box);
 	boxLayout->setContentsMargins(2, 2, 2, 2);
 	boxLayout->setSpacing(2);
@@ -138,8 +145,7 @@ QWidget* LadspaMatrixControlDialog::createGridControlCell(LadspaControl* ladspaC
 		knob->setFont(labelFont);
 		knob->setLabel(shortLabel);
 		knob->setModel(ladspaControl->tempoSyncKnobModel());
-		knob->setHintText(name + QStringLiteral(": "), QString());
-		knob->setToolTip(name);
+		knob->setHintText(name + QLatin1Char(':'), QString());
 		knob->setAccessibleName(name);
 		boxLayout->addWidget(knob, 0, Qt::AlignCenter);
 		break;
@@ -151,8 +157,7 @@ QWidget* LadspaMatrixControlDialog::createGridControlCell(LadspaControl* ladspaC
 	{
 		auto* knob = new Knob(KnobType::Bright26, shortLabel, SMALL_FONT_SIZE, box, name);
 		knob->setModel(ladspaControl->knobModel());
-		knob->setHintText(name + QStringLiteral(": "), QString());
-		knob->setToolTip(name);
+		knob->setHintText(name + QLatin1Char(':'), QString());
 		knob->setAccessibleName(name);
 		boxLayout->addWidget(knob, 0, Qt::AlignCenter);
 		break;
@@ -183,11 +188,12 @@ QWidget* LadspaMatrixControlDialog::createSingleChannelGridWidget()
 		int idx = 0;
 		for (auto* ladspaControl : controls)
 		{
+			const QString name = ladspaControl->port()->name;
 			QWidget* cell = createGridControlCell(ladspaControl, container);
 			cell->setObjectName(QStringLiteral("%1_%2")
 				.arg(idx++, 4, 10, QLatin1Char('0'))
-				.arg(ladspaControl->port()->name));
-			m_singleChannelLayout->addWidget(cell);
+				.arg(name));
+			m_singleChannelLayout->addControlWidget(cell, {}, name);
 		}
 	}
 
@@ -227,26 +233,24 @@ void LadspaMatrixControlDialog::arrangeControls(QWidget* parent, QGridLayout* gr
 		gridLayout->addWidget(new QLabel("<b>" + tr("Channel %1").arg(QString::number(i + 1)) + "</b>", parent), headerRow, currentChannelColumn, Qt::AlignHCenter);
 
 		int currentRow = 1;
-		if (i == 0)
-		{
-			gridLayout->setRowStretch(currentRow, 0);
-		}
 
 		auto const& currentControls = ladspaControls->m_controls[i];
 		int rowIdx = 0;
 		for (auto ladspaControl : currentControls)
 		{
 			auto& rowMeta = m_matrixRows[static_cast<std::size_t>(rowIdx)];
+			const QString portName = ladspaControl->port()->name;
 			if (i == 0)
 			{
-				rowMeta.searchKey = ladspaControl->port()->name.toLower();
+				rowMeta.searchKey = portName.toLower();
 			}
 
 			if (i == 0 && ladspaControl->m_link)
 			{
 				auto* linkCheckBox = new LedCheckBox("", parent, "", LedCheckBox::LedColor::Green);
 				linkCheckBox->setModel(&ladspaControl->m_linkEnabledModel);
-				linkCheckBox->setToolTip(tr("Link channels"));
+				linkCheckBox->setToolTip(tr("Link %1 across channels").arg(portName));
+				linkCheckBox->setAccessibleName(tr("Link %1 across channels").arg(portName));
 				gridLayout->addWidget(linkCheckBox, currentRow, linkColumn, Qt::AlignHCenter);
 				rowMeta.widgets.append(linkCheckBox);
 			}
@@ -283,6 +287,7 @@ QWidget* LadspaMatrixControlDialog::createMatrixWidget()
 
 void LadspaMatrixControlDialog::applyFilter(const QString& text)
 {
+	bool anyMatch = true;
 	if (m_singleChannelLayout)
 	{
 		m_singleChannelLayout->setFilterText(text);
@@ -290,13 +295,25 @@ void LadspaMatrixControlDialog::applyFilter(const QString& text)
 	else
 	{
 		const QString needle = text.trimmed().toLower();
+		int matchedRows = 0;
 		for (const auto& row : m_matrixRows)
 		{
 			const bool match = needle.isEmpty() || row.searchKey.contains(needle);
+			if (match) { ++matchedRows; }
 			for (QWidget* w : row.widgets)
 			{
 				if (w) { w->setVisible(match); }
 			}
+		}
+		anyMatch = m_matrixRows.empty() || matchedRows > 0;
+	}
+	m_scrollArea->setVisible(anyMatch);
+	if (m_emptyFilterLabel)
+	{
+		m_emptyFilterLabel->setVisible(!anyMatch);
+		if (!anyMatch)
+		{
+			m_emptyFilterLabel->setText(tr("No controls match \"%1\".").arg(text.trimmed()));
 		}
 	}
 	m_scrollArea->updateGeometry();
@@ -312,18 +329,23 @@ void LadspaMatrixControlDialog::updateEffectView(LadspaControls* ladspaControls)
 	const int perChannelControls = (channels > 0 && !ladspaControls->m_controls.isEmpty())
 		? ladspaControls->m_controls[0].size()
 		: 0;
+	const bool multiChannel = channels > 1;
+	if (m_stereoLink != nullptr)
+	{
+		m_stereoLink->setVisible(multiChannel);
+		if (multiChannel) { m_stereoLink->setModel(&ladspaControls->m_stereoLinkModel); }
+	}
 	m_scaffold->setSearchVisible(perChannelControls >= ParameterPanelScaffold::SearchThreshold);
+	m_scrollArea->setHorizontalScrollBarPolicy(
+		multiChannel ? Qt::ScrollBarAsNeeded : Qt::ScrollBarAlwaysOff);
 
-	QWidget* content = (channels <= 1) ? createSingleChannelGridWidget() : createMatrixWidget();
+	QWidget* content = multiChannel ? createMatrixWidget() : createSingleChannelGridWidget();
 	m_scrollArea->setWidget(content);
+	m_scrollArea->show();
+	if (m_emptyFilterLabel) { m_emptyFilterLabel->hide(); }
 
 	const QString filter = m_scaffold->filterText();
 	if (!filter.isEmpty()) { applyFilter(filter); }
-
-	if (channels > 1 && m_stereoLink != nullptr)
-	{
-		m_stereoLink->setModel(&ladspaControls->m_stereoLinkModel);
-	}
 
 	connect(ladspaControls, &LadspaControls::effectModelChanged,
 		this, &LadspaMatrixControlDialog::updateEffectView,

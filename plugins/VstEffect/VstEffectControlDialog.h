@@ -27,7 +27,6 @@
 
 #include "EffectControlDialog.h"
 
-class QLabel;
 class QPushButton;
 
 namespace mxm
@@ -40,6 +39,7 @@ namespace gui
 {
 
 class PluginParameterPanel;
+class Vst2PresetBar;
 
 
 class VstEffectControlDialog : public EffectControlDialog
@@ -53,15 +53,9 @@ protected:
 	void showEvent( QShowEvent* _se ) override;
 
 private:
-	void updatePresetLabel();
-
 	PluginParameterPanel* m_panel = nullptr;
+	Vst2PresetBar* m_presetBar = nullptr;
 	QPushButton* m_togglePluginButton = nullptr;
-	QPushButton* m_openPresetButton = nullptr;
-	QPushButton* m_rolLPresetButton = nullptr;
-	QPushButton* m_rolRPresetButton = nullptr;
-	QPushButton* m_savePresetButton = nullptr;
-	QLabel* m_presetLabel = nullptr;
 
 	VstPlugin* m_plugin = nullptr;
 };

@@ -106,14 +106,27 @@ Lv2ViewProc::Lv2ViewProc(QWidget* parent, Lv2Proc* proc, LilvWorld* world, int c
 						break;
 				}
 				m_control->setText(port.name());
+				QWidget* interactive = m_control->modelView() ? m_control->modelView()->widget() : m_control->topWidget();
+				if (interactive) { interactive->setAccessibleName(port.name()); }
 
+				QString comment;
 				AutoLilvNodes props(lilv_port_get_value(
 					port.m_plugin, port.m_port, m_commentUri));
 				LILV_FOREACH(nodes, itr, props.get())
 				{
 					const LilvNode* nod = lilv_nodes_get(props.get(), itr);
-					m_control->topWidget()->setToolTip(lilv_node_as_string(nod));
+					comment = QString::fromUtf8(lilv_node_as_string(nod)).trimmed();
 					break;
+				}
+				const QString tip = comment.isEmpty() ? port.name() : comment;
+				if (port.m_vis != PortVis::Generic)
+				{
+					m_control->topWidget()->setToolTip(tip);
+					if (interactive && interactive != m_control->topWidget()) { interactive->setToolTip(tip); }
+				}
+				else if (!comment.isEmpty())
+				{
+					m_control->topWidget()->setToolTip(comment);
 				}
 			}
 		}
@@ -173,7 +186,7 @@ Lv2ViewBase::Lv2ViewBase(QWidget* meAsWidget, Lv2ControlBase *ctrlBase) :
 	m_ctrlBase(ctrlBase),
 	m_helpWindowEventFilter(this)
 {
-	m_procView = new Lv2ViewProc(meAsWidget, ctrlBase->control(0), ctrlBase->world(), m_colNum);
+	m_procView = new Lv2ViewProc(meAsWidget, ctrlBase->control(0), ctrlBase->world(), 6);
 	auto refresh = [this]
 	{
 		m_procView->setFilterText(m_scaffold->filterText());
@@ -194,14 +207,13 @@ Lv2ViewBase::Lv2ViewBase(QWidget* meAsWidget, Lv2ControlBase *ctrlBase) :
 	if (ctrlBase->processorCount() >= 1
 		&& Lv2UiHost::isAvailable(ctrlBase->getPlugin(), ctrlBase->world()))
 	{
-		m_toggleUIButton = new QPushButton(QObject::tr("Show GUI"),
-											meAsWidget);
+		m_toggleUIButton = ParameterPanelScaffold::createHeaderButton(
+			QObject::tr("Show GUI"), meAsWidget,
+			QObject::tr("Open or close the plugin's native editor window"),
+			QObject::tr("Toggle native plugin GUI"));
 		m_toggleUIButton->setCheckable(true);
 		m_toggleUIButton->setChecked(false);
 		m_toggleUIButton->setIcon(embed::getIconPixmap("zoom"));
-		m_toggleUIButton->setFont(adjustedToPixelSize(m_toggleUIButton->font(), SMALL_FONT_SIZE));
-		m_toggleUIButton->setToolTip(QObject::tr("Open or close the plugin's native editor window"));
-		m_toggleUIButton->setAccessibleName(QObject::tr("Toggle native plugin GUI"));
 		btnBox->addWidget(m_toggleUIButton, 0);
 	}
 #endif
@@ -220,11 +232,11 @@ Lv2ViewBase::Lv2ViewBase(QWidget* meAsWidget, Lv2ControlBase *ctrlBase) :
 		infoLabel->setWordWrap(true);
 		infoLabel->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Expanding);
 
-		m_helpButton = new QPushButton(QObject::tr("Help"), meAsWidget);
+		m_helpButton = ParameterPanelScaffold::createHeaderButton(
+			QObject::tr("Help"), meAsWidget,
+			QObject::tr("Show plugin documentation"),
+			QObject::tr("Plugin help"));
 		m_helpButton->setCheckable(true);
-		m_helpButton->setFont(adjustedToPixelSize(m_helpButton->font(), SMALL_FONT_SIZE));
-		m_helpButton->setToolTip(QObject::tr("Show plugin documentation"));
-		m_helpButton->setAccessibleName(QObject::tr("Plugin help"));
 		btnBox->addWidget(m_helpButton, 0);
 
 		m_helpWindow = getGUI()->mainWindow()->addWindowedWidget(infoLabel);
@@ -238,6 +250,7 @@ Lv2ViewBase::Lv2ViewBase(QWidget* meAsWidget, Lv2ControlBase *ctrlBase) :
 	}
 
 	m_buttonLayout = btnBox;
+	m_scaffold->updateHeaderVisibility();
 
 	ctrlBase->setUiCloseCallback([this]() { closeNativeUi(); });
 }
@@ -248,7 +261,16 @@ Lv2ViewBase::Lv2ViewBase(QWidget* meAsWidget, Lv2ControlBase *ctrlBase) :
 Lv2ViewBase::~Lv2ViewBase() {
 	if (m_ctrlBase) { m_ctrlBase->setUiCloseCallback({}); }
 	closeNativeUi();
-	closeHelpWindow();
+	if (m_helpWindow)
+	{
+		m_helpWindow->removeEventFilter(&m_helpWindowEventFilter);
+		delete m_helpWindow;
+	}
+}
+
+void Lv2ViewBase::updateHeaderVisibility()
+{
+	if (m_scaffold) { m_scaffold->updateHeaderVisibility(); }
 }
 
 

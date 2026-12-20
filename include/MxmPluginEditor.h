@@ -25,6 +25,7 @@
 #ifndef MXM_GUI_MXM_PLUGIN_EDITOR_H
 #define MXM_GUI_MXM_PLUGIN_EDITOR_H
 
+#include <functional>
 #include <vector>
 #include <QWidget>
 
@@ -69,6 +70,10 @@ public:
 	//! Install a periodic GUI-thread synchronization callback (e.g. MxmPluginBridge::syncGuiThread).
 	void setIdleSyncCallback(std::function<void()> callback);
 
+signals:
+	//! Emitted when the user or host closes this floating editor window.
+	void closed();
+
 protected:
 	void showEvent(QShowEvent* event) override;
 	void closeEvent(QCloseEvent* event) override;
@@ -77,6 +82,7 @@ protected:
 private:
 	void attach();
 	void detach();
+	void applyPluginSize(const QSize& logicalSize);
 
 	bridge::IPlugin* m_plugin;
 	QWidget* m_editorHost = nullptr;
@@ -100,6 +106,8 @@ namespace native
 	bool isAvailable();
 	QSize windowSize(WId window);
 	void resizeWindow(WId window, int width, int height);
+	QSize physicalToLogicalSize(const QWidget* widget, const QSize& physical);
+	QSize logicalToPhysicalSize(const QWidget* widget, const QSize& logical);
 	void flush();
 #endif
 }

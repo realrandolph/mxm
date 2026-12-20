@@ -37,6 +37,7 @@
 
 
 class QGridLayout;
+class QLabel;
 class QWidget;
 
 namespace mxm
@@ -84,6 +85,7 @@ private:
 	ControlScrollArea* m_scrollArea = nullptr;
 	ControlLayout* m_singleChannelLayout = nullptr;
 	LedCheckBox* m_stereoLink = nullptr;
+	QLabel* m_emptyFilterLabel = nullptr;
 	std::vector<MatrixRow> m_matrixRows;
 };
 
