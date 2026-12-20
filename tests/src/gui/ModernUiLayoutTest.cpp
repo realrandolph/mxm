@@ -615,6 +615,11 @@ private slots:
 			QCOMPARE(cutoff->label(), QStringLiteral("Cutoff Frequency"));
 			QVERIFY(fegAmount != nullptr);
 			QCOMPARE(fegAmount->label(), QStringLiteral("Filter Envelope Amount"));
+			panel.setFilterText(QStringLiteral("Filter Envelope Amount"));
+			QCoreApplication::processEvents();
+			QCOMPARE(panel.matchedParameterCount(), 1);
+			panel.setFilterText(QString());
+			QCoreApplication::processEvents();
 			const auto panelY = [&panel](QWidget* widget)
 			{
 				return widget->mapTo(&panel, QPoint(0, 0)).y();
@@ -890,7 +895,7 @@ private slots:
 			QDir::cleanPath(userDir) + QStringLiteral("*")
 				+ QDir::cleanPath(factoryDir),
 			FileItem::defaultFilters(), QStringLiteral("Samples"),
-			QPixmap(), nullptr, false,
+			QPixmap(), nullptr,
 			QDir::cleanPath(userDir), QDir::cleanPath(factoryDir),
 			LibraryCategory::Samples);
 		auto* tree = browser.findChild<FileBrowserTreeWidget*>();
@@ -921,6 +926,52 @@ private slots:
 			QStringLiteral("shared"), QStringLiteral("Zygote") }));
 
 		paths.setAdditionalPaths(LibraryCategory::Samples, oldSamples);
+	}
+
+	void controlLayoutDuplicateNamesAndMultiSwitchOffset()
+	{
+		// 1. ControlLayout must retain widgets with duplicate names without overwriting or leaking.
+		{
+			QWidget host;
+			auto* layout = new ControlLayout(&host);
+			auto* first = new QLabel(QStringLiteral("A"), &host);
+			first->setObjectName(QStringLiteral("Gain"));
+			first->setFixedSize(64, 40);
+			auto* second = new QLabel(QStringLiteral("B"), &host);
+			second->setObjectName(QStringLiteral("Gain"));
+			second->setFixedSize(64, 40);
+			layout->addWidget(first);
+			layout->addWidget(second);
+			QCOMPARE(layout->count(), 2);
+
+			host.resize(320, 120);
+			host.show();
+			QVERIFY(QTest::qWaitForWindowExposed(&host));
+			QCoreApplication::processEvents();
+			QVERIFY(first->isVisible());
+			QVERIFY(second->isVisible());
+			QVERIFY(second->x() > first->x());
+		}
+
+		// 2. NeoMultiSwitch handles non-zero IntModel minValue() cleanly via keyboard navigation.
+		{
+			IntModel model(10, 10, 12, nullptr, QStringLiteral("Mode"));
+			NeoMultiSwitch sw(
+				{ QStringLiteral("Low"), QStringLiteral("Mid"), QStringLiteral("High") },
+				QStringLiteral("Mode"));
+			sw.setModel(&model);
+			sw.resize(sw.sizeHint());
+			sw.show();
+			QVERIFY(QTest::qWaitForWindowExposed(&sw));
+			QCoreApplication::processEvents();
+
+			QTest::keyClick(&sw, Qt::Key_Right);
+			QCOMPARE(model.value(), 11);
+			QTest::keyClick(&sw, Qt::Key_End);
+			QCOMPARE(model.value(), 12);
+			QTest::keyClick(&sw, Qt::Key_Home);
+			QCOMPARE(model.value(), 10);
+		}
 	}
 };
 

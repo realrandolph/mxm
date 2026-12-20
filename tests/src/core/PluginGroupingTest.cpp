@@ -294,6 +294,30 @@ private slots:
 		QVERIFY(item.toolTip.isEmpty());
 		QVERIFY(item.children.isEmpty());
 	}
+
+	void doesNotEatEarlierTokensAfterPartialSuffixStrip()
+	{
+		const auto comp = classifyPluginFamily(QStringLiteral("ACME Stereo Comp-SC"));
+		QCOMPARE(comp.familyName, QStringLiteral("ACME Stereo Comp"));
+		QVERIFY(comp.hasVariant);
+
+		const auto zam = classifyPluginFamily(QStringLiteral("Stereo ZamCompX2"));
+		QCOMPARE(zam.familyName, QStringLiteral("Stereo ZamComp"));
+		QVERIFY(zam.hasVariant);
+	}
+
+	void preservesBareLadspaBasenamesInCatalogLookupId()
+	{
+		Plugin::Descriptor desc{};
+		desc.name = "ladspaeffect";
+		Plugin::Descriptor::SubPluginFeatures::Key key(&desc, QStringLiteral("Amp Mono"),
+			Plugin::Descriptor::SubPluginFeatures::Key::AttributeMap{
+				{ QStringLiteral("file"), QStringLiteral("cmt") },
+				{ QStringLiteral("plugin"), QStringLiteral("amp_mono") }
+			});
+		QCOMPARE(catalogLookupIdForSubPlugin(&desc, key),
+			QStringLiteral("ladspa:cmt:amp_mono"));
+	}
 };
 
 QTEST_GUILESS_MAIN(PluginGroupingTest)

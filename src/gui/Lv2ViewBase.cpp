@@ -36,6 +36,7 @@
 #include <lv2/port-props/port-props.h>
 
 #include "AudioEngine.h"
+#include "AutomatableModelView.h"
 #include "ControlLayout.h"
 #include "Controls.h"
 #include "Engine.h"
@@ -106,7 +107,8 @@ Lv2ViewProc::Lv2ViewProc(QWidget* parent, Lv2Proc* proc, LilvWorld* world, int c
 						break;
 				}
 				m_control->setText(port.name());
-				QWidget* interactive = m_control->modelView() ? m_control->modelView()->widget() : m_control->topWidget();
+				QWidget* interactive = dynamic_cast<QWidget*>(m_control->modelView());
+				if (!interactive) { interactive = m_control->topWidget(); }
 				if (interactive) { interactive->setAccessibleName(port.name()); }
 
 				QString comment;

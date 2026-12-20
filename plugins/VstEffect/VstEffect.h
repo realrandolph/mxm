@@ -59,7 +59,6 @@ private:
 	VstEffectControls m_vstControls;
 
 	friend class VstEffectControls;
-	friend class gui::VstEffectControlDialog;
 };
 
 } // namespace mxm
