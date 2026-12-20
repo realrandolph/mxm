@@ -866,9 +866,11 @@ int main( int argc, char * * argv )
 		{
 			getGUI()->mainWindow()->showMaximized();
 		}
+		// The MDI children are visible and the workspace has its final initial size
+		// only after the main window is shown. Lay them out before the first paint.
+		getGUI()->mainWindow()->resetDefaultWorkspaceLayout();
 		getGUI()->mainWindow()->repaint();
 		QApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
-		Engine::startPluginCatalogInitialization();
 
 		// Handle macOS-style FileOpen QEvents
 		QString queuedFile = static_cast<MainApplication *>( app )->queuedFile();
@@ -878,7 +880,6 @@ int main( int argc, char * * argv )
 
 		auto finishStartup = [&, recoveryFile, recoveryFilePresent, autoSaveEnabled]
 		{
-			getGUI()->mainWindow()->initializePluginCatalog();
 			const QString latestQueuedFile = static_cast<MainApplication *>(QCoreApplication::instance())->queuedFile();
 			if (!latestQueuedFile.isEmpty()) { fileToLoad = latestQueuedFile; }
 			if( !fileToLoad.isEmpty() )
@@ -898,7 +899,7 @@ int main( int argc, char * * argv )
 				if( exitAfterImport)
 				{
 					QCoreApplication::quit();
-					return;
+					return false;
 				}
 			}
 			else if( ConfigManager::inst()->value("app", "openlastproject").toInt() &&
@@ -924,18 +925,27 @@ int main( int argc, char * * argv )
 			}
 
 			if (autoSaveEnabled) { getGUI()->mainWindow()->autoSaveTimerReset(); }
+			return true;
 		};
 
-		auto catalogTimer = new QTimer(getGUI()->mainWindow());
-		catalogTimer->setInterval(10);
-		QObject::connect(catalogTimer, &QTimer::timeout, getGUI()->mainWindow(),
-			[ catalogTimer, finishStartup ]
-			{
-				if (!Engine::processPluginCatalogInitialization()) { return; }
-				catalogTimer->stop();
-				finishStartup();
-			});
-		catalogTimer->start();
+		QTimer::singleShot(0, getGUI()->mainWindow(), [finishStartup]
+		{
+			// Project plugins can be resolved directly from the LV2 world while its
+			// browser index is incomplete. Do not make project loading wait for it.
+			if (!finishStartup()) { return; }
+			Engine::startPluginCatalogInitialization();
+			auto* catalogTimer = new QTimer(getGUI()->mainWindow());
+			catalogTimer->setInterval(10);
+			QObject::connect(catalogTimer, &QTimer::timeout, getGUI()->mainWindow(),
+				[catalogTimer]
+				{
+					if (!Engine::processPluginCatalogInitialization()) { return; }
+					catalogTimer->stop();
+					catalogTimer->deleteLater();
+					getGUI()->mainWindow()->initializePluginCatalog();
+				});
+			catalogTimer->start();
+		});
 	}
 
 	const int ret = app->exec();
