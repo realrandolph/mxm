@@ -51,8 +51,10 @@ auto sndfileChannelMap(SpeakerRole role) -> int
 	case SpeakerRole::SideRight: return SF_CHANNEL_MAP_SIDE_RIGHT;
 	case SpeakerRole::FrontLeftOfCenter: return SF_CHANNEL_MAP_FRONT_LEFT_OF_CENTER;
 	case SpeakerRole::FrontRightOfCenter: return SF_CHANNEL_MAP_FRONT_RIGHT_OF_CENTER;
-	case SpeakerRole::TopFrontLeft: return SF_CHANNEL_MAP_TOP_FRONT_LEFT;
-	case SpeakerRole::TopFrontRight: return SF_CHANNEL_MAP_TOP_FRONT_RIGHT;
+	case SpeakerRole::TopFrontLeft:
+	case SpeakerRole::TopMiddleLeft: return SF_CHANNEL_MAP_TOP_FRONT_LEFT;
+	case SpeakerRole::TopFrontRight:
+	case SpeakerRole::TopMiddleRight: return SF_CHANNEL_MAP_TOP_FRONT_RIGHT;
 	case SpeakerRole::TopBackLeft: return SF_CHANNEL_MAP_TOP_REAR_LEFT;
 	case SpeakerRole::TopBackRight: return SF_CHANNEL_MAP_TOP_REAR_RIGHT;
 	case SpeakerRole::Unknown: return SF_CHANNEL_MAP_INVALID;

@@ -108,6 +108,7 @@ void AudioEngineWorkerThread::JobQueue::run(bool isWorker)
 	std::uint64_t localMaxNs = 0;
 	std::uint64_t localWaitNs = 0;
 	bool waiting = false;
+	unsigned int spinCount = 0;
 	Clock::time_point waitStart{};
 
 	while (m_pendingJobs.load(std::memory_order_acquire) > 0)
@@ -126,6 +127,7 @@ void AudioEngineWorkerThread::JobQueue::run(bool isWorker)
 			}
 			const auto start = Clock::now();
 			job->process();
+			spinCount = 0;
 			const auto elapsed = static_cast<std::uint64_t>(
 				std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count());
 			if (elapsed > localMaxNs) { localMaxNs = elapsed; }
@@ -134,6 +136,11 @@ void AudioEngineWorkerThread::JobQueue::run(bool isWorker)
 		}
 		else
 		{
+			// Workers with no ready work must not spin alongside a long-running
+			// plugin job: on SMT CPUs they steal execution resources from it.
+			// The render thread and workers still executing jobs drain any
+			// downstream jobs released by those jobs.
+			if (isWorker) { break; }
 			// Upstream task is still executing on another core and may release
 			// downstream DAG nodes into the ready ring.
 			if (!waiting && !isWorker)
@@ -141,7 +148,16 @@ void AudioEngineWorkerThread::JobQueue::run(bool isWorker)
 				waitStart = Clock::now();
 				waiting = true;
 			}
-			busyWaitHint();
+			// Do not monopolize an SMT sibling while a long plugin job runs.
+			if (++spinCount >= 128)
+			{
+				QThread::yieldCurrentThread();
+				spinCount = 0;
+			}
+			else
+			{
+				busyWaitHint();
+			}
 		}
 	}
 

@@ -96,7 +96,6 @@ jobs:
       - name: Configure
         run: |
           ccache --zero-stats
-          source /opt/qt5*/bin/qt5*-env.sh || true
           cmake -S . \
                 -B build \
                 $CMAKE_OPTS
@@ -276,7 +275,6 @@ jobs:
         -DUSE_WERROR=OFF
         -DCMAKE_BUILD_TYPE=${{ startsWith(github.ref, 'refs/tags/') && 'Release' || 'RelWithDebInfo' }}
         -DTARGET_UARCH=official
-        -DWANT_QT6=ON
         -DUSE_COMPILE_CACHE=ON
       DEVELOPER_DIR: /Applications/Xcode_${{ matrix.xcode }}.app/Contents/Developer
     steps:
@@ -418,7 +416,6 @@ jobs:
             -Wno-error=non-target-directive `
             -DCMAKE_BUILD_TYPE=${{ startsWith(github.ref, 'refs/tags/') && 'Release' || 'RelWithDebInfo' }} `
             -DTARGET_UARCH=official `
-            -DWANT_QT6=ON `
             -DUSE_COMPILE_CACHE=ON `
             -DUSE_WERROR=ON `
             -DVCPKG_TARGET_TRIPLET="x64-windows" `
@@ -490,7 +487,6 @@ jobs:
       CMAKE_OPTS: >-
         -DCMAKE_BUILD_TYPE=${{ startsWith(github.ref, 'refs/tags/') && 'Release' || 'RelWithDebInfo' }}
         -DTARGET_UARCH=official
-        -DWANT_QT6=ON
         -DUSE_COMPILE_CACHE=ON
         -DCPACK_NSIS_EXECUTABLE=/clang64/bin/makensis.exe
       CMAKE_BUILD_PARALLEL_LEVEL: 4

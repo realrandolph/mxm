@@ -34,7 +34,6 @@
 #include <QMdiArea>
 #include <QMdiSubWindow>
 #include <QMenu>
-#include <QResizeEvent>
 #include <QSpacerItem>
 #include <QVBoxLayout>
 
@@ -50,9 +49,7 @@
 #include "MidiClient.h"
 #include "MidiCCRackView.h"
 #include "MidiPortMenu.h"
-#include "Mixer.h"
 #include "MixerChannelLcdSpinBox.h"
-#include "MixerView.h"
 #include "RecordButton.h"
 #include "Song.h"
 #include "TrackLabelButton.h"
@@ -61,20 +58,10 @@
 namespace mxm::gui
 {
 
-namespace
-{
-
-constexpr int TRACK_LABEL_MIN_WIDTH = 18;
-constexpr int TRACK_LABEL_MAX_WIDTH = 160;
-
-}
-
-
 InstrumentTrackView::InstrumentTrackView( InstrumentTrack * _it, TrackContainerView* tcv ) :
 	TrackView( _it, tcv ),
 	m_window( nullptr ),
-	m_lastPos( -1, -1 ),
-	m_rowReady( false )
+	m_lastPos( -1, -1 )
 {
 	setAcceptDrops( true );
 	setFixedHeight( 32 );
@@ -152,22 +139,32 @@ InstrumentTrackView::InstrumentTrackView( InstrumentTrack * _it, TrackContainerV
 	m_activityIndicator->setFixedSize(8, 28);
 	m_activityIndicator->show();
 
+	const bool compact = ConfigManager::inst()->value("ui", "compacttrackbuttons").toInt() == 1;
+	const int gap = compact ? TRACK_CONTROL_GAP_COMPACT : TRACK_CONTROL_GAP;
+
 	m_recordButton = createRecordButton(_it, getTrackSettingsWidget(),
 		tr("Record MIDI notes"), tr("Arm this instrument track for recording."),
 		[this] { updateRecordingControls(); });
+	m_recordButton->setFixedSize(compact ? TRACK_RECORD_BUTTON_WIDTH_COMPACT : TRACK_RECORD_BUTTON_WIDTH, 18);
 	m_recordButton->show();
 
 	auto masterLayout = new QVBoxLayout(getTrackSettingsWidget());
-	masterLayout->setContentsMargins(0, 1, 0, 0);
+	masterLayout->setContentsMargins(TRACK_SETTINGS_LEFT_MARGIN, 1, TRACK_SETTINGS_LEFT_MARGIN, 0);
+	masterLayout->setSpacing(0);
 	auto layout = new QHBoxLayout();
 	layout->setContentsMargins(0, 0, 0, 0);
 	layout->setSpacing(0);
-	layout->addWidget(m_tlb);
+	layout->addWidget(m_tlb, 0, Qt::AlignVCenter);
+	layout->addSpacing(gap);
 	layout->addWidget(m_recordButton, 0, Qt::AlignVCenter);
-	layout->addWidget(m_mixerChannelNumber);
-	layout->addWidget(m_activityIndicator);
-	layout->addWidget(m_volumeKnob);
-	layout->addWidget(m_panningKnob);
+	layout->addSpacing(gap);
+	layout->addWidget(m_mixerChannelNumber, 0, Qt::AlignVCenter);
+	if (!compact) { layout->addSpacing(2); }
+	layout->addWidget(m_activityIndicator, 0, Qt::AlignVCenter);
+	if (!compact) { layout->addSpacing(2); }
+	layout->addWidget(m_volumeKnob, 0, Qt::AlignVCenter);
+	layout->addWidget(m_panningKnob, 0, Qt::AlignVCenter);
+	layout->addStretch(1);
 	masterLayout->addLayout(layout);
 	masterLayout->addSpacerItem(new QSpacerItem(0, 0, QSizePolicy::Minimum, QSizePolicy::Expanding));
 
@@ -176,9 +173,9 @@ InstrumentTrackView::InstrumentTrackView( InstrumentTrack * _it, TrackContainerV
 	connect( m_activityIndicator, SIGNAL(released()),
 				this, SLOT(activityIndicatorReleased()));
 	connect( _it, SIGNAL(newNote()),
-			 m_activityIndicator, SLOT(activate()));
+			 m_activityIndicator, SLOT(activate()), Qt::QueuedConnection);
 	connect( _it, SIGNAL(endNote()),
-	 		m_activityIndicator, SLOT(noteEnd()));
+	 		m_activityIndicator, SLOT(noteEnd()), Qt::QueuedConnection);
 	connect(getGUI()->mainWindow(), &MainWindow::periodicUpdate, this, &InstrumentTrackView::corruptStateUpdate);
 	connect(getGUI()->mainWindow(), &MainWindow::periodicUpdate, this, &InstrumentTrackView::updateRecordingControls);
 	connect(Engine::getSong(), &Song::recordingStateChanged, this, &InstrumentTrackView::updateRecordingControls);
@@ -187,8 +184,6 @@ InstrumentTrackView::InstrumentTrackView( InstrumentTrack * _it, TrackContainerV
 
 	onInstrumentChanged();
 	updateRecordingControls();
-	m_rowReady = true;
-	updateRowWidths();
 }
 
 
@@ -249,29 +244,6 @@ InstrumentTrackWindow* InstrumentTrackView::topLevelInstrumentTrackWindow()
 
 
 
-void InstrumentTrackView::createMixerLine()
-{
-	int channelIndex = getGUI()->mixerView()->addNewChannel();
-	auto channel = Engine::mixer()->mixerChannel(channelIndex);
-
-	channel->m_name = getTrack()->name();
-	channel->setColor(getTrack()->color());
-
-	assignMixerLine(channelIndex);
-}
-
-
-
-
-void InstrumentTrackView::assignMixerLine(int channelIndex)
-{
-	model()->mixerChannelModel()->setValue( channelIndex );
-
-	getGUI()->mixerView()->setCurrentMixerChannel(channelIndex);
-}
-
-
-
 InstrumentTrackWindow * InstrumentTrackView::getInstrumentTrackWindow()
 {
 	if (!m_window)
@@ -315,42 +287,6 @@ void InstrumentTrackView::dropEvent( QDropEvent * _de )
 {
 	getInstrumentTrackWindow()->dropEvent( _de );
 	TrackView::dropEvent( _de );
-}
-
-
-
-
-void InstrumentTrackView::resizeEvent( QResizeEvent * _re )
-{
-	TrackView::resizeEvent( _re );
-	updateRowWidths();
-}
-
-
-
-
-void InstrumentTrackView::updateRowWidths()
-{
-	if (!m_rowReady) { return; }
-
-	const bool compact = ConfigManager::inst()->value("ui", "compacttrackbuttons").toInt() == 1;
-	m_recordButton->setFixedSize(compact ? 30 : 42, 18);
-
-	// Compact tracks show the logo only, so a smaller icon keeps it intact
-	// when the record button claims part of the narrow row.
-	m_tlb->setToolButtonStyle(compact ? Qt::ToolButtonIconOnly : Qt::ToolButtonTextBesideIcon);
-	m_tlb->setIconSize(compact ? QSize(16, 16) : QSize(24, 24));
-
-	const int available = compact
-		? DEFAULT_SETTINGS_WIDGET_WIDTH_COMPACT
-		: DEFAULT_SETTINGS_WIDGET_WIDTH;
-	const int controlsWidth = m_recordButton->width()
-		+ m_mixerChannelNumber->width()
-		+ m_activityIndicator->width()
-		+ m_volumeKnob->width()
-		+ m_panningKnob->width();
-	m_tlb->setFixedWidth(std::clamp(available - controlsWidth,
-		TRACK_LABEL_MIN_WIDTH, TRACK_LABEL_MAX_WIDTH));
 }
 
 
@@ -436,41 +372,6 @@ void InstrumentTrackView::updateRecordingControls()
 
 
 
-
-//FIXME: This is identical to SampleTrackView::createMixerMenu
-QMenu * InstrumentTrackView::createMixerMenu(QString title, QString newMixerLabel)
-{
-	int channelIndex = model()->mixerChannelModel()->value();
-
-	MixerChannel *mixerChannel = Engine::mixer()->mixerChannel( channelIndex );
-
-	// If title allows interpolation, pass channel index and name
-	if ( title.contains( "%2" ) )
-	{
-		title = title.arg( channelIndex ).arg( mixerChannel->m_name );
-	}
-
-	auto mixerMenu = new QMenu(title);
-
-	mixerMenu->addAction( newMixerLabel, this, SLOT(createMixerLine()));
-	mixerMenu->addSeparator();
-
-	for (int i = 0; i < Engine::mixer()->numChannels(); ++i)
-	{
-		MixerChannel * currentChannel = Engine::mixer()->mixerChannel( i );
-
-		if ( currentChannel != mixerChannel )
-		{
-			auto index = currentChannel->index();
-			QString label = tr( "%1: %2" ).arg(index).arg(currentChannel->m_name);
-			mixerMenu->addAction(label, [this, index](){
-				assignMixerLine(index);
-			});
-		}
-	}
-
-	return mixerMenu;
-}
 
 QPixmap InstrumentTrackView::determinePixmap(InstrumentTrack* instrumentTrack)
 {

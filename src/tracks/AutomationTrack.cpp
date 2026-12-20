@@ -30,6 +30,7 @@
 #include "AutomationClip.h"
 #include "Engine.h"
 #include "ProjectJournal.h"
+#include "Song.h"
 
 namespace mxm
 {
@@ -67,7 +68,7 @@ AutomatableModel* AutomationTrack::automatableModel()
 		}
 		if( model != nullptr )
 		{
-			setAutomatableModel( model );
+			assignAutomatableModel( model, false );
 		}
 	}
 	return m_automatableModel;
@@ -77,10 +78,25 @@ AutomatableModel* AutomationTrack::automatableModel()
 
 void AutomationTrack::setAutomatableModel( AutomatableModel* model )
 {
+	assignAutomatableModel( model, true );
+}
+
+
+
+void AutomationTrack::assignAutomatableModel( AutomatableModel* model, bool journal )
+{
 	if( m_automatableModel == model )
 	{
 		m_pendingAutomatableModelId.reset();
 		return;
+	}
+
+	const bool shouldJournal = journal && isJournalling()
+		&& Engine::projectJournal() != nullptr
+		&& Engine::projectJournal()->isJournalling();
+	if( shouldJournal )
+	{
+		addJournalCheckPoint();
 	}
 
 	if( m_automatableModel != nullptr )
@@ -96,6 +112,11 @@ void AutomationTrack::setAutomatableModel( AutomatableModel* model )
 		connect( model, &AutomatableModel::destroyed,
 				this, &AutomationTrack::automatableModelDestroyed,
 				Qt::DirectConnection );
+	}
+
+	if( shouldJournal )
+	{
+		if( auto* song = Engine::getSong() ) { song->setModified(); }
 	}
 
 	emit dataChanged();
@@ -165,7 +186,7 @@ void AutomationTrack::loadTrackSpecificSettings( const QDomElement & _this )
 		setMuted( false );
 	}
 
-	setAutomatableModel( nullptr );
+	assignAutomatableModel( nullptr, false );
 
 	if( _this.hasAttribute( "automatableModelId" ) )
 	{

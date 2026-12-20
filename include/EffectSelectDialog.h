@@ -29,60 +29,24 @@
 #include "Effect.h"
 
 #include <QDialog>
-#include <QRegularExpression>
-#include <QSortFilterProxyModel>
 #include <QStandardItemModel>
 
-class QScrollArea;
-class QTableView;
+class QDialogButtonBox;
 class QLineEdit;
+class QPushButton;
+class QScrollArea;
+class QTreeView;
 
 namespace mxm::gui
 {
 
-class DualColumnFilterProxyModel : public QSortFilterProxyModel
-{
-	Q_OBJECT
-public:
-	DualColumnFilterProxyModel(QObject* parent = nullptr) : QSortFilterProxyModel(parent)
-	{
-	}
-
-	void setEffectTypeFilter(const QString& filter)
-	{
-		m_effectTypeFilter = filter;
-		invalidateFilter();
-	}
-
-protected:
-	bool filterAcceptsRow(int source_row, const QModelIndex& source_parent) const override
-	{
-		QModelIndex nameIndex = sourceModel()->index(source_row, 0, source_parent);
-		QModelIndex typeIndex = sourceModel()->index(source_row, 1, source_parent);
-
-		QString name = sourceModel()->data(nameIndex, Qt::DisplayRole).toString();
-		QString type = sourceModel()->data(typeIndex, Qt::DisplayRole).toString();
-
-		QRegularExpression nameRegularExpression(filterRegularExpression());
-		nameRegularExpression.setPatternOptions(QRegularExpression::CaseInsensitiveOption);
-		
-		bool nameFilterPassed = nameRegularExpression.match(name).capturedStart() != -1;
-
-		bool typeFilterPassed = type.contains(m_effectTypeFilter, Qt::CaseInsensitive);
-
-		return nameFilterPassed && typeFilterPassed;
-	}
-
-private:
-	QString m_effectTypeFilter;
-};
-
+class DualColumnFilterProxyModel;
 
 class EffectSelectDialog : public QDialog
 {
 	Q_OBJECT
 public:
-	EffectSelectDialog(QWidget* parent);
+	explicit EffectSelectDialog(QWidget* parent);
 
 	Effect* instantiateSelectedPlugin(EffectChain* parent);
 
@@ -90,19 +54,22 @@ protected slots:
 	void acceptSelection();
 	void rowChanged(const QModelIndex&, const QModelIndex&);
 	void updateSelection();
-	
-	bool eventFilter(QObject* obj, QEvent* event) override;
 
 private:
+	void populateEffects();
+	void configureHeaderResizeModes();
+
 	EffectKeyList m_effectKeys;
 	EffectKey m_currentSelection;
 
 	QStandardItemModel m_sourceModel;
-	DualColumnFilterProxyModel m_model;
-	QWidget* m_descriptionWidget;
-	QTableView* m_pluginList;
-	QScrollArea* m_scrollArea;
-	QLineEdit* m_filterEdit;
+	DualColumnFilterProxyModel* m_model = nullptr;
+	QWidget* m_descriptionWidget = nullptr;
+	QTreeView* m_pluginList = nullptr;
+	QScrollArea* m_scrollArea = nullptr;
+	QLineEdit* m_filterEdit = nullptr;
+	QPushButton* m_diagButton = nullptr;
+	QDialogButtonBox* m_buttonBox = nullptr;
 };
 
 } // namespace mxm::gui

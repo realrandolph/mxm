@@ -273,7 +273,7 @@ void SampleClipView::paintEvent( QPaintEvent * pe )
 	m_waveformPreview.fill(Qt::transparent);
 	QPainter p( &m_paintPixmap );
 
-	bool muted = m_clip->getTrack()->isMuted() || m_clip->isMuted();
+	bool muted = m_clip->getTrack()->isEffectivelyMuted() || m_clip->isMuted();
 	bool selected = isSelected();
 
 	QLinearGradient lingrad(0, 0, 0, height());

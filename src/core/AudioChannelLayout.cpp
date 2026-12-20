@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <numbers>
 
 #include <QStringList>
@@ -46,37 +47,72 @@ struct StereoGains
 	float right = 0.f;
 };
 
+struct RoleInfo
+{
+	const char* name;
+	const char* shortLabel;
+	float gainLeft;
+	float gainRight;
+	float posX;
+	float posY;
+	bool spatial;
+	bool height;
+};
+
+//! Indexed by SpeakerRole enum value.
+constexpr RoleInfo RoleInfos[] = {
+	{"?", nullptr, 0.f, 0.f, 0.f, 0.f, false, false},
+	{"FL", "L", 1.f, 0.f, -0.86f, 0.86f, true, false},
+	{"FR", "R", 0.f, 1.f, 0.86f, 0.86f, true, false},
+	{"FC", "C", CenterGain, CenterGain, 0.00f, 0.96f, true, false},
+	{"LFE", "LFE", LfeGain, LfeGain, 0.f, 0.f, false, false},
+	{"BL", "BL", SurroundGain, 0.f, -0.86f, -0.86f, true, false},
+	{"BR", "BR", 0.f, SurroundGain, 0.86f, -0.86f, true, false},
+	{"SL", "SL", SurroundGain, 0.f, -0.96f, 0.00f, true, false},
+	{"SR", "SR", 0.f, SurroundGain, 0.96f, 0.00f, true, false},
+	{"FLC", "LC", CenterGain, CenterGain, -0.45f, 0.92f, true, false},
+	{"FRC", "RC", CenterGain, CenterGain, 0.45f, 0.92f, true, false},
+	{"BC", "BC", SurroundGain, SurroundGain, 0.00f, -0.96f, true, false},
+	{"TFL", "TFL", SurroundGain, 0.f, -0.52f, 0.52f, true, true},
+	{"TFR", "TFR", 0.f, SurroundGain, 0.52f, 0.52f, true, true},
+	{"TML", "TML", SurroundGain, 0.f, -0.52f, 0.00f, true, true},
+	{"TMR", "TMR", 0.f, SurroundGain, 0.52f, 0.00f, true, true},
+	{"TBL", "TBL", SurroundGain, 0.f, -0.52f, -0.52f, true, true},
+	{"TBR", "TBR", 0.f, SurroundGain, 0.52f, -0.52f, true, true},
+};
+
+constexpr auto RoleCount = sizeof(RoleInfos) / sizeof(RoleInfos[0]);
+
+constexpr auto roleInfo(SpeakerRole role) -> const RoleInfo&
+{
+	const auto index = static_cast<size_t>(role);
+	return index < RoleCount ? RoleInfos[index] : RoleInfos[0];
+}
+
 auto gainsForRole(SpeakerRole role) -> StereoGains
 {
-	switch (role)
-	{
-	case SpeakerRole::FrontLeft:
-		return {1.f, 0.f};
-	case SpeakerRole::FrontRight:
-		return {0.f, 1.f};
-	case SpeakerRole::SideLeft:
-	case SpeakerRole::BackLeft:
-		return {SurroundGain, 0.f};
-	case SpeakerRole::SideRight:
-	case SpeakerRole::BackRight:
-		return {0.f, SurroundGain};
-	case SpeakerRole::FrontCenter:
-	case SpeakerRole::FrontLeftOfCenter:
-	case SpeakerRole::FrontRightOfCenter:
-		return {CenterGain, CenterGain};
-	case SpeakerRole::Lfe:
-		return {LfeGain, LfeGain};
-	case SpeakerRole::BackCenter:
-	case SpeakerRole::TopFrontLeft:
-	case SpeakerRole::TopFrontRight:
-	case SpeakerRole::TopBackLeft:
-	case SpeakerRole::TopBackRight:
-		return {SurroundGain, SurroundGain};
-	case SpeakerRole::Unknown:
-		return {0.f, 0.f};
-	}
-	return {0.f, 0.f};
+	const auto& info = roleInfo(role);
+	return {info.gainLeft, info.gainRight};
 }
+
+struct PresetInfo
+{
+	const char* name;
+	const char* text;
+	ch_cnt_t channels;
+};
+
+constexpr PresetInfo PresetInfos[] = {
+	{"Mono", "mono", 1},
+	{"Stereo", "stereo", 2},
+	{"3.0", "3.0", 3},
+	{"4.0 (Quad)", "4.0", 4},
+	{"5.0", "5.0", 5},
+	{"5.1", "5.1", 6},
+	{"6.1", "6.1", 7},
+	{"7.1", "7.1", 8},
+	{"7.1.2", "7.1.2", 10},
+};
 
 //! Discrete layouts preserve channel order but have no speaker roles. The first
 //! two channels are mapped left/right and the rest alternate at -3 dB so no
@@ -121,6 +157,12 @@ struct ChannelRoutes
 	auto size() const noexcept -> size_t { return count; }
 };
 
+auto gainsForChannel(const AudioChannelLayout& layout, ch_cnt_t channel) -> StereoGains
+{
+	const auto role = layout.role(channel);
+	return role == SpeakerRole::Unknown ? gainsForDiscreteChannel(channel) : gainsForRole(role);
+}
+
 auto buildChannelRoutes(const AudioChannelLayout& srcLayout, const AudioChannelLayout& dstLayout)
 	-> ChannelRoutes
 {
@@ -153,11 +195,16 @@ auto buildChannelRoutes(const AudioChannelLayout& srcLayout, const AudioChannelL
 		}
 		return -1;
 	};
+	auto addStereoGains = [&](ch_cnt_t src, const StereoGains& gains, ch_cnt_t leftDst,
+		ch_cnt_t rightDst)
+	{
+		if (gains.left > 0.0f) { routes.push_back({src, leftDst, gains.left}); }
+		if (gains.right > 0.0f) { routes.push_back({src, rightDst, gains.right}); }
+	};
 
 	const auto dstFl = findDstRole(SpeakerRole::FrontLeft);
 	const auto dstFr = findDstRole(SpeakerRole::FrontRight);
 	const auto dstFc = findDstRole(SpeakerRole::FrontCenter);
-	const auto dstLfe = findDstRole(SpeakerRole::Lfe);
 
 	// 2. Destination is mono (1 channel): sum source using downmixFrameToStereo then average L/R
 	if (dstChannels == 1)
@@ -170,15 +217,9 @@ auto buildChannelRoutes(const AudioChannelLayout& srcLayout, const AudioChannelL
 
 		for (ch_cnt_t s = 0; s < srcChannels; ++s)
 		{
-			const auto role = srcLayout.role(s);
-			const auto gains = (role == SpeakerRole::Unknown)
-				? gainsForDiscreteChannel(s)
-				: gainsForRole(role);
+			const auto gains = gainsForChannel(srcLayout, s);
 			const auto weight = 0.5f * (gains.left + gains.right);
-			if (weight > 0.0f)
-			{
-				routes.push_back({s, 0, weight});
-			}
+			if (weight > 0.0f) { routes.push_back({s, 0, weight}); }
 		}
 		return routes;
 	}
@@ -195,18 +236,7 @@ auto buildChannelRoutes(const AudioChannelLayout& srcLayout, const AudioChannelL
 
 		for (ch_cnt_t s = 0; s < srcChannels; ++s)
 		{
-			const auto role = srcLayout.role(s);
-			const auto gains = (role == SpeakerRole::Unknown)
-				? gainsForDiscreteChannel(s)
-				: gainsForRole(role);
-			if (gains.left > 0.0f)
-			{
-				routes.push_back({s, 0, gains.left});
-			}
-			if (gains.right > 0.0f)
-			{
-				routes.push_back({s, 1, gains.right});
-			}
+			addStereoGains(s, gainsForChannel(srcLayout, s), 0, 1);
 		}
 		return routes;
 	}
@@ -236,7 +266,7 @@ auto buildChannelRoutes(const AudioChannelLayout& srcLayout, const AudioChannelL
 	}
 
 	// 5. Source is stereo to surround: FL/FR map to FL/FR; if dst lacks those roles, map index 0/1
-	if (srcLayout == AudioChannelLayout::stereo() || (srcChannels == 2 && srcLayout.hasKnownRoles()))
+	if (srcChannels == 2 && srcLayout.hasKnownRoles())
 	{
 		if (dstFl >= 0 && dstFr >= 0)
 		{
@@ -246,10 +276,7 @@ auto buildChannelRoutes(const AudioChannelLayout& srcLayout, const AudioChannelL
 		else
 		{
 			routes.push_back({0, 0, 1.0f});
-			if (dstChannels > 1)
-			{
-				routes.push_back({1, 1, 1.0f});
-			}
+			if (dstChannels > 1) { routes.push_back({1, 1, 1.0f}); }
 		}
 		return routes;
 	}
@@ -257,36 +284,13 @@ auto buildChannelRoutes(const AudioChannelLayout& srcLayout, const AudioChannelL
 	// 6. Both layouts have known roles: match channels by SpeakerRole
 	if (srcLayout.hasKnownRoles() && dstLayout.hasKnownRoles())
 	{
+		// Destination channels are at least 2 here; roles missing from dst fold by their stereo gains.
+		const bool foldToFronts = dstFl >= 0 && dstFr >= 0;
+		const auto foldLeft = static_cast<ch_cnt_t>(foldToFronts ? dstFl : 0);
+		const auto foldRight = static_cast<ch_cnt_t>(foldToFronts ? dstFr : 1);
 		for (ch_cnt_t s = 0; s < srcChannels; ++s)
 		{
 			const auto role = srcLayout.role(s);
-			if (role == SpeakerRole::Lfe)
-			{
-				if (dstLfe >= 0)
-				{
-					routes.push_back({s, static_cast<ch_cnt_t>(dstLfe), 1.0f});
-				}
-				else
-				{
-					// Fold LFE at -6 dB into FL/FR
-					if (dstFl >= 0 && dstFr >= 0)
-					{
-						routes.push_back({s, static_cast<ch_cnt_t>(dstFl), LfeGain});
-						routes.push_back({s, static_cast<ch_cnt_t>(dstFr), LfeGain});
-					}
-					else if (dstChannels >= 2)
-					{
-						routes.push_back({s, 0, LfeGain});
-						routes.push_back({s, 1, LfeGain});
-					}
-					else
-					{
-						routes.push_back({s, 0, LfeGain});
-					}
-				}
-				continue;
-			}
-
 			const auto dstCh = findDstRole(role);
 			if (dstCh >= 0)
 			{
@@ -294,36 +298,7 @@ auto buildChannelRoutes(const AudioChannelLayout& srcLayout, const AudioChannelL
 			}
 			else
 			{
-				// Source channels whose role is absent in dst are folded by the existing
-				// downmixFrameToStereo gains into FL/FR if dst has FL/FR
-				const auto gains = gainsForRole(role);
-				if (dstFl >= 0 && dstFr >= 0)
-				{
-					if (gains.left > 0.0f)
-					{
-						routes.push_back({s, static_cast<ch_cnt_t>(dstFl), gains.left});
-					}
-					if (gains.right > 0.0f)
-					{
-						routes.push_back({s, static_cast<ch_cnt_t>(dstFr), gains.right});
-					}
-				}
-				else if (dstChannels >= 2)
-				{
-					if (gains.left > 0.0f)
-					{
-						routes.push_back({s, 0, gains.left});
-					}
-					if (gains.right > 0.0f)
-					{
-						routes.push_back({s, 1, gains.right});
-					}
-				}
-				else
-				{
-					const auto avg = 0.5f * (gains.left + gains.right);
-					routes.push_back({s, 0, avg > 0.0f ? avg : CenterGain});
-				}
+				addStereoGains(s, gainsForRole(role), foldLeft, foldRight);
 			}
 		}
 		return routes;
@@ -366,92 +341,41 @@ AudioChannelLayout::AudioChannelLayout(ch_cnt_t channels, Roles roles)
 
 auto AudioChannelLayout::rolesFor(ch_cnt_t channels) -> Roles
 {
-	Roles roles{};
-	switch (channels)
-	{
-	case 1:
-		roles[0] = SpeakerRole::FrontCenter;
-		break;
-	case 2:
-		roles[0] = SpeakerRole::FrontLeft;
-		roles[1] = SpeakerRole::FrontRight;
-		break;
-	case 3:
-		roles[0] = SpeakerRole::FrontLeft;
-		roles[1] = SpeakerRole::FrontRight;
-		roles[2] = SpeakerRole::FrontCenter;
-		break;
-	case 4:
-		roles[0] = SpeakerRole::FrontLeft;
-		roles[1] = SpeakerRole::FrontRight;
-		roles[2] = SpeakerRole::BackLeft;
-		roles[3] = SpeakerRole::BackRight;
-		break;
-	case 5:
-		roles[0] = SpeakerRole::FrontLeft;
-		roles[1] = SpeakerRole::FrontRight;
-		roles[2] = SpeakerRole::FrontCenter;
-		roles[3] = SpeakerRole::BackLeft;
-		roles[4] = SpeakerRole::BackRight;
-		break;
-	case 6:
-		roles[0] = SpeakerRole::FrontLeft;
-		roles[1] = SpeakerRole::FrontRight;
-		roles[2] = SpeakerRole::FrontCenter;
-		roles[3] = SpeakerRole::Lfe;
-		roles[4] = SpeakerRole::BackLeft;
-		roles[5] = SpeakerRole::BackRight;
-		break;
-	case 7:
-		roles[0] = SpeakerRole::FrontLeft;
-		roles[1] = SpeakerRole::FrontRight;
-		roles[2] = SpeakerRole::FrontCenter;
-		roles[3] = SpeakerRole::Lfe;
-		roles[4] = SpeakerRole::BackLeft;
-		roles[5] = SpeakerRole::BackRight;
-		roles[6] = SpeakerRole::BackCenter;
-		break;
-	case 8:
-		roles[0] = SpeakerRole::FrontLeft;
-		roles[1] = SpeakerRole::FrontRight;
-		roles[2] = SpeakerRole::FrontCenter;
-		roles[3] = SpeakerRole::Lfe;
-		roles[4] = SpeakerRole::BackLeft;
-		roles[5] = SpeakerRole::BackRight;
-		roles[6] = SpeakerRole::SideLeft;
-		roles[7] = SpeakerRole::SideRight;
-		break;
-	case 10:
-		roles[0] = SpeakerRole::FrontLeft;
-		roles[1] = SpeakerRole::FrontRight;
-		roles[2] = SpeakerRole::FrontCenter;
-		roles[3] = SpeakerRole::Lfe;
-		roles[4] = SpeakerRole::BackLeft;
-		roles[5] = SpeakerRole::BackRight;
-		roles[6] = SpeakerRole::SideLeft;
-		roles[7] = SpeakerRole::SideRight;
-		roles[8] = SpeakerRole::TopFrontLeft;
-		roles[9] = SpeakerRole::TopFrontRight;
-		break;
-	default:
-		break;
-	}
-	return roles;
+	// Indexed by channel count; 9 has no standard layout.
+	static constexpr Roles kRoles[] = {
+		{},
+		{SpeakerRole::FrontCenter},
+		{SpeakerRole::FrontLeft, SpeakerRole::FrontRight},
+		{SpeakerRole::FrontLeft, SpeakerRole::FrontRight, SpeakerRole::FrontCenter},
+		{SpeakerRole::FrontLeft, SpeakerRole::FrontRight, SpeakerRole::BackLeft, SpeakerRole::BackRight},
+		{SpeakerRole::FrontLeft, SpeakerRole::FrontRight, SpeakerRole::FrontCenter, SpeakerRole::BackLeft,
+			SpeakerRole::BackRight},
+		{SpeakerRole::FrontLeft, SpeakerRole::FrontRight, SpeakerRole::FrontCenter, SpeakerRole::Lfe,
+			SpeakerRole::BackLeft, SpeakerRole::BackRight},
+		{SpeakerRole::FrontLeft, SpeakerRole::FrontRight, SpeakerRole::FrontCenter, SpeakerRole::Lfe,
+			SpeakerRole::BackLeft, SpeakerRole::BackRight, SpeakerRole::BackCenter},
+		{SpeakerRole::FrontLeft, SpeakerRole::FrontRight, SpeakerRole::FrontCenter, SpeakerRole::Lfe,
+			SpeakerRole::BackLeft, SpeakerRole::BackRight, SpeakerRole::SideLeft, SpeakerRole::SideRight},
+		{},
+		// Standard 7.1.2 (Dolby Atmos / ITU-R BS.2051): .2 are overhead middle channels.
+		{SpeakerRole::FrontLeft, SpeakerRole::FrontRight, SpeakerRole::FrontCenter, SpeakerRole::Lfe,
+			SpeakerRole::BackLeft, SpeakerRole::BackRight, SpeakerRole::SideLeft, SpeakerRole::SideRight,
+			SpeakerRole::TopMiddleLeft, SpeakerRole::TopMiddleRight},
+	};
+	return channels < std::size(kRoles) ? kRoles[channels] : Roles{};
 }
 
 auto AudioChannelLayout::presets() -> const std::vector<LayoutPreset>&
 {
-	static const auto s_presets = std::vector<LayoutPreset>{
-		{QStringLiteral("Mono"), mono()},
-		{QStringLiteral("Stereo"), stereo()},
-		{QStringLiteral("3.0"), standard(3)},
-		{QStringLiteral("4.0 (Quad)"), quadraphonic()},
-		{QStringLiteral("5.0"), surround50()},
-		{QStringLiteral("5.1"), surround51()},
-		{QStringLiteral("6.1"), surround61()},
-		{QStringLiteral("7.1"), surround71()},
-		{QStringLiteral("7.1.2"), surround712()},
-	};
+	static const auto s_presets = [] {
+		std::vector<LayoutPreset> list;
+		list.reserve(std::size(PresetInfos));
+		for (const auto& info : PresetInfos)
+		{
+			list.push_back({QString::fromLatin1(info.name), standard(info.channels)});
+		}
+		return list;
+	}();
 	return s_presets;
 }
 
@@ -482,15 +406,11 @@ auto AudioChannelLayout::fromString(const QString& text, ch_cnt_t fallbackChanne
 {
 	const auto value = text.trimmed().toLower();
 	if (value.isEmpty()) { return standard(fallbackChannels); }
-	if (value == "mono") { return mono(); }
-	if (value == "stereo") { return stereo(); }
-	if (value == "3.0") { return standard(3); }
-	if (value == "4.0" || value == "quadraphonic" || value == "quad") { return quadraphonic(); }
-	if (value == "5.0") { return surround50(); }
-	if (value == "5.1") { return surround51(); }
-	if (value == "6.1") { return surround61(); }
-	if (value == "7.1") { return surround71(); }
-	if (value == "7.1.2") { return surround712(); }
+	for (const auto& info : PresetInfos)
+	{
+		if (value == QLatin1String(info.text)) { return standard(info.channels); }
+	}
+	if (value == "quadraphonic" || value == "quad") { return standard(4); }
 
 	if (value.startsWith("discrete:"))
 	{
@@ -521,14 +441,10 @@ auto AudioChannelLayout::fromString(const QString& text, ch_cnt_t fallbackChanne
 auto AudioChannelLayout::toString() const -> QString
 {
 	if (m_channels == 0) { return "discrete:0"; }
-	if (*this == mono()) { return "mono"; }
-	if (*this == stereo()) { return "stereo"; }
-	if (*this == quadraphonic()) { return "4.0"; }
-	if (*this == surround50()) { return "5.0"; }
-	if (*this == surround51()) { return "5.1"; }
-	if (*this == surround61()) { return "6.1"; }
-	if (*this == surround71()) { return "7.1"; }
-	if (*this == surround712()) { return "7.1.2"; }
+	for (const auto& info : PresetInfos)
+	{
+		if (*this == standard(info.channels)) { return QString::fromLatin1(info.text); }
+	}
 
 	if (!hasKnownRoles()) { return QStringLiteral("discrete:%1").arg(m_channels); }
 
@@ -573,46 +489,19 @@ auto AudioChannelLayout::operator==(const AudioChannelLayout& other) const -> bo
 
 auto speakerRoleName(SpeakerRole role) -> const char*
 {
-	switch (role)
-	{
-	case SpeakerRole::FrontLeft: return "FL";
-	case SpeakerRole::FrontRight: return "FR";
-	case SpeakerRole::FrontCenter: return "FC";
-	case SpeakerRole::Lfe: return "LFE";
-	case SpeakerRole::BackLeft: return "BL";
-	case SpeakerRole::BackRight: return "BR";
-	case SpeakerRole::SideLeft: return "SL";
-	case SpeakerRole::SideRight: return "SR";
-	case SpeakerRole::FrontLeftOfCenter: return "FLC";
-	case SpeakerRole::FrontRightOfCenter: return "FRC";
-	case SpeakerRole::BackCenter: return "BC";
-	case SpeakerRole::TopFrontLeft: return "TFL";
-	case SpeakerRole::TopFrontRight: return "TFR";
-	case SpeakerRole::TopBackLeft: return "TBL";
-	case SpeakerRole::TopBackRight: return "TBR";
-	case SpeakerRole::Unknown: return "?";
-	}
-	return "?";
+	return roleInfo(role).name;
 }
 
 auto speakerRoleFromName(const QString& name) -> SpeakerRole
 {
 	const auto value = name.trimmed().toUpper();
-	if (value == "FL") { return SpeakerRole::FrontLeft; }
-	if (value == "FR") { return SpeakerRole::FrontRight; }
-	if (value == "FC") { return SpeakerRole::FrontCenter; }
-	if (value == "LFE") { return SpeakerRole::Lfe; }
-	if (value == "BL") { return SpeakerRole::BackLeft; }
-	if (value == "BR") { return SpeakerRole::BackRight; }
-	if (value == "SL") { return SpeakerRole::SideLeft; }
-	if (value == "SR") { return SpeakerRole::SideRight; }
-	if (value == "FLC") { return SpeakerRole::FrontLeftOfCenter; }
-	if (value == "FRC") { return SpeakerRole::FrontRightOfCenter; }
-	if (value == "BC") { return SpeakerRole::BackCenter; }
-	if (value == "TFL") { return SpeakerRole::TopFrontLeft; }
-	if (value == "TFR") { return SpeakerRole::TopFrontRight; }
-	if (value == "TBL") { return SpeakerRole::TopBackLeft; }
-	if (value == "TBR") { return SpeakerRole::TopBackRight; }
+	for (size_t index = 1; index < RoleCount; ++index)
+	{
+		if (value == QLatin1String(RoleInfos[index].name))
+		{
+			return static_cast<SpeakerRole>(index);
+		}
+	}
 	return SpeakerRole::Unknown;
 }
 
@@ -631,10 +520,7 @@ void downmixFrameToStereo(
 	}
 	for (ch_cnt_t channel = 0; channel < channels; ++channel)
 	{
-		const auto role = layout.role(channel);
-		const auto gains = role == SpeakerRole::Unknown
-			? gainsForDiscreteChannel(channel)
-			: gainsForRole(role);
+		const auto gains = gainsForChannel(layout, channel);
 		dstLeft += src[channel] * gains.left;
 		dstRight += src[channel] * gains.right;
 	}
@@ -660,10 +546,7 @@ void downmixToStereo(
 		}
 		for (ch_cnt_t channel = 0; channel < channels; ++channel)
 		{
-			const auto role = layout.role(channel);
-			const auto gains = role == SpeakerRole::Unknown
-				? gainsForDiscreteChannel(channel)
-				: gainsForRole(role);
+			const auto gains = gainsForChannel(layout, channel);
 			left += src.bufferPtr(channel)[frame] * gains.left;
 			right += src.bufferPtr(channel)[frame] * gains.right;
 		}
@@ -758,56 +641,25 @@ void addPlanarConverted(PlanarBufferView<const float> src,
 
 auto speakerRoleShortLabel(SpeakerRole role, ch_cnt_t channelIndex) -> QString
 {
-	switch (role)
-	{
-	case SpeakerRole::FrontLeft:          return QStringLiteral("L");
-	case SpeakerRole::FrontRight:         return QStringLiteral("R");
-	case SpeakerRole::FrontCenter:        return QStringLiteral("C");
-	case SpeakerRole::Lfe:                return QStringLiteral("LFE");
-	case SpeakerRole::BackLeft:           return QStringLiteral("BL");
-	case SpeakerRole::BackRight:          return QStringLiteral("BR");
-	case SpeakerRole::SideLeft:           return QStringLiteral("SL");
-	case SpeakerRole::SideRight:          return QStringLiteral("SR");
-	case SpeakerRole::FrontLeftOfCenter:  return QStringLiteral("LC");
-	case SpeakerRole::FrontRightOfCenter: return QStringLiteral("RC");
-	case SpeakerRole::BackCenter:         return QStringLiteral("BC");
-	case SpeakerRole::TopFrontLeft:       return QStringLiteral("TFL");
-	case SpeakerRole::TopFrontRight:      return QStringLiteral("TFR");
-	case SpeakerRole::TopBackLeft:        return QStringLiteral("TBL");
-	case SpeakerRole::TopBackRight:       return QStringLiteral("TBR");
-	case SpeakerRole::Unknown:
-	default:
-		return QString::number(channelIndex + 1);
-	}
+	const auto& info = roleInfo(role);
+	return info.shortLabel != nullptr
+		? QString::fromLatin1(info.shortLabel)
+		: QString::number(channelIndex + 1);
+}
+
+auto isHeightSpeakerRole(SpeakerRole role) -> bool
+{
+	return roleInfo(role).height;
 }
 
 auto speakerPosition2D(SpeakerRole role) -> SpeakerPosition2D
 {
-	switch (role)
-	{
-	case SpeakerRole::FrontLeft:          return {-0.86f,  0.86f, true};
-	case SpeakerRole::FrontRight:         return { 0.86f,  0.86f, true};
-	case SpeakerRole::FrontCenter:        return { 0.00f,  0.96f, true};
-	case SpeakerRole::FrontLeftOfCenter:  return {-0.45f,  0.92f, true};
-	case SpeakerRole::FrontRightOfCenter: return { 0.45f,  0.92f, true};
-	case SpeakerRole::SideLeft:           return {-0.96f,  0.00f, true};
-	case SpeakerRole::SideRight:          return { 0.96f,  0.00f, true};
-	case SpeakerRole::BackLeft:           return {-0.86f, -0.86f, true};
-	case SpeakerRole::BackRight:          return { 0.86f, -0.86f, true};
-	case SpeakerRole::BackCenter:         return { 0.00f, -0.96f, true};
-	case SpeakerRole::TopFrontLeft:       return {-0.52f,  0.52f, true};
-	case SpeakerRole::TopFrontRight:      return { 0.52f,  0.52f, true};
-	case SpeakerRole::TopBackLeft:        return {-0.52f, -0.52f, true};
-	case SpeakerRole::TopBackRight:       return { 0.52f, -0.52f, true};
-	case SpeakerRole::Lfe:
-	case SpeakerRole::Unknown:
-	default:
-		return {0.f, 0.f, false};
-	}
+	const auto& info = roleInfo(role);
+	return {info.posX, info.posY, info.spatial};
 }
 
 void computeSurroundPanGains(const AudioChannelLayout& layout,
-	float panX, float panY, float lfeSend, std::span<float> outGains)
+	float panX, float panY, float lfeSend, std::span<float> outGains, float panZ)
 {
 	const auto channels = std::min<std::size_t>(layout.channels(), outGains.size());
 	std::fill_n(outGains.begin(), channels, 0.f);
@@ -815,6 +667,7 @@ void computeSurroundPanGains(const AudioChannelLayout& layout,
 
 	const float x = std::clamp(panX, -1.f, 1.f);
 	const float y = std::clamp(panY, -1.f, 1.f);
+	const float z = std::clamp(panZ, 0.f, 1.f);
 	const float lfe = std::clamp(lfeSend, 0.f, 1.f);
 
 	const float left = x <= 0.f ? 1.f : 1.f - x;
@@ -837,21 +690,37 @@ void computeSurroundPanGains(const AudioChannelLayout& layout,
 	bool hasSides = false;
 	bool hasBacks = false;
 	bool hasBackCenter = false;
+	bool hasTopFront = false;
+	bool hasTopMiddle = false;
+	bool hasTopBack = false;
 	for (ch_cnt_t ch = 0; ch < channels; ++ch)
 	{
 		switch (layout.role(ch))
 		{
-		case SpeakerRole::FrontCenter: hasFrontCenter = true; break;
+		case SpeakerRole::FrontCenter:    hasFrontCenter = true; break;
 		case SpeakerRole::SideLeft:
-		case SpeakerRole::SideRight:   hasSides = true; break;
+		case SpeakerRole::SideRight:      hasSides = true; break;
 		case SpeakerRole::BackLeft:
-		case SpeakerRole::BackRight:   hasBacks = true; break;
-		case SpeakerRole::BackCenter:  hasBackCenter = true; break;
+		case SpeakerRole::BackRight:      hasBacks = true; break;
+		case SpeakerRole::BackCenter:     hasBackCenter = true; break;
+		case SpeakerRole::TopFrontLeft:
+		case SpeakerRole::TopFrontRight:  hasTopFront = true; break;
+		case SpeakerRole::TopMiddleLeft:
+		case SpeakerRole::TopMiddleRight: hasTopMiddle = true; break;
+		case SpeakerRole::TopBackLeft:
+		case SpeakerRole::TopBackRight:   hasTopBack = true; break;
 		default: break;
 		}
 	}
 
+	const bool hasHeights = hasTopFront || hasTopMiddle || hasTopBack;
 	constexpr float HalfPi = std::numbers::pi_v<float> * 0.5f;
+
+	// Equal-power elevation crossfade between ear-level bed and overhead height layer.
+	// LFE remains strictly independent of X/Y/Z spatial positioning.
+	const float bedScale = hasHeights ? std::cos(z * HalfPi) : 1.f;
+	const float heightScale = hasHeights ? std::sin(z * HalfPi) : 0.f;
+
 	const float rearAmt = std::clamp(-y, 0.f, 1.f);
 	const float frontFocus = std::clamp(y, 0.f, 1.f);
 
@@ -904,42 +773,87 @@ void computeSurroundPanGains(const AudioChannelLayout& layout,
 		backLrScale = backPlane * std::cos(bcBlend * HalfPi);
 	}
 
+	// Height layer front/middle/back distribution.
+	float topFrontPlane = 0.f;
+	float topMidPlane = 0.f;
+	float topBackPlane = 0.f;
+	if (hasHeights)
+	{
+		if (hasTopMiddle && !hasTopFront && !hasTopBack)
+		{
+			// Standard 7.1.2: overhead middle pair spans the height field left-to-right.
+			topMidPlane = heightScale;
+		}
+		else if (hasTopFront && hasTopBack)
+		{
+			const float t = (1.f - y) * 0.5f; // 0 = front, 1 = back
+			topFrontPlane = heightScale * std::cos(t * HalfPi);
+			topBackPlane = heightScale * std::sin(t * HalfPi);
+		}
+		else if (hasTopFront)
+		{
+			topFrontPlane = heightScale;
+		}
+		else if (hasTopBack)
+		{
+			topBackPlane = heightScale;
+		}
+	}
+
 	for (ch_cnt_t ch = 0; ch < channels; ++ch)
 	{
 		switch (layout.role(ch))
 		{
 		case SpeakerRole::FrontLeft:
 		case SpeakerRole::FrontLeftOfCenter:
-			outGains[ch] = frontLrScale * left;
+			outGains[ch] = bedScale * frontLrScale * left;
 			break;
 		case SpeakerRole::FrontRight:
 		case SpeakerRole::FrontRightOfCenter:
-			outGains[ch] = frontLrScale * right;
+			outGains[ch] = bedScale * frontLrScale * right;
 			break;
 		case SpeakerRole::FrontCenter:
-			outGains[ch] = fcGain;
+			outGains[ch] = bedScale * fcGain;
 			break;
 		case SpeakerRole::SideLeft:
-			outGains[ch] = sidePlane * left;
+			outGains[ch] = bedScale * sidePlane * left;
 			break;
 		case SpeakerRole::SideRight:
-			outGains[ch] = sidePlane * right;
+			outGains[ch] = bedScale * sidePlane * right;
 			break;
 		case SpeakerRole::BackLeft:
-			outGains[ch] = backLrScale * left;
+			outGains[ch] = bedScale * backLrScale * left;
 			break;
 		case SpeakerRole::BackRight:
-			outGains[ch] = backLrScale * right;
+			outGains[ch] = bedScale * backLrScale * right;
 			break;
 		case SpeakerRole::BackCenter:
-			outGains[ch] = bcGain;
+			outGains[ch] = bedScale * bcGain;
+			break;
+		case SpeakerRole::TopFrontLeft:
+			outGains[ch] = topFrontPlane * left;
+			break;
+		case SpeakerRole::TopFrontRight:
+			outGains[ch] = topFrontPlane * right;
+			break;
+		case SpeakerRole::TopMiddleLeft:
+			outGains[ch] = topMidPlane * left;
+			break;
+		case SpeakerRole::TopMiddleRight:
+			outGains[ch] = topMidPlane * right;
+			break;
+		case SpeakerRole::TopBackLeft:
+			outGains[ch] = topBackPlane * left;
+			break;
+		case SpeakerRole::TopBackRight:
+			outGains[ch] = topBackPlane * right;
 			break;
 		case SpeakerRole::Lfe:
 			outGains[ch] = lfe;
 			break;
 		case SpeakerRole::Unknown:
-			if (ch == 0) { outGains[ch] = frontLrScale * left; }
-			else if (ch == 1) { outGains[ch] = frontLrScale * right; }
+			if (ch == 0) { outGains[ch] = bedScale * frontLrScale * left; }
+			else if (ch == 1) { outGains[ch] = bedScale * frontLrScale * right; }
 			break;
 		default:
 			break;

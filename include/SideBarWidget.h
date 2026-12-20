@@ -1,7 +1,8 @@
 /*
- * SideBarWidget.h - base-class for all side-bar-widgets
+ * SideBarWidget.h - layout-driven Neo-Machina base widget for sidebar drawers
  *
  * Copyright (c) 2004-2009 Tobias Doerffel <tobydox/at/users.sourceforge.net>
+ * Copyright (c) 2026 MXM contributors
  *
  * This file is part of MXM (Musica ex Machina), a fork of LMMS - https://lmms.io
  *
@@ -19,74 +20,61 @@
  * License along with this program (see COPYING); if not, write to the
  * Free Software Foundation, Inc., 51 Franklin Street, Fifth Floor,
  * Boston, MA 02110-1301 USA.
- *
  */
 
 #ifndef MXM_GUI_SIDE_BAR_WIDGET_H
 #define MXM_GUI_SIDE_BAR_WIDGET_H
 
+#include <QHBoxLayout>
 #include <QPixmap>
 #include <QVBoxLayout>
 #include <QWidget>
 
+#include "mxm_export.h"
+
+class QLabel;
 class QPushButton;
 
 namespace mxm::gui
 {
 
-
-class SideBarWidget : public QWidget
+class MXM_EXPORT SideBarWidget : public QWidget
 {
 	Q_OBJECT
 public:
-	SideBarWidget( const QString & _title, const QPixmap & _icon,
-							QWidget * _parent );
+	SideBarWidget(const QString& title, const QPixmap& icon, QWidget* parent);
 	~SideBarWidget() override = default;
 
-	inline const QPixmap & icon() const
-	{
-		return m_icon;
-	}
-	inline const QString & title() const
-	{
-		return m_title;
-	}
+	inline const QPixmap& icon() const { return m_icon; }
+	inline const QString& title() const { return m_title; }
+
+	//! Dedicated header action slot (e.g., Refresh, #31 Add Folder, filter actions).
+	void addHeaderActionWidget(QWidget* widget);
+	//! Adds a standard compact icon-only header action button.
+	QPushButton* addHeaderActionButton(const QPixmap& icon, const QString& toolTip,
+		const QString& accessibleName);
 
 signals:
 	void closeButtonClicked();
 
 protected:
-	void paintEvent( QPaintEvent * _pe ) override;
-	void resizeEvent( QResizeEvent * _re ) override;
-	void contextMenuEvent( QContextMenuEvent * ) override
-	{
-	}
+	void contextMenuEvent(QContextMenuEvent*) override {}
 
-	QWidget * contentParent()
-	{
-		return m_contents;
-	}
+	QWidget* contentParent() { return m_contents; }
 
-	void addContentWidget( QWidget * _w )
-	{
-		m_layout->addWidget( _w );
-	}
-
-	void addContentLayout( QLayout * _l )
-	{
-		m_layout->addLayout( _l );
-	}
+	void addContentWidget(QWidget* w) { m_layout->addWidget(w); }
+	void addContentLayout(QLayout* l) { m_layout->addLayout(l); }
 
 private:
-	QWidget * m_contents;
-	QVBoxLayout * m_layout;
+	QWidget* m_header;
+	QHBoxLayout* m_headerActionsLayout;
+	QWidget* m_contents;
+	QVBoxLayout* m_layout;
 	QString m_title;
 	QPixmap m_icon;
-	QPushButton * m_closeBtn;
-	const QSize m_buttonSize;
-
-} ;
-
+	QLabel* m_titleLabel;
+	QPushButton* m_closeBtn;
+};
 
 } // namespace mxm::gui
 

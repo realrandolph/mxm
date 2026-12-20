@@ -28,17 +28,10 @@
 
 #include "EffectControls.h"
 
-class QPushButton;
-
 namespace mxm
 {
 
 class VstEffect;
-
-namespace gui
-{
-class VstEffectControlDialog;
-}
 
 class VstEffectControls : public EffectControls
 {
@@ -58,20 +51,8 @@ public:
 
 	VstEffect * effect() const { return m_effect; }
 
-protected slots:
-	void updateMenu();
-	void openPreset();
-	void savePreset();
-	void rollPreset();
-	void rolrPreset();
-
 private:
 	VstEffect * m_effect;
-	QPushButton * m_selPresetButton = nullptr;
-	int m_lastPosInMenu = 0;
-	bool m_vstGuiVisible = true;
-
-	friend class gui::VstEffectControlDialog;
 };
 
 } // namespace mxm

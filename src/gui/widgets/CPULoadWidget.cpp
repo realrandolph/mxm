@@ -1,9 +1,9 @@
 /*
- * CPULoadWidget.cpp - widget for displaying CPU-load (partly based on
- *                      Hydrogen's CPU-load-widget)
+ * CPULoadWidget.cpp - procedural segmented neon DSP load meter
  *
  * Copyright (c) 2005-2014 Tobias Doerffel <tobydox/at/users.sourceforge.net>
- * 
+ * Copyright (c) 2026 MXM contributors
+ *
  * This file is part of MXM (Musica ex Machina), a fork of LMMS - https://lmms.io
  *
  * This program is free software; you can redistribute it and/or
@@ -20,95 +20,114 @@
  * License along with this program (see COPYING); if not, write to the
  * Free Software Foundation, Inc., 51 Franklin Street, Fifth Floor,
  * Boston, MA 02110-1301 USA.
- *
  */
-
 
 #include <algorithm>
 #include <QPainter>
 
 #include "AudioEngine.h"
 #include "CPULoadWidget.h"
-#include "embed.h"
 #include "Engine.h"
-
+#include "UiTheme.h"
 
 namespace mxm::gui
 {
 
-
-CPULoadWidget::CPULoadWidget( QWidget * _parent ) :
-	QWidget( _parent ),
-	m_currentLoad( 0 ),
-	m_temp(),
-	m_background( embed::getIconPixmap( "cpuload_bg" ) ),
-	m_leds( embed::getIconPixmap( "cpuload_leds" ) ),
-	m_changed( true ),
-	m_updateTimer()
+CPULoadWidget::CPULoadWidget(QWidget* parent)
+	: QWidget(parent)
 {
-	setFixedSize( m_background.width(), m_background.height() );
+	setMinimumSize(minimumSizeHint());
+	setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+	setAccessibleName(tr("DSP load meter"));
+	setToolTip(tr("DSP total: 0%"));
 
-	m_temp = QPixmap( width(), height() );
-	
-
-	connect( &m_updateTimer, SIGNAL(timeout()),
-					this, SLOT(updateCpuLoad()));
-	m_updateTimer.start( 100 );	// update cpu-load at 10 fps
+	connect(&m_updateTimer, &QTimer::timeout, this, &CPULoadWidget::updateCpuLoad);
+	m_updateTimer.start(100);
 }
 
-
-
-
-
-
-
-void CPULoadWidget::paintEvent( QPaintEvent *  )
+void CPULoadWidget::paintEvent(QPaintEvent*)
 {
-	if( m_changed == true )
-	{
-		m_changed = false;
-		
-		m_temp.fill( QColor(0,0,0,0) );
-		QPainter p( &m_temp );
-		p.drawPixmap( 0, 0, m_background );
+	QPainter p(this);
+	p.setRenderHint(QPainter::Antialiasing, true);
 
-		// Normally the CPU load indicator moves smoothly, with 1 pixel resolution. However, some themes may want to
-		// draw discrete elements (like LEDs), so the stepSize property can be used to specify a larger step size.
-		int w = (m_leds.width() * std::min(m_currentLoad, 100) / (stepSize() * 100)) * stepSize();
-		if( w > 0 )
+	const QRectF frameRect = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+	const QPainterPath bay = theme::chamferedRectPath(frameRect, 4.0, false);
+
+	p.setPen(QPen(theme::hairline(), 1.0));
+	p.setBrush(theme::voidBg());
+	p.drawPath(bay);
+
+	const int load = std::clamp(m_currentLoad, 0, 100);
+	const QColor statusColor = load >= 85
+		? theme::signalRed()
+		: (load >= 60 ? theme::bebopAmber() : theme::neonCyan());
+
+	// Header row: micro-legend + live tabular %
+	const QRectF headerRect(frameRect.left() + 6, frameRect.top() + 3, frameRect.width() - 12, 13);
+	p.setFont(theme::microLegendFont(font(), 9, true));
+	p.setPen(theme::textSecondary());
+	p.drawText(headerRect, Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("DSP"));
+
+	p.setFont(theme::tabularMonoFont(10, true));
+	theme::drawNeonText(p, headerRect, Qt::AlignRight | Qt::AlignVCenter,
+		QStringLiteral("%1%").arg(load), statusColor, true, false);
+
+	// Segmented glowing neon LED bar
+	constexpr int Segments = 16;
+	const qreal barLeft = frameRect.left() + 6.0;
+	const qreal barTop = frameRect.top() + 19.0;
+	const qreal barWidth = std::max(16.0, frameRect.width() - 12.0);
+	const qreal barHeight = std::max(6.0, frameRect.bottom() - barTop - 5.0);
+	const qreal gap = 2.0;
+	const qreal segW = (barWidth - gap * (Segments - 1)) / Segments;
+	const int activeSegments = (load * Segments + 50) / 100;
+
+	for (int i = 0; i < Segments; ++i)
+	{
+		const qreal x = barLeft + i * (segW + gap);
+		const QRectF segRect(x, barTop, segW, barHeight);
+		const bool lit = i < activeSegments;
+
+		QColor segColor = theme::phosphorGreen();
+		if (i >= 13) { segColor = theme::signalRed(); }
+		else if (i >= 10) { segColor = theme::bebopAmber(); }
+		else if (i >= 5) { segColor = theme::neonCyan(); }
+
+		if (lit)
 		{
-			p.drawPixmap( 23, 3, m_leds, 0, 0, w,
-							m_leds.height() );
+			p.setPen(Qt::NoPen);
+			p.setBrush(theme::withAlpha(segColor, 48));
+			p.drawRoundedRect(segRect.adjusted(-2.2, -2.2, 2.2, 2.2), 2.2, 2.2);
+			p.setBrush(theme::withAlpha(segColor, 110));
+			p.drawRoundedRect(segRect.adjusted(-1.0, -1.0, 1.0, 1.0), 1.5, 1.5);
+			p.setBrush(segColor.lighter(118));
+			p.drawRoundedRect(segRect, 1.0, 1.0);
+		}
+		else
+		{
+			p.setPen(Qt::NoPen);
+			p.setBrush(theme::surfaceBg());
+			p.drawRoundedRect(segRect, 1.0, 1.0);
 		}
 	}
-	QPainter p( this );
-	p.drawPixmap( 0, 0, m_temp );
 }
-
-
-
 
 void CPULoadWidget::updateCpuLoad()
 {
-	// Additional display smoothing for the main load-value. Stronger averaging
-	// cannot be used directly in the profiler: cpuLoad() must react fast enough
-	// to be useful as overload indicator in AudioEngine::criticalXRuns().
-	const int new_load = (m_currentLoad + Engine::audioEngine()->cpuLoad()) / 2;
+	const int newLoad = (m_currentLoad + Engine::audioEngine()->cpuLoad()) / 2;
 
-	if (new_load != m_currentLoad)
+	if (newLoad != m_currentLoad)
 	{
-		auto engine = Engine::audioEngine();
+		auto* engine = Engine::audioEngine();
 		setToolTip(
-			tr("DSP total: %1%").arg(new_load) + "\n"
+			tr("DSP total: %1%").arg(newLoad) + "\n"
 			+ tr(" - Notes and setup: %1%").arg(engine->detailLoad(AudioEngineProfiler::DetailType::NoteSetup)) + "\n"
 			+ tr(" - Audio graph (instruments & effects): %1%").arg(engine->detailLoad(AudioEngineProfiler::DetailType::Effects)) + "\n"
 			+ tr(" - Mixing: %1%").arg(engine->detailLoad(AudioEngineProfiler::DetailType::Mixing))
 		);
-		m_currentLoad = new_load;
-		m_changed = true;
+		m_currentLoad = newLoad;
 		update();
 	}
 }
-
 
 } // namespace mxm::gui

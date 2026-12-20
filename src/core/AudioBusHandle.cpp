@@ -25,16 +25,23 @@
 
 #include "AudioBusHandle.h"
 
+#include <QCoreApplication>
+#include <QDomDocument>
+#include <QDomElement>
 #include <QMutexLocker>
 
 #include "AudioChannelBuffer.h"
 #include "AudioDevice.h"
 #include "AudioEngine.h"
 #include "AudioEngineWorkerThread.h"
+#include "ChannelLayoutModel.h"
 #include "EffectChain.h"
 #include "Mixer.h"
 #include "Engine.h"
+#include "Track.h"
+#include "Song.h"
 #include "MixHelpers.h"
+#include "panning.h"
 
 namespace mxm
 {
@@ -43,7 +50,9 @@ AudioBusHandle::AudioBusHandle(const QString& name, bool hasEffectChain,
 	FloatModel* volumeModel, FloatModel* panningModel,
 	BoolModel* mutedModel,
 	FloatModel* surroundFrontBackModel,
-	FloatModel* lfeSendModel) :
+	FloatModel* lfeSendModel,
+	FloatModel* surroundHeightModel,
+	bool attach) :
 	m_bufferUsage(false),
 	m_channelLayout(AudioChannelLayout::stereo()),
 	m_buffer(nullptr),
@@ -55,10 +64,20 @@ AudioBusHandle::AudioBusHandle(const QString& name, bool hasEffectChain,
 	m_panningModel(panningModel),
 	m_mutedModel(mutedModel),
 	m_surroundFrontBackModel(surroundFrontBackModel),
-	m_lfeSendModel(lfeSendModel)
+	m_lfeSendModel(lfeSendModel),
+	m_surroundHeightModel(surroundHeightModel),
+	m_track(nullptr)
 {
 	m_buffer = createChannelBuffer(Engine::audioEngine()->framesPerPeriod(), m_channelLayout);
 
+	if (attach) { attachToEngine(); }
+}
+
+
+void AudioBusHandle::attachToEngine()
+{
+	if (m_engineAttached) { return; }
+	m_engineAttached = true;
 	Engine::audioEngine()->addAudioBusHandle(this);
 	setExtOutputEnabled(true);
 }
@@ -70,8 +89,95 @@ AudioBusHandle::~AudioBusHandle()
 {
 	setExtOutputEnabled(false);
 	if (m_effects) { m_effects->clear(); }
-	Engine::audioEngine()->removeAudioBusHandle(this);
+	if (m_engineAttached) { Engine::audioEngine()->removeAudioBusHandle(this); }
 	if (auto* mixer = Engine::mixer()) { mixer->refreshPluginBusRoutes(); }
+}
+
+
+// Keep both track contexts visible to Qt's translation extractor.
+[[maybe_unused]] static constexpr const char* trackBusTranslations[] = {
+	QT_TRANSLATE_NOOP("mxm::InstrumentTrack", "Volume"),
+	QT_TRANSLATE_NOOP("mxm::InstrumentTrack", "Panning"),
+	QT_TRANSLATE_NOOP("mxm::InstrumentTrack", "Front/Back"),
+	QT_TRANSLATE_NOOP("mxm::InstrumentTrack", "LFE send"),
+	QT_TRANSLATE_NOOP("mxm::InstrumentTrack", "Elevation"),
+	QT_TRANSLATE_NOOP("mxm::InstrumentTrack", "Mixer channel"),
+	QT_TRANSLATE_NOOP("mxm::SampleTrack", "Volume"),
+	QT_TRANSLATE_NOOP("mxm::SampleTrack", "Panning"),
+	QT_TRANSLATE_NOOP("mxm::SampleTrack", "Front/Back"),
+	QT_TRANSLATE_NOOP("mxm::SampleTrack", "LFE send"),
+	QT_TRANSLATE_NOOP("mxm::SampleTrack", "Elevation"),
+	QT_TRANSLATE_NOOP("mxm::SampleTrack", "Mixer channel"),
+};
+
+TrackBusState::TrackBusState(Track* owner, BoolModel* mutedModel,
+	const QString& busName, const char* translationContext) :
+	m_volumeModel(DefaultVolume, MinVolume, MaxVolume, 0.1f, owner, QCoreApplication::translate(translationContext, "Volume")),
+	m_panningModel(DefaultPanning, PanningLeft, PanningRight, 0.1f, owner, QCoreApplication::translate(translationContext, "Panning")),
+	m_surroundFrontBackModel(0.0f, -100.0f, 100.0f, 0.1f, owner, QCoreApplication::translate(translationContext, "Front/Back")),
+	m_lfeSendModel(0.0f, 0.0f, 100.0f, 0.1f, owner, QCoreApplication::translate(translationContext, "LFE send")),
+	m_surroundHeightModel(0.0f, 0.0f, 100.0f, 0.1f, owner, QCoreApplication::translate(translationContext, "Elevation")),
+	m_mixerChannelModel(0, 0, 0, owner, QCoreApplication::translate(translationContext, "Mixer channel")),
+	m_channelLayoutModel(owner),
+	m_layoutChoices(),
+	m_audioBusHandle(busName, true, &m_volumeModel, &m_panningModel, mutedModel,
+		&m_surroundFrontBackModel, &m_lfeSendModel, &m_surroundHeightModel, false)
+{
+	m_audioBusHandle.setTrack(owner);
+	m_panningModel.setCenterValue(DefaultPanning);
+	m_surroundFrontBackModel.setCenterValue(0.0f);
+	m_mixerChannelModel.setRange(0, Engine::mixer()->numChannels() - 1, 1);
+	populateChannelLayoutModel(m_channelLayoutModel, m_layoutChoices, m_audioBusHandle.channelLayout());
+}
+
+
+void TrackBusState::saveChannelSettings(QDomDocument& doc, QDomElement& element)
+{
+	m_volumeModel.saveSettings(doc, element, "vol");
+	m_panningModel.saveSettings(doc, element, "pan");
+	if (m_surroundFrontBackModel.value() != 0.f || m_surroundFrontBackModel.isAutomatedOrControlled())
+	{
+		m_surroundFrontBackModel.saveSettings(doc, element, "pan_y");
+	}
+	if (m_lfeSendModel.value() != 0.f || m_lfeSendModel.isAutomatedOrControlled())
+	{
+		m_lfeSendModel.saveSettings(doc, element, "lfe");
+	}
+	if (m_surroundHeightModel.value() != 0.f || m_surroundHeightModel.isAutomatedOrControlled())
+	{
+		m_surroundHeightModel.saveSettings(doc, element, "pan_z");
+	}
+	m_mixerChannelModel.saveSettings(doc, element, "mixch");
+	element.setAttribute("channel_layout", m_audioBusHandle.channelLayout().toString());
+}
+
+
+void TrackBusState::loadChannelSettings(const QDomElement& element, bool loadMixerChannel)
+{
+	m_volumeModel.loadSettings(element, "vol");
+	m_panningModel.loadSettings(element, "pan");
+	m_surroundFrontBackModel.setInitValue(0.f); m_surroundFrontBackModel.loadSettings(element, "pan_y");
+	m_lfeSendModel.setInitValue(0.f); m_lfeSendModel.loadSettings(element, "lfe");
+	m_surroundHeightModel.setInitValue(0.f); m_surroundHeightModel.loadSettings(element, "pan_z");
+	const auto layout = AudioChannelLayout::fromString(element.attribute("channel_layout"), DEFAULT_CHANNELS);
+	populateChannelLayoutModel(m_channelLayoutModel, m_layoutChoices, layout);
+	m_audioBusHandle.setChannelLayout(layout);
+	m_mixerChannelModel.setRange(0, Engine::mixer()->numChannels() - 1);
+	if (loadMixerChannel) { m_mixerChannelModel.loadSettings(element, "mixch"); }
+}
+
+
+void TrackBusState::applyMixerChannel()
+{
+	m_audioBusHandle.setNextMixerChannel(m_mixerChannelModel.value());
+}
+
+
+void TrackBusState::applyChannelLayout()
+{
+	m_audioBusHandle.setChannelLayout(
+		channelLayoutAt(m_layoutChoices, m_channelLayoutModel.value()));
+	Engine::getSong()->setModified();
 }
 
 
@@ -87,9 +193,9 @@ void AudioBusHandle::setChannelLayout(const AudioChannelLayout& layout)
 	m_buffer = createChannelBuffer(fpp, m_channelLayout);
 	{
 		QMutexLocker lockGuard(&m_playHandleLock);
-		for (PlayHandle* handle : m_playHandles)
+		for (PlayHandle* handle = m_playHandlesHead; handle; handle = handle->m_busNext)
 		{
-			if (handle) { handle->prepareForBusLayout(m_channelLayout, fpp); }
+			handle->prepareForBusLayout(m_channelLayout, fpp);
 		}
 	}
 
@@ -142,7 +248,8 @@ void AudioBusHandle::setNextMixerChannel(const mix_ch_t chnl)
 
 bool AudioBusHandle::isMuted() const
 {
-	return m_mutedModel && m_mutedModel->value();
+	return (m_mutedModel && m_mutedModel->value())
+		|| (m_track && m_track->isEffectivelyMuted());
 }
 
 void AudioBusHandle::prepareGraph()
@@ -206,15 +313,18 @@ void AudioBusHandle::applyVolumeAndPan(bool hasNativeMultichannelInput)
 	ValueBuffer* panBuf = m_panningModel ? m_panningModel->valueBuffer() : nullptr;
 	ValueBuffer* panYBuf = m_surroundFrontBackModel ? m_surroundFrontBackModel->valueBuffer() : nullptr;
 	ValueBuffer* lfeBuf = m_lfeSendModel ? m_lfeSendModel->valueBuffer() : nullptr;
+	ValueBuffer* panZBuf = m_surroundHeightModel ? m_surroundHeightModel->valueBuffer() : nullptr;
 
 	const auto staticVolume = m_volumeModel ? m_volumeModel->value() * 0.01f : 1.0f;
 	const auto staticPan = m_panningModel ? m_panningModel->value() * 0.01f : 0.0f;
 	const auto staticPanY = m_surroundFrontBackModel ? m_surroundFrontBackModel->value() * 0.01f : 0.0f;
 	const auto staticLfe = m_lfeSendModel ? m_lfeSendModel->value() * 0.01f : 0.0f;
+	const auto staticPanZ = m_surroundHeightModel ? m_surroundHeightModel->value() * 0.01f : 0.0f;
 
 	const bool surroundBus = channels > DEFAULT_CHANNELS;
 	const bool surroundPanActive = surroundBus
-		&& (panYBuf != nullptr || lfeBuf != nullptr || staticPanY != 0.f || staticLfe > 0.f);
+		&& (panYBuf != nullptr || lfeBuf != nullptr || panZBuf != nullptr
+			|| staticPanY != 0.f || staticLfe > 0.f || staticPanZ > 0.f);
 
 	// Locate front L/R and LFE indices once for surround stereo-source panning and LFE sends.
 	ch_cnt_t frontLeftCh = 0;
@@ -228,11 +338,11 @@ void AudioBusHandle::applyVolumeAndPan(bool hasNativeMultichannelInput)
 	}
 
 	std::array<float, MaxChannelsPerAudioBuffer> panGains{};
-	const bool panGainsConstant = !panBuf && !panYBuf && !lfeBuf;
+	const bool panGainsConstant = !panBuf && !panYBuf && !lfeBuf && !panZBuf;
 	if (surroundPanActive && !hasNativeMultichannelInput && panGainsConstant)
 	{
 		computeSurroundPanGains(m_channelLayout, staticPan, staticPanY, staticLfe,
-			std::span<float>{panGains.data(), channels});
+			std::span<float>{panGains.data(), channels}, staticPanZ);
 	}
 
 	for (f_cnt_t frame = 0; frame < m_buffer->frames(); ++frame)
@@ -241,14 +351,15 @@ void AudioBusHandle::applyVolumeAndPan(bool hasNativeMultichannelInput)
 		const auto pan = panBuf ? panBuf->values()[frame] * 0.01f : staticPan;
 		const auto panY = panYBuf ? panYBuf->values()[frame] * 0.01f : staticPanY;
 		const auto lfeSend = std::clamp(lfeBuf ? lfeBuf->values()[frame] * 0.01f : staticLfe, 0.f, 1.f);
+		const auto panZ = std::clamp(panZBuf ? panZBuf->values()[frame] * 0.01f : staticPanZ, 0.f, 1.f);
 
 		if (surroundPanActive && !hasNativeMultichannelInput)
 		{
-			// Stereo/mono source playing on a surround bus: pan (FL, FR) across the 2D speaker field.
+			// Stereo/mono source playing on a surround bus: pan (FL, FR) across the 3D speaker field.
 			if (!panGainsConstant)
 			{
 				computeSurroundPanGains(m_channelLayout, pan, panY, lfeSend,
-					std::span<float>{panGains.data(), channels});
+					std::span<float>{panGains.data(), channels}, panZ);
 			}
 			const float inL = logical.bufferPtr(frontLeftCh)[frame];
 			const float inR = logical.bufferPtr(frontRightCh)[frame];
@@ -344,7 +455,7 @@ void AudioBusHandle::doProcessing()
 	// Instruments are part of this bus's graph job: all sidechain/main input
 	// sources have rendered before the bus is queued. Run them even while
 	// muted so queued MIDI events are consumed instead of bursting on unmute.
-	for (PlayHandle* ph : m_playHandles)
+	for (PlayHandle* ph = m_playHandlesHead; ph; ph = ph->m_busNext)
 	{
 		if (ph->type() != PlayHandle::Type::InstrumentPlayHandle) { continue; }
 		ph->reset();
@@ -352,7 +463,8 @@ void AudioBusHandle::doProcessing()
 		ph->process();
 	}
 
-	if (m_mutedModel && m_mutedModel->value())
+	if ((m_mutedModel && m_mutedModel->value())
+		|| (m_track && m_track->isEffectivelyMuted()))
 	{
 		if (m_inputDelay.hasPendingAudio() || m_outputDelay.hasPendingAudio())
 		{
@@ -371,7 +483,7 @@ void AudioBusHandle::doProcessing()
 	// Mix all play handles into this bus. Native multichannel play handles are
 	// converted by speaker role here; stereo play handles feed the front pair.
 	bool hasNativeMultichannelInput = false;
-	for (PlayHandle* ph : m_playHandles)
+	for (PlayHandle* ph = m_playHandlesHead; ph; ph = ph->m_busNext)
 	{
 		if (auto* multichannel = ph->multichannelBuffer())
 		{
@@ -495,25 +607,74 @@ void AudioBusHandle::onProcessingFinished()
 
 
 
+void AudioBusHandle::appendPlayHandleUnlocked(PlayHandle* handle)
+{
+	if (!handle) { return; }
+	handle->m_busNext = nullptr;
+	if (m_playHandlesTail)
+	{
+		m_playHandlesTail->m_busNext = handle;
+	}
+	else
+	{
+		m_playHandlesHead = handle;
+	}
+	m_playHandlesTail = handle;
+}
+
+
+void AudioBusHandle::removePlayHandleUnlocked(PlayHandle* handle)
+{
+	if (!handle) { return; }
+	PlayHandle* previous = nullptr;
+	for (PlayHandle* current = m_playHandlesHead; current; previous = current, current = current->m_busNext)
+	{
+		if (current != handle) { continue; }
+		if (previous)
+		{
+			previous->m_busNext = current->m_busNext;
+		}
+		else
+		{
+			m_playHandlesHead = current->m_busNext;
+		}
+		if (m_playHandlesTail == current) { m_playHandlesTail = previous; }
+		current->m_busNext = nullptr;
+		return;
+	}
+}
+
+
 void AudioBusHandle::addPlayHandle(PlayHandle* handle)
 {
-	if (handle && !AudioEngine::isRenderingThread())
+	if (!handle) { return; }
+	if (!AudioEngine::isRenderingThread())
 	{
 		handle->prepareForBusLayout(m_channelLayout, Engine::audioEngine()->framesPerPeriod());
 	}
 	QMutexLocker lockGuard(&m_playHandleLock);
-	m_playHandles.append(handle);
+	appendPlayHandleUnlocked(handle);
+}
+
+
+void AudioBusHandle::addPlayHandleFromRenderThread(PlayHandle* handle)
+{
+	// The render thread already holds the engine change lock, so no other thread
+	// can mutate the bus while a period is being prepared.
+	appendPlayHandleUnlocked(handle);
 }
 
 
 void AudioBusHandle::removePlayHandle(PlayHandle* handle)
 {
 	QMutexLocker lockGuard(&m_playHandleLock);
-	PlayHandleList::Iterator it = std::find(m_playHandles.begin(), m_playHandles.end(), handle);
-	if (it != m_playHandles.end())
-	{
-		m_playHandles.erase(it);
-	}
+	removePlayHandleUnlocked(handle);
+}
+
+
+void AudioBusHandle::removePlayHandleFromRenderThread(PlayHandle* handle)
+{
+	removePlayHandleUnlocked(handle);
 }
 
 } // namespace mxm

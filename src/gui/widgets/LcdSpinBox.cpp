@@ -162,19 +162,23 @@ void LcdSpinBox::enterValue()
 	bool ok;
 	int new_val;
 
+	const int displayMin = model()->minValue() + m_displayOffset;
+	const int displayMax = model()->maxValue() + m_displayOffset;
+	const int displayValue = model()->value() + m_displayOffset;
+
 	new_val = QInputDialog::getInt(
 			this, tr( "Set value" ),
 			tr( "Please enter a new value between %1 and %2:" ).
-			arg( model()->minValue() ).
-			arg( model()->maxValue() ),
-			model()->value(),
-			model()->minValue(),
-			model()->maxValue(),
+			arg( displayMin ).
+			arg( displayMax ),
+			displayValue,
+			displayMin,
+			displayMax,
 			model()->step<int>(), &ok );
 
 	if( ok )
 	{
-		model()->setValue( new_val );
+		model()->setValue( new_val - m_displayOffset );
 	}
 }
 

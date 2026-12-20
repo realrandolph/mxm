@@ -1,7 +1,8 @@
 /*
- * Oscilloscope.cpp
+ * Oscilloscope.cpp - procedural glowing phosphor master oscilloscope
  *
  * Copyright (c) 2005-2009 Tobias Doerffel <tobydox/at/users.sourceforge.net>
+ * Copyright (c) 2026 MXM contributors
  *
  * This file is part of MXM (Musica ex Machina), a fork of LMMS - https://lmms.io
  *
@@ -19,59 +20,50 @@
  * License along with this program (see COPYING); if not, write to the
  * Free Software Foundation, Inc., 51 Franklin Street, Fifth Floor,
  * Boston, MA 02110-1301 USA.
- *
  */
-
 
 #include <QMouseEvent>
 #include <QPainter>
 
 #include "Oscilloscope.h"
-#include "GuiApplication.h"
-#include "FontHelper.h"
-#include "MainWindow.h"
 #include "AudioEngine.h"
+#include "ConfigManager.h"
 #include "Engine.h"
+#include "GuiApplication.h"
+#include "MainWindow.h"
 #include "Song.h"
-#include "embed.h"
+#include "UiTheme.h"
 
 namespace mxm::gui
 {
 
-
-Oscilloscope::Oscilloscope( QWidget * _p ) :
-	QWidget( _p ),
-	m_background( embed::getIconPixmap( "output_graph" ) ),
-	m_points( new QPointF[Engine::audioEngine()->framesPerPeriod()] ),
-	m_active( false ),
-	m_leftChannelColor(71, 253, 133),
-	m_rightChannelColor(71, 253, 133),
-	m_otherChannelsColor(71, 253, 133),
-	m_clippingColor(255, 64, 64)
+Oscilloscope::Oscilloscope(QWidget* parent)
+	: QWidget(parent)
+	, m_points(new QPointF[Engine::audioEngine()->framesPerPeriod()])
+	, m_active(false)
+	, m_leftChannelColor(theme::neonCyan())
+	, m_rightChannelColor(theme::bebopAmber())
+	, m_otherChannelsColor(theme::synthViolet())
+	, m_clippingColor(theme::signalRed())
 {
-	setFixedSize( m_background.width(), m_background.height() );
-	setActive( ConfigManager::inst()->value( "ui", "displaywaveform").toInt() );
+	setMinimumSize(minimumSizeHint());
+	setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+	setCursor(Qt::PointingHandCursor);
 
 	const f_cnt_t frames = Engine::audioEngine()->framesPerPeriod();
 	m_buffer = new SampleFrame[frames];
-
 	zeroSampleFrames(m_buffer, frames);
 
-
-	setToolTip(tr("Oscilloscope"));
+	setActive(ConfigManager::inst()->value("ui", "displaywaveform", "1").toInt() != 0);
+	setToolTip(tr("Master Oscilloscope (click to toggle)"));
+	setAccessibleName(tr("Master oscilloscope"));
 }
-
-
-
 
 Oscilloscope::~Oscilloscope()
 {
 	delete[] m_buffer;
 	delete[] m_points;
 }
-
-
-
 
 void Oscilloscope::updateFromEngine()
 {
@@ -83,132 +75,121 @@ void Oscilloscope::updateFromEngine()
 	update();
 }
 
-
-
-
-void Oscilloscope::setActive( bool _active )
+void Oscilloscope::setActive(bool active)
 {
-	m_active = _active;
-	if( m_active )
+	if (m_active == active) { return; }
+	m_active = active;
+	if (m_active)
 	{
-		connect( getGUI()->mainWindow(),
-					SIGNAL(periodicUpdate()),
-					this, SLOT(updateFromEngine()));
+		connect(getGUI()->mainWindow(), &MainWindow::periodicUpdate,
+			this, &Oscilloscope::updateFromEngine, Qt::UniqueConnection);
 	}
 	else
 	{
-		disconnect( getGUI()->mainWindow(),
-					SIGNAL(periodicUpdate()),
-					this, SLOT(updateFromEngine()));
-		// we have to update (remove last waves),
-		// because timer doesn't do that anymore
+		disconnect(getGUI()->mainWindow(), &MainWindow::periodicUpdate,
+			this, &Oscilloscope::updateFromEngine);
 		update();
 	}
 }
 
-
-QColor const & Oscilloscope::leftChannelColor() const
+void Oscilloscope::paintEvent(QPaintEvent*)
 {
-	return m_leftChannelColor;
-}
+	QPainter p(this);
+	p.setRenderHint(QPainter::Antialiasing, true);
 
-void Oscilloscope::setLeftChannelColor(QColor const & leftChannelColor)
-{
-	m_leftChannelColor = leftChannelColor;
-}
+	const QRectF frameRect = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+	const QPainterPath bay = theme::chamferedRectPath(frameRect, 5.0, false);
 
-QColor const & Oscilloscope::rightChannelColor() const
-{
-	return m_rightChannelColor;
-}
+	// Recessed obsidian CRT chamber
+	p.setPen(Qt::NoPen);
+	p.setBrush(theme::voidBg());
+	p.drawPath(bay);
 
-void Oscilloscope::setRightChannelColor(QColor const & rightChannelColor)
-{
-	m_rightChannelColor = rightChannelColor;
-}
+	p.save();
+	p.setClipPath(bay);
 
-QColor const & Oscilloscope::otherChannelsColor() const
-{
-	return m_otherChannelsColor;
-}
-
-void Oscilloscope::setOtherChannelsColor(QColor const & otherChannelsColor)
-{
-	m_otherChannelsColor = otherChannelsColor;
-}
-
-QColor const & Oscilloscope::clippingColor() const
-{
-	return m_clippingColor;
-}
-
-void Oscilloscope::setClippingColor(QColor const & clippingColor)
-{
-	m_clippingColor = clippingColor;
-}
-
-
-void Oscilloscope::paintEvent( QPaintEvent * )
-{
-	QPainter p( this );
-
-	p.drawPixmap( 0, 0, m_background );
-
-	if( m_active && !Engine::getSong()->isExporting() )
+	// Subtle cockpit graticule lines
+	const qreal midY = frameRect.center().y();
+	p.setPen(QPen(theme::withAlpha(theme::hairline(), 150), 1.0));
+	p.drawLine(QPointF(frameRect.left() + 3, midY), QPointF(frameRect.right() - 3, midY));
+	p.setPen(QPen(theme::withAlpha(theme::hairline(), 85), 1.0, Qt::DotLine));
+	for (int i = 1; i <= 3; ++i)
 	{
-		AudioEngine const * audioEngine = Engine::audioEngine();
+		const qreal gx = frameRect.left() + frameRect.width() * (i / 4.0);
+		p.drawLine(QPointF(gx, frameRect.top() + 3), QPointF(gx, frameRect.bottom() - 3));
+	}
 
-		float masterOutput = audioEngine->masterGain();
+	if (m_active && !Engine::getSong()->isExporting())
+	{
+		// Ambient CRT phosphor chamber glow when active
+		QLinearGradient chamberGlow(frameRect.topLeft(), frameRect.bottomLeft());
+		chamberGlow.setColorAt(0.0, theme::withAlpha(leftChannelColor(), 26));
+		chamberGlow.setColorAt(0.28, Qt::transparent);
+		chamberGlow.setColorAt(0.72, Qt::transparent);
+		chamberGlow.setColorAt(1.0, theme::withAlpha(rightChannelColor(), 18));
+		p.fillRect(frameRect, chamberGlow);
 
+		AudioEngine const* audioEngine = Engine::audioEngine();
+		const float masterOutput = audioEngine->masterGain();
 		const f_cnt_t frames = audioEngine->framesPerPeriod();
-		SampleFrame peakValues = getAbsPeakValues(m_buffer, frames);
+		const SampleFrame peakValues = getAbsPeakValues(m_buffer, frames);
 
-		auto const leftChannelClips = clips(peakValues.left() * masterOutput);
-		auto const rightChannelClips = clips(peakValues.right() * masterOutput);
+		const bool leftChannelClips = clips(peakValues.left() * masterOutput);
+		const bool rightChannelClips = clips(peakValues.right() * masterOutput);
 
-		p.setRenderHint( QPainter::Antialiasing );
+		const qreal w = frameRect.width() - 8.0;
+		const qreal xd = frames > 1 ? w / static_cast<qreal>(frames - 1) : 0.0;
+		const qreal halfH = -(frameRect.height() - 10.0) * 0.44 * static_cast<qreal>(masterOutput);
+		const qreal xBase = frameRect.left() + 4.0;
 
-		// now draw all that stuff
-		int w = width() - 4;
-		const qreal xd = static_cast<qreal>(w) / frames;
-		const qreal half_h = -(height() - 6) / 3.0 * static_cast<qreal>(masterOutput) - 1;
-		int x_base = 2;
-		const qreal y_base = height() / 2 - 0.5;
-
-		qreal const width = 0.7;
-		for( ch_cnt_t ch = 0; ch < DEFAULT_CHANNELS; ++ch )
+		for (ch_cnt_t ch = 0; ch < DEFAULT_CHANNELS; ++ch)
 		{
-			QColor color = ch == 0 ? (leftChannelClips ? clippingColor() : leftChannelColor()) : // Check left channel
-				ch == 1 ? (rightChannelClips ? clippingColor() : rightChannelColor()) : // Check right channel
-				otherChannelsColor(); // Any other channel
-			p.setPen(QPen(color, width));
+			const QColor color = ch == 0
+				? (leftChannelClips ? clippingColor() : leftChannelColor())
+				: (ch == 1
+					? (rightChannelClips ? clippingColor() : rightChannelColor())
+					: otherChannelsColor());
 
-			for (auto frame = std::size_t{0}; frame < frames; ++frame)
+			for (std::size_t frame = 0; frame < frames; ++frame)
 			{
-				sample_t const clippedSample = AudioEngine::clip(m_buffer[frame][ch]);
+				const sample_t clippedSample = AudioEngine::clip(m_buffer[frame][ch]);
 				m_points[frame] = QPointF(
-					x_base + static_cast<qreal>(frame) * xd,
-					y_base + ( static_cast<qreal>(clippedSample) * half_h ) );
+					xBase + static_cast<qreal>(frame) * xd,
+					midY + static_cast<qreal>(clippedSample) * halfH);
 			}
-			p.drawPolyline( m_points, frames );
+			theme::drawNeonPolyline(p, m_points, static_cast<int>(frames), color, 1.25, 1.35);
 		}
 	}
 	else
 	{
-		p.setPen( QColor( 192, 192, 192 ) );
-		p.setFont(adjustedToPixelSize(p.font(), DEFAULT_FONT_SIZE));
-		p.drawText( 6, height()-5, tr( "Click to enable" ) );
+		p.setFont(theme::microLegendFont(font(), 9, true));
+		p.setPen(theme::textMuted());
+		p.drawText(frameRect, Qt::AlignCenter, tr("SCOPE // OFF"));
+	}
+
+	p.restore();
+
+	// Crisp hairline border with illuminated cyan glow when active
+	p.setBrush(Qt::NoBrush);
+	if (m_active)
+	{
+		p.setPen(QPen(theme::withAlpha(leftChannelColor(), 45), 2.8));
+		p.drawPath(bay);
+		p.setPen(QPen(theme::withAlpha(leftChannelColor(), 135), 1.0));
+		p.drawPath(bay);
+	}
+	else
+	{
+		p.setPen(QPen(theme::hairline(), 1.0));
+		p.drawPath(bay);
 	}
 }
 
-
-
-
-void Oscilloscope::mousePressEvent( QMouseEvent * _me )
+void Oscilloscope::mousePressEvent(QMouseEvent* me)
 {
-	if( _me->button() == Qt::LeftButton )
+	if (me->button() == Qt::LeftButton)
 	{
-		setActive( !m_active );
+		setActive(!m_active);
 	}
 }
 
@@ -216,6 +197,5 @@ bool Oscilloscope::clips(float level) const
 {
 	return level > 1.0f;
 }
-
 
 } // namespace mxm::gui

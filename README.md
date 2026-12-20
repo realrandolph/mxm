@@ -8,6 +8,22 @@ MXM is a free, open-source music production workstation for composing, recording
 mixing, and sharing your music. An improved and modernized fork of [LMMS](https://lmms.io/),
 it brings familiar creative tools together with modern routing and native surround sound.
 
+## Screenshots
+
+<div align="center">
+  <img src="branding/screenshots/full-dashboard.png" alt="MXM workspace with Song-Editor and Mixer" width="800">
+  <br>
+  <em>The MXM workspace with Song-Editor, surround-capable Mixer, and effects chain.</em>
+</div>
+
+<br>
+
+<div align="center">
+  <img src="branding/screenshots/instrument-window.png" alt="MXM TripleOscillator instrument window" width="260">
+  <br>
+  <em>The redesigned instrument window with integrated spatial panning.</em>
+</div>
+
 ## Make music with MXM
 
 - **Compose and arrange:** Create melodies, beats, patterns, and automation with
@@ -29,7 +45,7 @@ Download the package for your computer from the [Releases page](https://github.c
 Alpha releases are marked as pre-releases.
 
 - **Windows:** Run the installer for your processor architecture and follow the prompts.
-- **macOS:** Packages are not currently available for alpha 3.
+- **macOS:** Open the appropriate disk image for Intel or Apple Silicon and drag MXM to Applications.
 - **Linux:** Download the AppImage for your architecture, make it executable, and open it.
 
 MXM is distributed under the [GNU General Public License](LICENSE.txt).

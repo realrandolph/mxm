@@ -32,7 +32,6 @@
 
 #include "mxm_export.h"
 
-class QGraphicsDropShadowEffect;
 class QLabel;
 class QPushButton;
 class QWidget;
@@ -56,24 +55,26 @@ class MXM_EXPORT SubWindow : public QMdiSubWindow
 public:
 	SubWindow( QWidget *parent = nullptr, Qt::WindowFlags windowFlags = QFlag(0) );
 	// same as QWidet::normalGeometry, but works properly under X11 (see https://bugreports.qt.io/browse/QTBUG-256)
-	QRect getTrueNormalGeometry() const;
-	QBrush activeColor() const;
-	QColor textShadowColor() const;
-	QColor borderColor() const;
+	QRect getTrueNormalGeometry() const { return m_trackedNormalGeom; }
+	QBrush activeColor() const { return m_activeColor; }
+	QColor textShadowColor() const { return m_textShadowColor; }
+	QColor borderColor() const { return m_borderColor; }
 	QMargins decorationMargins() const;
-	void setActiveColor( const QBrush & b );
-	void setTextShadowColor( const QColor &c );
-	void setBorderColor( const QColor &c );
+	void setActiveColor( const QBrush & b ) { m_activeColor = b; }
+	void setTextShadowColor( const QColor &c ) { m_textShadowColor = c; }
+	void setBorderColor( const QColor &c ) { m_borderColor = c; }
 	int titleBarHeight() const;
 	int frameWidth() const;
-	bool isDetachable() const;
-	void setDetachable(bool on);
-	bool isDetached() const;
+	bool isDetachable() const { return m_isDetachable; }
+	void setDetachable(bool on) { m_isDetachable = on; }
+	bool isDetached() const { return widget()->windowFlags().testFlag(Qt::Window); }
 	void setDetached(bool on);
 
 	// TODO Needed to update the title bar when replacing instruments.
 	// Update works automatically if QMdiSubWindows are used.
 	void updateTitleBar();
+	void setProgrammaticGeometry(const QRect& rect);
+	void setProgrammaticWindowState(Qt::WindowStates state);
 
 public slots:
 	void detach();
@@ -121,6 +122,7 @@ protected:
 
 signals:
 	void focusLost();
+	void userGeometryChanged();
 
 private:
 	const QSize m_buttonSize;
@@ -135,9 +137,9 @@ private:
 	QPoint m_position;
 	QRect m_trackedNormalGeom;
 	QLabel * m_windowTitle;
-	QGraphicsDropShadowEffect * m_shadow;
 	bool m_hasFocus;
 	bool m_isDetachable;
+	bool m_programmaticGeometry = false;
 
 	//! @brief Stores the given text into the given label.
 	//!
@@ -146,6 +148,8 @@ private:
 	//! @param label Holds a pointer to the QLabel
 	//! @param text The text which will be stored (and if needed broken down) into the QLabel.
 	static void elideText( QLabel *label, QString text );
+	bool isNormalWindowState() const;
+	void notifyUserGeometryChanged();
 
 	//! Our title bar needs buttons for maximize/restore and close in the right upper corner.
 	//! We check if the subwindow is maximizable and put the buttons on the right positions.

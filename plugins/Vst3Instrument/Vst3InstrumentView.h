@@ -27,8 +27,6 @@
 
 #include "InstrumentView.h"
 
-class QPushButton;
-
 namespace mxm
 {
 
@@ -37,22 +35,18 @@ class Vst3Instrument;
 namespace gui
 {
 
-class MxmPluginEditor;
-
 class Vst3InstrumentView : public InstrumentView
 {
 	Q_OBJECT
 public:
 	Vst3InstrumentView(Vst3Instrument* instrument, QWidget* parent);
-	~Vst3InstrumentView() override;
+	~Vst3InstrumentView() override = default;
+
+	bool isResizable() const override { return true; }
+	bool preservesAspectRatio() const override { return false; }
 
 private:
-	void togglePluginUI();
-
 	Vst3Instrument* m_instrument;
-	QPushButton* m_toggleGuiButton = nullptr;
-	QPushButton* m_routingButton = nullptr;
-	MxmPluginEditor* m_editor = nullptr;
 };
 
 } // namespace gui

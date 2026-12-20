@@ -24,6 +24,8 @@
 
 #include "Vst3EffectControls.h"
 
+#include <algorithm>
+
 #include "Vst3Effect.h"
 #include "Vst3EffectControlDialog.h"
 
@@ -42,7 +44,7 @@ Vst3EffectControls::~Vst3EffectControls() = default;
 
 int Vst3EffectControls::controlCount()
 {
-	return m_effect->bridge() ? 1 : 0;
+	return m_effect->bridge() ? std::max(1, m_effect->bridge()->parameterModelCount()) : 0;
 }
 
 gui::EffectControlDialog* Vst3EffectControls::createView()

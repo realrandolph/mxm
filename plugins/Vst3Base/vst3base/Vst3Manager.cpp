@@ -24,7 +24,9 @@
 
 #include "Vst3Manager.h"
 
+#include "PluginCatalog.h"
 #include "Vst3Plugin.h"
+#include "WorkstationPaths.h"
 
 #include "public.sdk/source/vst/hosting/module.h"
 #include "public.sdk/source/vst/utility/stringconvert.h"
@@ -72,6 +74,54 @@ void ensureComInitialized()
 } // namespace
 #endif
 
+Vst3Manager::Vst3Manager()
+{
+	PluginCatalog::instance().registerFormatProvider(
+		PluginFormat::Vst3,
+		[this](bool forceRescan, std::vector<PluginCatalogEntry>& out)
+		{
+			if (forceRescan)
+			{
+				rediscover();
+			}
+			else
+			{
+				discover();
+			}
+
+			std::lock_guard<std::mutex> lock(m_mutex);
+			for (const auto& desc : m_descriptors)
+			{
+				PluginCatalogEntry entry;
+				entry.id = QStringLiteral("vst3:") + QString::fromStdString(desc.cid);
+				entry.name = desc.name;
+				entry.vendor = desc.vendor;
+				entry.category = desc.subCategories;
+				entry.format = PluginFormat::Vst3;
+				entry.pluginType = desc.isInstrument ? Plugin::Type::Instrument : Plugin::Type::Effect;
+				entry.status = PluginStatus::Available;
+				entry.location = QString::fromStdString(desc.modulePath);
+				entry.hostDescriptorName = desc.isInstrument
+					? QStringLiteral("vst3instrument")
+					: QStringLiteral("vst3effect");
+				out.push_back(std::move(entry));
+			}
+
+			for (const auto& failed : m_failedModules)
+			{
+				PluginCatalogEntry entry;
+				entry.id = QStringLiteral("vst3:failed:") + QString::fromStdString(failed.modulePath);
+				entry.name = QFileInfo(QString::fromStdString(failed.modulePath)).fileName();
+				entry.format = PluginFormat::Vst3;
+				entry.pluginType = Plugin::Type::Undefined;
+				entry.status = PluginStatus::Failed;
+				entry.location = QString::fromStdString(failed.modulePath);
+				entry.diagnostic = failed.reason;
+				out.push_back(std::move(entry));
+			}
+		});
+}
+
 Vst3Manager& Vst3Manager::instance()
 {
 	static Vst3Manager manager;
@@ -87,20 +137,33 @@ void Vst3Manager::discover()
 
 	std::lock_guard<std::mutex> lock(m_mutex);
 
-	// Discovery is performed once; plugins do not change during a session and
-	// re-discovering would invalidate descriptors handed out to other threads.
 	if (m_discovered)
 	{
 		return;
 	}
+	discoverLocked();
+}
 
+void Vst3Manager::rediscover()
+{
+#ifdef MXM_BUILD_WIN32
+	ensureComInitialized();
+#endif
+
+	std::lock_guard<std::mutex> lock(m_mutex);
+	discoverLocked();
+}
+
+void Vst3Manager::discoverLocked()
+{
 	m_descriptors.clear();
+	m_failedModules.clear();
 
 	// CI and other controlled environments can restrict discovery to VST3_PATH
 	// so host-installed plugins cannot make the scan non-deterministic.
 	if (!std::getenv("MXM_VST3_PATH_ONLY"))
 	{
-		// Standard locations (and the SDK's own application-level path).
+		// SDK-discovered platform standard locations.
 		auto modulePaths = VST3::Hosting::Module::getModulePaths();
 		for (const auto& path : modulePaths)
 		{
@@ -108,16 +171,11 @@ void Vst3Manager::discover()
 		}
 	}
 
-	// VST3_PATH environment variable: extra locations (OS list separator).
-	// Each entry may be either a .vst3 bundle or a directory to scan
-	// recursively for .vst3 bundles.
-	if (const char* extra = std::getenv("VST3_PATH"))
+	// Authoritative workstation VST3 search paths (standard + VST3_PATH + user additions).
+	const QStringList searchPaths = WorkstationPaths::instance().resolvedPaths(LibraryCategory::Vst3, true);
+	for (const QString& path : searchPaths)
 	{
-		const QStringList paths = QString::fromLocal8Bit(extra).split(QDir::listSeparator(), Qt::SkipEmptyParts);
-		for (const QString& path : paths)
-		{
-			discoverPathOrDirectory(path.toStdString());
-		}
+		discoverPathOrDirectory(path.toStdString());
 	}
 
 	m_discovered = true;
@@ -150,10 +208,22 @@ void Vst3Manager::discoverPathOrDirectory(const std::string& path)
 
 void Vst3Manager::discoverPath(const std::string& path)
 {
+	const QString normalizedPath = WorkstationPaths::normalizePath(QString::fromStdString(path));
+	const std::string canonicalPath = normalizedPath.isEmpty() ? path : normalizedPath.toStdString();
+
 	std::string error;
-	auto module = VST3::Hosting::Module::create(path, error);
+	auto module = VST3::Hosting::Module::create(canonicalPath, error);
 	if (!module)
 	{
+		const auto alreadyFailed = std::any_of(m_failedModules.begin(), m_failedModules.end(),
+			[&](const FailedModule& f) { return f.modulePath == canonicalPath; });
+		if (!alreadyFailed)
+		{
+			m_failedModules.push_back(FailedModule{
+				canonicalPath,
+				error.empty() ? QStringLiteral("Failed to load VST3 module") : QString::fromStdString(error)
+			});
+		}
 		return;
 	}
 
@@ -167,7 +237,7 @@ void Vst3Manager::discoverPath(const std::string& path)
 		}
 
 		Descriptor desc;
-		desc.modulePath = path;
+		desc.modulePath = canonicalPath;
 		desc.cid = classInfo.ID().toString();
 		desc.name = QString::fromStdString(classInfo.name());
 		desc.vendor = QString::fromStdString(classInfo.vendor());
@@ -175,9 +245,9 @@ void Vst3Manager::discoverPath(const std::string& path)
 		desc.subCategories = QString::fromStdString(classInfo.subCategoriesString());
 		desc.isInstrument = desc.subCategories.startsWith(QStringLiteral("Instrument"));
 
-		// Skip duplicates (the same module can appear in several locations).
+		// Skip duplicates by canonical class ID (same plugin in multiple search roots).
 		const auto duplicate = std::any_of(m_descriptors.begin(), m_descriptors.end(),
-			[&](const Descriptor& d) { return d.modulePath == desc.modulePath && d.cid == desc.cid; });
+			[&](const Descriptor& d) { return d.cid == desc.cid; });
 		if (!duplicate)
 		{
 			m_descriptors.push_back(std::move(desc));

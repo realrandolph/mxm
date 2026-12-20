@@ -27,10 +27,13 @@
 #include <algorithm>
 #include <cmath>
 
+#include <QAbstractButton>
 #include <QAction>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QMdiArea>
+#include <QMdiSubWindow>
+#include <QPainter>
 #include <QScrollBar>
 #include <QSlider>
 #include <QStyle>
@@ -54,14 +57,107 @@
 #include "Oscilloscope.h"
 #include "PianoRoll.h"
 #include "PositionLine.h"
-#include "SubWindow.h"
 #include "TextFloat.h"
 #include "TimeDisplayWidget.h"
 #include "TimeLineWidget.h"
 #include "TrackView.h"
+#include "UiTheme.h"
 
 namespace mxm::gui
 {
+
+namespace
+{
+
+//! Crisp procedural Neo-Machina console button for restoring the tiled workspace layout.
+class WorkspaceLayoutButton final : public QAbstractButton
+{
+public:
+	explicit WorkspaceLayoutButton(QWidget* parent = nullptr)
+		: QAbstractButton(parent)
+	{
+		setObjectName(QStringLiteral("resetWorkspaceLayoutButton"));
+		setText(tr("LAYOUT"));
+		setCursor(Qt::PointingHandCursor);
+		setAttribute(Qt::WA_Hover, true);
+		setFixedSize(66, 48);
+		setAccessibleName(tr("Restore default workspace layout"));
+		setToolTip(tr("Restore default workspace layout (Ctrl+Shift+0)\n"
+			"Tiles Song Editor and Mixer while keeping other open windows on top."));
+	}
+
+protected:
+	void paintEvent(QPaintEvent*) override
+	{
+		QPainter p(this);
+		p.setRenderHint(QPainter::Antialiasing, true);
+		p.setRenderHint(QPainter::TextAntialiasing, true);
+
+		const bool hovered = underMouse();
+		const bool pressed = isDown();
+		const bool focused = hasFocus();
+		const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+
+		// Console bay background matching adjacent telemetry bay
+		p.setPen(Qt::NoPen);
+		p.setBrush(pressed ? theme::recessedBg() : (hovered ? theme::surfaceBg() : theme::chassisBg()));
+		p.drawRoundedRect(r, 4.0, 4.0);
+
+		if (hovered || pressed)
+		{
+			QRadialGradient glow(r.center(), r.width() * 0.7);
+			glow.setColorAt(0.0, theme::withAlpha(theme::neonCyan(), pressed ? 72 : 42));
+			glow.setColorAt(1.0, Qt::transparent);
+			p.setBrush(glow);
+			p.drawRoundedRect(r, 4.0, 4.0);
+		}
+
+		// Crisp border (focus/hover/press semantic ring)
+		p.setBrush(Qt::NoBrush);
+		const QColor borderColor = focused
+			? theme::semanticColor(theme::SemanticState::Focus)
+			: ((hovered || pressed) ? theme::neonCyan() : theme::hairline());
+		p.setPen(QPen(borderColor, 1.0));
+		p.drawRoundedRect(r, 4.0, 4.0);
+
+		// Crisp 2-pane studio layout wireframe icon (Song Editor top + Mixer bottom)
+		const qreal iw = 28.0;
+		const qreal ix = (width() - iw) * 0.5;
+		const qreal iy = 7.0;
+		const QColor frameCol = (hovered || pressed) ? theme::textPrimary() : theme::textSecondary();
+		const QColor accentCol = theme::neonCyan();
+
+		// Upper pane (Song Editor) with glowing cyan top bar
+		const QRectF topPane(ix, iy, iw, 10.0);
+		p.setPen(QPen(frameCol, 1.15));
+		p.setBrush(theme::withAlpha(accentCol, hovered ? 52 : 30));
+		p.drawRoundedRect(topPane, 1.8, 1.8);
+		p.setPen(QPen(accentCol.lighter(120), 1.4));
+		p.drawLine(QLineF(topPane.left() + 1.2, topPane.top() + 0.6, topPane.right() - 1.2, topPane.top() + 0.6));
+		p.setPen(QPen(theme::withAlpha(frameCol, 150), 1.0));
+		p.drawLine(QLineF(topPane.left() + 4.0, topPane.top() + 4.5, topPane.right() - 6.0, topPane.top() + 4.5));
+		p.drawLine(QLineF(topPane.left() + 4.0, topPane.top() + 7.2, topPane.right() - 10.0, topPane.top() + 7.2));
+
+		// Lower pane (Mixer) with mini channel ticks
+		const QRectF botPane(ix, iy + 12.0, iw, 7.0);
+		p.setPen(QPen(frameCol, 1.15));
+		p.setBrush(theme::withAlpha(frameCol, hovered ? 36 : 20));
+		p.drawRoundedRect(botPane, 1.6, 1.6);
+		p.setPen(QPen(theme::withAlpha(accentCol, hovered ? 210 : 145), 1.1));
+		for (int i = 0; i < 4; ++i)
+		{
+			const qreal fx = botPane.left() + 5.0 + i * 6.0;
+			p.drawLine(QLineF(fx, botPane.top() + 2.0, fx, botPane.bottom() - 1.8));
+		}
+
+		// Tracked cockpit micro-legend matching TIME SIG / DSP
+		p.setFont(theme::microLegendFont(font(), 9, true));
+		p.setPen(pressed ? theme::neonCyan() : (hovered ? theme::textPrimary() : theme::textSecondary()));
+		p.drawText(QRectF(2.0, 29.0, width() - 4.0, 15.0), Qt::AlignCenter, text());
+	}
+};
+
+} // namespace
 
 namespace
 {
@@ -72,6 +168,16 @@ constexpr int ZOOM_STEPS = 200;
 
 constexpr std::array SNAP_SIZES{8.f, 4.f, 2.f, 1.f, 1/2.f, 1/4.f, 1/8.f, 1/16.f};
 constexpr std::array PROPORTIONAL_SNAP_SIZES{64.f, 32.f, 16.f, 8.f, 4.f, 2.f, 1.f, 1/2.f, 1/4.f, 1/8.f, 1/16.f, 1/32.f, 1/64.f};
+
+int trackHeaderWidth()
+{
+	const bool compact = ConfigManager::inst()->value("ui", "compacttrackbuttons").toInt() == 1;
+	return compact ? DEFAULT_SETTINGS_WIDGET_WIDTH_COMPACT + TRACK_OP_WIDTH_COMPACT
+		: DEFAULT_SETTINGS_WIDGET_WIDTH + TRACK_OP_WIDTH;
+}
+
+const double MIN_ZOOM_EXP = std::log2(MIN_PIXELS_PER_BAR);
+const double MAX_ZOOM_EXP = std::log2(MAX_PIXELS_PER_BAR);
 
 }
 
@@ -92,9 +198,7 @@ SongEditor::SongEditor( Song * song ) :
 	m_rubberBandStartTrackview(0),
 	m_rubberbandStartTimePos(0),
 	m_rubberbandPixelsPerBar(DEFAULT_PIXELS_PER_BAR),
-	m_trackHeadWidth(ConfigManager::inst()->value("ui", "compacttrackbuttons").toInt()==1
-					 ? DEFAULT_SETTINGS_WIDGET_WIDTH_COMPACT + TRACK_OP_WIDTH_COMPACT
-					 : DEFAULT_SETTINGS_WIDGET_WIDTH + TRACK_OP_WIDTH),
+	m_trackHeadWidth(trackHeaderWidth()),
 	m_selectRegion(false)
 {
 	// Set up timeline
@@ -113,7 +217,6 @@ SongEditor::SongEditor( Song * song ) :
 	connect(this, &TrackContainerView::tracksRealigned, this, &SongEditor::updatePositionLine);
 
 	m_positionLine = new PositionLine(this, Song::PlayMode::Song);
-	static_cast<QVBoxLayout *>( layout() )->insertWidget( 1, m_timeLine );
 
 	connect( m_song, SIGNAL(playbackStateChanged()),
 			 m_positionLine, SLOT(update()));
@@ -132,103 +235,101 @@ SongEditor::SongEditor( Song * song ) :
 		[this]() { m_timeLine->setSnapSize(getSnapSize()); });
 
 
-	// add some essential widgets to global tool-bar
-	QWidget * tb = getGUI()->mainWindow()->toolBar();
+	// Unified Neo-Machina Transport Clock & Meter Bay (TEMPO | TIME | TIME SIG side-by-side)
+	MainWindow* mainWindow = getGUI()->mainWindow();
+	QWidget* tb = mainWindow->toolBar();
+	mainWindow->addSpacingToToolBar(12);
 
-	getGUI()->mainWindow()->addSpacingToToolBar( 40 );
+	auto* clockBay = new QFrame(tb);
+	clockBay->setObjectName(QStringLiteral("consoleBay"));
+	auto* clockLayout = new QHBoxLayout(clockBay);
+	clockLayout->setContentsMargins(8, 4, 8, 4);
+	clockLayout->setSpacing(10);
 
-	m_tempoSpinBox = new LcdSpinBox( 3, tb, tr( "Tempo" ) );
-	m_tempoSpinBox->setModel( &m_song->m_tempoModel );
-	m_tempoSpinBox->setLabel( tr( "TEMPO" ) );
+	auto makeDivider = [clockBay]() {
+		auto* sep = new QFrame(clockBay);
+		sep->setFrameShape(QFrame::VLine);
+		sep->setStyleSheet(QStringLiteral("color: #263144;"));
+		return sep;
+	};
+
+	m_tempoSpinBox = new LcdSpinBox(3, clockBay, tr("Tempo"));
+	m_tempoSpinBox->setModel(&m_song->m_tempoModel);
+	m_tempoSpinBox->setLabel(tr("TEMPO"));
 	m_tempoSpinBox->setToolTip(tr("Tempo in BPM"));
+	clockLayout->addWidget(m_tempoSpinBox, 0, Qt::AlignVCenter);
 
-	int tempoSpinBoxCol = getGUI()->mainWindow()->addWidgetToToolBar( m_tempoSpinBox, 0 );
+	clockLayout->addWidget(makeDivider());
 
-	getGUI()->mainWindow()->addWidgetToToolBar( new TimeDisplayWidget, 1, tempoSpinBoxCol );
+	auto* timeDisplay = new TimeDisplayWidget();
+	timeDisplay->setParent(clockBay);
+	clockLayout->addWidget(timeDisplay, 0, Qt::AlignVCenter);
 
-	getGUI()->mainWindow()->addSpacingToToolBar( 10 );
+	clockLayout->addWidget(makeDivider());
 
-	m_timeSigDisplay = new MeterDialog( this, true );
-	m_timeSigDisplay->setModel( &m_song->m_timeSigModel );
-	getGUI()->mainWindow()->addWidgetToToolBar( m_timeSigDisplay );
+	m_timeSigDisplay = new MeterDialog(clockBay, true);
+	m_timeSigDisplay->setModel(&m_song->m_timeSigModel);
+	clockLayout->addWidget(m_timeSigDisplay, 0, Qt::AlignVCenter);
 
-	getGUI()->mainWindow()->addSpacingToToolBar( 10 );
+	mainWindow->addWidgetToToolBar(clockBay);
+	mainWindow->addSpacingToToolBar(10);
 
-	auto master_vol_lbl = new QLabel(tb);
-	master_vol_lbl->setPixmap( embed::getIconPixmap( "master_volume" ) );
+	auto addMasterControl = [&](const char* icon, const QString& title, IntModel* model, int tickInterval,
+		void (SongEditor::* valueSlot)(int), void (SongEditor::* pressSlot)(),
+		void (SongEditor::* moveSlot)(int), void (SongEditor::* releaseSlot)(),
+		AutomatableSlider*& slider, TextFloat*& status) {
+		auto* label = new QLabel(tb);
+		label->setPixmap(embed::getIconPixmap(icon));
+		slider = new AutomatableSlider(tb, title);
+		slider->setModel(model);
+		slider->setOrientation(Qt::Vertical);
+		slider->setPageStep(1);
+		slider->setTickPosition(QSlider::TicksLeft);
+		slider->setFixedWidth(26);
+		slider->setMinimumHeight(48);
+		slider->setTickInterval(tickInterval);
+		slider->setToolTip(title);
+		connect(slider, &AutomatableSlider::logicValueChanged, this, valueSlot);
+		connect(slider, &QAbstractSlider::sliderPressed, this, pressSlot);
+		connect(slider, &AutomatableSlider::logicSliderMoved, this, moveSlot);
+		connect(slider, &QAbstractSlider::sliderReleased, this, releaseSlot);
+		mainWindow->addWidgetToToolBar(label);
+		mainWindow->addWidgetToToolBar(slider);
+		status = new TextFloat;
+		status->setTitle(title);
+		status->setPixmap(embed::getIconPixmap(icon));
+	};
 
-	m_masterVolumeSlider = new AutomatableSlider( tb,
-							tr( "Master volume" ) );
-	m_masterVolumeSlider->setModel( &m_song->m_masterVolumeModel );
-	m_masterVolumeSlider->setOrientation( Qt::Vertical );
-	m_masterVolumeSlider->setPageStep( 1 );
-	m_masterVolumeSlider->setTickPosition( QSlider::TicksLeft );
-	m_masterVolumeSlider->setFixedSize( 26, 60 );
-	m_masterVolumeSlider->setTickInterval( 50 );
-	m_masterVolumeSlider->setToolTip(tr("Master volume"));
+	addMasterControl("master_volume", tr("Master volume"), &m_song->m_masterVolumeModel, 50,
+		&SongEditor::setMasterVolume, &SongEditor::showMasterVolumeFloat,
+		&SongEditor::updateMasterVolumeFloat, &SongEditor::hideMasterVolumeFloat,
+		m_masterVolumeSlider, m_mvsStatus);
 
-	connect( m_masterVolumeSlider, SIGNAL(logicValueChanged(int)), this,
-			SLOT(setMasterVolume(int)));
-	connect( m_masterVolumeSlider, SIGNAL(sliderPressed()), this,
-			SLOT(showMasterVolumeFloat()));
-	connect( m_masterVolumeSlider, SIGNAL(logicSliderMoved(int)), this,
-			SLOT(updateMasterVolumeFloat(int)));
-	connect( m_masterVolumeSlider, SIGNAL(sliderReleased()), this,
-			SLOT(hideMasterVolumeFloat()));
+	mainWindow->addSpacingToToolBar(10);
 
-	m_mvsStatus = new TextFloat;
-	m_mvsStatus->setTitle(tr("Master volume"));
-	m_mvsStatus->setPixmap(embed::getIconPixmap("master_volume"));
+	addMasterControl("master_pitch", tr("Global transposition"), &m_song->m_masterPitchModel, 12,
+		&SongEditor::setMasterPitch, &SongEditor::showMasterPitchFloat,
+		&SongEditor::updateMasterPitchFloat, &SongEditor::hideMasterPitchFloat,
+		m_masterPitchSlider, m_mpsStatus);
 
-	getGUI()->mainWindow()->addWidgetToToolBar( master_vol_lbl );
-	getGUI()->mainWindow()->addWidgetToToolBar( m_masterVolumeSlider );
+	mainWindow->addSpacingToToolBar(10);
 
+	// Side-by-side Neo-Machina telemetry bay for live Oscilloscope & DSP Load
+	auto telemetryBay = new QFrame(tb);
+	telemetryBay->setObjectName(QStringLiteral("consoleBay"));
+	auto telemetryLayout = new QHBoxLayout(telemetryBay);
+	telemetryLayout->setContentsMargins(6, 4, 6, 4);
+	telemetryLayout->setSpacing(6);
+	telemetryLayout->addWidget(new Oscilloscope(telemetryBay));
+	telemetryLayout->addWidget(new CPULoadWidget(telemetryBay));
 
-	getGUI()->mainWindow()->addSpacingToToolBar( 10 );
+	mainWindow->addWidgetToToolBar(telemetryBay);
+	mainWindow->addSpacingToToolBar(8);
 
-	auto master_pitch_lbl = new QLabel(tb);
-	master_pitch_lbl->setPixmap( embed::getIconPixmap( "master_pitch" ) );
-	master_pitch_lbl->setFixedHeight( 64 );
-
-	m_masterPitchSlider = new AutomatableSlider( tb, tr( "Global transposition" ) );
-	m_masterPitchSlider->setModel( &m_song->m_masterPitchModel );
-	m_masterPitchSlider->setOrientation( Qt::Vertical );
-	m_masterPitchSlider->setPageStep( 1 );
-	m_masterPitchSlider->setTickPosition( QSlider::TicksLeft );
-	m_masterPitchSlider->setFixedSize( 26, 60 );
-	m_masterPitchSlider->setTickInterval( 12 );
-	m_masterPitchSlider->setToolTip(tr("Global transposition"));
-	connect( m_masterPitchSlider, SIGNAL(logicValueChanged(int)), this,
-			SLOT(setMasterPitch(int)));
-	connect( m_masterPitchSlider, SIGNAL(sliderPressed()), this,
-			SLOT(showMasterPitchFloat()));
-	connect( m_masterPitchSlider, SIGNAL(logicSliderMoved(int)), this,
-			SLOT(updateMasterPitchFloat(int)));
-	connect( m_masterPitchSlider, SIGNAL(sliderReleased()), this,
-			SLOT(hideMasterPitchFloat()));
-
-	m_mpsStatus = new TextFloat;
-	m_mpsStatus->setTitle( tr( "Global transposition" ) );
-	m_mpsStatus->setPixmap( embed::getIconPixmap( "master_pitch" ) );
-
-	getGUI()->mainWindow()->addWidgetToToolBar( master_pitch_lbl );
-	getGUI()->mainWindow()->addWidgetToToolBar( m_masterPitchSlider );
-
-	getGUI()->mainWindow()->addSpacingToToolBar( 10 );
-
-	// create widget for oscilloscope- and cpu-load-widget
-	auto vc_w = new QWidget(tb);
-	auto vcw_layout = new QVBoxLayout(vc_w);
-	vcw_layout->setContentsMargins(0, 0, 0, 0);
-	vcw_layout->setSpacing( 0 );
-
-	vcw_layout->addStretch();
-	vcw_layout->addWidget( new Oscilloscope( vc_w ) );
-
-	vcw_layout->addWidget( new CPULoadWidget( vc_w ) );
-	vcw_layout->addStretch();
-
-	getGUI()->mainWindow()->addWidgetToToolBar( vc_w );
+	auto* resetLayoutBtn = new WorkspaceLayoutButton(tb);
+	connect(resetLayoutBtn, &QAbstractButton::clicked,
+		mainWindow, &MainWindow::resetDefaultWorkspaceLayout);
+	mainWindow->addWidgetToToolBar(resetLayoutBtn);
 
 	static_cast<QVBoxLayout *>( layout() )->insertWidget( 0, m_timeLine );
 
@@ -317,20 +418,10 @@ float SongEditor::getSnapSize() const
 
 QString SongEditor::getSnapSizeString() const
 {
-	float bars = getSnapSize();
-
-	if (bars < 1)
-	{
-		return QString(tr("1/%1 Bar")).arg(round(1 / bars));
-	}
-	else if (bars >= 2)
-	{
-		return QString(tr("%1 Bars")).arg(bars);
-	}
-	else
-	{
-		return QString("1 Bar");
-	}
+	const float bars = getSnapSize();
+	if (bars < 1) { return QString(tr("1/%1 Bar")).arg(round(1 / bars)); }
+	if (bars >= 2) { return QString(tr("%1 Bars")).arg(bars); }
+	return QString("1 Bar");
 }
 
 void SongEditor::scrolled( int new_pos )
@@ -361,9 +452,7 @@ void SongEditor::selectRegionFromPixels(int xStart, int xEnd)
 		m_rubberbandPixelsPerBar = pixelsPerBar();
 
 		//calculate the song position where the mouse was clicked
-		m_rubberbandStartTimePos = TimePos((xStart - m_trackHeadWidth)
-											/ pixelsPerBar() * TimePos::ticksPerBar())
-											+ m_currentPosition;
+		m_rubberbandStartTimePos = timePosAtX(xStart);
 		m_rubberBandStartTrackview = 0;
 	}
 	//the current mouse position within the borders of song editor
@@ -411,9 +500,7 @@ void SongEditor::updateRubberband()
 		int rubberBandTrackview = trackIndexFromSelectionPoint(m_mousePos.y());
 
 		//the time position the mouse is hover
-		TimePos rubberbandTimePos = TimePos((qMin(m_mousePos.x(), width()) - m_trackHeadWidth)
-											  / pixelsPerBar() * TimePos::ticksPerBar())
-											  + m_currentPosition;
+		TimePos rubberbandTimePos = timePosAtX(qMin(m_mousePos.x(), width()));
 
 		//are clips in the rect of selection?
 		for (auto &it : findChildren<selectableObject *>())
@@ -440,21 +527,6 @@ void SongEditor::setEditMode( EditMode mode )
 	m_mode = mode;
 }
 
-void SongEditor::setEditModeDraw()
-{
-	setEditMode(EditMode::Draw);
-}
-
-void SongEditor::setEditModeKnife()
-{
-	setEditMode(EditMode::Knife);
-}
-
-void SongEditor::setEditModeSelect()
-{
-	setEditMode(EditMode::Select);
-}
-
 void SongEditor::toggleProportionalSnap()
 {
 	m_proportionalSnap = !m_proportionalSnap;
@@ -468,6 +540,10 @@ void SongEditor::toggleProportionalSnap()
 
 void SongEditor::keyPressEvent( QKeyEvent * ke )
 {
+	auto setPlayPosition = [this](tick_t t) {
+		m_song->setPlayPos(t, Song::PlayMode::Song);
+		if (!m_song->isPlaying()) { m_song->setPlayPos(t, Song::PlayMode::None); }
+	};
 	bool isShiftPressed = ke->modifiers() & Qt::ShiftModifier;
 	if( isShiftPressed &&
 						( ke->key() == Qt::Key_Insert || ke->key() == Qt::Key_Enter || ke->key() == Qt::Key_Return ) )
@@ -482,25 +558,16 @@ void SongEditor::keyPressEvent( QKeyEvent * ke )
 	else if( ke->key() == Qt::Key_Left )
 	{
 		tick_t t = m_song->getPlayPos(Song::PlayMode::Song).getTicks() - TimePos::ticksPerBar();
-		if( t >= 0 )
-		{
-			m_song->setPlayPos( t, Song::PlayMode::Song );
-			if (!m_song->isPlaying()) { m_song->setPlayPos(t, Song::PlayMode::None); }
-		}
+		if( t >= 0 ) { setPlayPosition(t); }
 	}
 	else if( ke->key() == Qt::Key_Right )
 	{
 		tick_t t = m_song->getPlayPos(Song::PlayMode::Song).getTicks() + TimePos::ticksPerBar();
-		if( t < MaxSongLength )
-		{
-			m_song->setPlayPos( t, Song::PlayMode::Song );
-			if (!m_song->isPlaying()) { m_song->setPlayPos(t, Song::PlayMode::None); }
-		}
+		if( t < MaxSongLength ) { setPlayPosition(t); }
 	}
 	else if( ke->key() == Qt::Key_Home )
 	{
-		m_song->setPlayPos( 0, Song::PlayMode::Song );
-		if (!m_song->isPlaying()) { m_song->setPlayPos(0, Song::PlayMode::None); }
+		setPlayPosition(0);
 	}
 	else if( ke->key() == Qt::Key_Delete || ke->key() == Qt::Key_Backspace )
 	{
@@ -601,9 +668,7 @@ void SongEditor::mousePressEvent(QMouseEvent *me)
 
 		//the trackView(index) and the time position where the mouse was clicked
 		m_rubberBandStartTrackview = trackIndexFromSelectionPoint(pos.y());
-		m_rubberbandStartTimePos = TimePos((pos.x() - m_trackHeadWidth)
-											/ pixelsPerBar() * TimePos::ticksPerBar())
-											+ m_currentPosition;
+		m_rubberbandStartTimePos = timePosAtX(pos.x());
 	}
 	QWidget::mousePressEvent(me);
 }
@@ -631,17 +696,22 @@ void SongEditor::mouseReleaseEvent(QMouseEvent *me)
 
 
 
+void SongEditor::positionMasterStatus(TextFloat* status, AutomatableSlider* slider)
+{
+	status->moveGlobal(slider, QPoint(slider->width() + 2, -2));
+}
+
+void SongEditor::maybeShowMasterStatus(TextFloat* status, AutomatableSlider* slider)
+{
+	if (status->isVisible() || m_song->m_loadingProject || !slider->showStatus()) { return; }
+	positionMasterStatus(status, slider);
+	status->setVisibilityTimeOut(1000);
+}
+
 void SongEditor::setMasterVolume( int new_val )
 {
 	updateMasterVolumeFloat( new_val );
-
-	if (!m_mvsStatus->isVisible() && !m_song->m_loadingProject
-					&& m_masterVolumeSlider->showStatus() )
-	{
-		m_mvsStatus->moveGlobal(m_masterVolumeSlider,
-			QPoint( m_masterVolumeSlider->width() + 2, -2 ) );
-		m_mvsStatus->setVisibilityTimeOut(1000);
-	}
+	maybeShowMasterStatus(m_mvsStatus, m_masterVolumeSlider);
 	Engine::audioEngine()->setMasterGain( new_val / 100.0f );
 }
 
@@ -650,8 +720,7 @@ void SongEditor::setMasterVolume( int new_val )
 
 void SongEditor::showMasterVolumeFloat( void )
 {
-	m_mvsStatus->moveGlobal(m_masterVolumeSlider,
-			QPoint( m_masterVolumeSlider->width() + 2, -2 ) );
+	positionMasterStatus(m_mvsStatus, m_masterVolumeSlider);
 	m_mvsStatus->show();
 	updateMasterVolumeFloat( m_song->m_masterVolumeModel.value() );
 }
@@ -678,13 +747,7 @@ void SongEditor::hideMasterVolumeFloat( void )
 void SongEditor::setMasterPitch( int new_val )
 {
 	updateMasterPitchFloat( new_val );
-	if( m_mpsStatus->isVisible() == false && m_song->m_loadingProject == false
-					&& m_masterPitchSlider->showStatus() )
-	{
-		m_mpsStatus->moveGlobal( m_masterPitchSlider,
-			QPoint( m_masterPitchSlider->width() + 2, -2 ) );
-		m_mpsStatus->setVisibilityTimeOut( 1000 );
-	}
+	maybeShowMasterStatus(m_mpsStatus, m_masterPitchSlider);
 }
 
 
@@ -692,8 +755,7 @@ void SongEditor::setMasterPitch( int new_val )
 
 void SongEditor::showMasterPitchFloat( void )
 {
-	m_mpsStatus->moveGlobal( m_masterPitchSlider,
-			QPoint( m_masterPitchSlider->width() + 2, -2 ) );
+	positionMasterStatus(m_mpsStatus, m_masterPitchSlider);
 	m_mpsStatus->show();
 	updateMasterPitchFloat( m_song->m_masterPitchModel.value() );
 }
@@ -760,16 +822,12 @@ static inline void animateScroll( QScrollBar *scrollBar, int newVal, bool smooth
 void SongEditor::updatePosition()
 {
 	const TimePos& t = m_timeLine->timeline()->pos();
-	const bool compactTrackButtons = ConfigManager::inst()->value("ui", "compacttrackbuttons").toInt();
-	const auto widgetWidth = compactTrackButtons ? DEFAULT_SETTINGS_WIDGET_WIDTH_COMPACT : DEFAULT_SETTINGS_WIDGET_WIDTH;
-	const auto trackOpWidth = compactTrackButtons ? TRACK_OP_WIDTH_COMPACT : TRACK_OP_WIDTH;
 
 	if ((m_song->isPlaying() && m_song->m_playMode == Song::PlayMode::Song)
 							|| m_scrollBack)
 	{
 		m_smoothScroll = ConfigManager::inst()->value( "ui", "smoothscroll" ).toInt();
-		const int w = width() - widgetWidth
-							- trackOpWidth
+		const int w = width() - trackHeaderWidth()
 							- contentWidget()->verticalScrollBar()->width(); // width of right scrollbar
 		
 		if (m_timeLine->autoScroll() == TimeLineWidget::AutoScrollState::Stepped)
@@ -795,21 +853,20 @@ void SongEditor::updatePosition()
 
 void SongEditor::updatePositionLine()
 {
-	const bool compactTrackButtons = ConfigManager::inst()->value("ui", "compacttrackbuttons").toInt();
-	const auto widgetWidth = compactTrackButtons ? DEFAULT_SETTINGS_WIDGET_WIDTH_COMPACT : DEFAULT_SETTINGS_WIDGET_WIDTH;
-	const auto trackOpWidth = compactTrackButtons ? TRACK_OP_WIDTH_COMPACT : TRACK_OP_WIDTH;
 	const int x = m_timeLine->markerX(m_timeLine->timeline()->pos());
-	if( x >= trackOpWidth + widgetWidth -1 )
+	const int contentTop = contentWidget() ? contentWidget()->y() : m_timeLine->height();
+	if( x >= trackHeaderWidth() - 1 )
 	{
 		m_positionLine->show();
-		m_positionLine->move( x-( m_positionLine->width() - 1 ), m_timeLine->height() );
+		m_positionLine->move( x-( m_positionLine->width() - 1 ), contentTop );
 	}
 	else
 	{
 		m_positionLine->hide();
 	}
 
-	m_positionLine->setFixedHeight(totalHeightOfTracks());
+	const int trackHeight = totalHeightOfTracks();
+	if (m_positionLine->height() != trackHeight) { m_positionLine->setFixedHeight(trackHeight); }
 }
 
 
@@ -818,14 +875,10 @@ void SongEditor::updatePositionLine()
 int SongEditor::calculatePixelsPerBar() const
 {
 	// What we need to raise 2 by to get MIN_PIXELS_PER_BAR and MAX_PIXELS_PER_BAR
-	static const double minExp = std::log2(MIN_PIXELS_PER_BAR);
-	static const double maxExp = std::log2(MAX_PIXELS_PER_BAR);
-	static const double stepsInv = 1 / static_cast<double>(ZOOM_STEPS) * (maxExp - minExp);
-	double exponent = m_zoomingModel->value() * stepsInv + minExp;
+	static const double stepsInv = 1 / static_cast<double>(ZOOM_STEPS) * (MAX_ZOOM_EXP - MIN_ZOOM_EXP);
+	const double exponent = m_zoomingModel->value() * stepsInv + MIN_ZOOM_EXP;
 
-	double ppb = std::exp2(exponent);
-
-	return static_cast<int>(std::round(ppb));
+	return static_cast<int>(std::round(std::exp2(exponent)));
 }
 
 
@@ -834,13 +887,9 @@ int SongEditor::calculatePixelsPerBar() const
 int SongEditor::calculateZoomSliderValue(int pixelsPerBar) const
 {
 	// What we need to raise 2 by to get MIN_PIXELS_PER_BAR and MAX_PIXELS_PER_BAR
-	static const double minExp = std::log2(MIN_PIXELS_PER_BAR);
-	static const double maxExp = std::log2(MAX_PIXELS_PER_BAR);
-	double exponent = std::log2(pixelsPerBar);
-
-	double sliderValue = (exponent - minExp) / (maxExp - minExp) * ZOOM_STEPS;
-
-	return static_cast<int>(std::round(sliderValue));
+	const double exponent = std::log2(pixelsPerBar);
+	return static_cast<int>(std::round(
+		(exponent - MIN_ZOOM_EXP) / (MAX_ZOOM_EXP - MIN_ZOOM_EXP) * ZOOM_STEPS));
 }
 
 
@@ -890,10 +939,11 @@ bool SongEditor::knifeMode() const
 
 int SongEditor::trackIndexFromSelectionPoint(int yPos)
 {
-	const TrackView * tv = trackViewAt(yPos - m_timeLine->height());
+	const int contentTop = contentWidget() ? contentWidget()->y() : m_timeLine->height();
+	const TrackView * tv = trackViewAt(yPos - contentTop);
 	return tv ? indexOfTrackView(tv)
-			  : yPos < m_timeLine->height() ? 0
-											: trackViews().count();
+			  : yPos < contentTop ? 0
+								  : trackViews().count();
 }
 
 
@@ -903,6 +953,12 @@ int SongEditor::indexOfTrackView(const TrackView *tv)
 {
 	return static_cast<int>(std::distance(trackViews().begin(),
 										  std::find(trackViews().begin(), trackViews().end(), tv)));
+}
+
+TimePos SongEditor::timePosAtX(int x) const
+{
+	return TimePos((x - m_trackHeadWidth) / pixelsPerBar() * TimePos::ticksPerBar())
+		+ m_currentPosition;
 }
 
 
@@ -919,7 +975,6 @@ ComboBoxModel *SongEditor::snappingModel() const
 SongEditorWindow::SongEditorWindow(Song* song) :
 	Editor(false, false),
 	m_editor(new SongEditor(song)),
-	m_crtlAction( nullptr ),
 	m_snapSizeLabel( new QLabel( m_toolBar ) )
 {
 	setWindowTitle( tr( "Song-Editor" ) );
@@ -984,58 +1039,56 @@ SongEditorWindow::SongEditorWindow(Song* song) :
 
 
 	// Track actions
+	auto addSongAction = [&](DropToolBar* bar, const char* icon, const QString& text,
+		QObject* receiver, const char* slot) {
+		auto* action = new QAction(embed::getIconPixmap(icon), text, this);
+		bar->addAction(action);
+		connect(action, SIGNAL(triggered()), receiver, slot);
+	};
 	DropToolBar *trackActionsToolBar = addDropToolBarToTop(tr("Track actions"));
-
-	m_addPatternTrackAction = new QAction(embed::getIconPixmap("add_pattern_track"),
-									 tr("Add pattern-track"), this);
-
-	m_addSampleTrackAction = new QAction(embed::getIconPixmap("add_sample_track"),
-										 tr("Add sample-track"), this);
-
-	m_addAutomationTrackAction = new QAction(embed::getIconPixmap("add_automation"),
-											 tr("Add automation-track"), this);
-
-	connect(m_addPatternTrackAction, SIGNAL(triggered()), m_editor->m_song, SLOT(addPatternTrack()));
-	connect(m_addSampleTrackAction, SIGNAL(triggered()), m_editor->m_song, SLOT(addSampleTrack()));
-	connect(m_addAutomationTrackAction, SIGNAL(triggered()), m_editor->m_song, SLOT(addAutomationTrack()));
-
-	trackActionsToolBar->addAction( m_addPatternTrackAction );
-	trackActionsToolBar->addAction( m_addSampleTrackAction );
-	trackActionsToolBar->addAction( m_addAutomationTrackAction );
-
+	addSongAction(trackActionsToolBar, "add_pattern_track", tr("Add pattern-track"), m_editor->m_song, SLOT(addPatternTrack()));
+	addSongAction(trackActionsToolBar, "add_sample_track", tr("Add sample-track"), m_editor->m_song, SLOT(addSampleTrack()));
+	addSongAction(trackActionsToolBar, "add_automation", tr("Add automation-track"), m_editor->m_song, SLOT(addAutomationTrack()));
 
 	// Edit actions
 	DropToolBar *editActionsToolBar = addDropToolBarToTop(tr("Edit actions"));
-
 	m_editModeGroup = new ActionGroup(this);
-	m_drawModeAction = m_editModeGroup->addAction(embed::getIconPixmap("edit_draw"), tr("Draw mode"));
-	m_knifeModeAction = m_editModeGroup->addAction(embed::getIconPixmap("edit_knife"), tr("Knife mode (split clips)"));
-	m_selectModeAction = m_editModeGroup->addAction(embed::getIconPixmap("edit_select"), tr("Edit mode (select and move)"));
-	m_drawModeAction->setChecked(true);
-
-	connect(m_drawModeAction, SIGNAL(triggered()), m_editor, SLOT(setEditModeDraw()));
-	connect(m_knifeModeAction, SIGNAL(triggered()), m_editor, SLOT(setEditModeKnife()));
-	connect(m_selectModeAction, SIGNAL(triggered()), m_editor, SLOT(setEditModeSelect()));
-
-	editActionsToolBar->addAction( m_drawModeAction );
-	editActionsToolBar->addAction( m_knifeModeAction );
-	editActionsToolBar->addAction( m_selectModeAction );
+	const struct EditModeAction { const char* icon; QString text; SongEditor::EditMode mode; } editModeActions[] = {
+		{"edit_draw", tr("Draw mode"), SongEditor::EditMode::Draw},
+		{"edit_knife", tr("Knife mode (split clips)"), SongEditor::EditMode::Knife},
+		{"edit_select", tr("Edit mode (select and move)"), SongEditor::EditMode::Select},
+	};
+	for (const auto& item : editModeActions)
+	{
+		auto* action = m_editModeGroup->addAction(embed::getIconPixmap(item.icon), item.text);
+		if (item.mode == SongEditor::EditMode::Draw) { action->setChecked(true); }
+		connect(action, &QAction::triggered, m_editor, [editor = m_editor, mode = item.mode] {
+			editor->setEditMode(mode);
+		});
+		editActionsToolBar->addAction(action);
+	}
 
 	DropToolBar *timeLineToolBar = addDropToolBarToTop(tr("Timeline controls"));
 	m_editor->m_timeLine->addToolButtons(timeLineToolBar);
 
 	DropToolBar *insertActionsToolBar = addDropToolBarToTop(tr("Bar insert controls"));
-	m_insertBarAction = new QAction(embed::getIconPixmap("insert_bar"), tr("Insert bar"), this);
-	m_removeBarAction = new QAction(embed::getIconPixmap("remove_bar"), tr("Remove bar"), this);
-	insertActionsToolBar->addAction( m_insertBarAction );
-	insertActionsToolBar->addAction( m_removeBarAction );
-	connect(m_insertBarAction, SIGNAL(triggered()), song, SLOT(insertBar()));
-	connect(m_removeBarAction, SIGNAL(triggered()), song, SLOT(removeBar()));
+	addSongAction(insertActionsToolBar, "insert_bar", tr("Insert bar"), song, SLOT(insertBar()));
+	addSongAction(insertActionsToolBar, "remove_bar", tr("Remove bar"), song, SLOT(removeBar()));
+
+	const int toolbarButtonHeight = (m_toolBar && m_playAction && m_toolBar->widgetForAction(m_playAction))
+		? m_toolBar->widgetForAction(m_playAction)->sizeHint().height()
+		: 36;
+
+	auto makeToolLabel = [&](const char* icon) {
+		auto* label = new QLabel(m_toolBar);
+		label->setPixmap(embed::getIconPixmap(icon));
+		label->setAlignment(Qt::AlignCenter);
+		label->setFixedHeight(toolbarButtonHeight);
+		label->setContentsMargins(2, 0, 2, 0);
+		return label;
+	};
 
 	DropToolBar *zoomToolBar = addDropToolBarToTop(tr("Zoom controls"));
-
-	auto zoom_lbl = new QLabel(m_toolBar);
-	zoom_lbl->setPixmap( embed::getIconPixmap( "zoom" ) );
 
 	// Set slider zoom
 	m_zoomingSlider = new AutomatableSlider(m_toolBar, tr("Zoom"));
@@ -1048,12 +1101,10 @@ SongEditorWindow::SongEditorWindow(Song* song) :
 	m_zoomingSlider->setContextMenuPolicy(Qt::NoContextMenu);
 	connect(m_editor->m_zoomingModel, SIGNAL(dataChanged()), this, SLOT(updateSnapLabel()));
 
-	zoomToolBar->addWidget( zoom_lbl );
+	zoomToolBar->addWidget(makeToolLabel("zoom"));
 	zoomToolBar->addWidget(m_zoomingSlider);
 
 	DropToolBar *snapToolBar = addDropToolBarToTop(tr("Snap controls"));
-	auto snap_lbl = new QLabel(m_toolBar);
-	snap_lbl->setPixmap( embed::getIconPixmap( "quantize" ) );
 
 	//Set up quantization/snapping selector
 	m_snappingComboBox = new ComboBox( m_toolBar );
@@ -1069,12 +1120,13 @@ SongEditorWindow::SongEditorWindow(Song* song) :
 	connect(m_setProportionalSnapAction, SIGNAL(triggered()), m_editor, SLOT(toggleProportionalSnap()));
 	connect(m_setProportionalSnapAction, SIGNAL(triggered()), this, SLOT(updateSnapLabel()));
 
-	snapToolBar->addWidget( snap_lbl );
+	snapToolBar->addWidget(makeToolLabel("quantize"));
 	snapToolBar->addWidget( m_snappingComboBox );
 	snapToolBar->addSeparator();
 	snapToolBar->addAction( m_setProportionalSnapAction );
 
 	snapToolBar->addSeparator();
+	m_snapSizeLabel->setFont(theme::tabularMonoFont(theme::FontSizeCaption));
 	snapToolBar->addWidget( m_snapSizeLabel );
 
 	connect(song, SIGNAL(projectLoaded()), this, SLOT(adjustUiAfterProjectLoad()));
@@ -1155,15 +1207,20 @@ void SongEditorWindow::updateRecordingStatus()
 {
 	auto* song = Engine::getSong();
 	if (!song || !m_recordingOverlay || !m_sessionRecordAction) { return; }
-	song->recording().service();
 	const auto armed = song->recording().armedCount() > 0;
 	const auto active = song->recording().isActive();
 	const auto recording = song->recording().isCapturing();
 	const auto canRecordOrStop = armed || active;
-	m_sessionRecordAction->setEnabled(canRecordOrStop);
+	if (m_sessionRecordAction->isEnabled() != canRecordOrStop)
+	{
+		m_sessionRecordAction->setEnabled(canRecordOrStop);
+	}
 	if (m_sessionRecordButton)
 	{
-		m_sessionRecordButton->setEnabled(canRecordOrStop);
+		if (m_sessionRecordButton->isEnabled() != canRecordOrStop)
+		{
+			m_sessionRecordButton->setEnabled(canRecordOrStop);
+		}
 		const bool recordingChanged = m_sessionRecordButton->property("recording").toBool() != recording;
 		if (m_sessionRecordButton->property("armed").toBool() != armed || recordingChanged)
 		{
@@ -1174,28 +1231,11 @@ void SongEditorWindow::updateRecordingStatus()
 			m_sessionRecordButton->setDown(recording);
 		}
 	}
-	m_sessionRecordAction->setToolTip(active ? tr("Stop recording") : armed ?
+	const QString tip = active ? tr("Stop recording") : armed ?
 		tr("Record armed tracks now. Right-click for countdown or input-trigger options.") :
-		tr("Arm one or more tracks before recording."));
-	m_recordingOverlay->setVisible(active);
-	if (!active) { return; }
-
-	m_recordingOverlay->setText(getGUI()->mainWindow()->recordingStatusText());
-	m_recordingOverlay->adjustSize();
-	m_recordingOverlay->move(m_editor->rect().center() - m_recordingOverlay->rect().center());
-	m_recordingOverlay->raise();
-}
-
-
-
-
-void SongEditorWindow::lostFocus()
-{
-	if( m_crtlAction )
-	{
-		m_crtlAction->setChecked( true );
-		m_crtlAction->trigger();
-	}
+		tr("Arm one or more tracks before recording.");
+	if (m_sessionRecordAction->toolTip() != tip) { m_sessionRecordAction->setToolTip(tip); }
+	MainWindow::updateRecordingOverlay(m_recordingOverlay, m_editor);
 }
 
 
@@ -1208,7 +1248,6 @@ void SongEditorWindow::adjustUiAfterProjectLoad()
 	// it, it's very annoying to manually bring up the song editor each time
 	getGUI()->mainWindow()->workspace()->setActiveSubWindow(
 			qobject_cast<QMdiSubWindow *>( parentWidget() ) );
-	connect( qobject_cast<SubWindow *>( parentWidget() ), SIGNAL(focusLost()), this, SLOT(lostFocus()));
 	m_editor->scrolled(0);
 }
 

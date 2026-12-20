@@ -26,6 +26,7 @@
 
 #include <QAction>
 #include <QShortcut>
+#include <QToolButton>
 
 #include "DeprecationHelper.h"
 #include "GuiApplication.h"
@@ -64,6 +65,18 @@ DropToolBar * Editor::addDropToolBar(QWidget * parent, Qt::ToolBarArea whereToAd
 	toolBar->setFloatable(false);
 	toolBar->setContextMenuPolicy(Qt::PreventContextMenu);
 	toolBar->setWindowTitle(windowTitle);
+
+	// Match every sibling toolbar's minimum height to the transport toolbar so
+	// label-only segments (e.g. Zoom controls) never render shorter overflow buttons.
+	if (m_toolBar && m_playAction)
+	{
+		m_toolBar->ensurePolished();
+		const int refHeight = m_toolBar->sizeHint().height();
+		if (refHeight > 0)
+		{
+			toolBar->setMinimumHeight(refHeight);
+		}
+	}
 
 	return toolBar;
 }

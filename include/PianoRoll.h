@@ -27,8 +27,10 @@
 #ifndef MXM_GUI_PIANO_ROLL_H
 #define MXM_GUI_PIANO_ROLL_H
 
+#include <QPointer>
 #include <QWidget>
 
+#include <functional>
 #include <vector>
 
 #include "Editor.h"
@@ -45,6 +47,7 @@ class QLabel;
 class QPushButton;
 class QScrollBar;
 class QMenu;
+class QTimer;
 class QToolButton;
 
 namespace mxm
@@ -243,6 +246,15 @@ protected slots:
 	void reverseNotes();
 	void constrainNoteLengths(bool constrainMax);
 
+	void quantizeAdvancedDialog();
+	void humanizeDialog();
+	void applyLegato();
+	void applyStaccato();
+	void velocityTransformDialog();
+	void snapNotesToScale();
+	void invertNotePitches();
+	void setScaleLock(bool enabled);
+
 	void changeSnapMode();
 
 
@@ -312,9 +324,7 @@ private:
 	TimePos newNoteLen() const;
 
 	void shiftPos(int amount);
-	void shiftPos(const NoteVector& notes, int amount);
 	void shiftSemiTone(int amount);
-	void shiftSemiTone(const NoteVector& notes, int amount);
 	bool isSelection() const;
 	int selectionCount() const;
 	void testPlayNote( Note * n );
@@ -393,8 +403,22 @@ private:
 	QScrollBar * m_topBottomScroll;
 
 	void adjustLeftRightScoll(int value);
+	void updateSelectAutoScroll(int mouseX);
+	void stopSelectAutoScroll();
+	void stepSelectAutoScroll();
+	std::vector<int> activeScaleIntervals() const;
+	int activeScaleRoot() const;
+	int snapKeyIfScaleLocked(int key) const;
+	void applyNoteTransform(const std::function<void(NoteVector&)>& transform,
+		bool updateClipLength = true, bool markModified = true, bool allowEmpty = false);
 
 	TimePos m_currentPosition;
+	QTimer* m_selectAutoScrollTimer = nullptr;
+	int m_selectAutoScrollDelta = 0;
+	bool m_scaleLock = false;
+	bool m_propDragRampActive = false;
+	int m_propDragStartTick = 0;
+	float m_propDragStartValue = 0.0f;
 	bool m_sessionRecording{false};
 	bool m_doAutoQuantization{false};
 
@@ -463,7 +487,6 @@ private:
 	void copyToClipboard(const NoteVector & notes ) const;
 
 	void drawDetuningInfo( QPainter & _p, const Note * _n, int _x, int _y ) const;
-	bool mouseOverNote();
 	Note * noteUnderMouse();
 	//! Calculates the closest note to the mouse given their parameter automation curve
 	Note* parameterEditNoteUnderMouse(Note::ParameterType paramType);
@@ -619,6 +642,7 @@ private:
 	void updateStepRecordingIcon();
 
 	PianoRoll* m_editor;
+	QPointer<MidiClip> m_connectedClip;
 	QLabel* m_recordingOverlay = nullptr;
 
 	QToolButton* m_fileToolsButton;
@@ -628,6 +652,7 @@ private:
 	ComboBox * m_noteLenComboBox;
 	ComboBox * m_keyComboBox;
 	ComboBox * m_scaleComboBox;
+	QPushButton* m_scaleLockButton = nullptr;
 	ComboBox * m_chordComboBox;
 	ComboBox* m_snapComboBox;
 	QPushButton * m_clearGhostButton;

@@ -37,6 +37,7 @@ class QMenu;
 namespace mxm
 {
 
+class IntModel;
 class Track;
 class Clip;
 
@@ -48,12 +49,23 @@ class FadeButton;
 class TrackContainerView;
 
 
-const int DEFAULT_SETTINGS_WIDGET_WIDTH = 260;
+const int DEFAULT_SETTINGS_WIDGET_WIDTH = 282;
 const int TRACK_OP_WIDTH = 78;
-// This shaves 150-ish pixels off track buttons,
+// This shaves ~124 pixels off track buttons,
 // ruled from config: ui.compacttrackbuttons
-const int DEFAULT_SETTINGS_WIDGET_WIDTH_COMPACT = 136;
+const int DEFAULT_SETTINGS_WIDGET_WIDTH_COMPACT = 148;
 const int TRACK_OP_WIDTH_COMPACT = TRACK_OP_WIDTH;
+
+// Shared horizontal column geometry inside m_trackSettingsWidget so all track
+// types align their track name button, ARM button, and right-hand controls.
+constexpr int TRACK_SETTINGS_LEFT_MARGIN = 2;
+constexpr int TRACK_LABEL_WIDTH = 138;
+constexpr int TRACK_LABEL_WIDTH_COMPACT = 26;
+constexpr int TRACK_RECORD_BUTTON_WIDTH = 42;
+constexpr int TRACK_RECORD_BUTTON_WIDTH_COMPACT = 30;
+constexpr int TRACK_CONTROL_GAP = 4;
+constexpr int TRACK_CONTROL_GAP_COMPACT = 2;
+constexpr int TRACK_AUX_SLOT_WIDTH = 34;
 
 
 class TrackView : public QWidget, public ModelView, public JournallingObject
@@ -111,7 +123,7 @@ public:
 
 	//! @brief Create a menu for assigning/creating channels for this track.
 	//!
-	//! Currently instrument track and sample track supports it
+	//! Supported by tracks that return a mixerChannelModel() (instrument and sample tracks).
 	virtual QMenu* createMixerMenu(QString title, QString newMixerLabel);
 
 
@@ -122,6 +134,8 @@ public slots:
 
 
 protected:
+	//! @brief Mixer channel model for tracks routed to a mixer channel.
+	virtual IntModel* mixerChannelModel() { return nullptr; }
 	//! @brief Register that the model of this track View has changed.
 	void modelChanged() override;
 

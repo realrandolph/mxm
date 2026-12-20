@@ -159,6 +159,9 @@ private:
 	//! @brief Return the height of a given key
 	int getKeyHeight(int key_num) const;
 
+	//! @brief Return the MIDI velocity for a key at the given y coordinate
+	int velocityAt(int y, int key_num) const;
+
 	//! @brief Return model and title of the marker closest to the given key
 	IntModel *getNearestMarker(int key, QString* title = nullptr);
 
@@ -174,6 +177,7 @@ private:
 	QScrollBar * m_pianoScroll;
 	int m_startKey; //!< first key when drawing
 	int m_lastKey = -1; //!< previously pressed key
+	int m_lastVelocity = -1; //!< velocity last emitted for m_lastKey
 	IntModel* m_movedNoteModel = nullptr; //!< note marker which is being moved
 
 private slots:

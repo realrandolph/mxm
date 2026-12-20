@@ -27,11 +27,13 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <utility>
 
 #include <QDomDocument>
 #include <QDomElement>
 
 #include "AudioEngine.h"
+#include "ComboBoxModel.h"
 #include "Engine.h"
 #include "Midi.h"
 #include "MidiEvent.h"
@@ -50,19 +52,246 @@ auto findRoleChannel(const AudioChannelLayout& layout, SpeakerRole role) -> int
 {
 	if (role == SpeakerRole::Unknown) { return -1; }
 	for (ch_cnt_t channel = 0; channel < layout.channels(); ++channel)
-	{
 		if (layout.role(channel) == role) { return channel; }
-	}
 	return -1;
 }
 
 auto frontChannel(const AudioChannelLayout& layout, int fallback) -> int
 {
 	if (const int frontLeft = findRoleChannel(layout, SpeakerRole::FrontLeft); frontLeft >= 0)
-	{
 		return frontLeft;
-	}
 	return layout.channels() == 0 ? -1 : std::min(fallback, static_cast<int>(layout.channels()) - 1);
+}
+
+auto directionName(bridge::BusDirection direction) -> QString
+{
+	return direction == bridge::BusDirection::Input ? QStringLiteral("input") : QStringLiteral("output");
+}
+
+//! Parsed leading numeric token from a plugin-formatted value string.
+struct DisplayNumber
+{
+	bool valid = false;
+	bool integer = false;
+	double value = 0.0;
+	QString suffix;
+};
+
+//! Parses strings such as "-36.00 dB", "25 %" or "-3". Labels such as "2 > 1" are not numbers.
+auto parseDisplayNumber(const QString& text) -> DisplayNumber
+{
+	const QString trimmed = text.trimmed();
+	int pos = 0;
+	const int len = trimmed.size();
+	if (pos < len && (trimmed.at(pos) == QLatin1Char('+') || trimmed.at(pos) == QLatin1Char('-')))
+		++pos;
+	bool hasDigit = false;
+	const auto scanDigits = [&]
+	{
+		while (pos < len && trimmed.at(pos).isDigit()) { hasDigit = true; ++pos; }
+	};
+	scanDigits();
+	bool hasDecimal = false;
+	if (pos < len && trimmed.at(pos) == QLatin1Char('.'))
+	{
+		hasDecimal = true;
+		++pos;
+		scanDigits();
+	}
+	if (!hasDigit) { return {}; }
+	bool ok = false;
+	const double value = trimmed.mid(0, pos).toDouble(&ok);
+	if (!ok) { return {}; }
+
+	const QString suffix = trimmed.mid(pos).trimmed();
+	// A unit tail containing another number or comparison operator is an enum label,
+	// not a numeric measurement (e.g. Surge's "2 > 1" FM routing mode).
+	for (const QChar ch : suffix)
+	{
+		if (ch.isDigit() || ch == QLatin1Char('<') || ch == QLatin1Char('>')
+			|| ch == QLatin1Char('=') || ch == QLatin1Char('|'))
+			return {};
+	}
+	return {true, !hasDecimal, value, suffix};
+}
+
+auto isBoolLikeLabels(const QStringList& labels) -> bool
+{
+	if (labels.size() != 2) { return false; }
+	QString a = labels[0].trimmed().toLower();
+	QString b = labels[1].trimmed().toLower();
+	if (a > b) { std::swap(a, b); }
+	static const QStringList boolPairs = {
+		QStringLiteral("off|on"), QStringLiteral("no|yes"), QStringLiteral("false|true"),
+		QStringLiteral("disabled|enabled"), QStringLiteral("inactive|active"),
+		QStringLiteral("bypass|active"), QStringLiteral("0|1")};
+	return boolPairs.contains(a + QLatin1Char('|') + b);
+}
+
+auto isVerticalSliderParameter(const QString& name, const QString& group) -> bool
+{
+	const auto containsAny = [](const QString& text, const QStringList& keys)
+	{
+		return std::any_of(keys.cbegin(), keys.cend(),
+			[&text](const QString& key) { return text.contains(key); });
+	};
+	static const QStringList stages = {
+		QStringLiteral("attack"), QStringLiteral("decay"), QStringLiteral("sustain"),
+		QStringLiteral("release"), QStringLiteral("hold"), QStringLiteral("delay")};
+	static const QStringList contexts = {
+		QStringLiteral("envelope"), QStringLiteral("lfo"), QStringLiteral("modulator")};
+	const QString lowerName = name.toLower();
+	const QString lowerGroup = group.toLower();
+	return containsAny(lowerName, stages)
+		&& (containsAny(lowerGroup, contexts) || containsAny(lowerName, contexts)
+			|| lowerName.contains(QStringLiteral(" eg "))
+			|| lowerName.startsWith(QStringLiteral("eg ")));
+}
+
+auto isSegmentedChoiceSet(const QStringList& choices) -> bool
+{
+	if (choices.size() < 2 || choices.size() > 5) { return false; }
+	int totalChars = 0;
+	for (const QString& choice : choices)
+	{
+		const int chars = choice.trimmed().size();
+		if (chars > 14) { return false; }
+		totalChars += chars;
+	}
+	return totalChars <= 36;
+}
+
+struct InferredParameter
+{
+	enum class Kind
+	{
+		Continuous,
+		Boolean,
+		Integer,
+		Enumeration
+	};
+
+	Kind kind = Kind::Continuous;
+	int32_t stepCount = 0;
+	QStringList choices;
+	bool hasFormatting = false;
+};
+
+//! Derives control type and enum choices from standard metadata and a plugin's
+//! own human-readable value formatting (without plugin-specific hard coding).
+auto inferParameter(const bridge::IPlugin* plugin, const bridge::ParameterInfo& info) -> InferredParameter
+{
+	InferredParameter result;
+	if (!plugin) { return result; }
+	const auto formatAt = [plugin, id = info.id](float normalized)
+	{
+		return plugin->formatParameterValue(id, std::clamp(normalized, 0.0f, 1.0f)).trimmed();
+	};
+
+	if (info.stepCount == 1)
+	{
+		result.kind = InferredParameter::Kind::Boolean;
+		result.stepCount = 1;
+		return result;
+	}
+	if (info.stepCount > 1)
+	{
+		result.kind = InferredParameter::Kind::Integer;
+		result.stepCount = info.stepCount;
+		if (info.stepCount <= 64)
+		{
+			QStringList labels;
+			bool anyNonNumeric = false;
+			for (int32_t step = 0; step <= info.stepCount; ++step)
+			{
+				const QString label = formatAt(static_cast<float>(step) / static_cast<float>(info.stepCount));
+				if (label.isEmpty() || labels.contains(label)) { break; }
+				anyNonNumeric = anyNonNumeric || !parseDisplayNumber(label).valid;
+				labels.append(label);
+			}
+			if (labels.size() == info.stepCount + 1 && anyNonNumeric)
+			{
+				result.kind = InferredParameter::Kind::Enumeration;
+				result.choices = std::move(labels);
+				result.hasFormatting = true;
+			}
+		}
+		return result;
+	}
+
+	if (info.flags & bridge::ParameterInfo::IsBypass)
+	{
+		result.kind = InferredParameter::Kind::Boolean;
+		result.stepCount = 1;
+		return result;
+	}
+
+	static constexpr float initialSamples[] = {0.0f, 0.25f, 0.5f, 0.75f, 1.0f};
+	int numericCount = 0;
+	bool anyFormatted = false;
+	for (const float normalized : initialSamples)
+	{
+		const QString text = formatAt(normalized);
+		if (text.isEmpty()) { continue; }
+		anyFormatted = true;
+		numericCount += parseDisplayNumber(text).valid ? 1 : 0;
+	}
+	if (!anyFormatted) { return result; }
+	result.hasFormatting = true;
+
+	if (numericCount >= 3)
+	{
+		double minValue = std::numeric_limits<double>::max();
+		double maxValue = std::numeric_limits<double>::lowest();
+		bool allNumericIntegers = true;
+		constexpr int sampleCount = 17;
+		for (int sample = 0; sample < sampleCount; ++sample)
+		{
+			const DisplayNumber number = parseDisplayNumber(
+				formatAt(static_cast<float>(sample) / static_cast<float>(sampleCount - 1)));
+			if (!number.valid || !number.integer || !number.suffix.isEmpty())
+			{
+				allNumericIntegers = false;
+				break;
+			}
+			minValue = std::min(minValue, number.value);
+			maxValue = std::max(maxValue, number.value);
+		}
+		if (allNumericIntegers && maxValue - minValue >= 1.0 && maxValue - minValue <= 128.0)
+		{
+			result.kind = InferredParameter::Kind::Integer;
+			result.stepCount = static_cast<int32_t>(std::lround(maxValue - minValue));
+		}
+		return result;
+	}
+
+	QStringList labels;
+	constexpr int enumSampleCount = 129;
+	for (int sample = 0; sample < enumSampleCount; ++sample)
+	{
+		const QString label = formatAt(
+			static_cast<float>(sample) / static_cast<float>(enumSampleCount - 1));
+		if (label.isEmpty() || labels.contains(label)) { continue; }
+		labels.append(label);
+		if (labels.size() > 64) { result.hasFormatting = false; return result; }
+	}
+	if (labels.size() == 2 && isBoolLikeLabels(labels))
+	{
+		result.kind = InferredParameter::Kind::Boolean;
+		result.stepCount = 1;
+	}
+	else if (labels.size() >= 2)
+	{
+		result.kind = InferredParameter::Kind::Enumeration;
+		result.stepCount = static_cast<int32_t>(labels.size() - 1);
+		result.choices = std::move(labels);
+	}
+	else
+	{
+		// Constant non-numeric label: no reliable discrete semantics, keep the default knob.
+		result.hasFormatting = false;
+	}
+	return result;
 }
 
 //! Maps a host layout into a plugin input bus by speaker role.
@@ -89,14 +318,11 @@ void copyInputToPlugin(float* dst, int32_t stride,
 				const auto* leftBuf = src.bufferPtr(static_cast<ch_cnt_t>(left));
 				const auto* rightBuf = src.bufferPtr(static_cast<ch_cnt_t>(right));
 				for (f_cnt_t frame = 0; frame < frames; ++frame)
-				{
 					out[frame] = (leftBuf[frame] + rightBuf[frame]) * 0.5f * amount;
-				}
 				continue;
 			}
-			hostChannel = frontChannel(hostLayout, 0);
 		}
-		else if (hostChannel < 0)
+		if (hostChannel < 0)
 		{
 			if (pluginChannels == 1) { hostChannel = frontChannel(hostLayout, 0); }
 			else if ((hostLayout.isDiscrete() || role == SpeakerRole::Unknown)
@@ -117,11 +343,23 @@ void copyInputToPlugin(float* dst, int32_t stride,
 			continue;
 		}
 		const auto* in = src.bufferPtr(static_cast<ch_cnt_t>(hostChannel));
-		for (f_cnt_t frame = 0; frame < frames; ++frame)
-		{
-			out[frame] = in[frame] * amount;
-		}
+		for (f_cnt_t frame = 0; frame < frames; ++frame) { out[frame] = in[frame] * amount; }
 	}
+}
+
+auto effectiveLayout(const AudioChannelLayout& layout, ch_cnt_t channels) -> AudioChannelLayout
+{
+	return layout.channels() <= channels ? layout : AudioChannelLayout::discrete(channels);
+}
+
+void allocateChannelBuffers(int channels, int32_t blockSize,
+	std::vector<float>& buffers, std::vector<float*>& pointers)
+{
+	const auto stride = static_cast<std::size_t>(blockSize);
+	buffers.assign(static_cast<std::size_t>(channels) * stride, 0.0f);
+	pointers.resize(static_cast<std::size_t>(channels));
+	for (int i = 0; i < channels; ++i)
+		pointers[static_cast<std::size_t>(i)] = buffers.data() + static_cast<std::size_t>(i) * stride;
 }
 
 } // namespace
@@ -142,12 +380,20 @@ MxmPluginBridge::~MxmPluginBridge()
 	{
 		m_plugin->closeEditor();
 		m_plugin->terminate();
+		m_plugin.reset();
 	}
+	for (Parameter& parameter : m_parameters)
+	{
+		if (parameter.dataChangedConnection) { QObject::disconnect(parameter.dataChangedConnection); }
+		delete parameter.model;
+		parameter.model = nullptr;
+	}
+	m_parameters.clear();
 }
 
 void MxmPluginBridge::init()
 {
-	if (m_plugin && m_plugin->isValid())
+	if (isValid())
 	{
 		createParameterModels();
 		syncModelsFromPlugin();
@@ -162,11 +408,7 @@ void MxmPluginBridge::prepare()
 
 void MxmPluginBridge::refresh()
 {
-	if (!m_plugin)
-	{
-		return;
-	}
-
+	if (!m_plugin) { return; }
 	m_plugin->setActive(false);
 	m_initialized = false;
 	ensureInitialized();
@@ -179,63 +421,118 @@ void MxmPluginBridge::createParameterModels()
 	for (int i = 0; i < count; ++i)
 	{
 		bridge::ParameterInfo info;
-		if (!m_plugin->parameterInfo(i, info))
-		{
-			continue;
-		}
-		if (info.flags & (bridge::ParameterInfo::IsHidden | bridge::ParameterInfo::IsReadOnly
-			| bridge::ParameterInfo::IsProgramChange))
+		if (!m_plugin->parameterInfo(i, info)
+			|| (info.flags & (bridge::ParameterInfo::IsHidden | bridge::ParameterInfo::IsReadOnly
+				| bridge::ParameterInfo::IsProgramChange)))
 		{
 			continue;
 		}
 
+		const InferredParameter inferred = inferParameter(m_plugin.get(), info);
+		const int32_t stepCount = inferred.stepCount;
+		QStringList choices = inferred.choices;
+		ParameterControlStyle controlStyle = ParameterControlStyle::Knob;
+		Parameter::ValueKind valueKind = Parameter::ValueKind::Float;
+
 		AutomatableModel* model = nullptr;
-		if (info.stepCount == 1)
+		if (inferred.kind == InferredParameter::Kind::Boolean)
 		{
+			valueKind = Parameter::ValueKind::Bool;
 			model = new BoolModel(info.defaultNormalizedValue >= 0.5f, m_meAsModel, info.name);
+			controlStyle = ParameterControlStyle::Toggle;
 		}
-		else if (info.stepCount > 1)
+		else if (inferred.kind == InferredParameter::Kind::Enumeration && !choices.isEmpty())
 		{
-			const int def = static_cast<int>(std::lround(info.defaultNormalizedValue * info.stepCount));
-			model = new IntModel(def, 0, info.stepCount, m_meAsModel, info.name);
+			valueKind = Parameter::ValueKind::Choice;
+			auto* comboModel = new ComboBoxModel(m_meAsModel, info.name);
+			for (const QString& choice : choices) { comboModel->addItem(choice); }
+			const int maxIndex = std::max(0, static_cast<int>(choices.size()) - 1);
+			comboModel->setValue(std::clamp(
+				static_cast<int>(std::lround(info.defaultNormalizedValue * maxIndex)), 0, maxIndex));
+			model = comboModel;
+			controlStyle = isSegmentedChoiceSet(choices)
+				? ParameterControlStyle::SegmentedSelector
+				: ParameterControlStyle::ComboBox;
+		}
+		else if (inferred.kind == InferredParameter::Kind::Integer && stepCount > 0)
+		{
+			valueKind = Parameter::ValueKind::Int;
+			const int def = std::clamp(
+				static_cast<int>(std::lround(info.defaultNormalizedValue * stepCount)), 0, stepCount);
+			model = new IntModel(def, 0, stepCount, m_meAsModel, info.name);
+			controlStyle = ParameterControlStyle::NumberField;
 		}
 		else
 		{
 			model = new FloatModel(info.defaultNormalizedValue, 0.0f, 1.0f, 0.001f, m_meAsModel, info.name);
+			if (inferred.hasFormatting)
+			{
+				controlStyle = isVerticalSliderParameter(info.name, info.group)
+					? ParameterControlStyle::VerticalSlider
+					: ParameterControlStyle::HorizontalSlider;
+			}
 		}
 
 		const int index = static_cast<int>(m_parameters.size());
-		m_parameters.push_back({info.id, info.stepCount, model});
+		m_parameters.push_back({info.id, stepCount, info.flags, info.unit, info.group,
+			choices, controlStyle, valueKind, model});
 		m_pending.emplace_back(false);
+		m_controllerDirty.emplace_back(false);
 
-		QObject::connect(model, &AutomatableModel::dataChanged,
-			[this, index]() { onParameterModelChanged(index); });
+		m_parameters.back().dataChangedConnection =
+			QObject::connect(model, &AutomatableModel::dataChanged,
+				[this, index]() { onParameterModelChanged(index); });
 	}
 }
 
-AutomatableModel* MxmPluginBridge::parameterModel(int index) const
+QString MxmPluginBridge::parameterDisplayText(int index) const
 {
-	return m_parameters[static_cast<std::size_t>(index)].model;
+	const auto& p = m_parameters[static_cast<std::size_t>(index)];
+	const float norm = normalizedValue(index);
+	if (m_plugin)
+	{
+		const QString formatted = m_plugin->formatParameterValue(p.id, norm);
+		if (!formatted.isEmpty())
+		{
+			return p.unit.isEmpty() || formatted.contains(p.unit)
+				? formatted : formatted + QLatin1Char(' ') + p.unit;
+		}
+	}
+	if (!p.choices.isEmpty())
+	{
+		const int choiceIndex = std::clamp(
+			static_cast<int>(std::lround(norm * p.stepCount)), 0, static_cast<int>(p.choices.size()) - 1);
+		return p.choices[choiceIndex];
+	}
+	if (p.valueKind == Parameter::ValueKind::Bool)
+	{
+		return norm >= 0.5f ? QStringLiteral("On") : QStringLiteral("Off");
+	}
+	const QString base = p.stepCount > 1
+		? QString::number(static_cast<int>(std::lround(norm * p.stepCount)))
+		: QString::number(static_cast<double>(norm), 'f', 3);
+	return p.unit.isEmpty() ? base : base + QLatin1Char(' ') + p.unit;
 }
 
-QString MxmPluginBridge::parameterName(int index) const
+int MxmPluginBridge::parameterIndex(uint32_t id) const
 {
-	return m_parameters[static_cast<std::size_t>(index)].model->displayName();
+	const auto it = std::find_if(m_parameters.begin(), m_parameters.end(),
+		[id](const Parameter& parameter) { return parameter.id == id; });
+	return it == m_parameters.end() ? -1 : static_cast<int>(it - m_parameters.begin());
 }
 
-uint32_t MxmPluginBridge::parameterId(int index) const
+void MxmPluginBridge::applyPluginValue(int index, float normalized)
 {
-	return m_parameters[static_cast<std::size_t>(index)].id;
+	m_syncingFromPlugin.store(true, std::memory_order_relaxed);
+	setModelFromNormalized(index, normalized);
+	m_syncingFromPlugin.store(false, std::memory_order_relaxed);
+	m_controllerDirty[static_cast<std::size_t>(index)].store(false, std::memory_order_relaxed);
 }
 
 float MxmPluginBridge::fromModelValue(int index, float modelValue) const
 {
 	const Parameter& p = m_parameters[static_cast<std::size_t>(index)];
-	if (p.stepCount > 1)
-	{
-		return modelValue / static_cast<float>(p.stepCount);
-	}
-	return modelValue;
+	return p.stepCount > 1 ? modelValue / static_cast<float>(p.stepCount) : modelValue;
 }
 
 float MxmPluginBridge::normalizedValue(int index) const
@@ -247,104 +544,137 @@ float MxmPluginBridge::normalizedValue(int index) const
 void MxmPluginBridge::setModelFromNormalized(int index, float normalized)
 {
 	Parameter& p = m_parameters[static_cast<std::size_t>(index)];
-	if (p.stepCount == 1)
+	switch (p.valueKind)
 	{
+	case Parameter::ValueKind::Bool:
 		static_cast<BoolModel*>(p.model)->setValue(normalized >= 0.5f);
-	}
-	else if (p.stepCount > 1)
-	{
-		static_cast<IntModel*>(p.model)->setValue(
-			static_cast<int>(std::lround(normalized * static_cast<float>(p.stepCount))));
-	}
-	else
-	{
+		break;
+	case Parameter::ValueKind::Int:
+	case Parameter::ValueKind::Choice:
+		static_cast<IntModel*>(p.model)->setValue(std::clamp(
+			static_cast<int>(std::lround(normalized * static_cast<float>(p.stepCount))),
+			0, std::max(0, p.stepCount)));
+		break;
+	case Parameter::ValueKind::Float:
 		static_cast<FloatModel*>(p.model)->setValue(normalized);
+		break;
 	}
+}
+
+void MxmPluginBridge::markParameterPending(std::size_t index)
+{
+	m_pending[index].store(true, std::memory_order_release);
+	m_hasPendingParameters.store(true, std::memory_order_release);
 }
 
 void MxmPluginBridge::onParameterModelChanged(int index)
 {
-	if (m_loading || m_syncingFromPlugin.load(std::memory_order_relaxed))
-	{
-		return;
-	}
+	if (m_loading || m_syncingFromPlugin.load(std::memory_order_relaxed)) { return; }
 
-	m_pending[static_cast<std::size_t>(index)].store(true, std::memory_order_relaxed);
+	const auto idx = static_cast<std::size_t>(index);
+	markParameterPending(idx);
 
 	// Deliver the change immediately while the transport is stopped so the
-	// plugin reflects it without a process() call. Automation only runs while
-	// playing or exporting, so this branch is only taken on the UI thread.
+	// plugin controller/editor reflects it without a process() call. While
+	// playing/automating, mark dirty so syncGuiThread() updates the native
+	// plugin editor safely on the GUI thread without touching widgets from audio.
 	Song* song = Engine::getSong();
 	if (!song || song->isStopped())
 	{
-		m_plugin->setParameterValue(m_parameters[static_cast<std::size_t>(index)].id,
-			normalizedValue(index));
+		m_controllerDirty[idx].store(false, std::memory_order_relaxed);
+		if (m_plugin) { m_plugin->setParameterValue(m_parameters[idx].id, normalizedValue(index)); }
+	}
+	else
+	{
+		m_controllerDirty[idx].store(true, std::memory_order_release);
+		m_hasControllerDirty.store(true, std::memory_order_release);
 	}
 }
 
 void MxmPluginBridge::parameterEdited(uint32_t id, float valueNormalized)
 {
-	for (std::size_t i = 0; i < m_parameters.size(); ++i)
+	const int index = parameterIndex(id);
+	if (index < 0) { return; }
+	applyPluginValue(index, valueNormalized);
+
+	// Forward native UI edits to the audio processor queue so dual-component
+	// plugins (separate IEditController / IAudioProcessor) always stay in sync.
+	markParameterPending(static_cast<std::size_t>(index));
+}
+
+void MxmPluginBridge::queueOutputParameterChange(uint32_t id, float valueNormalized)
+{
+	(void)m_outputParamChanges.tryPush(OutputParamChange{id, valueNormalized});
+}
+
+void MxmPluginBridge::syncGuiThread()
+{
+	if (!isValid()) { return; }
+
+	// 1) Drain audio-thread output parameter changes back to authoritative host models.
+	OutputParamChange change;
+	while (m_outputParamChanges.tryPop(change))
 	{
-		if (m_parameters[i].id == id)
+		const int index = parameterIndex(change.id);
+		if (index >= 0) { applyPluginValue(index, change.valueNormalized); }
+	}
+
+	// 2) Push host/automation parameter updates to the plugin edit controller / native UI.
+	if (m_hasControllerDirty.exchange(false, std::memory_order_acq_rel))
+	{
+		for (std::size_t i = 0; i < m_parameters.size(); ++i)
 		{
-			m_syncingFromPlugin.store(true, std::memory_order_relaxed);
-			setModelFromNormalized(static_cast<int>(i), valueNormalized);
-			m_syncingFromPlugin.store(false, std::memory_order_relaxed);
-			return;
+			if (m_controllerDirty[i].exchange(false, std::memory_order_relaxed))
+				m_plugin->setParameterValue(m_parameters[i].id, normalizedValue(static_cast<int>(i)));
 		}
 	}
 }
 
-void MxmPluginBridge::restartRequested(int32_t /*flags*/)
-{
-}
-
 void MxmPluginBridge::latencyChanged()
 {
-	if (!m_plugin || !m_plugin->isValid()) { return; }
+	if (!isValid()) { return; }
 	m_latencyRefreshNeeded.store(true, std::memory_order_release);
 	if (auto* mixer = Engine::mixer()) { mixer->requestLatencyRecalculation(); }
 }
 
 void MxmPluginBridge::syncLatencyOnModelThread()
 {
-	if (!m_plugin || !m_plugin->isValid()) { return; }
+	if (!isValid()) { return; }
 	if (m_latencyRefreshNeeded.exchange(false, std::memory_order_acq_rel))
-	{
 		m_plugin->refreshLatency();
-	}
 	m_latencySamples.store(m_plugin->latencySamples(), std::memory_order_release);
 }
 
 void MxmPluginBridge::queueAllPendingParameters()
 {
-	const int frames = Engine::audioEngine()->framesPerPeriod();
+	if (!m_hasPendingParameters.exchange(false, std::memory_order_acq_rel)) { return; }
+	const int frames = Engine::audioEngine()
+		? Engine::audioEngine()->framesPerPeriod() : m_initializedBlockSize;
 	for (std::size_t i = 0; i < m_parameters.size(); ++i)
 	{
-		if (!m_pending[i].exchange(false, std::memory_order_relaxed))
+		if (!m_pending[i].exchange(false, std::memory_order_relaxed)) { continue; }
+
+		const int index = static_cast<int>(i);
+		const Parameter& p = m_parameters[i];
+		const ValueBuffer* vb = p.model->valueBuffer();
+		if (!vb)
 		{
+			m_plugin->queueParameterChange(p.id, normalizedValue(index), 0);
 			continue;
 		}
-
-		const Parameter& p = m_parameters[i];
-		if (const ValueBuffer* vb = p.model->valueBuffer())
+		float prev = std::numeric_limits<float>::quiet_NaN();
+		const int n = std::min(frames, vb->length());
+		for (int f = 0; f < n; ++f)
 		{
-			float prev = std::numeric_limits<float>::quiet_NaN();
-			const int n = std::min(frames, vb->length());
-			for (int f = 0; f < n; ++f)
-			{
-				const float v = fromModelValue(static_cast<int>(i), vb->value(f));
-				if (v != prev)
-				{
-					m_plugin->queueParameterChange(p.id, v, f);
-					prev = v;
-				}
-			}
+			const float v = fromModelValue(index, vb->value(f));
+			if (v != prev) { m_plugin->queueParameterChange(p.id, v, f); prev = v; }
 		}
-		else
+		// ValueBuffer::interpolate stops at (n-1)/n; land on the exact model target
+		// for manual/UI parameter changes so endpoints like 0.0 or 1.0 are reached cleanly.
+		if (n > 0 && !p.model->controllerConnection())
 		{
-			m_plugin->queueParameterChange(p.id, normalizedValue(static_cast<int>(i)), 0);
+			const float target = normalizedValue(index);
+			if (target != prev) { m_plugin->queueParameterChange(p.id, target, n - 1); }
 		}
 	}
 }
@@ -367,8 +697,9 @@ void MxmPluginBridge::rebuildBusTopology()
 	m_outputBufferChannels = 0;
 
 	const auto build = [this](bridge::BusDirection direction, std::vector<Bus>& buses,
-		int32_t& totalChannels, const QString& directionName)
+		int32_t& totalChannels)
 	{
+		const QString name = directionName(direction);
 		const int busCount = audioBusCount(direction);
 		for (int index = 0; index < busCount; ++index)
 		{
@@ -379,7 +710,7 @@ void MxmPluginBridge::rebuildBusTopology()
 			{
 				m_busLimitations << QStringLiteral(
 					"Audio %1 bus %2 \"%3\" has %4 channels; only the first %5 are connected.")
-					.arg(directionName).arg(index).arg(info.name)
+					.arg(name).arg(index).arg(info.name)
 					.arg(info.channels).arg(static_cast<int>(MaxChannelsPerAudioBuffer));
 				info.channels = MaxChannelsPerAudioBuffer;
 				info.layout = AudioChannelLayout::standard(
@@ -389,9 +720,9 @@ void MxmPluginBridge::rebuildBusTopology()
 			totalChannels += info.channels;
 		}
 
-		const int declared = direction == bridge::BusDirection::Input
-			? (m_plugin ? m_plugin->audioInputCount() : 0)
-			: (m_plugin ? m_plugin->audioOutputCount() : 0);
+		const int declared = !m_plugin ? 0
+			: (direction == bridge::BusDirection::Input
+				? m_plugin->audioInputCount() : m_plugin->audioOutputCount());
 
 		// The flat channel lists are defined as the concatenation of the
 		// reported buses. Keep the adapter's declared count allocated even
@@ -400,69 +731,43 @@ void MxmPluginBridge::rebuildBusTopology()
 		{
 			m_busLimitations << QStringLiteral(
 				"%1 channels are reported without a matching audio bus and are not connected.")
-				.arg(directionName);
+				.arg(name);
 			totalChannels = declared;
 		}
 		else if (declared < totalChannels)
 		{
 			m_busLimitations << QStringLiteral(
 				"Audio %1 buses report more channels than the adapter's flat channel list.")
-				.arg(directionName);
+				.arg(name);
 		}
 	};
 
-	build(bridge::BusDirection::Input, m_inputBuses, m_inputBufferChannels, QStringLiteral("input"));
-	build(bridge::BusDirection::Output, m_outputBuses, m_outputBufferChannels, QStringLiteral("output"));
+	build(bridge::BusDirection::Input, m_inputBuses, m_inputBufferChannels);
+	build(bridge::BusDirection::Output, m_outputBuses, m_outputBufferChannels);
 
 	if (m_plugin) { m_busLimitations += m_plugin->audioBusLimitations(); }
 }
 
 void MxmPluginBridge::ensureInitialized()
 {
-	if (!m_plugin || !m_plugin->isValid())
-	{
-		return;
-	}
+	if (!isValid()) { return; }
 
 	AudioEngine* audioEngine = Engine::audioEngine();
 	const double sampleRate = audioEngine ? audioEngine->outputSampleRate() : 44100.0;
 	const int32_t blockSize = audioEngine ? audioEngine->framesPerPeriod() : 256;
 
 	if (m_initialized && sampleRate == m_initializedSampleRate && blockSize == m_initializedBlockSize)
-	{
 		return;
-	}
-
-	if (m_initialized)
-	{
-		m_plugin->setActive(false);
-	}
-
-	if (!m_plugin->initialize(sampleRate, blockSize))
-	{
-		return;
-	}
+	if (m_initialized) { m_plugin->setActive(false); }
+	if (!m_plugin->initialize(sampleRate, blockSize)) { return; }
 
 	m_initialized = true;
 	m_initializedSampleRate = sampleRate;
 	m_initializedBlockSize = blockSize;
 
 	rebuildBusTopology();
-
-	const int in = std::max(m_inputBufferChannels, m_plugin->audioInputCount());
-	const int out = std::max(m_outputBufferChannels, m_plugin->audioOutputCount());
-	m_inputBuffers.assign(static_cast<std::size_t>(in * blockSize), 0.0f);
-	m_outputBuffers.assign(static_cast<std::size_t>(out * blockSize), 0.0f);
-	m_inputPtrs.resize(static_cast<std::size_t>(in));
-	m_outputPtrs.resize(static_cast<std::size_t>(out));
-	for (int i = 0; i < in; ++i)
-	{
-		m_inputPtrs[static_cast<std::size_t>(i)] = m_inputBuffers.data() + i * blockSize;
-	}
-	for (int i = 0; i < out; ++i)
-	{
-		m_outputPtrs[static_cast<std::size_t>(i)] = m_outputBuffers.data() + i * blockSize;
-	}
+	allocateChannelBuffers(m_inputBufferChannels, blockSize, m_inputBuffers, m_inputPtrs);
+	allocateChannelBuffers(m_outputBufferChannels, blockSize, m_outputBuffers, m_outputPtrs);
 
 	m_plugin->setActive(true);
 	m_latencySamples.store(m_plugin->latencySamples(), std::memory_order_relaxed);
@@ -472,19 +777,10 @@ const MxmPluginBridge::Bus* MxmPluginBridge::findBus(
 	const std::vector<Bus>& buses, int busIndex) const
 {
 	if (buses.empty()) { return nullptr; }
-	if (busIndex < 0)
-	{
-		for (const Bus& bus : buses)
-		{
-			if (bus.info.isMain) { return &bus; }
-		}
-		return &buses.front();
-	}
-	for (const Bus& bus : buses)
-	{
-		if (bus.info.index == busIndex) { return &bus; }
-	}
-	return nullptr;
+	const auto it = std::find_if(buses.begin(), buses.end(),
+		[busIndex](const Bus& bus) { return busIndex < 0 ? bus.info.isMain : bus.info.index == busIndex; });
+	if (it != buses.end()) { return &*it; }
+	return busIndex < 0 ? &buses.front() : nullptr;
 }
 
 void MxmPluginBridge::copyInputBus(const Bus& bus, PlanarBufferView<const float> src,
@@ -498,8 +794,7 @@ void MxmPluginBridge::copyInputBus(const Bus& bus, PlanarBufferView<const float>
 	std::fill_n(busStart, static_cast<std::size_t>(bus.info.channels) * block, 0.0f);
 	if (src.empty()) { return; }
 
-	const auto layout = srcLayout.channels() <= src.channels()
-		? srcLayout : AudioChannelLayout::discrete(src.channels());
+	const auto layout = effectiveLayout(srcLayout, src.channels());
 	const auto count = std::min({frames, static_cast<f_cnt_t>(m_initializedBlockSize), src.frames()});
 	if (mapping.isExplicit())
 	{
@@ -520,8 +815,7 @@ void MxmPluginBridge::copyOutputBus(const Bus& bus, PlanarBufferView<float> dst,
 {
 	if (bus.info.channels <= 0 || dst.empty()) { return; }
 
-	const auto layout = dstLayout.channels() <= dst.channels()
-		? dstLayout : AudioChannelLayout::discrete(dst.channels());
+	const auto layout = effectiveLayout(dstLayout, dst.channels());
 	const auto count = std::min({frames, static_cast<f_cnt_t>(m_initializedBlockSize), dst.frames()});
 	if (count == 0) { return; }
 
@@ -530,16 +824,10 @@ void MxmPluginBridge::copyOutputBus(const Bus& bus, PlanarBufferView<float> dst,
 	{
 		if (!targets.test(channel)) { continue; }
 		auto* samples = dst.bufferPtr(channel);
-		if (mix)
+		if (!mix) { std::fill_n(samples, count, 0.0f); }
+		else if (dry != 1.0f)
 		{
-			if (dry != 1.0f)
-			{
-				for (f_cnt_t frame = 0; frame < count; ++frame) { samples[frame] *= dry; }
-			}
-		}
-		else
-		{
-			std::fill_n(samples, count, 0.0f);
+			for (f_cnt_t frame = 0; frame < count; ++frame) { samples[frame] *= dry; }
 		}
 	}
 
@@ -564,14 +852,11 @@ void MxmPluginBridge::copyBuffersToLmms(PlanarBufferView<float> dst,
 	const AudioChannelLayout& dstLayout, f_cnt_t frames, int busIndex) const
 {
 	if (dst.empty()) { return; }
-
-	const Bus* bus = findBus(m_outputBuses, busIndex);
-	if (!m_initialized || !bus)
+	const Bus* bus = m_initialized ? findBus(m_outputBuses, busIndex) : nullptr;
+	if (!bus)
 	{
 		for (ch_cnt_t channel = 0; channel < dst.channels(); ++channel)
-		{
 			std::fill_n(dst.bufferPtr(channel), dst.frames(), 0.0f);
-		}
 		return;
 	}
 	copyOutputBus(*bus, dst, dstLayout, frames, 1.0f, 0.0f, false);
@@ -586,31 +871,17 @@ void MxmPluginBridge::mixBuffersToLmms(PlanarBufferView<float> dst,
 	copyOutputBus(*bus, dst, dstLayout, frames, wet, dry, true);
 }
 
-int MxmPluginBridge::audioBusCount(bridge::BusDirection direction) const
-{
-	return m_plugin ? m_plugin->audioBusCount(direction) : 0;
-}
-
 bool MxmPluginBridge::audioBusInfo(bridge::BusDirection direction, int index,
 	bridge::AudioBusInfo& out) const
 {
 	if (!m_plugin || index < 0) { return false; }
-
 	out = {};
 	out.index = index;
 	if (!m_plugin->audioBusInfo(direction, index, out)) { return false; }
-
 	if (out.layout.channels() != out.channels)
-	{
 		out.layout = AudioChannelLayout::standard(static_cast<ch_cnt_t>(out.channels));
-	}
 	if (out.id.isEmpty())
-	{
-		out.id = QStringLiteral("%1:%2")
-			.arg(direction == bridge::BusDirection::Input
-				? QStringLiteral("input") : QStringLiteral("output"))
-			.arg(out.index);
-	}
+		out.id = QStringLiteral("%1:%2").arg(directionName(direction)).arg(out.index);
 	return true;
 }
 
@@ -664,71 +935,51 @@ PlanarBufferView<const float> MxmPluginBridge::audioOutputBus(int busIndex) cons
 		static_cast<ch_cnt_t>(bus->info.channels), static_cast<f_cnt_t>(m_initializedBlockSize)};
 }
 
-QStringList MxmPluginBridge::audioBusLimitations() const
-{
-	return m_busLimitations;
-}
-
 void MxmPluginBridge::run(f_cnt_t frames)
 {
-	if (!m_initialized)
-	{
-		ensureInitialized();
-	}
-	if (!m_initialized || !m_plugin->isValid())
-	{
-		return;
-	}
+	if (!m_initialized) { ensureInitialized(); }
+	if (!m_initialized || !m_plugin->isValid()) { return; }
 
 	// Drain pending note events lock-free and stably sort by sampleOffset so
 	// concurrent multicore producers always deliver deterministic in-block order.
 	std::size_t eventCount = 0;
 	while (eventCount < EventQueueCapacity && m_pendingEvents.tryPop(m_eventScratch[eventCount]))
-	{
 		++eventCount;
-	}
 	for (std::size_t i = 1; i < eventCount; ++i)
 	{
-		const bridge::NoteEvent key = m_eventScratch[i];
-		std::size_t j = i;
-		while (j > 0 && m_eventScratch[j - 1].sampleOffset > key.sampleOffset)
-		{
-			m_eventScratch[j] = m_eventScratch[j - 1];
-			--j;
-		}
-		m_eventScratch[j] = key;
+		const auto key = m_eventScratch.begin() + static_cast<std::ptrdiff_t>(i);
+		const auto pos = std::upper_bound(m_eventScratch.begin(), key, key->sampleOffset,
+			[](int32_t offset, const bridge::NoteEvent& event)
+			{ return offset < event.sampleOffset; });
+		std::rotate(pos, key, key + 1);
 	}
 	for (std::size_t i = 0; i < eventCount; ++i)
 	{
 		const bridge::NoteEvent& e = m_eventScratch[i];
 		if (e.type == bridge::NoteEvent::Type::NoteOn)
-		{
 			m_plugin->noteOn(e.sampleOffset, e.channel, e.pitch, e.velocity);
-		}
 		else
-		{
 			m_plugin->noteOff(e.sampleOffset, e.channel, e.pitch, e.velocity);
-		}
 	}
 
 	queueAllPendingParameters();
-
 	const auto count = std::min<f_cnt_t>(frames, static_cast<f_cnt_t>(m_initializedBlockSize));
 
 	bridge::ProcessContext ctx;
-	Song* song = Engine::getSong();
 	AudioEngine* audioEngine = Engine::audioEngine();
+	Song* song = Engine::getSong();
 	ctx.sampleRate = audioEngine ? audioEngine->outputSampleRate() : 44100.0;
 	if (song)
 	{
-		ctx.projectTimeSamples = song->getFrames();
-		ctx.continousTimeSamples = song->getFrames();
-		ctx.projectTimeMusic = song->getPlayPos().getTicks() / 48.0;
-		ctx.barPositionMusic = song->getPlayPos().getBar()
-			* (TimePos::ticksPerBar(song->getTimeSigModel()) / 48.0);
+		const auto& pos = song->getPlayPos();
+		auto& timeSig = song->getTimeSigModel();
+		const int32_t ticksPerBar = TimePos::ticksPerBar(timeSig);
+		ctx.projectTimeSamples = ctx.continousTimeSamples = song->getFrames();
+		ctx.projectTimeMusic = pos.getTicks() / 48.0;
+		ctx.barPositionMusic = pos.getBar() * (ticksPerBar / 48.0);
 		ctx.tempo = song->getTempo();
-		ctx.timeSigNumerator = song->getTimeSigModel().getNumerator();
-		ctx.timeSigDenominator = song->getTimeSigModel().getDenominator();
+		ctx.timeSigNumerator = timeSig.getNumerator();
+		ctx.timeSigDenominator = timeSig.getDenominator();
 		ctx.playing = song->isPlaying() || song->isExporting();
 		ctx.recording = song->recording().isCapturing();
 	}
@@ -754,44 +1005,19 @@ void MxmPluginBridge::run(f_cnt_t frames)
 
 void MxmPluginBridge::handleMidiEvent(const MidiEvent& event, f_cnt_t offset)
 {
-	if (!m_plugin || !m_plugin->isValid())
-	{
-		return;
-	}
+	if (!m_plugin || !m_plugin->isValid()) { return; }
+	const MidiEventTypes type = event.type();
+	if (type != MidiNoteOn && type != MidiNoteOff) { return; }
 
-	bridge::NoteEvent ne;
-	ne.sampleOffset = static_cast<int32_t>(offset);
-	ne.channel = static_cast<int16_t>(event.channel());
-
-	switch (event.type())
-	{
-	case MidiNoteOn:
-		if (event.velocity() > 0)
-		{
-			ne.type = bridge::NoteEvent::Type::NoteOn;
-			ne.pitch = static_cast<int16_t>(event.key());
-			ne.velocity = event.velocity() / 127.0f;
-		}
-		else
-		{
-			ne.type = bridge::NoteEvent::Type::NoteOff;
-			ne.pitch = static_cast<int16_t>(event.key());
-			ne.velocity = 0.0f;
-		}
-		break;
-	case MidiNoteOff:
-		ne.type = bridge::NoteEvent::Type::NoteOff;
-		ne.pitch = static_cast<int16_t>(event.key());
-		ne.velocity = 0.0f;
-		break;
-	default:
-		return;
-	}
-
+	const bool noteOn = type == MidiNoteOn && event.velocity() > 0;
+	const bridge::NoteEvent ne{
+		noteOn ? bridge::NoteEvent::Type::NoteOn : bridge::NoteEvent::Type::NoteOff,
+		static_cast<int32_t>(offset),
+		static_cast<int16_t>(event.channel()),
+		static_cast<int16_t>(event.key()),
+		noteOn ? event.velocity() / 127.0f : 0.0f};
 	if (!m_pendingEvents.tryPush(ne))
-	{
 		m_droppedMidiEvents.fetch_add(1, std::memory_order_relaxed);
-	}
 }
 
 //------------------------------------------------------------------------
@@ -812,10 +1038,7 @@ void MxmPluginBridge::saveSettings(QDomDocument& doc, QDomElement& that)
 	QDomElement models = doc.createElement("models");
 	that.appendChild(models);
 	for (std::size_t i = 0; i < m_parameters.size(); ++i)
-	{
-		m_parameters[i].model->saveSettings(doc, models,
-			QStringLiteral("param%1").arg(i));
-	}
+		m_parameters[i].model->saveSettings(doc, models, QStringLiteral("param%1").arg(i));
 }
 
 void MxmPluginBridge::loadSettings(const QDomElement& that)
@@ -825,20 +1048,14 @@ void MxmPluginBridge::loadSettings(const QDomElement& that)
 	// Restore the plugin's binary state first.
 	const QDomElement stateElement = that.firstChildElement("state");
 	if (!stateElement.isNull())
-	{
-		const QByteArray state = QByteArray::fromBase64(stateElement.text().toLatin1());
-		m_plugin->loadState(state);
-	}
+		m_plugin->loadState(QByteArray::fromBase64(stateElement.text().toLatin1()));
 
 	// Restore the parameter models (values + automation).
 	const QDomElement models = that.firstChildElement("models");
 	if (!models.isNull())
 	{
 		for (std::size_t i = 0; i < m_parameters.size(); ++i)
-		{
-			m_parameters[i].model->loadSettings(models,
-				QStringLiteral("param%1").arg(i));
-		}
+			m_parameters[i].model->loadSettings(models, QStringLiteral("param%1").arg(i));
 	}
 
 	// Sync the models with the authoritative restored plugin state.
@@ -848,39 +1065,5 @@ void MxmPluginBridge::loadSettings(const QDomElement& that)
 }
 
 //------------------------------------------------------------------------
-
-void MxmPluginBridge::openEditor(void* windowHandle)
-{
-	if (m_plugin)
-	{
-		m_plugin->openEditor(windowHandle);
-	}
-}
-
-void MxmPluginBridge::closeEditor()
-{
-	if (m_plugin)
-	{
-		m_plugin->closeEditor();
-	}
-}
-
-QSize MxmPluginBridge::editorSize() const
-{
-	return m_plugin ? m_plugin->editorSize() : QSize(0, 0);
-}
-
-bool MxmPluginBridge::editorIsResizable() const
-{
-	return m_plugin && m_plugin->editorIsResizable();
-}
-
-void MxmPluginBridge::setEditorResizeCallback(std::function<void(int32_t, int32_t)> cb)
-{
-	if (m_plugin)
-	{
-		m_plugin->setEditorResizeCallback(std::move(cb));
-	}
-}
 
 } // namespace mxm

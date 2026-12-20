@@ -56,11 +56,13 @@ public:
 					const QStyleOption * option = 0,
 					const QWidget * widget = 0 ) const override;
 
+	QIcon standardIcon( StandardPixmap standardIcon,
+					const QStyleOption * option = nullptr,
+					const QWidget * widget = nullptr ) const override;
+
 	static QPalette * s_palette;
 
 private:
-	QImage colorizeXpm( const char * const * xpm, const QBrush& fill ) const;
-	void hoverColors( bool sunken, bool hover, bool active, QColor& color, QColor& blend ) const;
 	QFileSystemWatcher m_styleReloader;
 };
 

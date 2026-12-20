@@ -58,17 +58,17 @@ namespace
 //! Resolved predicate URIs used while building the bus topology.
 struct BusUris
 {
-	explicit BusUris(Lv2Manager* manager)
-		: rdfType(manager->uri(LILV_NS_RDF "type"))
-		, rdfsLabel(manager->uri(LILV_NS_RDFS "label"))
-		, lv2Symbol(manager->uri(LILV_NS_LV2 "symbol"))
-		, lv2Index(manager->uri(LILV_NS_LV2 "index"))
-		, lv2Designation(manager->uri(LILV_NS_LV2 "designation"))
-		, pgGroup(manager->uri(LV2_PORT_GROUPS__group))
-		, pgElement(manager->uri(LV2_PORT_GROUPS__element))
-		, pgSideChainOf(manager->uri(LV2_PORT_GROUPS__sideChainOf))
-		, pgMainInput(manager->uri(LV2_PORT_GROUPS__mainInput))
-		, pgMainOutput(manager->uri(LV2_PORT_GROUPS__mainOutput))
+	explicit BusUris(LilvWorld* world)
+		: rdfType(lilv_new_uri(world, LILV_NS_RDF "type"))
+		, rdfsLabel(lilv_new_uri(world, LILV_NS_RDFS "label"))
+		, lv2Symbol(lilv_new_uri(world, LILV_NS_LV2 "symbol"))
+		, lv2Index(lilv_new_uri(world, LILV_NS_LV2 "index"))
+		, lv2Designation(lilv_new_uri(world, LILV_NS_LV2 "designation"))
+		, pgGroup(lilv_new_uri(world, LV2_PORT_GROUPS__group))
+		, pgElement(lilv_new_uri(world, LV2_PORT_GROUPS__element))
+		, pgSideChainOf(lilv_new_uri(world, LV2_PORT_GROUPS__sideChainOf))
+		, pgMainInput(lilv_new_uri(world, LV2_PORT_GROUPS__mainInput))
+		, pgMainOutput(lilv_new_uri(world, LV2_PORT_GROUPS__mainOutput))
 	{
 	}
 
@@ -177,29 +177,28 @@ auto layoutForChannels(int channels) -> AudioChannelLayout
 	return AudioChannelLayout::discrete(static_cast<ch_cnt_t>(channels));
 }
 
-void collectElements(Lv2Manager* manager, const BusUris& uris, const LilvNode* subject,
+void collectElements(LilvWorld* world, const BusUris& uris, const LilvNode* subject,
 	std::map<QString, int>& out, bool& valid)
 {
-	AutoLilvNodes elements(manager->findNodes(subject, uris.pgElement.get(), nullptr));
+	AutoLilvNodes elements(lilv_world_find_nodes(world, subject, uris.pgElement.get(), nullptr));
 	if (!elements) { return; }
 
 	LILV_FOREACH(nodes, it, elements.get())
 	{
 		const LilvNode* element = lilv_nodes_get(elements.get(), it);
-		AutoLilvNodes indices(manager->findNodes(element, uris.lv2Index.get(), nullptr));
-		AutoLilvNodes designations(manager->findNodes(
-			element, uris.lv2Designation.get(), nullptr));
-		const LilvNode* index = firstNode(indices);
-		const LilvNode* designation = firstNode(designations);
-		if (!index || !lilv_node_is_int(index) || !designation
-			|| !lilv_node_is_uri(designation))
+		AutoLilvNode index(lilv_world_get(
+			world, element, uris.lv2Index.get(), nullptr));
+		AutoLilvNode designation(lilv_world_get(
+			world, element, uris.lv2Designation.get(), nullptr));
+		if (!index || !lilv_node_is_int(index.get()) || !designation
+			|| !lilv_node_is_uri(designation.get()))
 		{
 			valid = false;
 			continue;
 		}
 
-		const QString uri = QString::fromUtf8(lilv_node_as_uri(designation));
-		const auto channel = lilv_node_as_int(index);
+		const QString uri = QString::fromUtf8(lilv_node_as_uri(designation.get()));
+		const auto channel = lilv_node_as_int(index.get());
 		if (channel < 0) { valid = false; continue; }
 		const auto found = out.find(uri);
 		if (found != out.end())
@@ -211,23 +210,34 @@ void collectElements(Lv2Manager* manager, const BusUris& uris, const LilvNode* s
 	}
 }
 
-auto collectGroupElements(Lv2Manager* manager, const BusUris& uris,
-	const LilvNode* group) -> std::pair<std::map<QString, int>, bool>
+auto isDiscreteGroupUri(const LilvNode* node) -> bool
 {
-	std::map<QString, int> elements;
-	bool valid = true;
-	collectElements(manager, uris, group, elements, valid);
+	if (!node || !lilv_node_is_uri(node)) { return false; }
+	const auto uri = QString::fromUtf8(lilv_node_as_uri(node));
+	return uri == QStringLiteral(LV2_PORT_GROUPS_PREFIX "AmbisonicGroup")
+		|| uri == QStringLiteral(LV2_PORT_GROUPS_PREFIX "MidSideGroup");
+}
 
-	AutoLilvNodes types(manager->findNodes(group, uris.rdfType.get(), nullptr));
+void collectGroupElements(LilvWorld* world, const BusUris& uris,
+	const LilvNode* group, std::map<QString, int>& elements, bool& valid,
+	bool& discrete)
+{
+	valid = true;
+	discrete = isDiscreteGroupUri(group);
+	collectElements(world, uris, group, elements, valid);
+
+	AutoLilvNodes types(lilv_world_find_nodes(world, group, uris.rdfType.get(), nullptr));
 	if (types)
 	{
 		LILV_FOREACH(nodes, it, types.get())
 		{
-			collectElements(manager, uris, lilv_nodes_get(types.get(), it), elements, valid);
+			const LilvNode* type = lilv_nodes_get(types.get(), it);
+			discrete = discrete || isDiscreteGroupUri(type);
+			collectElements(world, uris, type, elements, valid);
 		}
 	}
 
-	if (elements.empty()) { return {elements, false}; }
+	if (elements.empty()) { valid = false; return; }
 
 	std::set<int> used;
 	for (const auto& [designation, channel] : elements)
@@ -239,30 +249,6 @@ auto collectGroupElements(Lv2Manager* manager, const BusUris& uris,
 			valid = false;
 		}
 	}
-	return {elements, valid};
-}
-
-auto isDiscreteGroupUri(const LilvNode* node) -> bool
-{
-	if (!node || !lilv_node_is_uri(node)) { return false; }
-	const auto uri = QString::fromUtf8(lilv_node_as_uri(node));
-	return uri == QStringLiteral(LV2_PORT_GROUPS_PREFIX "AmbisonicGroup")
-		|| uri == QStringLiteral(LV2_PORT_GROUPS_PREFIX "MidSideGroup");
-}
-
-auto groupNeedsDiscreteLayout(Lv2Manager* manager, const BusUris& uris,
-	const LilvNode* group) -> bool
-{
-	if (isDiscreteGroupUri(group)) { return true; }
-
-	AutoLilvNodes types(manager->findNodes(group, uris.rdfType.get(), nullptr));
-	if (!types) { return false; }
-
-	LILV_FOREACH(nodes, it, types.get())
-	{
-		if (isDiscreteGroupUri(lilv_nodes_get(types.get(), it))) { return true; }
-	}
-	return false;
 }
 
 auto pluginGroupUri(const LilvPlugin* plugin, const AutoLilvNode& predicate) -> QString
@@ -340,8 +326,11 @@ Plugin::Type Lv2ControlBase::check(const LilvPlugin *plugin,
 
 
 Lv2ControlBase::Lv2ControlBase(Model* that, const QString &uri) :
-	m_plugin(Engine::getLv2Manager()->getPlugin(uri))
+	m_plugin(nullptr)
 {
+	auto [plugin, world] = Engine::getLv2Manager()->getPluginForInstance(uri);
+	m_world = std::move(world);
+	m_plugin = plugin;
 	if (m_plugin)
 	{
 		init(that);
@@ -366,9 +355,13 @@ Lv2ControlBase::~Lv2ControlBase()
 
 void Lv2ControlBase::init(Model* meAsModel)
 {
-	m_procs.push_back(std::make_unique<Lv2Proc>(m_plugin, meAsModel));
-	linkAllModels();
-	buildAudioBuses();
+	const auto addProc = [this, meAsModel]()
+	{
+		m_procs.push_back(std::make_unique<Lv2Proc>(m_plugin, m_world.get(), meAsModel));
+		linkAllModels();
+		buildAudioBuses();
+	};
+	addProc();
 
 	// A mono effect on a stereo host keeps independent left/right processing by
 	// running two instances, merged into one stereo bus endpoint below.
@@ -382,9 +375,7 @@ void Lv2ControlBase::init(Model* meAsModel)
 	};
 	if (mainChannels(m_inputBuses) == 1 && mainChannels(m_outputBuses) == 1)
 	{
-		m_procs.push_back(std::make_unique<Lv2Proc>(m_plugin, meAsModel));
-		linkAllModels();
-		buildAudioBuses();
+		addProc();
 	}
 }
 
@@ -439,6 +430,35 @@ void Lv2ControlBase::copyModelsFromLmms()
 void Lv2ControlBase::copyModelsToLmms() const
 {
 	for (const auto& proc : m_procs) { proc->copyModelsToCore(); }
+}
+
+bool Lv2ControlBase::setUiControlValueAll(uint32_t port, float value)
+{
+	bool anyUpdated = false;
+	// Writing to m_procs[0] updates its authoritative AutomatableModel, which
+	// LinkedModelGroups mirrors to all linked duplicated-mono processors.
+	// Writing to remaining procs ensures even unlinked/port-only controls stay coherent.
+	for (const auto& proc : m_procs)
+	{
+		if (proc && proc->setUiControlValue(port, value))
+		{
+			anyUpdated = true;
+		}
+	}
+	return anyUpdated;
+}
+
+bool Lv2ControlBase::enqueueUiEventAll(uint32_t port, uint32_t size, uint32_t protocol, const void* buffer)
+{
+	bool allEnqueued = !m_procs.empty();
+	for (const auto& proc : m_procs)
+	{
+		if (!proc || !proc->enqueueUiEvent(port, size, protocol, buffer))
+		{
+			allEnqueued = false;
+		}
+	}
+	return allEnqueued;
 }
 
 
@@ -537,8 +557,8 @@ void Lv2ControlBase::buildAudioBusesForProc(Lv2Proc& proc,
 	std::vector<AudioBus>& inputBuses, std::vector<AudioBus>& outputBuses,
 	QStringList& limitations)
 {
-	Lv2Manager* manager = Engine::getLv2Manager();
-	const BusUris uris(manager);
+	LilvWorld* world = m_world.get();
+	const BusUris uris(world);
 	const QString mainInput = pluginGroupUri(m_plugin, uris.pgMainInput);
 	const QString mainOutput = pluginGroupUri(m_plugin, uris.pgMainOutput);
 
@@ -588,6 +608,9 @@ void Lv2ControlBase::buildAudioBusesForProc(Lv2Proc& proc,
 	{
 		auto& buses = candidate.direction == bridge::BusDirection::Input
 			? inputBuses : outputBuses;
+		const bool input = candidate.direction == bridge::BusDirection::Input;
+		const QString busName = candidate.label.isEmpty()
+			? candidate.symbol : candidate.label;
 
 		auto& ports = candidate.ports;
 		std::sort(ports.begin(), ports.end(),
@@ -624,7 +647,7 @@ void Lv2ControlBase::buildAudioBusesForProc(Lv2Proc& proc,
 		{
 			limitations << QStringLiteral(
 				"The channel order of audio bus \"%1\" is not fully defined; using port order.")
-				.arg(candidate.label.isEmpty() ? candidate.symbol : candidate.label);
+				.arg(busName);
 		}
 
 		const auto maxChannels = static_cast<int>(MaxChannelsPerAudioBuffer);
@@ -632,7 +655,7 @@ void Lv2ControlBase::buildAudioBusesForProc(Lv2Proc& proc,
 		{
 			limitations << QStringLiteral(
 				"Audio bus \"%1\" has more than %2 channels; only the first %2 are connected.")
-				.arg(candidate.label.isEmpty() ? candidate.symbol : candidate.label)
+				.arg(busName)
 				.arg(maxChannels);
 			ports.resize(static_cast<std::size_t>(maxChannels));
 		}
@@ -658,7 +681,7 @@ void Lv2ControlBase::buildAudioBusesForProc(Lv2Proc& proc,
 			layout = AudioChannelLayout::discrete(static_cast<ch_cnt_t>(channels));
 			limitations << QStringLiteral(
 				"Audio bus \"%1\" has no MXM speaker mapping and is exposed as discrete channels.")
-				.arg(candidate.label.isEmpty() ? candidate.symbol : candidate.label);
+				.arg(busName);
 		}
 		else if (anyDesignation)
 		{
@@ -667,7 +690,7 @@ void Lv2ControlBase::buildAudioBusesForProc(Lv2Proc& proc,
 			{
 				limitations << QStringLiteral(
 					"Audio bus \"%1\" uses channel designations without an MXM speaker role.")
-					.arg(candidate.label.isEmpty() ? candidate.symbol : candidate.label);
+					.arg(busName);
 			}
 		}
 		else
@@ -679,8 +702,7 @@ void Lv2ControlBase::buildAudioBusesForProc(Lv2Proc& proc,
 		if (id.isEmpty())
 		{
 			id = QStringLiteral("%1:%2")
-				.arg(candidate.direction == bridge::BusDirection::Input
-					? QStringLiteral("input") : QStringLiteral("output"))
+				.arg(input ? QStringLiteral("input") : QStringLiteral("output"))
 				.arg(candidate.firstPortIndex);
 			if (!candidate.uri.isEmpty())
 			{
@@ -693,7 +715,7 @@ void Lv2ControlBase::buildAudioBusesForProc(Lv2Proc& proc,
 		}
 		if (candidate.directionSplit)
 		{
-			id += candidate.direction == bridge::BusDirection::Input ? ":input" : ":output";
+			id += input ? ":input" : ":output";
 		}
 		if (candidate.sidechainSplit)
 		{
@@ -703,11 +725,10 @@ void Lv2ControlBase::buildAudioBusesForProc(Lv2Proc& proc,
 		AudioBus bus;
 		bus.info.index = static_cast<int32_t>(buses.size());
 		bus.info.id = id;
-		bus.info.name = candidate.label.isEmpty()
-			? (candidate.symbol.isEmpty() ? id : candidate.symbol) : candidate.label;
+		bus.info.name = busName.isEmpty() ? id : busName;
 		if (candidate.sidechainSplit)
 		{
-			bus.info.name += candidate.direction == bridge::BusDirection::Input
+			bus.info.name += input
 				? QStringLiteral(" sidechain") : QStringLiteral(" sidechain output");
 		}
 		bus.info.channels = channels;
@@ -729,21 +750,19 @@ void Lv2ControlBase::buildAudioBusesForProc(Lv2Proc& proc,
 		AutoLilvNode groupNode;
 		if (!group.uri.isEmpty())
 		{
-			groupNode.reset(lilv_new_uri(manager->world(), group.uri.toUtf8().constData()));
+			groupNode.reset(lilv_new_uri(world, group.uri.toUtf8().constData()));
 			if (groupNode)
 			{
-				group.symbol = firstString(
-					manager->findNodes(groupNode.get(), uris.lv2Symbol.get(), nullptr));
+				group.symbol = firstString(AutoLilvNodes(lilv_world_find_nodes(
+					world, groupNode.get(), uris.lv2Symbol.get(), nullptr)));
 				if (group.symbol.isEmpty()) { group.symbol = symbolFromUri(group.uri); }
-				group.label = firstString(
-					manager->findNodes(groupNode.get(), uris.rdfsLabel.get(), nullptr));
-				group.sidechain = lilv_world_ask(manager->world(), groupNode.get(),
+				group.label = firstString(AutoLilvNodes(lilv_world_find_nodes(
+					world, groupNode.get(), uris.rdfsLabel.get(), nullptr)));
+				group.sidechain = lilv_world_ask(world, groupNode.get(),
 					uris.pgSideChainOf.get(), nullptr);
-				group.forceDiscrete = groupNeedsDiscreteLayout(manager, uris, groupNode.get());
-				const auto elements = collectGroupElements(
-					manager, uris, groupNode.get());
-				group.elementByDesignation = elements.first;
-				group.elementsValid = elements.second;
+				collectGroupElements(world, uris, groupNode.get(),
+					group.elementByDesignation, group.elementsValid,
+					group.forceDiscrete);
 			}
 		}
 

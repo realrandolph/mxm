@@ -60,6 +60,8 @@ QWidget * LadspaWidgetFactory::createWidget(LadspaControl * ladspaControl, QWidg
 		LedCheckBox * toggle = new LedCheckBox(
 			name, parent, QString(), LedCheckBox::LedColor::Green, false);
 		toggle->setModel(ladspaControl->toggledModel());
+		toggle->setToolTip(name);
+		toggle->setAccessibleName(name);
 		layout->addWidget(toggle, 0, Qt::AlignLeft);
 
 		return widgetWithLayout;
@@ -68,10 +70,18 @@ QWidget * LadspaWidgetFactory::createWidget(LadspaControl * ladspaControl, QWidg
 	case BufferDataType::Integer:
 	case BufferDataType::Enum:
 	case BufferDataType::Floating:
-		return new BarModelEditor(name, ladspaControl->knobModel(), parent);
+	{
+		auto* bar = new BarModelEditor(name, ladspaControl->knobModel(), parent);
+		bar->setAccessibleName(name);
+		return bar;
+	}
 
 	case BufferDataType::Time:
-		return new TempoSyncBarModelEditor(name, ladspaControl->tempoSyncKnobModel(), parent);
+	{
+		auto* bar = new TempoSyncBarModelEditor(name, ladspaControl->tempoSyncKnobModel(), parent);
+		bar->setAccessibleName(name);
+		return bar;
+	}
 
 	default:
 		return new QLabel(QObject::tr("%1 (unsupported)").arg(name), parent);

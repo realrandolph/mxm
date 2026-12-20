@@ -53,6 +53,12 @@ public:
 		bool isInstrument = false;
 	};
 
+	struct FailedModule
+	{
+		std::string modulePath;
+		QString reason;
+	};
+
 	//! Returns the process-wide singleton.
 	static Vst3Manager& instance();
 
@@ -61,20 +67,28 @@ public:
 	//! descriptor list (and any pointers into it) remains stable).
 	void discover();
 
+	//! Force a fresh scan across all canonical VST3 search paths.
+	void rediscover();
+
 	//! Discovered descriptors (instrument + effect classes).
 	const std::vector<Descriptor>& descriptors() const { return m_descriptors; }
+
+	//! Modules that failed to load during the latest scan.
+	const std::vector<FailedModule>& failedModules() const { return m_failedModules; }
 
 	//! Create a fresh adapter instance for the given descriptor.
 	std::unique_ptr<bridge::IPlugin> createPlugin(const Descriptor& desc) const;
 
 private:
-	Vst3Manager() = default;
+	Vst3Manager();
 
+	void discoverLocked();
 	void discoverPath(const std::string& path);
 	void discoverPathOrDirectory(const std::string& path);
 
 	std::mutex m_mutex;
 	std::vector<Descriptor> m_descriptors;
+	std::vector<FailedModule> m_failedModules;
 	bool m_discovered = false;
 };
 

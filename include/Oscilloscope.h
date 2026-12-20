@@ -1,12 +1,13 @@
 /*
- * Oscilloscope.h
+ * Oscilloscope.h - procedural glowing phosphor master oscilloscope
  *
  * Copyright (c) 2005-2008 Tobias Doerffel <tobydox/at/users.sourceforge.net>
- * 
+ * Copyright (c) 2026 MXM contributors
+ *
  * This file is part of MXM (Musica ex Machina), a fork of LMMS - https://lmms.io
  *
  * This program is free software; you can redistribute it and/or
- * modify it under the terms of"the GNU General Public
+ * modify it under the terms of the GNU General Public
  * License as published by the Free Software Foundation; either
  * version 2 of the License, or (at your option) any later version.
  *
@@ -19,14 +20,14 @@
  * License along with this program (see COPYING); if not, write to the
  * Free Software Foundation, Inc., 51 Franklin Street, Fifth Floor,
  * Boston, MA 02110-1301 USA.
- *
  */
 
 #ifndef MXM_GUI_OSCILLOSCOPE_H
 #define MXM_GUI_OSCILLOSCOPE_H
 
+#include <QColor>
+#include <QPointF>
 #include <QWidget>
-#include <QPixmap>
 
 #include "MxmTypes.h"
 
@@ -40,38 +41,38 @@ class SampleFrame;
 namespace mxm::gui
 {
 
-
 class Oscilloscope : public QWidget
 {
 	Q_OBJECT
 public:
-	Q_PROPERTY( QColor leftChannelColor READ leftChannelColor WRITE setLeftChannelColor )
-	Q_PROPERTY( QColor rightChannelColor READ rightChannelColor WRITE setRightChannelColor )
-	Q_PROPERTY( QColor otherChannelsColor READ otherChannelsColor WRITE setOtherChannelsColor )
-	Q_PROPERTY( QColor clippingColor READ clippingColor WRITE setClippingColor )
+	Q_PROPERTY(QColor leftChannelColor READ leftChannelColor WRITE setLeftChannelColor)
+	Q_PROPERTY(QColor rightChannelColor READ rightChannelColor WRITE setRightChannelColor)
+	Q_PROPERTY(QColor otherChannelsColor READ otherChannelsColor WRITE setOtherChannelsColor)
+	Q_PROPERTY(QColor clippingColor READ clippingColor WRITE setClippingColor)
 
-	Oscilloscope( QWidget * _parent );
+	explicit Oscilloscope(QWidget* parent);
 	~Oscilloscope() override;
 
-	void setActive( bool _active );
+	QSize sizeHint() const override { return {164, 46}; }
+	QSize minimumSizeHint() const override { return {128, 38}; }
 
-	QColor const & leftChannelColor() const;
-	void setLeftChannelColor(QColor const & leftChannelColor);
+	void setActive(bool active);
 
-	QColor const & rightChannelColor() const;
-	void setRightChannelColor(QColor const & rightChannelColor);
+	QColor const& leftChannelColor() const { return m_leftChannelColor; }
+	void setLeftChannelColor(QColor const& leftChannelColor) { m_leftChannelColor = leftChannelColor; }
 
-	QColor const & otherChannelsColor() const;
-	void setOtherChannelsColor(QColor const & otherChannelsColor);
+	QColor const& rightChannelColor() const { return m_rightChannelColor; }
+	void setRightChannelColor(QColor const& rightChannelColor) { m_rightChannelColor = rightChannelColor; }
 
-	QColor const & clippingColor() const;
-	void setClippingColor(QColor const & clippingColor);
+	QColor const& otherChannelsColor() const { return m_otherChannelsColor; }
+	void setOtherChannelsColor(QColor const& otherChannelsColor) { m_otherChannelsColor = otherChannelsColor; }
 
+	QColor const& clippingColor() const { return m_clippingColor; }
+	void setClippingColor(QColor const& clippingColor) { m_clippingColor = clippingColor; }
 
 protected:
-	void paintEvent( QPaintEvent * _pe ) override;
-	void mousePressEvent( QMouseEvent * _me ) override;
-
+	void paintEvent(QPaintEvent* pe) override;
+	void mousePressEvent(QMouseEvent* me) override;
 
 protected slots:
 	void updateFromEngine();
@@ -79,10 +80,7 @@ protected slots:
 private:
 	bool clips(float level) const;
 
-private:
-	QPixmap m_background;
-	QPointF * m_points;
-
+	QPointF* m_points;
 	SampleFrame* m_buffer;
 	bool m_active;
 
@@ -90,8 +88,7 @@ private:
 	QColor m_rightChannelColor;
 	QColor m_otherChannelsColor;
 	QColor m_clippingColor;
-} ;
-
+};
 
 } // namespace mxm::gui
 

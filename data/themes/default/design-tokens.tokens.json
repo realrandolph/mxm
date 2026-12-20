@@ -1,0 +1,215 @@
+{
+  "$schema": "https://design-tokens.github.io/community-group/format/",
+  "$description": "MXM Neo-Machina Design System tokens in W3C Design Tokens Community Group (DTCG) format. Authoritative specification paired with include/UiTheme.h and data/themes/default/style.css.",
+  "color": {
+    "surface": {
+      "$type": "color",
+      "void": {
+        "$value": "#0A0C11",
+        "$description": "Deepest viewport recess (MDI canvas, meter wells, track gutters)."
+      },
+      "recessed": {
+        "$value": "#10141C",
+        "$description": "Inset inputs, tree/list surfaces, recessed control wells."
+      },
+      "chassis": {
+        "$value": "#161B24",
+        "$description": "Primary workstation panel and window chassis."
+      },
+      "surface": {
+        "$value": "#1D2430",
+        "$description": "Interactive cards, buttons, and grouped headers."
+      },
+      "elevated": {
+        "$value": "#242D3C",
+        "$description": "Raised toolbars, menus, and active surfaces."
+      },
+      "hover": {
+        "$value": "#2C374A",
+        "$description": "Pointer hover elevation step."
+      },
+      "hairline": {
+        "$value": "#283344",
+        "$description": "Subtle structural 1px divider."
+      },
+      "hairlineBright": {
+        "$value": "#3B4B64",
+        "$description": "Emphasized structural edge and idle control outline."
+      }
+    },
+    "text": {
+      "$type": "color",
+      "primary": {
+        "$value": "#E2EAF5",
+        "$description": "Primary labels, titles, and numeric readouts (WCAG AAA >= 7:1 on chassis)."
+      },
+      "secondary": {
+        "$value": "#8F9DB2",
+        "$description": "Secondary metadata, units, and micro-legends (WCAG AA >= 4.5:1 on chassis)."
+      },
+      "muted": {
+        "$value": "#556275",
+        "$description": "Disabled controls and inactive ghost annotations."
+      }
+    },
+    "accent": {
+      "$type": "color",
+      "neonCyan": {
+        "$value": "#2EE6D6",
+        "$description": "Primary interactive selection & active signal path."
+      },
+      "focusCyan": {
+        "$value": "#6CF5EA",
+        "$description": "High-luminance keyboard focus ring."
+      },
+      "neonMagenta": {
+        "$value": "#FF2D78",
+        "$description": "Expressive modulation / pitch-bend secondary highlight."
+      },
+      "bebopAmber": {
+        "$value": "#F5A623",
+        "$description": "Warnings, attention states, and independent LFE channel telemetry."
+      },
+      "synthViolet": {
+        "$value": "#9B5CFF",
+        "$description": "Automation curves and overhead 3D elevation (Z / TML / TMR) channels."
+      },
+      "phosphorGreen": {
+        "$value": "#1EE68C",
+        "$description": "Nominal active/enabled audio state and ear-level surround bed."
+      },
+      "signalRed": {
+        "$value": "#FF3355",
+        "$description": "Record-armed and live capture state."
+      },
+      "errorCrimson": {
+        "$value": "#FF5C77",
+        "$description": "Validation failures, missing assets, and scan errors."
+      },
+      "mutedSlate": {
+        "$value": "#9AA6B8",
+        "$description": "Muted track/channel neutral slate paired with explicit MUTE icon/text."
+      },
+      "bypassSteel": {
+        "$value": "#7D8A9E",
+        "$description": "Bypassed processor state paired with BYP label and unlit diode cue."
+      }
+    },
+    "semantic": {
+      "$type": "color",
+      "$description": "Application state roles. No two conflicting states share the same accent; every state is paired with a non-color visual/text cue for CVD and grayscale legibility.",
+      "selection": {
+        "$value": "{color.accent.neonCyan}",
+        "$description": "Selected tracks, clips, notes, and active list rows.",
+        "$extensions": {
+          "mxm": {
+            "nonColorCue": "▸ / 2px left accent bar + bold label",
+            "minContrastOnChassis": 3.0
+          }
+        }
+      },
+      "focus": {
+        "$value": "{color.accent.focusCyan}",
+        "$description": "Keyboard-focused input, control, or editor window.",
+        "$extensions": {
+          "mxm": {
+            "nonColorCue": "◎ / crisp 1px focus frame distinct from hover",
+            "minContrastOnChassis": 3.0
+          }
+        }
+      },
+      "active": {
+        "$value": "{color.accent.phosphorGreen}",
+        "$description": "Enabled DSP effect, active playback, and nominal telemetry.",
+        "$extensions": {
+          "mxm": {
+            "nonColorCue": "ON / lit diode with white specular core vs horizontal dash when OFF",
+            "minContrastOnChassis": 3.0
+          }
+        }
+      },
+      "armed": {
+        "$value": "{color.accent.signalRed}",
+        "$description": "Record-armed track and active audio/MIDI recording.",
+        "$extensions": {
+          "mxm": {
+            "nonColorCue": "REC / ARMED explicit text badge",
+            "minContrastOnChassis": 3.0
+          }
+        }
+      },
+      "muted": {
+        "$value": "{color.accent.mutedSlate}",
+        "$description": "Muted track, folder, group, or mixer channel.",
+        "$extensions": {
+          "mxm": {
+            "nonColorCue": "MUTE / crossed speaker icon + checked [M] toggle",
+            "minContrastOnChassis": 3.0
+          }
+        }
+      },
+      "bypassed": {
+        "$value": "{color.accent.bypassSteel}",
+        "$description": "Bypassed effect or inactive processor chain.",
+        "$extensions": {
+          "mxm": {
+            "nonColorCue": "BYP / unlit hollow LED with horizontal bar",
+            "minContrastOnChassis": 3.0
+          }
+        }
+      },
+      "warning": {
+        "$value": "{color.accent.bebopAmber}",
+        "$description": "Non-fatal warnings, unmounted optional paths, headroom caution.",
+        "$extensions": {
+          "mxm": {
+            "nonColorCue": "WARN / explicit status text and icon",
+            "minContrastOnChassis": 3.0
+          }
+        }
+      },
+      "error": {
+        "$value": "{color.accent.errorCrimson}",
+        "$description": "Failed plugin scans, blocked modules, or hard clip/fault states.",
+        "$extensions": {
+          "mxm": {
+            "nonColorCue": "ERR / explicit Failed/Blocked status column text",
+            "minContrastOnChassis": 3.0
+          }
+        }
+      }
+    }
+  },
+  "dimension": {
+    "spacing": {
+      "$type": "dimension",
+      "xs": { "$value": "4px" },
+      "sm": { "$value": "6px" },
+      "md": { "$value": "10px" },
+      "lg": { "$value": "16px" }
+    },
+    "controlHeight": {
+      "$type": "dimension",
+      "compact": { "$value": "22px" },
+      "default": { "$value": "26px" }
+    },
+    "fontSize": {
+      "$type": "dimension",
+      "micro": { "$value": "9px", "$description": "Tracked uppercase cockpit micro-legends." },
+      "caption": { "$value": "11px", "$description": "Secondary metadata, status bar, filter controls." },
+      "body": { "$value": "12px", "$description": "Primary control labels and list entries." },
+      "title": { "$value": "14px", "$description": "Window headers and section headings." }
+    }
+  },
+  "fontFamily": {
+    "$type": "fontFamily",
+    "ui": {
+      "$value": ["Inter", "Segoe UI", "Noto Sans", "sans-serif"],
+      "$description": "Primary interface sans-serif hierarchy."
+    },
+    "tabularMono": {
+      "$value": ["JetBrains Mono", "Fira Code", "monospace"],
+      "$description": "Fixed-width tabular digits for zero-jitter BPM, time, dB, and X/Y/Z/LFE readouts."
+    }
+  }
+}

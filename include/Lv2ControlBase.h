@@ -92,6 +92,7 @@ public:
 	void init(Model* meAsModel);
 
 	const LilvPlugin* getPlugin() const { return m_plugin; }
+	LilvWorld* world() const { return m_world.get(); }
 
 	Lv2Proc *control(std::size_t idx)
 	{
@@ -135,6 +136,12 @@ public:
 	{
 		m_uiCloseCallback = std::move(callback);
 	}
+
+	//! Fan out a native-UI control write across every backing LV2 processor
+	//! instance (including duplicated-mono pairs) via the authoritative host models.
+	bool setUiControlValueAll(uint32_t port, float value);
+	//! Fan out a native-UI atom/patch event across every backing LV2 processor instance.
+	bool enqueueUiEventAll(uint32_t port, uint32_t size, uint32_t protocol, const void* buffer);
 
 protected:
 	/*
@@ -185,6 +192,8 @@ private:
 	void copyModelsToLmms() const;
 	void run(f_cnt_t frames);
 
+	//! Keeps the LilvWorld owning m_plugin alive across manager rescans.
+	std::shared_ptr<LilvWorld> m_world;
 	std::vector<std::unique_ptr<Lv2Proc>> m_procs;
 	std::vector<AudioBus> m_inputBuses;
 	std::vector<AudioBus> m_outputBuses;

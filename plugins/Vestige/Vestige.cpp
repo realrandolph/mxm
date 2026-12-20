@@ -25,19 +25,15 @@
 
 #include "Vestige.h"
 
-#include <QAction>
 #include <QDomDocument>
 #include <QDomElement>
 #include <QDropEvent>
 #include <QFileInfo>
-#include <QMenu>
-#include <QPainter>
 #include <QPushButton>
-#include <QSharedPointer>
 #include <QStringList>
-#include <QVector>
-#include <QtGlobal>
+#include <QVBoxLayout>
 #include <memory>
+#include <utility>
 
 #include "AudioEngine.h"
 #include "Clipboard.h"
@@ -46,23 +42,18 @@
 #include "Engine.h"
 #include "Mixer.h"
 #include "FileDialog.h"
-#include "FontHelper.h"
-#include "GuiApplication.h"
 #include "InstrumentPlayHandle.h"
 #include "InstrumentTrack.h"
-#include "MainWindow.h"
 #include "MxmPluginBridge.h"
 #include "PathUtil.h"
-#include "PixmapButton.h"
-#include "PluginBusRouting.h"
 #include "PluginBusRoutingView.h"
+#include "PluginParameterPanel.h"
 #include "Song.h"
 #include "StringPairDrag.h"
-#include "SubWindow.h"
-#include "TextFloat.h"
 #include "Vst2ParameterView.h"
 #include "Vst2Plugin.h"
 #include "VstPlugin.h"
+#include "VstSubPluginFeatures.h"
 
 namespace mxm
 {
@@ -74,7 +65,7 @@ extern "C"
 Plugin::Descriptor Q_DECL_EXPORT  vestige_plugin_descriptor =
 {
 	MXM_STRINGIFY( PLUGIN_NAME ),
-	"VeSTige",
+	"VST2",
 	QT_TRANSLATE_NOOP( "PluginBrowser",
 			"VST-host for using VST(i)-plugins within MXM" ),
 	"Tobias Doerffel <tobydox/at/users.sf.net>",
@@ -90,80 +81,49 @@ Plugin::Descriptor Q_DECL_EXPORT  vestige_plugin_descriptor =
 		"so",
 #	endif
 #endif
-	nullptr,
+	new VstSubPluginFeatures( Plugin::Type::Instrument )
 } ;
 
 }
 
-namespace gui
+namespace
 {
 
+thread_local bool s_suppressNativeEditorShow = false;
 
-class vstSubWin : public SubWindow
+struct ScopedNativeEditorSuppression
 {
-public:
-	vstSubWin( QWidget * _parent ) :
-		SubWindow( _parent )
+	ScopedNativeEditorSuppression() : m_previous(s_suppressNativeEditorShow)
 	{
-		setAttribute(Qt::WA_DeleteOnClose, false);
-		setWindowFlag(Qt::WindowMaximizeButtonHint, false);
-		setDetachable(false);
+		s_suppressNativeEditorShow = true;
 	}
-
-	~vstSubWin() override = default;
-
-	void closeEvent( QCloseEvent * e ) override
+	~ScopedNativeEditorSuppression()
 	{
-		// ignore close-events - for some reason otherwise the VST GUI
-		// remains hidden when re-opening
-		hide();
-		e->ignore();
+		s_suppressNativeEditorShow = m_previous;
 	}
+	bool m_previous;
 };
 
-
-} // namespace gui
-
-
-class VstInstrumentPlugin : public VstPlugin
-{
-public:
-	using VstPlugin::VstPlugin;
-
-	void createUI( QWidget *parent ) override
-	{
-		Q_UNUSED(parent);
-		if ( !hasEditor() ) {
-			return;
-		}
-		if ( embedMethod() != "none" ) {
-			m_pluginSubWindow.reset(new gui::vstSubWin( gui::getGUI()->mainWindow()->workspace() ));
-			VstPlugin::createUI( m_pluginSubWindow.get() );
-			m_pluginSubWindow->setWidget(pluginWidget());
-		} else {
-			VstPlugin::createUI( nullptr );
-		}
-	}
-
-	/// Overwrite editor() to return the sub window instead of the embed widget
-	/// itself. This makes toggleUI() and related functions toggle the
-	/// sub window's visibility.
-	QWidget* editor() override
-	{
-		return m_pluginSubWindow.get();
-	}
-private:
-	std::unique_ptr<QMdiSubWindow> m_pluginSubWindow;
-};
+} // namespace
 
 
-
-VestigeInstrument::VestigeInstrument( InstrumentTrack * _instrument_track ) :
-	Instrument(_instrument_track, &vestige_plugin_descriptor, nullptr, Flag::IsSingleStreamed | Flag::IsMidiBased)
+VestigeInstrument::VestigeInstrument( InstrumentTrack * _instrument_track,
+	const Plugin::Descriptor::SubPluginFeatures::Key * _key ) :
+	Instrument(_instrument_track, &vestige_plugin_descriptor, _key, Flag::IsSingleStreamed | Flag::IsMidiBased)
 {
 	// now we need a play-handle which cares for calling play()
 	auto iph = new InstrumentPlayHandle(this, _instrument_track);
 	Engine::audioEngine()->addPlayHandle( iph );
+
+	if( _key != nullptr )
+	{
+		const QString file = _key->attributes.value( QStringLiteral("file") );
+		if( !file.isEmpty() )
+		{
+			ScopedNativeEditorSuppression suppress;
+			loadFile( file );
+		}
+	}
 }
 
 
@@ -189,7 +149,14 @@ void VestigeInstrument::loadSettings( const QDomElement & _this )
 		return;
 	}
 
-	loadFile( plugin );
+	{
+		ScopedNativeEditorSuppression suppress;
+		if( m_bridge == nullptr
+			|| m_pluginDLL != PathUtil::toShortestRelative( plugin ) )
+		{
+			loadFile( plugin );
+		}
+	}
 
 	{
 		QMutexLocker lock( &m_pluginMutex );
@@ -273,46 +240,29 @@ void VestigeInstrument::loadFile( const QString & _file )
 	closePlugin();
 	m_pluginDLL = relative;
 
-	gui::TextFloat * tf = nullptr;
-	if( gui::getGUI() != nullptr )
-	{
-		tf = gui::TextFloat::displayMessage(
-				tr( "Loading plugin" ),
-				tr( "Please wait while loading the VST plugin..." ),
-				PLUGIN_NAME::getIconPixmap( "logo", 24, 24 ), 0 );
-	}
-
 	{
 		QMutexLocker lock( &m_pluginMutex );
-		auto plugin = QSharedPointer<VstPlugin>( new VstInstrumentPlugin( m_pluginDLL ) );
-		if( plugin->failed() )
+		const Vst2LoadOptions options{ tr( "Loading plugin" ),
+			tr( "Please wait while loading the VST plugin..." ) };
+		const Vst2LoadStatus status = loadVst2Bridge( this, m_pluginDLL,
+			m_bridge, m_vst2, options );
+		if( status != Vst2LoadStatus::Loaded )
 		{
-			collectErrorForUI( VstPlugin::tr( "The VST plugin %1 could not be loaded." )
-				.arg( m_pluginDLL ) );
 			m_pluginDLL.clear();
-			delete tf;
+			lock.unlock();
+			emit dataChanged();
 			return;
 		}
 
-		m_bridge = std::make_unique<MxmPluginBridge>( this,
-			std::make_unique<Vst2Plugin>( plugin ) );
-		m_vst2 = static_cast<Vst2Plugin*>( m_bridge->plugin() );
-		m_bridge->init();
-		if( !m_bridge->isValid() )
+		VstPlugin* plugin = vstPlugin();
+		if( !( instrumentTrack() != nullptr && instrumentTrack()->isPreviewMode() )
+			&& !s_suppressNativeEditorShow )
 		{
-			m_bridge.reset();
-			m_vst2 = nullptr;
-			collectErrorForUI( VstPlugin::tr( "The VST plugin %1 could not be loaded." )
-				.arg( m_pluginDLL ) );
-			m_pluginDLL.clear();
-			delete tf;
-			return;
-		}
-
-		if( !( instrumentTrack() != nullptr && instrumentTrack()->isPreviewMode() ) )
-		{
-			plugin->createUI( nullptr );
 			plugin->showUI();
+		}
+		else if( s_suppressNativeEditorShow )
+		{
+			plugin->hideUI();
 		}
 
 		if( setChannelName )
@@ -328,7 +278,6 @@ void VestigeInstrument::loadFile( const QString & _file )
 		mixer->refreshPluginBusRoutes();
 	}
 	emit dataChanged();
-	delete tf;
 }
 
 
@@ -379,38 +328,23 @@ bool VestigeInstrument::handleMidiEvent( const MidiEvent& event, const TimePos& 
 
 void VestigeInstrument::closePlugin( void )
 {
-	QMutexLocker lock( &m_pluginMutex );
-	m_bridge.reset();
-	m_vst2 = nullptr;
-	updateBridgeOutputBus();
-	if( auto* mixer = Engine::mixer() )
+	std::unique_ptr<MxmPluginBridge> oldBridge;
 	{
-		mixer->refreshPluginBusRoutes();
+		QMutexLocker lock( &m_pluginMutex );
+		oldBridge = std::move( m_bridge );
+		m_vst2 = nullptr;
+		updateBridgeOutputBus();
+		if( auto* mixer = Engine::mixer() )
+		{
+			mixer->refreshPluginBusRoutes();
+		}
 	}
-}
-
-
-
-
-VstPlugin* VestigeInstrument::vstPlugin() const
-{
-	return m_vst2 != nullptr ? m_vst2->vstPlugin() : nullptr;
-}
-
-
-
-
-auto VestigeInstrument::pluginBridge() -> MxmPluginBridge*
-{
-	return m_bridge.get();
-}
-
-
-
-
-auto VestigeInstrument::pluginBridge() const -> const MxmPluginBridge*
-{
-	return m_bridge.get();
+	// Clear attached views while the old bridge and its parameter models are
+	// still alive, then let oldBridge destroy the models safely.
+	if( oldBridge != nullptr )
+	{
+		emit dataChanged();
+	}
 }
 
 
@@ -427,112 +361,45 @@ namespace gui
 
 VestigeInstrumentView::VestigeInstrumentView( Instrument * _instrument,
 							QWidget * _parent ) :
-	InstrumentViewFixedSize( _instrument, _parent ),
-	m_vi( castModel<VestigeInstrument>() ),
-	lastPosInMenu( 0 )
+	InstrumentView( _instrument, _parent ),
+	m_vi( castModel<VestigeInstrument>() )
 {
-	m_openPluginButton = new PixmapButton( this, "" );
-	m_openPluginButton->setCheckable( false );
-	m_openPluginButton->setCursor( Qt::PointingHandCursor );
-	m_openPluginButton->move( 216, 81 );
-	m_openPluginButton->setActiveGraphic( PLUGIN_NAME::getIconPixmap(
-							"select_file_active" ) );
-	m_openPluginButton->setInactiveGraphic( PLUGIN_NAME::getIconPixmap(
-							"select_file" ) );
-	connect( m_openPluginButton, SIGNAL( clicked() ), this,
-						SLOT( openPlugin() ) );
-	m_openPluginButton->setToolTip(tr("Open VST plugin"));
+	setAutoFillBackground( true );
 
-	m_openPresetButton = new PixmapButton( this, "" );
-	m_openPresetButton->setCheckable( false );
-	m_openPresetButton->setCursor( Qt::PointingHandCursor );
-	m_openPresetButton->move( 200, 224 );
-	m_openPresetButton->setActiveGraphic( embed::getIconPixmap(
-							"project_open", 20, 20 ) );
-	m_openPresetButton->setInactiveGraphic( embed::getIconPixmap(
-							"project_open", 20, 20 ) );
-	connect( m_openPresetButton, SIGNAL( clicked() ), this,
-						SLOT( openPreset() ) );
-	m_openPresetButton->setToolTip(tr("Open VST plugin preset"));
+	auto* rootLayout = new QVBoxLayout( this );
+	rootLayout->setContentsMargins( 0, 0, 0, 0 );
+	rootLayout->setSpacing( 0 );
 
+	m_panel = new PluginParameterPanel( this );
+	rootLayout->addWidget( m_panel, 1 );
 
-	m_rolLPresetButton = new QPushButton(this);
-	m_rolLPresetButton->setObjectName("btn-stepper-left");
-	m_rolLPresetButton->setCursor(Qt::PointingHandCursor);
-	m_rolLPresetButton->move( 190, 201 );
-	connect( m_rolLPresetButton, SIGNAL( clicked() ), this,
-						SLOT( previousProgram() ) );
-	m_rolLPresetButton->setToolTip(tr("Previous (-)"));
-
-	m_rolLPresetButton->setShortcut( Qt::Key_Minus );
-
-
-	m_savePresetButton = new PixmapButton( this, "" );
-	m_savePresetButton->setCheckable( false );
-	m_savePresetButton->setCursor( Qt::PointingHandCursor );
-	m_savePresetButton->move( 224, 224 );
-	m_savePresetButton->setActiveGraphic( embed::getIconPixmap(
-							"project_save", 20, 20  ) );
-	m_savePresetButton->setInactiveGraphic( embed::getIconPixmap(
-							"project_save", 20, 20  ) );
-	connect( m_savePresetButton, SIGNAL( clicked() ), this,
-						SLOT( savePreset() ) );
-	m_savePresetButton->setToolTip(tr("Save preset"));
-
-
-	m_rolRPresetButton = new QPushButton(this);
-	m_rolRPresetButton->setObjectName("btn-stepper-right");
-	m_rolRPresetButton->setCursor(Qt::PointingHandCursor);
-	m_rolRPresetButton->move( 209, 201 );
-	connect( m_rolRPresetButton, SIGNAL( clicked() ), this,
-						SLOT( nextProgram() ) );
-	m_rolRPresetButton->setToolTip(tr("Next (+)"));
-
-	m_rolRPresetButton->setShortcut( Qt::Key_Plus );
-
-
-	m_selPresetButton = new QPushButton(this);
-	m_selPresetButton->setObjectName("btn-stepper-down");
-	m_selPresetButton->setCursor(Qt::PointingHandCursor);
-	m_selPresetButton->move(228, 201);
-
-	auto menu = new QMenu;
-
-	connect( menu, SIGNAL( aboutToShow() ), this, SLOT( updateMenu() ) );
-
-	m_selPresetButton->setMenu(menu);
-
-	m_toggleGUIButton = new QPushButton( tr( "Show/hide GUI" ), this );
-	m_toggleGUIButton->setGeometry( 20, 130, 200, 24 );
+	m_toggleGUIButton = PluginParameterPanel::createHeaderButton(
+		tr( "Show GUI" ), this,
+		tr( "Open or close the plugin's native editor window" ),
+		tr( "Toggle native plugin GUI" ) );
 	m_toggleGUIButton->setIcon( embed::getIconPixmap( "zoom" ) );
-	m_toggleGUIButton->setFont(adjustedToPixelSize(m_toggleGUIButton->font(), LARGE_FONT_SIZE));
-	connect( m_toggleGUIButton, SIGNAL( clicked() ), this,
-							SLOT( toggleGUI() ) );
+	connect( m_toggleGUIButton, &QPushButton::clicked, this, &VestigeInstrumentView::toggleGUI );
+	m_panel->headerLayout()->addWidget( m_toggleGUIButton, 0 );
 
-	auto note_off_all_btn = new QPushButton(tr("Turn off all "
-											   "notes"),
-		this);
-	note_off_all_btn->setGeometry( 20, 160, 200, 24 );
-	note_off_all_btn->setIcon( embed::getIconPixmap( "stop" ) );
-	note_off_all_btn->setFont(adjustedToPixelSize(note_off_all_btn->font(), LARGE_FONT_SIZE));
-	connect( note_off_all_btn, SIGNAL( clicked() ), this,
-							SLOT( noteOffAll() ) );
+	m_routingButton = PluginParameterPanel::createHeaderButton(
+		tr( "Routing..." ), this,
+		tr( "Configure plugin audio bus routing" ),
+		tr( "Plugin bus routing" ) );
+	connect( m_routingButton, &QPushButton::clicked, this, &VestigeInstrumentView::showRouting );
+	m_panel->headerLayout()->addWidget( m_routingButton, 0 );
 
-	m_routingButton = new QPushButton( tr( "Plugin bus routing..." ), this );
-	m_routingButton->setGeometry( 20, 190, 200, 24 );
-	connect( m_routingButton, SIGNAL( clicked() ), this,
-							SLOT( showRouting() ) );
+	m_presetBar = new Vst2PresetBar(
+		Vst2PresetBar::Options{ /*showOpenPlugin=*/true, /*showPanic=*/true, /*preferVendorPrefix=*/false },
+		this );
+	connect( m_presetBar, &Vst2PresetBar::openPluginRequested, this, &VestigeInstrumentView::openPlugin );
+	connect( m_presetBar, &Vst2PresetBar::panicRequested, this, &VestigeInstrumentView::noteOffAll );
+	m_panel->addSubHeaderWidget( m_presetBar );
 
-	auto* parameters = new QPushButton( tr( "Plugin parameters..." ), this );
-	parameters->setGeometry( 20, 220, 200, 24 );
-	connect( parameters, &QPushButton::clicked, this, [this]
+	if( m_vi != nullptr )
 	{
-		if( m_vi != nullptr && m_vi->bridge() )
-		{
-			(new Vst2ParameterView( m_vi->bridge().get(), this ))->show();
-		}
-	});
-
+		connect( m_vi, &Model::dataChanged, this, &VestigeInstrumentView::syncPluginView );
+	}
+	syncPluginView();
 	setAcceptDrops( true );
 }
 
@@ -548,22 +415,44 @@ void VestigeInstrumentView::showRouting( void )
 }
 
 
-void VestigeInstrumentView::updateMenu( void )
+void VestigeInstrumentView::modelChanged()
 {
-	if( m_vi == nullptr ) { return; }
-
-	populateVst2ProgramMenu( m_selPresetButton->menu(), m_vi->vstPlugin(),
-		lastPosInMenu, this, [this]( int index )
-		{
-			lastPosInMenu = index;
-			if( Vst2Plugin* vst2 = m_vi->vst2Plugin() ) { vst2->setProgram( index ); }
-		} );
+	if( m_vi != nullptr )
+	{
+		disconnect( m_vi, &Model::dataChanged, this, &VestigeInstrumentView::syncPluginView );
+	}
+	m_vi = castModel<VestigeInstrument>();
+	if( m_vi != nullptr )
+	{
+		connect( m_vi, &Model::dataChanged, this, &VestigeInstrumentView::syncPluginView );
+	}
+	syncPluginView();
 }
 
 
-void VestigeInstrumentView::modelChanged()
+void VestigeInstrumentView::syncPluginView()
 {
-	m_vi = castModel<VestigeInstrument>();
+	MxmPluginBridge* bridge = ( m_vi != nullptr ) ? m_vi->bridge().get() : nullptr;
+	if( m_panel != nullptr )
+	{
+		m_panel->setBridge( bridge, tr( "Open or drop a VST2 plugin to access its controls." ) );
+	}
+	updatePluginMetadata();
+}
+
+
+void VestigeInstrumentView::updatePluginMetadata()
+{
+	Vst2Plugin* vst2 = ( m_vi != nullptr ) ? m_vi->vst2Plugin() : nullptr;
+	VstPlugin* plugin = ( m_vi != nullptr ) ? m_vi->vstPlugin() : nullptr;
+	const bool loaded = ( plugin != nullptr );
+
+	if( m_toggleGUIButton )
+	{
+		m_toggleGUIButton->setEnabled( loaded && plugin->hasEditorFlag() );
+	}
+	if( m_routingButton ) { m_routingButton->setEnabled( loaded ); }
+	if( m_presetBar ) { m_presetBar->setPlugin( vst2 ); }
 }
 
 
@@ -606,49 +495,6 @@ void VestigeInstrumentView::openPlugin()
 
 		m_vi->loadFile( ofd.selectedFiles()[0] );
 		Engine::audioEngine()->doneChangeInModel();
-		if( VstPlugin* plugin = m_vi->vstPlugin() )
-		{
-			if( plugin->pluginWidget() )
-			{
-				plugin->pluginWidget()->setWindowIcon( PLUGIN_NAME::getIconPixmap( "logo" ) );
-			}
-		}
-	}
-}
-
-
-void VestigeInstrumentView::openPreset()
-{
-	if( Vst2Plugin* vst2 = m_vi->vst2Plugin() )
-	{
-		vst2->openPreset();
-	}
-}
-
-
-void VestigeInstrumentView::savePreset()
-{
-	if( Vst2Plugin* vst2 = m_vi->vst2Plugin() )
-	{
-		vst2->savePreset();
-	}
-}
-
-
-void VestigeInstrumentView::nextProgram()
-{
-	if( Vst2Plugin* vst2 = m_vi->vst2Plugin() )
-	{
-		vst2->rotateProgram( 1 );
-	}
-}
-
-
-void VestigeInstrumentView::previousProgram()
-{
-	if( Vst2Plugin* vst2 = m_vi->vst2Plugin() )
-	{
-		vst2->rotateProgram( -1 );
 	}
 }
 
@@ -715,37 +561,6 @@ void VestigeInstrumentView::dropEvent( QDropEvent * _de )
 }
 
 
-void VestigeInstrumentView::paintEvent( QPaintEvent * )
-{
-	QPainter p( this );
-
-	static auto s_artwork = PLUGIN_NAME::getIconPixmap("artwork");
-	p.drawPixmap(0, 0, s_artwork);
-
-	VstPlugin* plugin = m_vi->vstPlugin();
-	QString plugin_name = ( plugin != nullptr ) ? plugin->name()
-				: tr( "No VST plugin loaded" );
-	QFont f = p.font();
-	f.setBold( true );
-	p.setFont(adjustedToPixelSize(f, DEFAULT_FONT_SIZE));
-	p.setPen( QColor( 255, 255, 255 ) );
-	p.drawText( 10, 100, plugin_name );
-
-	p.setPen( QColor( 50, 50, 50 ) );
-	p.drawText( 10, 211, tr( "Preset" ) );
-
-	if( plugin != nullptr )
-	{
-		p.setPen( QColor( 0, 0, 0 ) );
-		f.setBold( false );
-		p.setFont(adjustedToPixelSize(f, SMALL_FONT_SIZE));
-		p.drawText( 10, 114, tr( "by " ) + plugin->vendorString() );
-		p.setPen( QColor( 255, 255, 255 ) );
-		p.drawText( 10, 225, plugin->currentProgramName() );
-	}
-}
-
-
 } // namespace gui
 
 
@@ -753,9 +568,10 @@ extern "C"
 {
 
 // necessary for getting instance out of shared lib
-Q_DECL_EXPORT Plugin * mxm_plugin_main( Model *m, void * )
+Q_DECL_EXPORT Plugin * mxm_plugin_main( Model *m, void * _data )
 {
-	return new VestigeInstrument( static_cast<InstrumentTrack *>( m ) );
+	return new VestigeInstrument( static_cast<InstrumentTrack *>( m ),
+		static_cast<const Plugin::Descriptor::SubPluginFeatures::Key *>( _data ) );
 }
 
 }

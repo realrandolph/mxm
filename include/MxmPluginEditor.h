@@ -25,10 +25,15 @@
 #ifndef MXM_GUI_MXM_PLUGIN_EDITOR_H
 #define MXM_GUI_MXM_PLUGIN_EDITOR_H
 
+#include <functional>
+#include <vector>
 #include <QWidget>
 
 #include "MxmBridge.h"
 #include "mxm_export.h"
+#include "mxmconfig.h"
+
+class QTimer;
 
 namespace mxm
 {
@@ -62,6 +67,12 @@ public:
 	//! Show the window and attach the plugin editor.
 	void open();
 	bool isAttached() const { return m_attached; }
+	//! Install a periodic GUI-thread synchronization callback (e.g. MxmPluginBridge::syncGuiThread).
+	void setIdleSyncCallback(std::function<void()> callback);
+
+signals:
+	//! Emitted when the user or host closes this floating editor window.
+	void closed();
 
 protected:
 	void showEvent(QShowEvent* event) override;
@@ -71,12 +82,35 @@ protected:
 private:
 	void attach();
 	void detach();
+	void applyPluginSize(const QSize& logicalSize);
 
 	bridge::IPlugin* m_plugin;
 	QWidget* m_editorHost = nullptr;
+	QTimer* m_syncTimer = nullptr;
+	Q_DECL_UNUSED_MEMBER QTimer* m_x11Timer = nullptr;
+	Q_DECL_UNUSED_MEMBER std::vector<WId> m_embedBefore;
+	std::function<void()> m_idleSyncCallback;
+	Q_DECL_UNUSED_MEMBER int m_x11Tick = 0;
 	bool m_attached = false;
+	bool m_detachPending = false;
+	Q_DECL_UNUSED_MEMBER bool m_embedDone = false;
 	bool m_resizingFromPlugin = false;
 };
+
+namespace native
+{
+	void configureWindow(QWidget* window);
+	void showWindow(QWidget* window, QWidget* host);
+#if defined(MXM_HAVE_PLUGIN_EDITOR_X11) || defined(MXM_HAVE_LV2_UI)
+	void mapWindow(WId window, bool sync = false);
+	bool isAvailable();
+	QSize windowSize(WId window);
+	void resizeWindow(WId window, int width, int height);
+	QSize physicalToLogicalSize(const QWidget* widget, const QSize& physical);
+	QSize logicalToPhysicalSize(const QWidget* widget, const QSize& logical);
+	void flush();
+#endif
+}
 
 } // namespace gui
 } // namespace mxm

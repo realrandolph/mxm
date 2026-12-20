@@ -1,5 +1,5 @@
 /*
- * Vst2ParameterView.h - generic host controls for VST2 parameters
+ * Vst2ParameterView.h - VST2 program menu helper
  *
  * Copyright (c) 2026 Randolph Nimmer <dolf/at/dolfsdomain.com>
  *
@@ -27,34 +27,73 @@
 
 #include <functional>
 
-#include <QDialog>
+#include <QString>
+#include <QWidget>
 
 #include "vstbase_export.h"
 
+class QLabel;
 class QMenu;
 class QObject;
+class QPushButton;
+class QResizeEvent;
 
 namespace mxm
 {
 
-class MxmPluginBridge;
+class Vst2Plugin;
 class VstPlugin;
 
 //! Rebuilds a VST2 program selector menu and invokes @p onSelect with the chosen index.
 VSTBASE_EXPORT void populateVst2ProgramMenu(QMenu* menu, VstPlugin* plugin,
 	int currentIndex, QObject* parent, std::function<void(int)> onSelect);
 
-/**
- * A compact host-side control surface for the bridge's VST2 parameters.
- *
- * The knobs edit the authoritative automatable models, so they participate in
- * MXM automation exactly like the pre-bridge VeSTige controls did.
- */
-class VSTBASE_EXPORT Vst2ParameterView : public QDialog
+namespace gui
 {
+
+//! Shared preset/program control strip for VST2 instruments and effects.
+class VSTBASE_EXPORT Vst2PresetBar : public QWidget
+{
+	Q_OBJECT
 public:
-	explicit Vst2ParameterView(MxmPluginBridge* bridge, QWidget* parent = nullptr);
+	struct Options
+	{
+		bool showOpenPlugin = false;
+		bool showPanic = false;
+		bool preferVendorPrefix = false;
+	};
+
+	explicit Vst2PresetBar(Options options, QWidget* parent = nullptr);
+
+	void setPlugin(Vst2Plugin* vst2);
+	void refresh();
+
+signals:
+	void openPluginRequested();
+	void panicRequested();
+
+protected:
+	void resizeEvent(QResizeEvent* event) override;
+
+private:
+	void rebuildProgramMenu();
+	void updateElidedSummary();
+
+	Options m_options;
+	Vst2Plugin* m_vst2 = nullptr;
+	int m_lastMenuIndex = 0;
+	QString m_fullSummary;
+
+	QLabel* m_summaryLabel = nullptr;
+	QPushButton* m_prevButton = nullptr;
+	QPushButton* m_nextButton = nullptr;
+	QPushButton* m_selectButton = nullptr;
+	QPushButton* m_loadButton = nullptr;
+	QPushButton* m_saveButton = nullptr;
+	QPushButton* m_panicButton = nullptr;
 };
+
+} // namespace gui
 
 } // namespace mxm
 

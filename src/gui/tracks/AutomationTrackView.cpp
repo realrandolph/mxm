@@ -27,12 +27,16 @@
 
 #include <QAction>
 #include <QContextMenuEvent>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QMenu>
 #include <QMouseEvent>
+#include <QSpacerItem>
+#include <QVBoxLayout>
 
 #include "AutomationTrack.h"
 #include "AutomatableModel.h"
+#include "ConfigManager.h"
 #include "embed.h"
 #include "Engine.h"
 #include "GuiApplication.h"
@@ -44,6 +48,7 @@
 #include "Song.h"
 #include "StringPairDrag.h"
 #include "TrackLabelButton.h"
+#include "UiTheme.h"
 
 namespace mxm::gui
 {
@@ -51,39 +56,61 @@ namespace mxm::gui
 AutomationTrackView::AutomationTrackView( AutomationTrack * _at, TrackContainerView* tcv ) :
 	TrackView( _at, tcv )
 {
-        setFixedHeight( 32 );
-		auto tlb = new TrackLabelButton(this, getTrackSettingsWidget());
-		tlb->setIcon(embed::getIconPixmap("automation_track"));
-		tlb->move(3, 1);
-		tlb->show();
+	const bool compact = ConfigManager::inst()->value("ui", "compacttrackbuttons").toInt() == 1;
+	const int gap = compact ? TRACK_CONTROL_GAP_COMPACT : TRACK_CONTROL_GAP;
 
-		m_recordButton = createRecordButton(_at, getTrackSettingsWidget(),
-			tr("Record automation"), tr("Arm this automation track for recording."),
-			[this] { updateRecordingControls(); });
-		m_recordButton->move(tlb->width() + 6, 6);
-		m_recordButton->show();
+	setFixedHeight( 32 );
+	auto tlb = new TrackLabelButton(this, getTrackSettingsWidget());
+	tlb->setIcon(embed::getIconPixmap("automation_track"));
+	tlb->show();
 
-		const int targetX = m_recordButton->x() + m_recordButton->width() + 4;
+	m_recordButton = createRecordButton(_at, getTrackSettingsWidget(),
+		tr("Record automation"), tr("Arm this automation track for recording."),
+		[this] { updateRecordingControls(); });
+	m_recordButton->setFixedSize(compact ? TRACK_RECORD_BUTTON_WIDTH_COMPACT : TRACK_RECORD_BUTTON_WIDTH, 18);
+	m_recordButton->show();
 
-		// A small knob bound to the assigned parameter shows its live value.
-		m_targetKnob = new Knob(KnobType::Small17, getTrackSettingsWidget(), tr("Assigned automation parameter"));
-		m_targetKnob->setFocusPolicy(Qt::NoFocus);
-		m_targetKnob->setAcceptDrops(false);
-		m_targetKnob->setAccessibleName(tr("Assigned automation parameter"));
-		m_targetKnob->move(targetX, qMax(0, (getTrackSettingsWidget()->height() - m_targetKnob->height()) / 2));
-		m_targetKnob->hide();
+	auto* targetSlot = new QWidget(getTrackSettingsWidget());
+	targetSlot->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+	targetSlot->setFixedHeight(29);
+	auto* targetLayout = new QHBoxLayout(targetSlot);
+	targetLayout->setContentsMargins(0, 0, 0, 0);
+	targetLayout->setSpacing(0);
 
-		m_targetHint = new QLabel(tr("Drop a\nparameter"), getTrackSettingsWidget());
-		m_targetHint->setAlignment(Qt::AlignCenter);
-		m_targetHint->setAcceptDrops(false);
-		m_targetHint->setStyleSheet("QLabel { color: palette(mid); font-size: 8px; }");
-		m_targetHint->setAccessibleName(tr("Automation target assignment hint"));
-		m_targetHint->setToolTip(tr("Hold %1 and drag an automatable parameter from any track or plugin onto this automation track to assign it.").arg(UI_COPY_KEY));
-		m_targetHint->setGeometry(targetX, 3,
-			qMax(0, getTrackSettingsWidget()->width() - targetX - 4), 24);
-		m_targetHint->show();
+	// A small knob bound to the assigned parameter shows its live value.
+	m_targetKnob = new Knob(KnobType::Small17, targetSlot, tr("Assigned automation parameter"));
+	m_targetKnob->setFocusPolicy(Qt::NoFocus);
+	m_targetKnob->setAcceptDrops(false);
+	m_targetKnob->setAccessibleName(tr("Assigned automation parameter"));
+	m_targetKnob->hide();
+	targetLayout->addWidget(m_targetKnob, 0, Qt::AlignCenter);
 
-		setModel(_at);
+	m_targetHint = new QLabel(tr("Drop a\nparameter"), targetSlot);
+	m_targetHint->setAlignment(Qt::AlignCenter);
+	m_targetHint->setAcceptDrops(false);
+	m_targetHint->setStyleSheet(QStringLiteral(
+		"QLabel { color: %1; font-size: %2px; background: transparent; }")
+		.arg(theme::cssColor(theme::textSecondary())).arg(theme::FontSizeMicro));
+	m_targetHint->setAccessibleName(tr("Automation target assignment hint"));
+	m_targetHint->setToolTip(tr("Hold %1 and drag an automatable parameter from any track or plugin onto this automation track to assign it.").arg(UI_COPY_KEY));
+	m_targetHint->show();
+	targetLayout->addWidget(m_targetHint, 1, Qt::AlignCenter);
+
+	auto* masterLayout = new QVBoxLayout(getTrackSettingsWidget());
+	masterLayout->setContentsMargins(TRACK_SETTINGS_LEFT_MARGIN, 1, TRACK_SETTINGS_LEFT_MARGIN, 0);
+	masterLayout->setSpacing(0);
+	auto* rowLayout = new QHBoxLayout();
+	rowLayout->setContentsMargins(0, 0, 0, 0);
+	rowLayout->setSpacing(0);
+	rowLayout->addWidget(tlb, 0, Qt::AlignVCenter);
+	rowLayout->addSpacing(gap);
+	rowLayout->addWidget(m_recordButton, 0, Qt::AlignVCenter);
+	rowLayout->addSpacing(gap);
+	rowLayout->addWidget(targetSlot, 1, Qt::AlignVCenter);
+	masterLayout->addLayout(rowLayout);
+	masterLayout->addSpacerItem(new QSpacerItem(0, 0, QSizePolicy::Minimum, QSizePolicy::Expanding));
+
+	setModel(_at);
 
 		connect(_at, &AutomationTrack::dataChanged, this, &AutomationTrackView::updateRecordingControls);
 		connect(getGUI()->mainWindow(), &MainWindow::periodicUpdate, this, &AutomationTrackView::updateRecordingControls);
@@ -210,8 +237,8 @@ void AutomationTrackView::updateTargetDisplay()
 	}
 	m_targetAssigned = hasTarget;
 
-	m_targetKnob->setVisible(canShowKnob);
-	m_targetHint->setVisible(!canShowKnob);
+	if (m_targetKnob->isVisible() != canShowKnob) { m_targetKnob->setVisible(canShowKnob); }
+	if (m_targetHint->isVisible() != !canShowKnob) { m_targetHint->setVisible(!canShowKnob); }
 
 	if (hasTarget)
 	{
@@ -230,13 +257,16 @@ void AutomationTrackView::updateTargetDisplay()
 		{
 			m_targetKnob->setAccessibleDescription(path);
 		}
-		m_targetHint->setText(tr("Assigned"));
-		m_targetHint->setToolTip(tip);
+		const QString assignedText = tr("Assigned");
+		if (m_targetHint->text() != assignedText) { m_targetHint->setText(assignedText); }
+		if (m_targetHint->toolTip() != tip) { m_targetHint->setToolTip(tip); }
 	}
 	else
 	{
-		m_targetHint->setText(tr("Drop a\nparameter"));
-		m_targetHint->setToolTip(tr("Hold %1 and drag an automatable parameter from any track or plugin onto this automation track to assign it.").arg(UI_COPY_KEY));
+		const QString dropText = tr("Drop a\nparameter");
+		const QString dropTip = tr("Hold %1 and drag an automatable parameter from any track or plugin onto this automation track to assign it.").arg(UI_COPY_KEY);
+		if (m_targetHint->text() != dropText) { m_targetHint->setText(dropText); }
+		if (m_targetHint->toolTip() != dropTip) { m_targetHint->setToolTip(dropTip); }
 	}
 }
 

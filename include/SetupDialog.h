@@ -32,12 +32,13 @@
 #include "AudioDeviceSetupWidget.h"
 #include "MidiClient.h"
 #include "MidiSetupWidget.h"
+#include "WorkstationPaths.h"
 
 
 class QCheckBox;
 class QComboBox;
 class QLabel;
-class QLineEdit;
+class QListWidget;
 class QSlider;
 
 
@@ -61,7 +62,7 @@ public:
 		PathsSettings
 	};
 
-	SetupDialog(ConfigTab tab_to_open = ConfigTab::GeneralSettings);
+	explicit SetupDialog(ConfigTab tab_to_open = ConfigTab::GeneralSettings, QWidget* parent = nullptr);
 	~SetupDialog() override;
 
 
@@ -70,36 +71,10 @@ protected slots:
 
 
 private slots:
-	// General settings widget.
-	void toggleTooltips(bool enabled);
-	void toggleDisplayWaveform(bool enabled);
-	void toggleNoteLabels(bool enabled);
-	void toggleShowFaderTicks(bool enabled);
-	void toggleCompactTrackButtons(bool enabled);
-	void toggleOneInstrumentTrackWindow(bool enabled);
-	void toggleSideBarOnRight(bool enabled);
-	void toggleLetPreviewsFinish(bool enabled);
-	void toggleSoloLegacyBehavior(bool enabled);
-	void toggleTrackDeletionWarning(bool enabled);
-	void toggleMixerChannelDeletionWarning(bool enabled);
-	void toggleMMPZ(bool enabled);
-	void toggleDisableBackup(bool enabled);
-	void toggleOpenLastProject(bool enabled);
-	void detachBehaviorChanged();
-	void loopMarkerModeChanged();
-	void setLanguage(int lang);
-
 	// Performance settings widget.
 	void setAutoSaveInterval(int time);
 	void resetAutoSave();
 	void toggleAutoSave(bool enabled);
-	void toggleRunningAutoSave(bool enabled);
-	void toggleSmoothScroll(bool enabled);
-	void toggleAnimateAFP(bool enabled);
-	void vstEmbedMethodChanged();
-	void toggleVSTAlwaysOnTop(bool en);
-	void toggleDisableAutoQuit(bool enabled);
-	void toggleMixSanitization(bool enabled);
 
 	// Audio settings widget.
 	void audioInterfaceChanged(const QString & driver);
@@ -109,25 +84,6 @@ private slots:
 
 	// MIDI settings widget.
 	void midiInterfaceChanged(const QString & driver);
-	void toggleMidiAutoQuantization(bool enabled);
-
-	// Paths settings widget.
-	void openWorkingDir();
-	void setWorkingDir(const QString & workingDir);
-	void openVSTDir();
-	void setVSTDir(const QString & vstDir);
-	void openLADSPADir();
-	void setLADSPADir(const QString & ladspaDir);
-	void openSF2Dir();
-	void setSF2Dir(const QString & sf2Dir);
-	void openSF2File();
-	void setSF2File(const QString & sf2File);
-	void openGIGDir();
-	void setGIGDir(const QString & gigDir);
-	void openThemeDir();
-	void setThemeDir(const QString & themeDir);
-	void openBackgroundPicFile();
-	void setBackgroundPicFile(const QString & backgroundPicFile);
 
 	void showRestartWarning();
 
@@ -150,13 +106,9 @@ private:
 	bool m_disableBackup;
 	bool m_openLastProject;
 	QString m_detachBehavior;
-	QComboBox* m_detachBehaviorComboBox;
 	QString m_loopMarkerMode;
-	QComboBox* m_loopMarkerComboBox;
 	QString m_autoScroll;
-	QComboBox* m_autoScrollComboBox;
 	QString m_lang;
-	QStringList m_languages;
 
 	// Performance settings widgets.
 	int m_saveInterval;
@@ -168,10 +120,6 @@ private:
 	QCheckBox * m_runningAutoSave;
 	bool m_smoothScroll;
 	bool m_animateAFP;
-	QLabel * m_vstEmbedLbl;
-	QComboBox* m_vstEmbedComboBox;
-	QString m_vstEmbedMethod;
-	QCheckBox * m_vstAlwaysOnTopCheckBox;
 	bool m_vstAlwaysOnTop;
 	bool m_disableAutoQuit;
 
@@ -212,16 +160,7 @@ private:
 	QString m_themeDir;
 	QString m_backgroundPicFile;
 
-	QLineEdit * m_workingDirLineEdit;
-	QLineEdit * m_vstDirLineEdit;
-	QLineEdit * m_themeDirLineEdit;
-	QLineEdit * m_ladspaDirLineEdit;
-	QLineEdit * m_gigDirLineEdit;
-	QLineEdit * m_sf2DirLineEdit;
-#ifdef MXM_HAVE_FLUIDSYNTH
-	QLineEdit * m_sf2FileLineEdit;
-#endif
-	QLineEdit * m_backgroundPicFileLineEdit;
+	QMap<LibraryCategory, QListWidget*> m_additionalPathLists;
 
 	QLabel * restartWarningLbl;
 };

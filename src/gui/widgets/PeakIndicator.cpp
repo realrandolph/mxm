@@ -25,6 +25,7 @@
 #include "PeakIndicator.h"
 
 #include "mxm_math.h"
+#include "UiTheme.h"
 
 #include <QMouseEvent>
 
@@ -37,6 +38,7 @@ PeakIndicator::PeakIndicator(QWidget* parent) :
 	m_peak(0.f)
 {
 	setAlignment(Qt::AlignCenter);
+	setFont(theme::tabularMonoFont(11, true));
 
 	updatePeakDisplay();
 }

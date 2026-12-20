@@ -25,9 +25,9 @@
 #include "MxmPluginEditor.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <functional>
-#include <memory>
 #include <vector>
 
 #include <QCloseEvent>
@@ -37,183 +37,273 @@
 #include <QTimer>
 #include <QVBoxLayout>
 
-#ifdef MXM_HAVE_PLUGIN_EDITOR_X11
+#if defined(MXM_HAVE_PLUGIN_EDITOR_X11) || defined(MXM_HAVE_LV2_UI)
 #include <QGuiApplication>
+#include <unistd.h>
+#include <X11/Xatom.h>
 #include <X11/Xlib.h>
-#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
-#include <QNativeInterface>
-#else
-#include <QtX11Extras/QX11Info>
-#endif // QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
-#endif // MXM_HAVE_PLUGIN_EDITOR_X11
+#endif
 
 namespace mxm
 {
 namespace gui
 {
 
-#ifdef MXM_HAVE_PLUGIN_EDITOR_X11
+namespace native
+{
+void configureWindow(QWidget* window)
+{
+	window->setAttribute(Qt::WA_NativeWindow, true);
+	window->setAttribute(Qt::WA_DontCreateNativeAncestors, true);
+	window->setAttribute(Qt::WA_DeleteOnClose, false);
+}
+
+void showWindow(QWidget* window, QWidget* host)
+{
+	host->createWinId();
+	window->show();
+	window->raise();
+}
+} // namespace native
+
 namespace
 {
-// Qt5 exposes the X display through Qt5X11Extras, Qt6 through the X11 native
-// interface. This keeps the editor host working on both.
+void applyEditorSize(QWidget* editor, bool resizable, const QSize& size)
+{
+	if (resizable) { editor->resize(size); }
+	else { editor->setFixedSize(size); }
+}
+} // namespace
+
+#if defined(MXM_HAVE_PLUGIN_EDITOR_X11) || defined(MXM_HAVE_LV2_UI)
+namespace
+{
 Display* x11Display()
 {
-#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
 	auto* x11 = qGuiApp ? qGuiApp->nativeInterface<QNativeInterface::QX11Application>() : nullptr;
 	return x11 ? x11->display() : nullptr;
-#else
-	return QX11Info::display();
-#endif // QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+}
+
+template<typename Function>
+void forEachChild(Display* display, WId parent, Function&& function)
+{
+	Window rootRet = 0, parentRet = 0;
+	Window* children = nullptr;
+	unsigned int count = 0;
+	if (!XQueryTree(display, parent, &rootRet, &parentRet, &children, &count)) { return; }
+	for (unsigned int i = 0; i < count; ++i)
+	{
+		if (!function(children[i])) { break; }
+	}
+	if (children) { XFree(children); }
+}
+
+QSize queryWindowSize(Display* display, WId window)
+{
+	if (!display || !window) { return {}; }
+	Window rootRet = 0;
+	int x = 0, y = 0;
+	unsigned int width = 0, height = 0, border = 0, depth = 0;
+	if (!XGetGeometry(display, window, &rootRet, &x, &y, &width, &height, &border, &depth)
+		|| width == 0 || height == 0)
+	{
+		return {};
+	}
+	return {static_cast<int>(width), static_cast<int>(height)};
 }
 
 // The plugin creates its editor window as a child of the mapped native host
 // window (kPlatformTypeX11EmbedWindowID), exactly like the Suil/LV2 host. We
 // find it as the largest direct child of the host rather than reparenting it
 // into a QX11EmbedContainer, which corrupts the plugin's window lifecycle.
-WId editorChildWindow(QWidget* host)
+WId largestChildWindow(WId parent)
 {
-	if (!host) { return 0; }
 	Display* display = x11Display();
-	Window rootRet, parentRet;
-	Window* children = nullptr;
-	unsigned int count = 0;
+	if (!display || !parent) { return 0; }
 	WId best = 0;
 	qint64 bestArea = 0;
-	if (XQueryTree(display, host->winId(), &rootRet, &parentRet, &children, &count))
+	forEachChild(display, parent, [&](WId child)
 	{
-		for (unsigned int i = 0; i < count; ++i)
-		{
-			Window r2;
-			int x = 0, y = 0;
-			unsigned int cw = 0, ch = 0, b = 0, d = 0;
-			if (XGetGeometry(display, children[i], &r2, &x, &y, &cw, &ch, &b, &d))
-			{
-				const qint64 area = static_cast<qint64>(cw) * ch;
-				if (area > bestArea)
-				{
-					bestArea = area;
-					best = children[i];
-				}
-			}
-		}
-		if (children) { XFree(children); }
-	}
+		const QSize size = queryWindowSize(display, child);
+		const qint64 area = static_cast<qint64>(size.width()) * size.height();
+		if (area > bestArea) { bestArea = area; best = child; }
+		return true;
+	});
 	return best;
 }
 
 // A plugin-managed child window is not necessarily mapped by the plugin; map it
 // explicitly, as the LV2 host does with the widget Suil returns.
-void mapEditorWindow(QWidget* host)
+void mapIfUnmapped(WId window)
 {
-	const WId child = editorChildWindow(host);
-	if (child)
+	Display* display = x11Display();
+	if (!display || !window) { return; }
+	XWindowAttributes attributes{};
+	if (XGetWindowAttributes(display, window, &attributes)
+		&& attributes.map_state == IsUnmapped)
 	{
-		XWindowAttributes attributes{};
-		if (XGetWindowAttributes(x11Display(), child, &attributes)
-			&& attributes.map_state == IsUnmapped)
-		{
-			XMapWindow(x11Display(), child);
-			XFlush(x11Display());
-		}
-	}
-}
-
-// Keep the plugin's child window matched to the host window size.
-void resizeEditorWindow(QWidget* host)
-{
-	const WId child = editorChildWindow(host);
-	if (child)
-	{
-		XResizeWindow(x11Display(), child, host->width(), host->height());
+		XMapWindow(display, window);
+		XFlush(display);
 	}
 }
 
 // Resize the editor window to the plugin's actual window geometry. Some plugins
 // report a stale/default size via IPlugView::getSize() (u-he reports 1200x600
 // while its real UI is 1550x930), so the plugin window is authoritative.
-void synchronizeEditorSize(QWidget* editor, QWidget* host, bridge::IPlugin* plugin)
+QSize mapAndQueryEditorLogicalSize(QWidget* editor, QWidget* host)
 {
-	const WId child = editorChildWindow(host);
-	if (!child) { return; }
+	const WId child = largestChildWindow(host->winId());
+	if (!child) { return {}; }
+	mapIfUnmapped(child);
+	const QSize physical = queryWindowSize(x11Display(), child);
+	return physical.isEmpty() ? QSize{} : native::physicalToLogicalSize(editor, physical);
+}
 
-	Window rootRet;
-	int x = 0, y = 0;
-	unsigned int cw = 0, ch = 0, border = 0, depth = 0;
-	if (!XGetGeometry(x11Display(), child, &rootRet, &x, &y, &cw, &ch, &border, &depth))
+void resizeEditorWindow(QWidget* host)
+{
+	if (const WId child = largestChildWindow(host->winId()))
 	{
-		return;
+		const QSize physical = native::logicalToPhysicalSize(host, host->size());
+		native::resizeWindow(child, physical.width(), physical.height());
+		native::flush();
 	}
-	if (cw == 0 || ch == 0) { return; }
+}
 
-	const QSize childSize(static_cast<int>(cw), static_cast<int>(ch));
-	if (childSize == editor->size()) { return; }
-
-	if (plugin->editorIsResizable())
+bool windowBelongsToCurrentProcess(Display* display, WId window)
+{
+	const Atom pidAtom = XInternAtom(display, "_NET_WM_PID", True);
+	if (pidAtom == None) { return true; }
+	Atom actualType = None;
+	int actualFormat = 0;
+	unsigned long nItems = 0;
+	unsigned long bytesAfter = 0;
+	unsigned char* data = nullptr;
+	if (XGetWindowProperty(display, window, pidAtom, 0, 1, False, XA_CARDINAL,
+		&actualType, &actualFormat, &nItems, &bytesAfter, &data) != Success)
 	{
-		editor->resize(childSize);
+		return false;
 	}
-	else
+	bool matches = false;
+	if (data)
 	{
-		editor->setFixedSize(childSize);
+		if (actualFormat == 32 && nItems >= 1)
+		{
+			const auto pid = static_cast<pid_t>(*reinterpret_cast<unsigned long*>(data));
+			matches = (pid == getpid());
+		}
+		XFree(data);
 	}
+	return matches;
 }
 
 // Enumerate the direct children of the root window (i.e. top-level windows).
 std::vector<WId> topLevelWindows()
 {
 	std::vector<WId> result;
-	Display* display = x11Display();
-	Window root = DefaultRootWindow(x11Display());
-	Window rootRet, parentRet;
-	Window* children = nullptr;
-	unsigned int count = 0;
-	if (XQueryTree(display, root, &rootRet, &parentRet, &children, &count))
+	if (Display* display = x11Display())
 	{
-		for (unsigned int i = 0; i < count; ++i)
-		{
-			result.push_back(children[i]);
-		}
-		if (children) { XFree(children); }
+		forEachChild(display, DefaultRootWindow(display),
+			[&](WId child) { result.push_back(child); return true; });
 	}
 	return result;
 }
 
-// True if @p window is a window-manager frame that has reparented one of the
-// windows we already know about (e.g. the editor window). We must not embed
-// such a frame.
-bool isAncestorFrame(WId window, const std::vector<WId>& known)
+// Reparents a newly created top-level plugin window into the host, skipping
+// windows that existed before attach or are window-manager frames for them.
+bool embedNewTopLevelWindow(WId host, const std::vector<WId>& known)
 {
 	Display* display = x11Display();
-	Window rootRet, parentRet;
-	Window* children = nullptr;
-	unsigned int count = 0;
-	if (!XQueryTree(display, window, &rootRet, &parentRet, &children, &count))
+	if (!display || !host) { return false; }
+	// A conforming plugin has already embedded its editor directly. Stop the
+	// top-level fallback before a plugin-owned popup appears and is mistaken for
+	// an editor that needs reparenting.
+	if (largestChildWindow(host)) { return true; }
+	for (const WId window : topLevelWindows())
 	{
-		return false;
-	}
-	bool isFrame = false;
-	for (unsigned int i = 0; i < count; ++i)
-	{
-		if (std::find(known.begin(), known.end(), children[i]) != known.end())
+		if (std::find(known.begin(), known.end(), window) != known.end()) { continue; }
+		XWindowAttributes attrs{};
+		if (!XGetWindowAttributes(display, window, &attrs)
+			|| attrs.c_class != InputOutput
+			|| attrs.override_redirect
+			|| attrs.map_state == IsUnmapped)
 		{
-			isFrame = true;
-			break;
+			continue;
 		}
+		if (!windowBelongsToCurrentProcess(display, window)) { continue; }
+		bool isFrame = false;
+		forEachChild(display, window, [&](WId child)
+		{
+			isFrame = std::find(known.begin(), known.end(), child) != known.end();
+			return !isFrame;
+		});
+		if (isFrame) { continue; }
+		XReparentWindow(display, window, host, 0, 0);
+		XMapRaised(display, window);
+		XFlush(display);
+		return true;
 	}
-	if (children) { XFree(children); }
-	return isFrame;
+	return false;
 }
 } // namespace
-#endif // MXM_HAVE_PLUGIN_EDITOR_X11
+
+namespace native
+{
+bool isAvailable()
+{
+	return x11Display() != nullptr;
+}
+
+void mapWindow(WId window, bool sync)
+{
+	if (Display* display = x11Display(); display && window)
+	{
+		XMapRaised(display, window);
+		if (sync) { XSync(display, False); }
+	}
+}
+
+QSize windowSize(WId window)
+{
+	return queryWindowSize(x11Display(), window);
+}
+
+void resizeWindow(WId window, int width, int height)
+{
+	if (Display* display = x11Display(); display && window)
+	{
+		XResizeWindow(display, window, static_cast<unsigned int>(width),
+			static_cast<unsigned int>(height));
+	}
+}
+
+QSize physicalToLogicalSize(const QWidget* widget, const QSize& physical)
+{
+	const qreal dpr = widget ? std::max<qreal>(1.0, widget->devicePixelRatioF()) : 1.0;
+	if (dpr <= 1.001) { return physical; }
+	return {std::max(1, static_cast<int>(std::lround(physical.width() / dpr))),
+		std::max(1, static_cast<int>(std::lround(physical.height() / dpr)))};
+}
+
+QSize logicalToPhysicalSize(const QWidget* widget, const QSize& logical)
+{
+	const qreal dpr = widget ? std::max<qreal>(1.0, widget->devicePixelRatioF()) : 1.0;
+	if (dpr <= 1.001) { return logical; }
+	return {std::max(1, static_cast<int>(std::lround(logical.width() * dpr))),
+		std::max(1, static_cast<int>(std::lround(logical.height() * dpr)))};
+}
+
+void flush()
+{
+	if (Display* display = x11Display()) { XFlush(display); }
+}
+} // namespace native
+#endif // MXM_HAVE_PLUGIN_EDITOR_X11 || MXM_HAVE_LV2_UI
 
 MxmPluginEditor::MxmPluginEditor(bridge::IPlugin* plugin, QWidget* parent)
 	: QWidget(parent, Qt::Window)
 	, m_plugin(plugin)
 {
-	setAttribute(Qt::WA_NativeWindow, true);
-	setAttribute(Qt::WA_DontCreateNativeAncestors, true);
-	setAttribute(Qt::WA_DeleteOnClose, false);
+	native::configureWindow(this);
 	auto* layout = new QVBoxLayout(this);
 	layout->setContentsMargins(0, 0, 0, 0);
 	layout->setSpacing(0);
@@ -222,8 +312,7 @@ MxmPluginEditor::MxmPluginEditor(bridge::IPlugin* plugin, QWidget* parent)
 	// mirrors the LV2 native-UI host (Lv2UiHost): QX11EmbedContainer must not be
 	// used because it interferes with the plugin's window lifecycle.
 	m_editorHost = new QWidget(this);
-	m_editorHost->setAttribute(Qt::WA_NativeWindow, true);
-	m_editorHost->setAttribute(Qt::WA_DontCreateNativeAncestors, true);
+	native::configureWindow(m_editorHost);
 	layout->addWidget(m_editorHost);
 
 	if (m_plugin)
@@ -237,12 +326,44 @@ MxmPluginEditor::MxmPluginEditor(bridge::IPlugin* plugin, QWidget* parent)
 			// from a foreign thread.
 			QMetaObject::invokeMethod(this, [this, width, height]()
 			{
-				if (m_resizingFromPlugin) { return; }
-				m_resizingFromPlugin = true;
-				resize(width, height);
-				m_resizingFromPlugin = false;
+				applyPluginSize({width, height});
 			}, Qt::QueuedConnection);
 		});
+	}
+
+	m_syncTimer = new QTimer(this);
+	m_syncTimer->setInterval(30);
+	connect(m_syncTimer, &QTimer::timeout, this, [this]()
+	{
+		if (m_idleSyncCallback) { m_idleSyncCallback(); }
+	});
+
+#ifdef MXM_HAVE_PLUGIN_EDITOR_X11
+	m_x11Timer = new QTimer(this);
+	m_x11Timer->setInterval(50);
+	connect(m_x11Timer, &QTimer::timeout, this, [this]()
+	{
+		if (!m_attached) { m_x11Timer->stop(); return; }
+		++m_x11Tick;
+		if (!m_embedDone && m_x11Tick <= 60)
+			m_embedDone = embedNewTopLevelWindow(m_editorHost->winId(), m_embedBefore);
+		if (m_x11Tick % 2 == 0)
+		{
+			const QSize logical = mapAndQueryEditorLogicalSize(this, m_editorHost);
+			if (!logical.isEmpty() && logical != size()) { applyPluginSize(logical); }
+		}
+		if (m_x11Tick >= 100) { m_x11Timer->stop(); }
+	});
+#endif // MXM_HAVE_PLUGIN_EDITOR_X11
+}
+
+void MxmPluginEditor::setIdleSyncCallback(std::function<void()> callback)
+{
+	m_idleSyncCallback = std::move(callback);
+	if (m_syncTimer)
+	{
+		if (m_idleSyncCallback && isVisible()) { m_syncTimer->start(); }
+		else if (!m_idleSyncCallback) { m_syncTimer->stop(); }
 	}
 }
 
@@ -257,100 +378,49 @@ MxmPluginEditor::~MxmPluginEditor()
 	detach();
 }
 
+void MxmPluginEditor::applyPluginSize(const QSize& logicalSize)
+{
+	if (m_resizingFromPlugin || !logicalSize.isValid() || logicalSize.isEmpty()) { return; }
+	m_resizingFromPlugin = true;
+	applyEditorSize(this, m_plugin && m_plugin->editorIsResizable(), logicalSize);
+	m_resizingFromPlugin = false;
+}
+
 void MxmPluginEditor::open()
 {
-	m_editorHost->createWinId();
+	if (m_detachPending) { detach(); }
 
 	// Show (and therefore map) the window and its native host before attaching
 	// the plugin, then map the host and flush, exactly like the LV2 UI host.
-	show();
-	raise();
+	native::showWindow(this, m_editorHost);
 
 #ifdef MXM_HAVE_PLUGIN_EDITOR_X11
 	const std::vector<WId> before = topLevelWindows();
-	const WId parent = m_editorHost->winId();
-	if (parent)
-	{
-		XMapRaised(x11Display(), parent);
-		XSync(x11Display(), False);
-	}
+	native::mapWindow(m_editorHost->winId(), true);
 #endif
 
 	attach();
-	if (m_attached)
+	if (!m_attached)
 	{
-		raise();
-		activateWindow();
+		hide();
+		return;
 	}
+	raise();
+	activateWindow();
 
 #ifdef MXM_HAVE_PLUGIN_EDITOR_X11
 	// Map the plugin's child window and match the editor to its real size.
-	mapEditorWindow(m_editorHost);
-	synchronizeEditorSize(this, m_editorHost, m_plugin);
+	const QSize logical = mapAndQueryEditorLogicalSize(this, m_editorHost);
+	if (!logical.isEmpty() && logical != size()) { applyPluginSize(logical); }
 
 	// Some plugins create their editor as a top-level window instead of a child
-	// of the host. Reparent any such window into the host. Retry briefly for
-	// plugins that create their window asynchronously.
-	auto embedded = std::make_shared<bool>(false);
-	auto embedAttempt = std::make_shared<std::function<void(int)>>();
-	*embedAttempt = [this, before, embedded, embedAttempt](int attempt)
-	{
-		if (!m_attached) { return; }
-
-		if (!*embedded)
-		{
-			// A conforming plugin has already embedded its editor directly.
-			// Stop the top-level fallback before a plugin-owned popup appears and
-			// is mistaken for an editor that needs reparenting.
-			if (editorChildWindow(m_editorHost))
-			{
-				*embedded = true;
-				return;
-			}
-
-			for (WId w : topLevelWindows())
-			{
-				if (std::find(before.begin(), before.end(), w) != before.end())
-				{
-					continue;
-				}
-				if (isAncestorFrame(w, before))
-				{
-					continue;
-				}
-				XReparentWindow(x11Display(), w, m_editorHost->winId(), 0, 0);
-				XMapRaised(x11Display(), w);
-				XFlush(x11Display());
-				*embedded = true;
-				return;
-			}
-		}
-
-		if (attempt < 60)
-		{
-			QTimer::singleShot(50, this, [embedAttempt, attempt]()
-			{
-				(*embedAttempt)(attempt + 1);
-			});
-		}
-	};
-	(*embedAttempt)(0);
-
-	// Some plugins resize their window asynchronously after embedding. Poll the
-	// child's geometry briefly and keep the editor window matched to it.
-	auto pollCount = std::make_shared<int>(0);
-	auto poll = std::make_shared<std::function<void()>>();
-	*poll = [this, pollCount, poll]()
-	{
-		if (!m_attached) { return; }
-		mapEditorWindow(m_editorHost);
-		synchronizeEditorSize(this, m_editorHost, m_plugin);
-		if (++(*pollCount) < 50)
-		{
-			QTimer::singleShot(100, this, [poll]() { (*poll)(); });
-		}
-	};
-	QTimer::singleShot(100, this, [poll]() { (*poll)(); });
+	// of the host. Reparent any such window into the host, retrying briefly for
+	// plugins that create their window asynchronously, and poll for asynchronous
+	// resizes.
+	m_embedBefore = before;
+	m_embedDone = embedNewTopLevelWindow(m_editorHost->winId(), m_embedBefore);
+	m_x11Tick = 0;
+	m_x11Timer->start();
 #endif // MXM_HAVE_PLUGIN_EDITOR_X11
 }
 
@@ -375,60 +445,50 @@ void MxmPluginEditor::attach()
 #ifdef MXM_HAVE_PLUGIN_EDITOR_X11
 	// Prefer the plugin's actual window geometry when it is larger than the size
 	// it reports via IPlugView::getSize().
-	const WId child = editorChildWindow(m_editorHost);
-	if (child)
+	const QSize childSize = native::physicalToLogicalSize(
+		this, native::windowSize(largestChildWindow(m_editorHost->winId())));
+	if (childSize.isValid()
+		&& static_cast<qint64>(childSize.width()) * childSize.height()
+		> static_cast<qint64>(size.width()) * size.height())
 	{
-		Window rootRet;
-		int x = 0, y = 0;
-		unsigned int cw = 0, ch = 0, border = 0, depth = 0;
-		if (XGetGeometry(x11Display(), child, &rootRet, &x, &y, &cw, &ch, &border, &depth))
-		{
-			const QSize childSize(static_cast<int>(cw), static_cast<int>(ch));
-			if (static_cast<qint64>(childSize.width()) * childSize.height()
-				> static_cast<qint64>(size.width()) * size.height())
-			{
-				size = childSize;
-			}
-		}
+		size = childSize;
 	}
 #endif
 
 	if (size.width() > 0 && size.height() > 0)
 	{
-		if (m_plugin->editorIsResizable())
-		{
-			resize(size);
-		}
-		else
-		{
-			// Fixed-size UI: prevent the window (and thus the plugin window)
-			// from being resized out from under the plugin.
-			setFixedSize(size);
-		}
+		applyPluginSize(size);
 	}
 }
 
 void MxmPluginEditor::detach()
 {
-	if (m_attached && m_plugin)
-	{
-		m_plugin->closeEditor();
-	}
+	if (m_x11Timer) { m_x11Timer->stop(); }
+	const bool needClose = (m_attached || m_detachPending) && m_plugin;
 	m_attached = false;
+	m_detachPending = false;
+	if (needClose) { m_plugin->closeEditor(); }
 }
 
 void MxmPluginEditor::showEvent(QShowEvent* event)
 {
 	QWidget::showEvent(event);
+	if (m_syncTimer && m_idleSyncCallback) { m_syncTimer->start(); }
 #ifdef MXM_HAVE_PLUGIN_EDITOR_X11
-	mapEditorWindow(m_editorHost);
+	if (const WId child = largestChildWindow(m_editorHost->winId()))
+	{
+		mapIfUnmapped(child);
+	}
 #endif
 }
 
 void MxmPluginEditor::closeEvent(QCloseEvent* event)
 {
+	if (m_syncTimer) { m_syncTimer->stop(); }
+	if (m_x11Timer) { m_x11Timer->stop(); }
 	event->accept();
 	hide();
+	emit closed();
 
 	// Defer the actual detach (which destroys the plugin's editor view) to the
 	// next event loop iteration, mirroring the LV2 native-UI host. Tearing the
@@ -437,8 +497,11 @@ void MxmPluginEditor::closeEvent(QCloseEvent* event)
 	if (m_attached && m_plugin)
 	{
 		m_attached = false;
-		auto* plugin = m_plugin;
-		QTimer::singleShot(0, this, [plugin]() { plugin->closeEditor(); });
+		m_detachPending = true;
+		QTimer::singleShot(0, this, [this]()
+		{
+			if (m_detachPending) { detach(); }
+		});
 	}
 }
 

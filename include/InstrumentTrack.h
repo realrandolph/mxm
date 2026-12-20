@@ -59,7 +59,7 @@ class MidiCCRackView;
 } // namespace gui
 
 
-class MXM_EXPORT InstrumentTrack : public Track, public MidiEventProcessor
+class MXM_EXPORT InstrumentTrack : public Track, public MidiEventProcessor, public TrackBusState
 {
 	Q_OBJECT
 	mapPropertyFromModel(int,getVolume,setVolume,m_volumeModel);
@@ -77,6 +77,7 @@ public:
 	void processOutEvent( const MidiEvent& event, const TimePos& time = TimePos(), f_cnt_t offset = 0 ) override;
 	// silence all running notes played by this track
 	void silenceAllNotes( bool removeIPH = false );
+	void chokeForMuteGroup() override { silenceAllNotes(false); }
 
 	bool isSustainPedalPressed() const
 	{
@@ -242,6 +243,11 @@ public:
 		return &m_lfeSendModel;
 	}
 
+	FloatModel * surroundHeightModel()
+	{
+		return &m_surroundHeightModel;
+	}
+
 	IntModel* pitchRangeModel()
 	{
 		return &m_pitchRangeModel;
@@ -332,19 +338,10 @@ private:
 
 	NotePlayHandleList m_processHandles;
 
-	FloatModel m_volumeModel;
-	FloatModel m_panningModel;
-	FloatModel m_surroundFrontBackModel;
-	FloatModel m_lfeSendModel;
-
 	Instrument * m_instrument = nullptr;
-	AudioBusHandle m_audioBusHandle;
 
 	FloatModel m_pitchModel;
 	IntModel m_pitchRangeModel;
-	IntModel m_mixerChannelModel;
-	ComboBoxModel m_channelLayoutModel;
-	std::vector<AudioChannelLayout> m_layoutChoices;
 	BoolModel m_useMasterPitchModel;
 
 	InstrumentSoundShaping m_soundShaping;

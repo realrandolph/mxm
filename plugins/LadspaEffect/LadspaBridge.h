@@ -96,8 +96,6 @@ public:
 	ch_cnt_t processorCount() const { return m_processors; }
 	const multi_proc_t& portControls() const { return m_portControls; }
 	int controlCount() const { return static_cast<int>(m_portControls.size()); }
-	void setControl(int control, LADSPA_Data value);
-	LADSPA_Data controlValue(int control) const;
 	QString errorString() const { return m_error; }
 
 private:

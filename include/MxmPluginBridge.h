@@ -32,8 +32,10 @@
 #include <deque>
 #include <functional>
 #include <memory>
+#include <utility>
 #include <vector>
 
+#include <QMetaObject>
 #include <QSize>
 #include <QString>
 #include <QStringList>
@@ -71,6 +73,18 @@ class Model;
 class MXM_EXPORT MxmPluginBridge : public bridge::IHost
 {
 public:
+	//! Presentation control style inferred from parameter metadata and value formatting.
+	enum class ParameterControlStyle
+	{
+		Knob,
+		HorizontalSlider,
+		VerticalSlider,
+		Toggle,
+		SegmentedSelector,
+		ComboBox,
+		NumberField
+	};
+
 	//! @param meAsModel the owning Effect/Instrument (used as model parent).
 	MxmPluginBridge(Model* meAsModel, std::unique_ptr<bridge::IPlugin> plugin);
 	~MxmPluginBridge();
@@ -88,9 +102,20 @@ public:
 
 	//! Number of exposed (non-hidden, automatable) parameters.
 	int parameterModelCount() const { return static_cast<int>(m_parameters.size()); }
-	AutomatableModel* parameterModel(int index) const;
-	QString parameterName(int index) const;
-	uint32_t parameterId(int index) const;
+	AutomatableModel* parameterModel(int index) const { return m_parameters[static_cast<std::size_t>(index)].model; }
+	QString parameterName(int index) const { return m_parameters[static_cast<std::size_t>(index)].model->displayName(); }
+	QString parameterUnit(int index) const { return m_parameters[static_cast<std::size_t>(index)].unit; }
+	QString parameterGroup(int index) const { return m_parameters[static_cast<std::size_t>(index)].group; }
+	int32_t parameterStepCount(int index) const { return m_parameters[static_cast<std::size_t>(index)].stepCount; }
+	int32_t parameterFlags(int index) const { return m_parameters[static_cast<std::size_t>(index)].flags; }
+	ParameterControlStyle parameterControlStyle(int index) const { return m_parameters[static_cast<std::size_t>(index)].controlStyle; }
+	QStringList parameterChoices(int index) const { return m_parameters[static_cast<std::size_t>(index)].choices; }
+	QString parameterDisplayText(int index) const;
+	uint32_t parameterId(int index) const { return m_parameters[static_cast<std::size_t>(index)].id; }
+
+	//! Synchronizes host/automation changes to the plugin controller and drains
+	//! audio-thread output parameter changes back to host models. Call on the GUI thread.
+	void syncGuiThread();
 
 	// --- audio thread helpers ---
 	//! Setup processing and bus buffers. Must be called from the UI thread.
@@ -132,7 +157,10 @@ public:
 
 	// --- audio buses ---
 	//! Number of audio buses reported by the adapter.
-	int audioBusCount(bridge::BusDirection direction) const;
+	int audioBusCount(bridge::BusDirection direction) const
+	{
+		return m_plugin ? m_plugin->audioBusCount(direction) : 0;
+	}
 	//! Identity of one audio bus. Returns false past the reported bus count.
 	bool audioBusInfo(bridge::BusDirection direction, int index,
 		bridge::AudioBusInfo& out) const;
@@ -155,7 +183,7 @@ public:
 	//! Planar view of one plugin output bus (busIndex -1 = main bus).
 	PlanarBufferView<const float> audioOutputBus(int busIndex = -1) const;
 	//! Describes bus layouts or channel counts this bridge cannot represent.
-	QStringList audioBusLimitations() const;
+	QStringList audioBusLimitations() const { return m_busLimitations; }
 	//! Current processing latency reported by the underlying adapter, in samples.
 	f_cnt_t latencySamples() const
 	{
@@ -167,15 +195,19 @@ public:
 	void loadSettings(const QDomElement& that);
 
 	// --- editor (GUI thread) ---
-	void openEditor(void* windowHandle);
-	void closeEditor();
-	QSize editorSize() const;
-	bool editorIsResizable() const;
-	void setEditorResizeCallback(std::function<void(int32_t, int32_t)> cb);
+	void openEditor(void* windowHandle) { if (m_plugin) { m_plugin->openEditor(windowHandle); } }
+	void closeEditor() { if (m_plugin) { m_plugin->closeEditor(); } }
+	QSize editorSize() const { return m_plugin ? m_plugin->editorSize() : QSize(0, 0); }
+	bool editorIsResizable() const { return m_plugin && m_plugin->editorIsResizable(); }
+	void setEditorResizeCallback(std::function<void(int32_t, int32_t)> cb)
+	{
+		if (m_plugin) { m_plugin->setEditorResizeCallback(std::move(cb)); }
+	}
 
 	// --- bridge::IHost (called from plugin UI, audio, or IPC thread) ---
 	void parameterEdited(uint32_t id, float valueNormalized) override;
-	void restartRequested(int32_t flags) override;
+	void queueOutputParameterChange(uint32_t id, float valueNormalized) override;
+	void restartRequested(int32_t /*flags*/) override {}
 	void latencyChanged() override;
 
 	//! Refreshes pending plugin latency on the model thread under requestChangesGuard().
@@ -188,6 +220,9 @@ private:
 	void onParameterModelChanged(int index);
 	void queueAllPendingParameters();
 	void syncModelsFromPlugin();
+	void markParameterPending(std::size_t index);
+	int parameterIndex(uint32_t id) const;
+	void applyPluginValue(int index, float normalized);
 	float normalizedValue(int index) const;
 	float fromModelValue(int index, float modelValue) const;
 	void setModelFromNormalized(int index, float normalized);
@@ -208,9 +243,24 @@ private:
 
 	struct Parameter
 	{
+		enum class ValueKind : uint8_t { Float, Bool, Int, Choice };
+
 		uint32_t id = 0;
 		int32_t stepCount = 0;
+		int32_t flags = 0;
+		QString unit;
+		QString group;
+		QStringList choices;
+		ParameterControlStyle controlStyle = ParameterControlStyle::Knob;
+		ValueKind valueKind = ValueKind::Float;
 		AutomatableModel* model = nullptr;
+		QMetaObject::Connection dataChangedConnection;
+	};
+
+	struct OutputParamChange
+	{
+		uint32_t id = 0;
+		float valueNormalized = 0.0f;
 	};
 
 	Model* m_meAsModel;
@@ -218,6 +268,10 @@ private:
 	std::vector<Parameter> m_parameters;
 
 	std::deque<std::atomic<bool>> m_pending;
+	std::atomic<bool> m_hasPendingParameters{false};
+	std::deque<std::atomic<bool>> m_controllerDirty;
+	std::atomic<bool> m_hasControllerDirty{false};
+	LockFreeRing<OutputParamChange, 256> m_outputParamChanges;
 
 	std::vector<float> m_inputBuffers;   //!< deinterleaved input (inputChannels * blockSize)
 	std::vector<float> m_outputBuffers;  //!< deinterleaved output (outputChannels * blockSize)
@@ -234,7 +288,7 @@ private:
 
 	// Lock-free bounded note/event handoff (multi-producer safe from GUI/MIDI/worker
 	// threads, drained and stably sample-offset ordered on the audio thread in run()).
-	static constexpr std::size_t EventQueueCapacity = 1024;
+	static constexpr std::size_t EventQueueCapacity = bridge::MaxNoteEventsPerBlock;
 	LockFreeRing<bridge::NoteEvent, EventQueueCapacity> m_pendingEvents;
 	std::array<bridge::NoteEvent, EventQueueCapacity> m_eventScratch{};
 	std::atomic<std::uint64_t> m_droppedMidiEvents{0};

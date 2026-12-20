@@ -33,6 +33,7 @@
 #include <memory>
 #include <set>
 #include <string_view>
+#include <utility>
 #include <lilv/lilv.h>
 
 #include "Lv2Basics.h"
@@ -82,7 +83,10 @@ namespace mxm
 class Lv2Manager
 {
 public:
+	using WorldPtr = std::shared_ptr<LilvWorld>;
+
 	void initPlugins();
+	void rescan();
 	void startPluginIndexing();
 	bool indexPluginBatch(std::size_t maxPlugins);
 	bool isPluginIndexReady() const { return m_pluginsReady; }
@@ -100,25 +104,34 @@ public:
 		//! use only for std::map internals
 		Lv2Info() : m_plugin(nullptr) {}
 		//! ctor used inside Lv2Manager
-		Lv2Info(const LilvPlugin* plug, Plugin::Type type, bool valid) :
-			m_plugin(plug), m_type(type), m_valid(valid) {}
+		Lv2Info(const LilvPlugin* plug, Plugin::Type type, bool valid,
+			bool blocked = false, QString diagnostic = {}) :
+			m_plugin(plug), m_type(type), m_valid(valid),
+			m_blocked(blocked), m_diagnostic(std::move(diagnostic)) {}
 		Lv2Info(Lv2Info&& other) = default;
 		Lv2Info& operator=(Lv2Info&& other) = default;
 
 		const LilvPlugin* plugin() const { return m_plugin; }
 		Plugin::Type type() const { return m_type; }
 		bool isValid() const { return m_valid; }
+		bool isBlocked() const { return m_blocked; }
+		const QString& diagnostic() const { return m_diagnostic; }
 
 	private:
 		const LilvPlugin* m_plugin;
 		Plugin::Type m_type;
 		bool m_valid = false;
+		bool m_blocked = false;
+		QString m_diagnostic;
 	};
 
 	//! Return descriptor with URI @p uri or nullptr if none exists
 	const LilvPlugin *getPlugin(const std::string &uri);
 	//! Return descriptor with URI @p uri or nullptr if none exists
 	const LilvPlugin *getPlugin(const QString& uri);
+	//! Return a plugin plus a reference to the LilvWorld that owns it. The
+	//! reference keeps the world alive if a later rescan replaces m_world.
+	std::pair<const LilvPlugin*, WorldPtr> getPluginForInstance(const QString& uri);
 
 	using Lv2InfoMap = std::map<std::string, Lv2Info>;
 	using Iterator = Lv2InfoMap::iterator;
@@ -126,7 +139,7 @@ public:
 	Iterator end() { return m_lv2InfoMap.end(); }
 
 	UridMap& uridMap() { return m_uridMap; }
-	LilvWorld* world() { return m_world; }
+	LilvWorld* world() { return m_world.get(); }
 	const Lv2UridCache& uridCache() const { return m_uridCache; }
 	const std::set<std::string_view>& supportedFeatureURIs() const
 	{
@@ -157,13 +170,14 @@ public:
 
 private:
 	struct PluginIndexState;
+	void loadWorld();
 	void beginPluginIndexing();
 	void finishPluginIndexing();
 
 	// general data
 	bool m_debug; //!< if set, debug output will be printed
 	bool m_wantUi;
-	LilvWorld* m_world;
+	WorldPtr m_world;
 	Lv2InfoMap m_lv2InfoMap;
 	bool m_pluginsReady = false;
 	std::unique_ptr<PluginIndexState> m_pluginIndexState;

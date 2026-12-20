@@ -52,6 +52,7 @@ set(MXM_SRCS
 	core/ModelVisitor.cpp
 	core/Note.cpp
 	core/NotePlayHandle.cpp
+	core/NoteProcessor.cpp
 	core/Oscillator.cpp
 	core/PathUtil.cpp
 	core/PatternClip.cpp
@@ -62,8 +63,10 @@ set(MXM_SRCS
 	core/PlayHandle.cpp
 	core/Plugin.cpp
 	core/PluginBusRouting.cpp
+	core/PluginCatalog.cpp
 	core/PluginIssue.cpp
 	core/PluginFactory.cpp
+	core/PluginGrouping.cpp
 	core/PresetPreviewPlayHandle.cpp
 	core/ProjectJournal.cpp
 	core/ProjectRenderer.cpp
@@ -95,6 +98,7 @@ set(MXM_SRCS
 	core/Clip.cpp
 	core/ValueBuffer.cpp
 	core/VstSyncController.cpp
+	core/WorkstationPaths.cpp
 	core/StepRecorder.cpp
 
 	core/audio/AudioAlsa.cpp

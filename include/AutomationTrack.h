@@ -63,6 +63,7 @@ public:
 	void loadTrackSpecificSettings( const QDomElement & _this ) override;
 
 private:
+	void assignAutomatableModel( AutomatableModel* model, bool journal );
 	void automatableModelDestroyed( mxm::jo_id_t id );
 
 	QPointer<AutomatableModel> m_automatableModel;

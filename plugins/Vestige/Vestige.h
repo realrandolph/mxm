@@ -34,20 +34,18 @@
 
 #include "Instrument.h"
 #include "InstrumentView.h"
+#include "Vst2Plugin.h"
 
 class QPushButton;
 
 namespace mxm
 {
 
-class MxmPluginBridge;
-class Vst2Plugin;
-class VstPlugin;
-
 namespace gui
 {
-class PixmapButton;
+class PluginParameterPanel;
 class VestigeInstrumentView;
+class Vst2PresetBar;
 } // namespace gui
 
 
@@ -55,7 +53,8 @@ class VestigeInstrument : public Instrument
 {
 	Q_OBJECT
 public:
-	VestigeInstrument( InstrumentTrack * _instrument_track );
+	VestigeInstrument( InstrumentTrack * _instrument_track,
+		const Plugin::Descriptor::SubPluginFeatures::Key * _key = nullptr );
 	~VestigeInstrument() override;
 
 	void play( SampleFrame* _working_buffer ) override;
@@ -71,11 +70,11 @@ public:
 
 	gui::PluginView* instantiateView( QWidget * _parent ) override;
 
-	auto pluginBridge() -> MxmPluginBridge* override;
-	auto pluginBridge() const -> const MxmPluginBridge* override;
+	auto pluginBridge() -> MxmPluginBridge* override { return m_bridge.get(); }
+	auto pluginBridge() const -> const MxmPluginBridge* override { return m_bridge.get(); }
 	auto bridge() -> std::unique_ptr<MxmPluginBridge>& { return m_bridge; }
 	auto bridge() const -> const std::unique_ptr<MxmPluginBridge>& { return m_bridge; }
-	VstPlugin* vstPlugin() const;
+	VstPlugin* vstPlugin() const { return m_vst2 != nullptr ? m_vst2->vstPlugin() : nullptr; }
 	Vst2Plugin* vst2Plugin() const { return m_vst2; }
 
 private:
@@ -93,44 +92,37 @@ private:
 namespace gui
 {
 
-class VestigeInstrumentView : public InstrumentViewFixedSize
+class VestigeInstrumentView : public InstrumentView
 {
 	Q_OBJECT
 public:
 	VestigeInstrumentView( Instrument * _instrument, QWidget * _parent );
 	~VestigeInstrumentView() override = default;
 
+	bool isResizable() const override { return true; }
+	bool preservesAspectRatio() const override { return false; }
+
 protected slots:
-	void updateMenu();
 	void openPlugin();
 	void showRouting();
-	void openPreset();
-	void savePreset();
-	void nextProgram();
-	void previousProgram();
 	void toggleGUI();
 	void noteOffAll();
+	void syncPluginView();
 
 protected:
 	void dragEnterEvent( QDragEnterEvent * _dee ) override;
 	void dropEvent( QDropEvent * _de ) override;
-	void paintEvent( QPaintEvent * _pe ) override;
 
 private:
 	void modelChanged() override;
+	void updatePluginMetadata();
 
 	VestigeInstrument * m_vi;
 
-	int lastPosInMenu;
-
-	PixmapButton * m_openPluginButton;
-	PixmapButton * m_openPresetButton;
-	QPushButton* m_rolLPresetButton;
-	QPushButton* m_rolRPresetButton;
-	QPushButton * m_selPresetButton;
-	QPushButton * m_toggleGUIButton;
-	QPushButton * m_routingButton;
-	PixmapButton * m_savePresetButton;
+	PluginParameterPanel* m_panel = nullptr;
+	Vst2PresetBar* m_presetBar = nullptr;
+	QPushButton* m_toggleGUIButton = nullptr;
+	QPushButton* m_routingButton = nullptr;
 };
 
 

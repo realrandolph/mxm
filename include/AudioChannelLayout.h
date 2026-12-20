@@ -64,6 +64,8 @@ enum class SpeakerRole : std::uint8_t
 	BackCenter,
 	TopFrontLeft,
 	TopFrontRight,
+	TopMiddleLeft,
+	TopMiddleRight,
 	TopBackLeft,
 	TopBackRight,
 };
@@ -151,6 +153,7 @@ struct LayoutPreset
 MXM_EXPORT auto speakerRoleName(SpeakerRole role) -> const char*;
 MXM_EXPORT auto speakerRoleFromName(const QString& name) -> SpeakerRole;
 MXM_EXPORT auto speakerRoleShortLabel(SpeakerRole role, ch_cnt_t channelIndex = 0) -> QString;
+MXM_EXPORT auto isHeightSpeakerRole(SpeakerRole role) -> bool;
 
 //! Normalized 2D soundstage position of a speaker role: x in [-1, 1] (L..R), y in [-1, 1] (Back..Front).
 struct SpeakerPosition2D
@@ -163,10 +166,12 @@ struct SpeakerPosition2D
 MXM_EXPORT auto speakerPosition2D(SpeakerRole role) -> SpeakerPosition2D;
 
 //! Computes per-channel stereo-to-surround panning gains for @a layout given
-//! panX in [-1, 1] (L..R), panY in [-1, 1] (Back..Front), and lfeSend in [0, 1].
+//! panX in [-1, 1] (L..R), panY in [-1, 1] (Back..Front), lfeSend in [0, 1],
+//! and panZ in [0, 1] (ear-level bed .. overhead height layer).
+//! LFE send is strictly independent of spatial X/Y/Z positioning.
 //! Shared by AudioBusHandle DSP and SurroundPannerWidget visual feedback.
 MXM_EXPORT void computeSurroundPanGains(const AudioChannelLayout& layout,
-	float panX, float panY, float lfeSend, std::span<float> outGains);
+	float panX, float panY, float lfeSend, std::span<float> outGains, float panZ = 0.f);
 
 /**
  * @brief Mixes an interleaved frame with the given layout down to stereo.

@@ -33,9 +33,11 @@
 #include <QTimer>
 #include <QTranslator>
 #include <QApplication>
+#include <QDeadlineTimer>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QTextStream>
+#include <QWindow>
 
 #ifdef MXM_HAVE_SUIL
 #include <suil/suil.h>
@@ -368,10 +370,14 @@ int main( int argc, char * * argv )
 	}
 #endif
 
-#if (QT_VERSION < QT_VERSION_CHECK(6, 0, 0))
-	// High-DPI scaling is always enabled in Qt >= 6.0
-	QCoreApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
-#endif
+	if (!coreOnly)
+	{
+		// Round fractional scale factors (e.g. 125%) to crisp integer steps so 1x legacy
+		// plugin backgrounds (TripleOscillator, Kicker, etc.) never shimmer or alias,
+		// while 2x HiDPI monitors still render at full native 2x resolution.
+		QGuiApplication::setHighDpiScaleFactorRoundingPolicy(
+			Qt::HighDpiScaleFactorRoundingPolicy::RoundPreferFloor);
+	}
 
 	QCoreApplication * app = coreOnly ?
 			new QCoreApplication( argc, argv ) :
@@ -862,9 +868,11 @@ int main( int argc, char * * argv )
 		{
 			getGUI()->mainWindow()->showMaximized();
 		}
+		// The MDI children are visible and the workspace has its final initial size
+		// only after the main window is shown. Lay them out before the first paint.
+		getGUI()->mainWindow()->resetDefaultWorkspaceLayout();
 		getGUI()->mainWindow()->repaint();
 		QApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
-		Engine::startPluginCatalogInitialization();
 
 		// Handle macOS-style FileOpen QEvents
 		QString queuedFile = static_cast<MainApplication *>( app )->queuedFile();
@@ -874,7 +882,6 @@ int main( int argc, char * * argv )
 
 		auto finishStartup = [&, recoveryFile, recoveryFilePresent, autoSaveEnabled]
 		{
-			getGUI()->mainWindow()->initializePluginCatalog();
 			const QString latestQueuedFile = static_cast<MainApplication *>(QCoreApplication::instance())->queuedFile();
 			if (!latestQueuedFile.isEmpty()) { fileToLoad = latestQueuedFile; }
 			if( !fileToLoad.isEmpty() )
@@ -894,7 +901,7 @@ int main( int argc, char * * argv )
 				if( exitAfterImport)
 				{
 					QCoreApplication::quit();
-					return;
+					return false;
 				}
 			}
 			else if( ConfigManager::inst()->value("app", "openlastproject").toInt() &&
@@ -910,26 +917,47 @@ int main( int argc, char * * argv )
 				else
 				{
 					Engine::getSong()->createNewProject();
+					getGUI()->mainWindow()->resetDefaultWorkspaceLayout();
 				}
 			}
 			else
 			{
 				Engine::getSong()->createNewProject();
+				getGUI()->mainWindow()->resetDefaultWorkspaceLayout();
 			}
 
 			if (autoSaveEnabled) { getGUI()->mainWindow()->autoSaveTimerReset(); }
+			return true;
 		};
 
-		auto catalogTimer = new QTimer(getGUI()->mainWindow());
-		catalogTimer->setInterval(10);
-		QObject::connect(catalogTimer, &QTimer::timeout, getGUI()->mainWindow(),
-			[ catalogTimer, finishStartup ]
-			{
-				if (!Engine::processPluginCatalogInitialization()) { return; }
-				catalogTimer->stop();
-				finishStartup();
-			});
-		catalogTimer->start();
+		auto* startupTimer = new QTimer(getGUI()->mainWindow());
+		startupTimer->setInterval(16);
+		QObject::connect(startupTimer, &QTimer::timeout, getGUI()->mainWindow(),
+			[startupTimer, finishStartup, deadline = QDeadlineTimer(1000)]
+		{
+			// Give the window manager a chance to present the main window before
+			// loading can open modal dialogs. Do not wait indefinitely if minimized.
+			const auto* window = getGUI()->mainWindow()->windowHandle();
+			if (window && !window->isExposed() && !deadline.hasExpired()) { return; }
+			startupTimer->stop();
+			startupTimer->deleteLater();
+			// Project plugins can be resolved directly from the LV2 world while its
+			// browser index is incomplete. Do not make project loading wait for it.
+			if (!finishStartup()) { return; }
+			Engine::startPluginCatalogInitialization();
+			auto* catalogTimer = new QTimer(getGUI()->mainWindow());
+			catalogTimer->setInterval(10);
+			QObject::connect(catalogTimer, &QTimer::timeout, getGUI()->mainWindow(),
+				[catalogTimer]
+				{
+					if (!Engine::processPluginCatalogInitialization()) { return; }
+					catalogTimer->stop();
+					catalogTimer->deleteLater();
+					getGUI()->mainWindow()->initializePluginCatalog();
+				});
+			catalogTimer->start();
+		});
+		startupTimer->start();
 	}
 
 	const int ret = app->exec();

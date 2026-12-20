@@ -24,11 +24,10 @@
 
 #include "Vst3EffectControlDialog.h"
 
-#include <QPushButton>
 #include <QVBoxLayout>
 
 #include "MxmPluginBridge.h"
-#include "MxmPluginEditor.h"
+#include "PluginParameterPanel.h"
 #include "Vst3Effect.h"
 #include "Vst3EffectControls.h"
 
@@ -39,73 +38,16 @@ namespace gui
 
 Vst3EffectControlDialog::Vst3EffectControlDialog(Vst3EffectControls* controls)
 	: EffectControlDialog(controls)
-	, m_controls(controls)
 {
 	auto* layout = new QVBoxLayout(this);
-	layout->setContentsMargins(8, 8, 8, 8);
+	layout->setContentsMargins(0, 0, 0, 0);
+	layout->setSpacing(0);
 
-	MxmPluginBridge* bridge = m_controls->vst3Effect()->bridge().get();
-	if (!bridge)
-	{
-		return;
-	}
+	MxmPluginBridge* bridge = controls->vst3Effect()->bridge().get();
+	auto* panel = new PluginParameterPanel(bridge, this);
+	layout->addWidget(panel, 1);
 
-	if (bridge->hasGui())
-	{
-		m_toggleGuiButton = new QPushButton(tr("Show GUI"), this);
-		m_toggleGuiButton->setCheckable(true);
-		connect(m_toggleGuiButton, &QPushButton::clicked, this, &Vst3EffectControlDialog::togglePluginUI);
-		layout->addWidget(m_toggleGuiButton);
-	}
-
-	layout->addStretch();
-}
-
-Vst3EffectControlDialog::~Vst3EffectControlDialog()
-{
-	if (m_editor)
-	{
-		// Remove the destroyed() connection before the child widgets are torn
-		// down. Otherwise the connection's lambda runs while the editor child is
-		// being destroyed and touches m_toggleGuiButton, which may already have
-		// been deleted by that point.
-		disconnect(m_editor, nullptr, this, nullptr);
-		m_editor->close();
-		m_editor->deleteLater();
-	}
-}
-
-void Vst3EffectControlDialog::togglePluginUI()
-{
-	MxmPluginBridge* bridge = m_controls->vst3Effect()->bridge().get();
-	if (!bridge)
-	{
-		return;
-	}
-
-	if (!m_editor)
-	{
-		m_editor = new MxmPluginEditor(bridge->plugin(), this);
-		connect(m_editor, &QWidget::destroyed, this, [this]()
-		{
-			m_editor = nullptr;
-			if (m_toggleGuiButton) { m_toggleGuiButton->setChecked(false); }
-		});
-		m_editor->open();
-	}
-	else if (m_editor->isVisible())
-	{
-		m_editor->close();
-	}
-	else
-	{
-		m_editor->open();
-	}
-
-	if (m_toggleGuiButton)
-	{
-		m_toggleGuiButton->setChecked(m_editor && m_editor->isVisible());
-	}
+	panel->attachNativeEditorToggle(bridge);
 }
 
 } // namespace gui

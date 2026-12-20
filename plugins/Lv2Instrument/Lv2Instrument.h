@@ -26,7 +26,6 @@
 #define LV2_INSTRUMENT_H
 
 #include <QString>
-#include <array>
 #include <memory>
 
 #include "Instrument.h"
@@ -34,10 +33,6 @@
 #include "Lv2ControlBase.h"
 #include "Lv2ViewBase.h"
 #include "Note.h"
-
-// whether to use MIDI vs playHandle
-// currently only MIDI works
-#define LV2_INSTRUMENT_USE_MIDI
 
 namespace mxm
 {
@@ -69,18 +64,14 @@ public:
 	*/
 	void saveSettings(QDomDocument &doc, QDomElement &that) override;
 	void loadSettings(const QDomElement &that) override;
-	void loadFile(const QString &file) override;
+	void loadFile(const QString &file) override { Lv2ControlBase::loadFile(file); }
 
 	/*
 		realtime funcs
 	*/
 	bool hasNoteInput() const override { return Lv2ControlBase::hasNoteInput(); }
-#ifdef LV2_INSTRUMENT_USE_MIDI
 	bool handleMidiEvent(const MidiEvent &event,
 		const TimePos &time = TimePos(), f_cnt_t offset = 0) override;
-#else
-	void playNote(NotePlayHandle *nph, SampleFrame*) override;
-#endif
 
 	auto pluginBridge() -> MxmPluginBridge* override { return m_bridge.get(); }
 	auto pluginBridge() const -> const MxmPluginBridge* override { return m_bridge.get(); }
@@ -98,11 +89,6 @@ private:
 
 	std::unique_ptr<MxmPluginBridge> m_bridge;
 
-#ifdef LV2_INSTRUMENT_USE_MIDI
-	std::array<int, NumKeys> m_runningNotes = {};
-#endif
-	void clearRunningNotes();
-
 	friend class gui::Lv2InsView;
 };
 
@@ -116,6 +102,8 @@ class Lv2InsView : public InstrumentView, public Lv2ViewBase
 Q_OBJECT
 public:
 	Lv2InsView(Lv2Instrument *_instrument, QWidget *_parent);
+	bool isResizable() const override { return true; }
+	bool preservesAspectRatio() const override { return false; }
 
 protected:
 	void dragEnterEvent(QDragEnterEvent *_dee) override;

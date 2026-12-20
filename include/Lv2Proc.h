@@ -75,10 +75,9 @@ public:
 	/*
 		ctor/dtor/reload
 	*/
-	Lv2Proc(const LilvPlugin* plugin, Model *parent);
+	Lv2Proc(const LilvPlugin* plugin, LilvWorld* world, Model *parent);
 	~Lv2Proc() override;
 	void reload();
-	void onSampleRateChanged();
 	std::optional<QByteArray> saveState() const;
 	bool restoreState(const QByteArray& serializedState);
 
@@ -132,7 +131,6 @@ public:
 	/*
 		misc
 	 */
-	class AutomatableModel *modelAtPort(const QString &uri); // unused currently
 	std::size_t controlCount() const { return LinkedModelGroup::modelNum(); }
 	bool hasNoteInput() const;
 
@@ -160,6 +158,7 @@ protected:
 
 private:
 	const LilvPlugin* m_plugin;
+	LilvWorld* m_world = nullptr;
 	LilvInstance* m_instance = nullptr;
 	Lv2Features m_features;
 
@@ -172,7 +171,7 @@ private:
 
 	// full list of ports
 	std::vector<std::unique_ptr<Lv2Ports::PortBase>> m_ports;
-	Lv2Ports::AtomSeq *m_midiIn = nullptr, *m_midiOut = nullptr;
+	Lv2Ports::AtomSeq *m_midiIn = nullptr;
 	Lv2Ports::Control* m_latencyPort = nullptr;
 	std::atomic<uint32_t> m_latencySamples{0};
 	void updateReportedLatency();
@@ -191,11 +190,6 @@ private:
 	// other
 	static int32_t defaultEvbufSize() { return 1 << 15; /* ardour uses this*/ }
 
-	//! models for the controls, sorted by port symbols
-	//! @note These are not owned, but rather link to the models in
-	//!   ControlPorts in `m_ports`
-	std::map<std::string, AutomatableModel *> m_connectedModels;
-
 	std::unique_ptr<Lv2UiMessageQueue> m_uiToPlugin;
 	std::unique_ptr<Lv2UiMessageQueue> m_pluginToUi;
 	std::atomic<bool> m_uiEventsActive{false};
@@ -204,8 +198,6 @@ private:
 	void initMOptions(); //!< initialize m_options
 	void initPluginSpecificFeatures();
 
-	//! load a file in the plugin, but don't do anything in MXM
-	void loadFileInternal(const QString &file);
 	//! allocate m_ports, fill all with metadata, and assign meaning of ports
 	void createPorts();
 	//! fill m_ports[portNum] with metadata
@@ -215,8 +207,9 @@ private:
 
 	void dumpPort(std::size_t num);
 
-	static bool portIsSideChain(const LilvPlugin* plugin, const LilvPort *port);
-	static AutoLilvNode uri(const char* uriStr);
+	static bool portIsSideChain(const LilvPlugin* plugin, const LilvPort *port,
+		LilvWorld* world);
+	AutoLilvNode uri(const char* uriStr) const;
 };
 
 

@@ -1,12 +1,14 @@
 #include "SendButtonIndicator.h"
 
 #include <QPainter>
+#include <QPainterPath>
 
 #include "Engine.h"
 #include "Mixer.h"
 #include "MixerChannelView.h"
 #include "MixerView.h"
 #include "Song.h"
+#include "UiTheme.h"
 
 namespace mxm::gui
 {
@@ -18,7 +20,8 @@ SendButtonIndicator::SendButtonIndicator(QWidget* parent, MixerChannelView* owne
 {
 	setFocusPolicy(Qt::StrongFocus);
 	setCursor(Qt::PointingHandCursor);
-	setFixedSize(m_qpmOff.size() / m_qpmOff.devicePixelRatio());
+	setAttribute(Qt::WA_Hover, true);
+	setFixedSize(56, 20);
 	connect(this, &QAbstractButton::clicked, this, &SendButtonIndicator::toggleSend);
 }
 
@@ -42,14 +45,61 @@ void SendButtonIndicator::toggleSend()
 
 void SendButtonIndicator::paintEvent(QPaintEvent*)
 {
-	QPainter painter{this};
-	if (!isEnabled()) { painter.setOpacity(0.4f); }
-	painter.drawPixmap(0, 0, m_sendActive ? m_qpmOn : m_qpmOff);
+	QPainter p(this);
+	p.setRenderHint(QPainter::Antialiasing, true);
+
+	const QRectF r = QRectF(rect()).adjusted(0.75, 0.75, -0.75, -0.75);
+	const QPainterPath pill = theme::chamferedRectPath(r, 3.0);
+	const bool enabled = isEnabled();
+	const bool hovered = enabled && underMouse();
+
+	if (m_sendActive)
+	{
+		// Rich neon cyan pill glow when send route is active
+		p.setPen(Qt::NoPen);
+		p.setBrush(theme::withAlpha(theme::neonCyan(), hovered ? 70 : 50));
+		p.drawPath(pill);
+		theme::drawNeonPath(p, pill, theme::neonCyan(), 1.1, 1.25);
+	}
+	else if (enabled)
+	{
+		p.setBrush(hovered ? theme::elevatedBg() : theme::recessedBg());
+		p.setPen(QPen(hovered ? theme::neonCyan() : theme::hairlineBright(), 1.0));
+		p.drawPath(pill);
+	}
+	else
+	{
+		p.setBrush(theme::recessedBg());
+		p.setPen(QPen(theme::hairline(), 1.0));
+		p.drawPath(pill);
+	}
+
+	// Crisp vector upward chevron on the right side
+	const QColor ink = m_sendActive
+		? theme::neonCyan()
+		: (enabled ? (hovered ? theme::textPrimary() : theme::textSecondary())
+			: theme::textMuted());
+
+	p.setFont(theme::microLegendFont(font(), 9, true));
+	p.setPen(ink);
+	const QRectF textRect = r.adjusted(4.0, 0.0, -13.0, 0.0);
+	p.drawText(textRect, Qt::AlignCenter, tr("SEND"));
+
+	const qreal ax = r.right() - 7.5;
+	const qreal ay = r.center().y();
+	const QPointF chevron[3] = {
+		QPointF(ax - 2.8, ay + 1.6),
+		QPointF(ax, ay - 2.0),
+		QPointF(ax + 2.8, ay + 1.6)
+	};
+	p.setPen(QPen(ink, 1.3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+	p.drawPolyline(chevron, 3);
 
 	if (hasFocus())
 	{
-		painter.setPen(palette().color(QPalette::Highlight));
-		painter.drawRect(rect().adjusted(0, 0, -1, -1));
+		p.setPen(QPen(theme::neonCyan(), 1.0, Qt::DotLine));
+		p.setBrush(Qt::NoBrush);
+		p.drawPath(pill);
 	}
 }
 

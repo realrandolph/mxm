@@ -120,9 +120,9 @@ GuiApplication::GuiApplication()
 	QApplication::setAttribute(Qt::AA_DontShowIconsInMenus, true);
 #endif
 
-	// Show splash screen
-	QSplashScreen splashScreen( embed::getIconPixmap( "splash" ) );
-	splashScreen.setFixedSize(splashScreen.pixmap().size());
+	// Show splash screen (HiDPI-safe logical sizing)
+	QSplashScreen splashScreen(embed::getIconPixmap("splash"));
+	splashScreen.setFixedSize(embed::logicalSize(splashScreen.pixmap()));
 	splashScreen.show();
 
 	QHBoxLayout layout;

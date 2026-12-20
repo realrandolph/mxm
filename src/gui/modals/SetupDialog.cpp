@@ -22,16 +22,20 @@
  *
  */
 
-
 #include <QCheckBox>
 #include <QComboBox>
+#include <QFileInfo>
 #include <QGroupBox>
 #include <QImageReader>
 #include <QLabel>
 #include <QLayout>
 #include <QLineEdit>
+#include <QListWidget>
+#include <QPushButton>
 #include <QScrollArea>
+#include <QSet>
 
+#include <algorithm>
 #include <vector>
 
 #include "AudioEngine.h"
@@ -40,12 +44,14 @@
 #include "FileDialog.h"
 #include "MainWindow.h"
 #include "MidiSetupWidget.h"
+#include "MultiFolderDialog.h"
+#include "PluginCatalog.h"
 #include "ProjectJournal.h"
 #include "SetupDialog.h"
 #include "TabBar.h"
 #include "TabButton.h"
 #include "TimeLineWidget.h"
-
+#include "UiTheme.h"
 
 // Platform-specific audio-interface classes.
 #include "AudioAlsa.h"
@@ -66,12 +72,15 @@
 #include "MidiSndio.h"
 #include "MidiWinMM.h"
 
-
 namespace mxm::gui
 {
 
-
 constexpr int BUFFERSIZE_RESOLUTION = 32;
+
+int settingInt(const char* cls, const char* key, const QString& def = {})
+{
+	return ConfigManager::inst()->value(cls, key, def).toInt();
+}
 
 inline void labelWidget(QWidget * w, const QString & txt)
 {
@@ -86,71 +95,96 @@ inline void labelWidget(QWidget * w, const QString & txt)
 	boxLayout->addWidget(title);
 }
 
+namespace
+{
 
+QString appendUniqueCommaPaths(const QString& existingList, const QStringList& chosen)
+{
+	QStringList updated;
+	QSet<QString> seen;
+	const auto appendPath = [&](const QString& raw)
+	{
+		const QString trimmed = raw.trimmed();
+		if (trimmed.isEmpty()) { return; }
+		const QString converted = QDir::fromNativeSeparators(trimmed);
+		const QString key = WorkstationPaths::canonicalDedupeKey(converted);
+		if (seen.contains(key)) { return; }
+		seen.insert(key);
+		updated.append(converted);
+	};
+	for (const QString& part : existingList.split(QLatin1Char(','), Qt::SkipEmptyParts))
+	{
+		appendPath(part);
+	}
+	for (const QString& path : chosen)
+	{
+		appendPath(path);
+	}
+	return updated.join(QLatin1Char(','));
+}
 
+QListWidgetItem* addAdditionalPathItem(QListWidget* listWidget, const QString& path)
+{
+	auto* item = new QListWidgetItem(QDir::toNativeSeparators(path), listWidget);
+	item->setData(Qt::UserRole, path);
+	return item;
+}
 
-SetupDialog::SetupDialog(ConfigTab tab_to_open) :
-	m_tooltips(!ConfigManager::inst()->value(
-			"tooltips", "disabled").toInt()),
-	m_displayWaveform(ConfigManager::inst()->value(
-			"ui", "displaywaveform").toInt()),
-	m_printNoteLabels(ConfigManager::inst()->value(
-			"ui", "printnotelabels").toInt()),
-	m_showFaderTicks(ConfigManager::inst()->value(
-			"ui", "showfaderticks").toInt()),
-	m_compactTrackButtons(ConfigManager::inst()->value(
-			"ui", "compacttrackbuttons").toInt()),
-	m_oneInstrumentTrackWindow(ConfigManager::inst()->value(
-			"ui", "oneinstrumenttrackwindow").toInt()),
-	m_sideBarOnRight(ConfigManager::inst()->value(
-			"ui", "sidebaronright").toInt()),
-	m_letPreviewsFinish(ConfigManager::inst()->value(
-			"ui", "letpreviewsfinish").toInt()),
-	m_soloLegacyBehavior(ConfigManager::inst()->value(
-			"app", "sololegacybehavior", "0").toInt()),
-	m_trackDeletionWarning(ConfigManager::inst()->value(
-			"ui", "trackdeletionwarning", "1").toInt()),
-	m_mixerChannelDeletionWarning(ConfigManager::inst()->value(
-			"ui", "mixerchanneldeletionwarning", "1").toInt()),
-	m_MMPZ(!ConfigManager::inst()->value(
-			"app", "nommpz").toInt()),
-	m_disableBackup(!ConfigManager::inst()->value(
-			"app", "disablebackup").toInt()),
-	m_openLastProject(ConfigManager::inst()->value(
-			"app", "openlastproject").toInt()),
+void appendAdditionalPaths(QListWidget* listWidget, LibraryCategory category,
+	const QStringList& chosen)
+{
+	QSet<QString> keys;
+	for (int i = 0; i < listWidget->count(); ++i)
+	{
+		keys.insert(WorkstationPaths::canonicalDedupeKey(
+			listWidget->item(i)->data(Qt::UserRole).toString()));
+	}
+	for (const QString& chosenPath : chosen)
+	{
+		const QString normalized = WorkstationPaths::normalizeSearchPath(category, chosenPath);
+		if (normalized.isEmpty()) { continue; }
+		const QString key = WorkstationPaths::canonicalDedupeKey(normalized);
+		if (keys.contains(key)) { continue; }
+		keys.insert(key);
+		addAdditionalPathItem(listWidget, normalized);
+	}
+}
+
+} // namespace
+
+SetupDialog::SetupDialog(ConfigTab tab_to_open, QWidget* parent) :
+	QDialog(parent),
+	m_tooltips(!settingInt("tooltips", "disabled")),
+	m_displayWaveform(settingInt("ui", "displaywaveform", "1") != 0),
+	m_printNoteLabels(settingInt("ui", "printnotelabels")),
+	m_showFaderTicks(settingInt("ui", "showfaderticks")),
+	m_compactTrackButtons(settingInt("ui", "compacttrackbuttons")),
+	m_oneInstrumentTrackWindow(settingInt("ui", "oneinstrumenttrackwindow")),
+	m_sideBarOnRight(settingInt("ui", "sidebaronright")),
+	m_letPreviewsFinish(settingInt("ui", "letpreviewsfinish")),
+	m_soloLegacyBehavior(settingInt("app", "sololegacybehavior", "0")),
+	m_trackDeletionWarning(settingInt("ui", "trackdeletionwarning", "1")),
+	m_mixerChannelDeletionWarning(settingInt("ui", "mixerchanneldeletionwarning", "1")),
+	m_MMPZ(!settingInt("app", "nommpz")),
+	m_disableBackup(!settingInt("app", "disablebackup")),
+	m_openLastProject(settingInt("app", "openlastproject")),
 	m_detachBehavior{ConfigManager::inst()->value("ui", "detachbehavior", "show")},
 	m_loopMarkerMode{ConfigManager::inst()->value("app", "loopmarkermode", "dual")},
 	m_autoScroll(ConfigManager::inst()->value("ui", "autoscroll", "stepped")),
-	m_lang(ConfigManager::inst()->value(
-			"app", "language")),
-	m_saveInterval(	ConfigManager::inst()->value(
-			"ui", "saveinterval").toInt() < 1 ?
-			MainWindow::DEFAULT_SAVE_INTERVAL_MINUTES :
-			ConfigManager::inst()->value(
-			"ui", "saveinterval").toInt()),
-	m_enableAutoSave(ConfigManager::inst()->value(
-			"ui", "enableautosave", "1").toInt()),
-	m_enableRunningAutoSave(ConfigManager::inst()->value(
-			"ui", "enablerunningautosave", "0").toInt()),
-	m_smoothScroll(ConfigManager::inst()->value(
-			"ui", "smoothscroll").toInt()),
-	m_animateAFP(ConfigManager::inst()->value(
-			"ui", "animateafp", "1").toInt()),
-	m_vstEmbedMethod(ConfigManager::inst()->vstEmbedMethod()),
-	m_vstAlwaysOnTop(ConfigManager::inst()->value(
-			"ui", "vstalwaysontop").toInt()),
-	m_disableAutoQuit(ConfigManager::inst()->value(
-			"ui", "disableautoquit", "1").toInt()),
-	m_bufferSize(ConfigManager::inst()->value(
-			"audioengine", "framesperaudiobuffer", QString::number(DEFAULT_BUFFER_SIZE)).toInt()),
-	m_mixSanitization(ConfigManager::inst()->value(
-			"audioengine", "sanitizemix", "1").toInt()),
-	m_sampleRateAuto(ConfigManager::inst()->value(
-			"audioengine", "samplerateauto", "1").toInt()),
-	m_sampleRate(ConfigManager::inst()->value(
-			"audioengine", "samplerate").toInt()),
-	m_midiAutoQuantize(ConfigManager::inst()->value(
-			"midi", "autoquantize", "0").toInt() != 0),
+	m_lang(ConfigManager::inst()->value("app", "language")),
+	m_saveInterval(settingInt("ui", "saveinterval") < 1 ?
+			MainWindow::DEFAULT_SAVE_INTERVAL_MINUTES : settingInt("ui", "saveinterval")),
+	m_enableAutoSave(settingInt("ui", "enableautosave", "1")),
+	m_enableRunningAutoSave(settingInt("ui", "enablerunningautosave", "0")),
+	m_smoothScroll(settingInt("ui", "smoothscroll")),
+	m_animateAFP(settingInt("ui", "animateafp", "1")),
+	m_vstAlwaysOnTop(settingInt("ui", "vstalwaysontop")),
+	m_disableAutoQuit(settingInt("ui", "disableautoquit", "1")),
+	m_bufferSize(settingInt("audioengine", "framesperaudiobuffer", QString::number(DEFAULT_BUFFER_SIZE))),
+	m_mixSanitization(settingInt("audioengine", "sanitizemix", "1")),
+	m_sampleRateAuto(settingInt("audioengine", "samplerateauto", "1")),
+	m_sampleRate(settingInt("audioengine", "samplerate")),
+	m_midiAutoQuantize(settingInt("midi", "autoquantize", "0") != 0),
 	m_workingDir(QDir::toNativeSeparators(ConfigManager::inst()->workingDir())),
 	m_vstDir(QDir::toNativeSeparators(ConfigManager::inst()->vstDir())),
 	m_ladspaDir(QDir::toNativeSeparators(ConfigManager::inst()->ladspaDir())),
@@ -169,7 +203,6 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 
 	Engine::projectJournal()->setJournalling(false);
 
-
 	// Main widget.
 	auto main_w = new QWidget(this);
 
@@ -186,7 +219,7 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 	// Tab bar for the main tabs.
 	m_tabBar = new TabBar(main_w, QBoxLayout::TopToBottom);
 	m_tabBar->setExclusive(true);
-	m_tabBar->setFixedWidth(72);
+	m_tabBar->setMinimumWidth(96);
 
 	// Settings widget.
 	auto settings_w = new QWidget(main_w);
@@ -213,22 +246,15 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 	generalControlsLayout->setSpacing(10);
 	generalControlsLayout->setContentsMargins(0, 0, 0, 0);
 
-	auto addCheckBox = [&](const QString& ledText, QWidget* parent, QBoxLayout * layout,
-									  bool initialState, const char* toggledSlot, bool showRestartWarning) -> QCheckBox * {
-		auto checkBox = new QCheckBox(ledText, parent);
-		checkBox->setChecked(initialState);
-		connect(checkBox, SIGNAL(toggled(bool)), this, toggledSlot);
-
-		if (showRestartWarning)
-		{
-			connect(checkBox, SIGNAL(toggled(bool)), this, SLOT(showRestartWarning()));
-		}
-
-		if (layout)
-		{
-			layout->addWidget(checkBox);
-		}
-
+	auto addCheckBox = [this](const QString& text, QWidget* parent, QBoxLayout* layout,
+		bool* value, bool restart) -> QCheckBox* {
+		auto* checkBox = new QCheckBox(text, parent);
+		checkBox->setChecked(*value);
+		connect(checkBox, &QCheckBox::toggled, this, [this, value, restart](bool on) {
+			*value = on;
+			if (restart) { showRestartWarning(); }
+		});
+		if (layout) { layout->addWidget(checkBox); }
 		return checkBox;
 	};
 
@@ -236,65 +262,44 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 	QGroupBox * guiGroupBox = new QGroupBox(tr("Graphical user interface (GUI)"), generalControls);
 	QVBoxLayout * guiGroupLayout = new QVBoxLayout(guiGroupBox);
 
-	addCheckBox(tr("Enable tooltips"), guiGroupBox, guiGroupLayout,
-		m_tooltips, SLOT(toggleTooltips(bool)), true);
-	addCheckBox(tr("Enable master oscilloscope by default"), guiGroupBox, guiGroupLayout,
-		m_displayWaveform, SLOT(toggleDisplayWaveform(bool)), true);
-	addCheckBox(tr("Enable all note labels in piano roll"), guiGroupBox, guiGroupLayout,
-		m_printNoteLabels, SLOT(toggleNoteLabels(bool)), false);
-	addCheckBox(tr("Show fader ticks"), guiGroupBox, guiGroupLayout,
-		m_showFaderTicks, SLOT(toggleShowFaderTicks(bool)), false);
-	addCheckBox(tr("Enable compact track buttons"), guiGroupBox, guiGroupLayout,
-		m_compactTrackButtons, SLOT(toggleCompactTrackButtons(bool)), true);
-	addCheckBox(tr("Enable one instrument-track-window mode"), guiGroupBox, guiGroupLayout,
-		m_oneInstrumentTrackWindow, SLOT(toggleOneInstrumentTrackWindow(bool)), true);
-	addCheckBox(tr("Show sidebar on the right-hand side"), guiGroupBox, guiGroupLayout,
-		m_sideBarOnRight, SLOT(toggleSideBarOnRight(bool)), true);
-	addCheckBox(tr("Let sample previews continue when mouse is released"), guiGroupBox, guiGroupLayout,
-		m_letPreviewsFinish, SLOT(toggleLetPreviewsFinish(bool)), false);
-	addCheckBox(tr("Mute automation tracks during solo"), guiGroupBox, guiGroupLayout,
-		m_soloLegacyBehavior, SLOT(toggleSoloLegacyBehavior(bool)), false);
-	addCheckBox(tr("Show warning when deleting tracks"), guiGroupBox, guiGroupLayout,
-		m_trackDeletionWarning, SLOT(toggleTrackDeletionWarning(bool)), false);
+	addCheckBox(tr("Enable tooltips"), guiGroupBox, guiGroupLayout, &m_tooltips, true);
+	addCheckBox(tr("Enable master oscilloscope by default"), guiGroupBox, guiGroupLayout, &m_displayWaveform, true);
+	addCheckBox(tr("Enable all note labels in piano roll"), guiGroupBox, guiGroupLayout, &m_printNoteLabels, false);
+	addCheckBox(tr("Show fader ticks"), guiGroupBox, guiGroupLayout, &m_showFaderTicks, false);
+	addCheckBox(tr("Enable compact track buttons"), guiGroupBox, guiGroupLayout, &m_compactTrackButtons, true);
+	addCheckBox(tr("Enable one instrument-track-window mode"), guiGroupBox, guiGroupLayout, &m_oneInstrumentTrackWindow, true);
+	addCheckBox(tr("Show sidebar on the right-hand side"), guiGroupBox, guiGroupLayout, &m_sideBarOnRight, true);
+	addCheckBox(tr("Let sample previews continue when mouse is released"), guiGroupBox, guiGroupLayout, &m_letPreviewsFinish, false);
+	addCheckBox(tr("Mute automation tracks during solo"), guiGroupBox, guiGroupLayout, &m_soloLegacyBehavior, false);
+	addCheckBox(tr("Show warning when deleting tracks"), guiGroupBox, guiGroupLayout, &m_trackDeletionWarning, false);
 	addCheckBox(tr("Show warning when deleting a mixer channel that is in use"), guiGroupBox, guiGroupLayout,
-		m_mixerChannelDeletionWarning,	SLOT(toggleMixerChannelDeletionWarning(bool)), false);
+		&m_mixerChannelDeletionWarning, false);
 
-	m_detachBehaviorComboBox = new QComboBox{guiGroupBox};
-
-	m_detachBehaviorComboBox->addItem(tr("Attach and show when closed"), "show");
-	m_detachBehaviorComboBox->addItem(tr("Attach and hide when closed"), "hide");
-	m_detachBehaviorComboBox->addItem(tr("Always detached"), "detached");
-
-	m_detachBehaviorComboBox->setCurrentIndex(m_detachBehaviorComboBox->findData(m_detachBehavior));
-	connect(m_detachBehaviorComboBox, qOverload<int>(&QComboBox::currentIndexChanged),
-		this, &SetupDialog::detachBehaviorChanged);
-
-	guiGroupLayout->addWidget(new QLabel{tr("Detached window behavior"), guiGroupBox});
-	guiGroupLayout->addWidget(m_detachBehaviorComboBox);
-
-	m_loopMarkerComboBox = new QComboBox{guiGroupBox};
-
-	m_loopMarkerComboBox->addItem(tr("Dual-button"), "dual");
-	m_loopMarkerComboBox->addItem(tr("Grab closest"), "closest");
-	m_loopMarkerComboBox->addItem(tr("Handles"), "handles");
-
-	m_loopMarkerComboBox->setCurrentIndex(m_loopMarkerComboBox->findData(m_loopMarkerMode));
-	connect(m_loopMarkerComboBox, qOverload<int>(&QComboBox::currentIndexChanged),
-		this, &SetupDialog::loopMarkerModeChanged);
-
-	guiGroupLayout->addWidget(new QLabel{tr("Loop edit mode"), guiGroupBox});
-	guiGroupLayout->addWidget(m_loopMarkerComboBox);
-
-	m_autoScrollComboBox = new QComboBox{guiGroupBox};
-	m_autoScrollComboBox->addItem(tr("Disabled"), TimeLineWidget::AutoScrollDisabledString);
-	m_autoScrollComboBox->addItem(tr("Stepped (Scroll once the playhead goes out of view)"), TimeLineWidget::AutoScrollSteppedString);
-	m_autoScrollComboBox->addItem(tr("Continuous (Scroll constantly to keep the playhead in the center)"), TimeLineWidget::AutoScrollContinuousString);
-	m_autoScrollComboBox->setCurrentIndex(m_autoScrollComboBox->findData(m_autoScroll));
-	connect(m_autoScrollComboBox, qOverload<int>(&QComboBox::currentIndexChanged),
-		this, [this](){ m_autoScroll = m_autoScrollComboBox->currentData().toString(); });
-
-	guiGroupLayout->addWidget(new QLabel{tr("Default Autoscroll Mode"), guiGroupBox});
-	guiGroupLayout->addWidget(m_autoScrollComboBox);
+	auto addCombo = [this, guiGroupBox, guiGroupLayout](const QString& label, const QString& current,
+		QString* target, const QList<QPair<QString, QString>>& items) {
+		auto* combo = new QComboBox{guiGroupBox};
+		for (const auto& item : items) { combo->addItem(item.first, item.second); }
+		combo->setCurrentIndex(combo->findData(current));
+		connect(combo, qOverload<int>(&QComboBox::currentIndexChanged), this,
+			[combo, target] { *target = combo->currentData().toString(); });
+		guiGroupLayout->addWidget(new QLabel{label, guiGroupBox});
+		guiGroupLayout->addWidget(combo);
+	};
+	addCombo(tr("Detached window behavior"), m_detachBehavior, &m_detachBehavior, {
+		{tr("Attach and show when closed"), "show"},
+		{tr("Attach and hide when closed"), "hide"},
+		{tr("Always detached"), "detached"},
+	});
+	addCombo(tr("Loop edit mode"), m_loopMarkerMode, &m_loopMarkerMode, {
+		{tr("Dual-button"), "dual"},
+		{tr("Grab closest"), "closest"},
+		{tr("Handles"), "handles"},
+	});
+	addCombo(tr("Default Autoscroll Mode"), m_autoScroll, &m_autoScroll, {
+		{tr("Disabled"), TimeLineWidget::AutoScrollDisabledString},
+		{tr("Stepped (Scroll once the playhead goes out of view)"), TimeLineWidget::AutoScrollSteppedString},
+		{tr("Continuous (Scroll constantly to keep the playhead in the center)"), TimeLineWidget::AutoScrollContinuousString},
+	});
 
 	generalControlsLayout->addWidget(guiGroupBox);
 
@@ -304,12 +309,9 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 	QGroupBox * projectsGroupBox = new QGroupBox(tr("Projects"), generalControls);
 	QVBoxLayout * projectsGroupLayout = new QVBoxLayout(projectsGroupBox);
 
-	addCheckBox(tr("Compress project files by default"), projectsGroupBox, projectsGroupLayout,
-		m_MMPZ, SLOT(toggleMMPZ(bool)), true);
-	addCheckBox(tr("Create a backup file when saving a project"), projectsGroupBox, projectsGroupLayout,
-		m_disableBackup, SLOT(toggleDisableBackup(bool)), false);
-	addCheckBox(tr("Reopen last project on startup"), projectsGroupBox, projectsGroupLayout,
-		m_openLastProject, SLOT(toggleOpenLastProject(bool)), false);
+	addCheckBox(tr("Compress project files by default"), projectsGroupBox, projectsGroupLayout, &m_MMPZ, true);
+	addCheckBox(tr("Create a backup file when saving a project"), projectsGroupBox, projectsGroupLayout, &m_disableBackup, false);
+	addCheckBox(tr("Reopen last project on startup"), projectsGroupBox, projectsGroupLayout, &m_openLastProject, false);
 
 	generalControlsLayout->addWidget(projectsGroupBox);
 
@@ -322,55 +324,44 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 	auto changeLang = new QComboBox(languageGroupBox);
 	languageGroupLayout->addWidget(changeLang);
 
+	QStringList languages;
 	QDir dir(ConfigManager::inst()->localeDir());
 	QStringList fileNames = dir.entryList(QStringList("*.qm"));
-	for(int i = 0; i < fileNames.size(); ++i)
+	for (QString fileName : fileNames)
 	{
 		// Extract ISO-639 language code from filename
-		fileNames[i].truncate(fileNames[i].lastIndexOf('.'));
+		fileName.truncate(fileName.lastIndexOf('.'));
 		// Skip invalid language codes
-		QLocale locale(fileNames[i]);
-		if (locale.language() == QLocale::C)
-		{
-			continue;
-		}
+		QLocale locale(fileName);
+		if (locale.language() == QLocale::C) { continue; }
 		// Display the native language name or fallback to the English name
 		QString langName = locale.nativeLanguageName();
-		if (langName.isEmpty())
-		{
-			langName = QLocale::languageToString(locale.language());
-		}
-		m_languages.append(fileNames[i]);
+		if (langName.isEmpty()) { langName = QLocale::languageToString(locale.language()); }
+		languages.append(fileName);
 		changeLang->addItem(langName);
 	}
 
 	// If language unset, fallback to system language when available.
-	if(m_lang == "")
+	if (m_lang == "")
 	{
-		QString tmp = QLocale::system().name().left(2);
-		if(m_languages.contains(tmp))
-		{
-			m_lang = tmp;
-		}
-		else
-		{
-			m_lang = "en";
-		}
+		const QString tmp = QLocale::system().name().left(2);
+		m_lang = languages.contains(tmp) ? tmp : QString("en");
 	}
 
-	for(int i = 0; i < changeLang->count(); ++i)
+	for (int i = 0; i < changeLang->count(); ++i)
 	{
-		if(m_lang == m_languages.at(i))
+		if (m_lang == languages.at(i))
 		{
 			changeLang->setCurrentIndex(i);
 			break;
 		}
 	}
 
-	connect(changeLang, SIGNAL(currentIndexChanged(int)),
-			this, SLOT(setLanguage(int)));
-	connect(changeLang, SIGNAL(currentIndexChanged(int)),
-			this, SLOT(showRestartWarning()));
+	connect(changeLang, qOverload<int>(&QComboBox::currentIndexChanged), this,
+		[this, languages](int index) {
+			m_lang = languages.value(index);
+			showRestartWarning();
+		});
 
 	generalControlsLayout->addWidget(languageGroupBox);
 	generalControlsLayout->addSpacing(10);
@@ -382,8 +373,6 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 	generalScroll->setWidgetResizable(true);
 	general_layout->addWidget(generalScroll, 1);
 
-
-
 	// Performance widget.
 	auto performance_w = new QWidget(settings_w);
 	auto performance_layout = new QVBoxLayout(performance_w);
@@ -391,7 +380,6 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 	performance_layout->setContentsMargins(0, 0, 0, 0);
 	labelWidget(performance_w,
 			tr("Performance"));
-
 
 	// Autosave tab.
 	QGroupBox * autoSaveBox = new QGroupBox(tr("Autosave"), performance_w);
@@ -410,6 +398,8 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 
 	auto autoSaveResetBtn = new QPushButton(embed::getIconPixmap("reload"), "", autoSaveBox);
 	autoSaveResetBtn->setFixedSize(32, 32);
+	autoSaveResetBtn->setToolTip(tr("Reset autosave interval to default"));
+	autoSaveResetBtn->setAccessibleName(tr("Reset autosave interval"));
 	connect(autoSaveResetBtn, SIGNAL(clicked()),
 		this, SLOT(resetAutoSave()));
 
@@ -422,69 +412,34 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 	setAutoSaveInterval(m_saveIntervalSlider->value());
 	autoSaveLayout->addWidget(m_saveIntervalLbl);
 
-	m_autoSave = addCheckBox(tr("Enable autosave"), autoSaveBox, autoSaveLayout,
-		m_enableAutoSave, SLOT(toggleAutoSave(bool)), false);
+	m_autoSave = addCheckBox(tr("Enable autosave"), autoSaveBox, autoSaveLayout, &m_enableAutoSave, false);
+	connect(m_autoSave, &QCheckBox::toggled, this, &SetupDialog::toggleAutoSave);
 
 	m_runningAutoSave = addCheckBox(tr("Allow autosave while playing"), autoSaveBox, autoSaveLayout,
-		m_enableRunningAutoSave, SLOT(toggleRunningAutoSave(bool)), false);
+		&m_enableRunningAutoSave, false);
 
 	m_saveIntervalSlider->setEnabled(m_enableAutoSave);
 	m_runningAutoSave->setVisible(m_enableAutoSave);
-
 
 	// UI effect vs. performance tab.
 	QGroupBox * uiFxBox = new QGroupBox(tr("User interface (UI) effects vs. performance"), performance_w);
 	QVBoxLayout * uiFxLayout = new QVBoxLayout(uiFxBox);
 
-	addCheckBox(tr("Smooth scroll in song editor"), uiFxBox, uiFxLayout,
-		m_smoothScroll, SLOT(toggleSmoothScroll(bool)), false);
-	addCheckBox(tr("Display playback cursor in AudioFileProcessor"), uiFxBox, uiFxLayout,
-		m_animateAFP, SLOT(toggleAnimateAFP(bool)), false);
-
+	addCheckBox(tr("Smooth scroll in song editor"), uiFxBox, uiFxLayout, &m_smoothScroll, false);
+	addCheckBox(tr("Display playback cursor in AudioFileProcessor"), uiFxBox, uiFxLayout, &m_animateAFP, false);
 
 	// Plugins group
 	QGroupBox * pluginsBox = new QGroupBox(tr("Plugins"), performance_w);
 	QVBoxLayout * pluginsLayout = new QVBoxLayout(pluginsBox);
 
-	m_vstEmbedLbl = new QLabel(pluginsBox);
-	m_vstEmbedLbl->setText(tr("VST plugins embedding:"));
-	pluginsLayout->addWidget(m_vstEmbedLbl);
-
-	m_vstEmbedComboBox = new QComboBox(pluginsBox);
-
-	QStringList embedMethods = ConfigManager::availableVstEmbedMethods();
-	m_vstEmbedComboBox->addItem(tr("No embedding"), "none");
-	if(embedMethods.contains("qt"))
-	{
-		m_vstEmbedComboBox->addItem(tr("Embed using Qt API"), "qt");
-	}
-	if(embedMethods.contains("win32"))
-	{
-		m_vstEmbedComboBox->addItem(tr("Embed using native Win32 API"), "win32");
-	}
-	if(embedMethods.contains("xembed"))
-	{
-		m_vstEmbedComboBox->addItem(tr("Embed using XEmbed protocol"), "xembed");
-	}
-	m_vstEmbedComboBox->setCurrentIndex(m_vstEmbedComboBox->findData(m_vstEmbedMethod));
-	connect(m_vstEmbedComboBox, SIGNAL(currentIndexChanged(int)),
-			this, SLOT(vstEmbedMethodChanged()));
-	pluginsLayout->addWidget(m_vstEmbedComboBox);
-
-	m_vstAlwaysOnTopCheckBox = addCheckBox(tr("Keep plugin windows on top when not embedded"), pluginsBox, pluginsLayout,
-		m_vstAlwaysOnTop, SLOT(toggleVSTAlwaysOnTop(bool)), false);
-
-	addCheckBox(tr("Keep effects running even without input"), pluginsBox, pluginsLayout,
-		m_disableAutoQuit, SLOT(toggleDisableAutoQuit(bool)), false);
-
+	addCheckBox(tr("Keep plugin windows on top"), pluginsBox, pluginsLayout, &m_vstAlwaysOnTop, false);
+	addCheckBox(tr("Keep effects running even without input"), pluginsBox, pluginsLayout, &m_disableAutoQuit, false);
 
 	// Performance layout ordering.
 	performance_layout->addWidget(autoSaveBox);
 	performance_layout->addWidget(uiFxBox);
 	performance_layout->addWidget(pluginsBox);
 	performance_layout->addStretch();
-
-
 
 	// Audio widget.
 	auto audio_w = new QWidget(settings_w);
@@ -494,15 +449,24 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 	labelWidget(audio_w,
 			tr("Audio"));
 
+	auto audioScroll = new QScrollArea(audio_w);
+	audioScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+	audioScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+
+	auto audioControls = new QWidget(audio_w);
+	auto audioControlsLayout = new QVBoxLayout(audioControls);
+	audioControlsLayout->setSpacing(10);
+	audioControlsLayout->setContentsMargins(0, 0, 4, 0);
+
 	// Audio interface group
-	QGroupBox * audioInterfaceBox = new QGroupBox(tr("Audio interface"), audio_w);
+	QGroupBox * audioInterfaceBox = new QGroupBox(tr("Audio interface"), audioControls);
 	QVBoxLayout * audioInterfaceLayout = new QVBoxLayout(audioInterfaceBox);
 
 	m_audioInterfaces = new QComboBox(audioInterfaceBox);
 	audioInterfaceLayout->addWidget(m_audioInterfaces);
 
 	// Ifaces-settings-widget.
-	auto as_w = new QWidget(audio_w);
+	auto as_w = new QWidget(audioControls);
 	m_audioSetupWidgetContainer = as_w;
 
 	auto as_w_layout = new QHBoxLayout(as_w);
@@ -542,22 +506,18 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 	m_audioIfaceSetupWidgets[AudioDummy::name()] =
 			new AudioDummy::setupWidget(as_w);
 
-
-	for(AswMap::iterator it = m_audioIfaceSetupWidgets.begin();
-		it != m_audioIfaceSetupWidgets.end(); ++it)
+	for (const QString& iface : m_audioIfaceSetupWidgets.keys())
 	{
-		m_audioIfaceNames[
-			AudioDeviceSetupWidget::tr(it.key().toUtf8())] = it.key();
+		m_audioIfaceNames[AudioDeviceSetupWidget::tr(iface.toUtf8())] = iface;
 	}
-	for(trMap::iterator it = m_audioIfaceNames.begin();
-		it != m_audioIfaceNames.end(); ++it)
+	for (const QString& label : m_audioIfaceNames.keys())
 	{
-		if (auto* audioWidget = m_audioIfaceSetupWidgets.value(it.value()))
+		if (auto* audioWidget = m_audioIfaceSetupWidgets.value(m_audioIfaceNames.value(label)))
 		{
 			audioWidget->hide();
 			as_w_layout->addWidget(audioWidget);
 		}
-		m_audioInterfaces->addItem(it.key());
+		m_audioInterfaces->addItem(label);
 	}
 
 	// If no preferred audio device is saved, save the current one.
@@ -573,7 +533,7 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 
 	connect(m_audioInterfaces, &QComboBox::textActivated, this, &SetupDialog::audioInterfaceChanged);
 
-	auto sampleRateBox = new QGroupBox{tr("Sample rate"), audio_w};
+	auto sampleRateBox = new QGroupBox{tr("Sample rate"), audioControls};
 
 	m_sampleRateSlider = new QSlider{Qt::Horizontal};
 	m_sampleRateSlider->setTickPosition(QSlider::TicksBelow);
@@ -630,8 +590,10 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 	});
 
 	// Buffer size group
-	QGroupBox * bufferSizeBox = new QGroupBox(tr("Buffer size"), audio_w);
+	QGroupBox * bufferSizeBox = new QGroupBox(tr("Buffer size"), audioControls);
 	QVBoxLayout * bufferSizeLayout = new QVBoxLayout(bufferSizeBox);
+	bufferSizeLayout->setSpacing(6);
+	bufferSizeLayout->setContentsMargins(10, 12, 10, 10);
 	QHBoxLayout * bufferSizeSubLayout = new QHBoxLayout();
 
 	m_bufferSizeSlider = new QSlider(Qt::Horizontal, bufferSizeBox);
@@ -653,36 +615,44 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 		this, SLOT(resetBufferSize()));
 	bufferSize_reset_btn->setToolTip(
 		tr("Reset to default value"));
+	bufferSize_reset_btn->setAccessibleName(tr("Reset buffer size to default"));
 
 	bufferSizeSubLayout->addWidget(bufferSize_reset_btn);
 	bufferSizeLayout->addLayout(bufferSizeSubLayout);
 
 	m_bufferSizeLbl = new QLabel(bufferSizeBox);
+	m_bufferSizeLbl->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
 	bufferSizeLayout->addWidget(m_bufferSizeLbl);
 
 	m_bufferSizeWarnLbl = new QLabel(bufferSizeBox);
 	m_bufferSizeWarnLbl->setWordWrap(true);
+	m_bufferSizeWarnLbl->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
+	m_bufferSizeWarnLbl->hide();
 	bufferSizeLayout->addWidget(m_bufferSizeWarnLbl);
 
 	setBufferSize(m_bufferSizeSlider->value());
 
-	const auto otherBox = new QGroupBox(tr("Other"), audio_w);
+	const auto otherBox = new QGroupBox(tr("Other"), audioControls);
 	const auto otherBoxLayout = new QVBoxLayout{otherBox};
 
 	const auto enableMixSanitizationCheckbox = addCheckBox(tr("Enable mix sanitization"), otherBox, otherBoxLayout,
-		m_mixSanitization, SLOT(toggleMixSanitization(bool)), false);
+		&m_mixSanitization, false);
 	enableMixSanitizationCheckbox->setToolTip(tr("Provides protection from any plugins or tracks that generate "
 												 "corrupted audio, but may negatively impact performance."));
+	connect(enableMixSanitizationCheckbox, &QCheckBox::toggled, this,
+		[](bool enabled) { Engine::audioEngine()->setSanitizationEnabled(enabled); });
 
 	// Audio layout ordering.
-	audio_layout->addWidget(audioInterfaceBox);
-	audio_layout->addWidget(as_w);
-	audio_layout->addWidget(sampleRateBox);
-	audio_layout->addWidget(bufferSizeBox);
-	audio_layout->addWidget(otherBox);
-	audio_layout->addStretch();
+	audioControlsLayout->addWidget(audioInterfaceBox);
+	audioControlsLayout->addWidget(as_w);
+	audioControlsLayout->addWidget(sampleRateBox);
+	audioControlsLayout->addWidget(bufferSizeBox);
+	audioControlsLayout->addWidget(otherBox);
+	audioControlsLayout->addStretch();
 
-
+	audioScroll->setWidget(audioControls);
+	audioScroll->setWidgetResizable(true);
+	audio_layout->addWidget(audioScroll, 1);
 
 	// MIDI widget.
 	auto midi_w = new QWidget(settings_w);
@@ -735,20 +705,16 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 	m_midiIfaceSetupWidgets[MidiDummy::name()] =
 			MidiSetupWidget::create<MidiDummy>(ms_w);
 
-
-	for(MswMap::iterator it = m_midiIfaceSetupWidgets.begin();
-		it != m_midiIfaceSetupWidgets.end(); ++it)
+	for (const QString& iface : m_midiIfaceSetupWidgets.keys())
 	{
-		m_midiIfaceNames[
-			MidiSetupWidget::tr(it.key().toUtf8())] = it.key();
+		m_midiIfaceNames[MidiSetupWidget::tr(iface.toUtf8())] = iface;
 	}
-	for(trMap::iterator it = m_midiIfaceNames.begin();
-		it != m_midiIfaceNames.end(); ++it)
+	for (const QString& label : m_midiIfaceNames.keys())
 	{
-		QWidget * midiWidget = m_midiIfaceSetupWidgets[it.value()];
+		QWidget* midiWidget = m_midiIfaceSetupWidgets.value(m_midiIfaceNames.value(label));
 		midiWidget->hide();
 		ms_w_layout->addWidget(midiWidget);
-		m_midiInterfaces->addItem(it.key());
+		m_midiInterfaces->addItem(label);
 	}
 
 	QString midiDevName = ConfigManager::inst()->value("audioengine", "mididev");
@@ -789,8 +755,7 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 	{
 		auto *box = addCheckBox(tr("Auto-quantize notes in Piano Roll"),
 								midiRecordingTab, midiRecordingLayout,
-								m_midiAutoQuantize, SLOT(toggleMidiAutoQuantization(bool)),
-								false);
+								&m_midiAutoQuantize, false);
 		box->setToolTip(tr("If enabled, notes will be automatically quantized when recording them from a MIDI controller. If disabled, they are always recorded at the highest possible resolution."));
 	}
 
@@ -801,8 +766,6 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 	midi_layout->addWidget(midiRecordingTab);
 	midi_layout->addStretch();
 
-
-
 	// Paths widget.
 	auto paths_w = new QWidget(settings_w);
 
@@ -811,7 +774,6 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 	paths_layout->setContentsMargins(0, 0, 0, 0);
 
 	labelWidget(paths_w, tr("Paths"));
-
 
 	// Paths scroll area.
 	auto pathsScroll = new QScrollArea(paths_w);
@@ -826,61 +788,167 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 	pathSelectorsLayout->setSpacing(10);
 	pathSelectorsLayout->setContentsMargins(0, 0, 0, 0);
 
-	auto addPathEntry = [&](const QString& caption, const QString& content, const char* setSlot, const char* openSlot,
-							QLineEdit*& lineEdit, const char* pixmap = "project_open") {
-		auto pathEntryGroupBox = new QGroupBox(caption, pathSelectors);
-		QHBoxLayout * pathEntryLayout = new QHBoxLayout(pathEntryGroupBox);
+	auto addPathEntry = [&](const QString& caption, QString& value, auto browse,
+							const char* pixmap = "project_open") {
+		auto* pathEntryGroupBox = new QGroupBox(caption, pathSelectors);
+		auto* pathEntryLayout = new QHBoxLayout(pathEntryGroupBox);
 
-		lineEdit = new QLineEdit(content, pathEntryGroupBox);
-		connect(lineEdit, SIGNAL(textChanged(const QString&)),
-			this, setSlot);
-
+		auto* lineEdit = new QLineEdit(value, pathEntryGroupBox);
+		lineEdit->setAccessibleName(caption);
+		connect(lineEdit, &QLineEdit::textChanged, this,
+			[&value](const QString& text) { value = text; });
 		pathEntryLayout->addWidget(lineEdit, 1);
 
-		auto selectBtn = new QPushButton(embed::getIconPixmap(pixmap, 16, 16), "", pathEntryGroupBox);
+		auto* selectBtn = new QPushButton(embed::getIconPixmap(pixmap, 16, 16), "", pathEntryGroupBox);
 		selectBtn->setFixedSize(24, 24);
-		connect(selectBtn, SIGNAL(clicked()), this, openSlot);
-
+		selectBtn->setToolTip(tr("Browse for %1").arg(caption));
+		selectBtn->setAccessibleName(tr("Browse %1").arg(caption));
+		connect(selectBtn, &QPushButton::clicked, this, [this, &value, lineEdit, browse] {
+			const QString chosen = browse(value);
+			if (!chosen.isEmpty()) { lineEdit->setText(chosen); }
+		});
 		pathEntryLayout->addWidget(selectBtn, 0);
 
 		pathSelectorsLayout->addWidget(pathEntryGroupBox);
 		pathSelectorsLayout->addSpacing(10);
 	};
 
-	addPathEntry(tr("MXM working directory"), m_workingDir,
-		SLOT(setWorkingDir(const QString&)),
-		SLOT(openWorkingDir()),
-		m_workingDirLineEdit);
-	addPathEntry(tr("VST plugins directory"), m_vstDir,
-		SLOT(setVSTDir(const QString&)),
-		SLOT(openVSTDir()),
-		m_vstDirLineEdit);
+	auto addDirectoryEntry = [&](const QString& caption, QString& value,
+		const QString& chooserTitle, const char* pixmap = "project_open") {
+		addPathEntry(caption, value, [this, chooserTitle](const QString& start) {
+			return FileDialog::getExistingDirectory(this, chooserTitle, start);
+		}, pixmap);
+	};
+
+	addDirectoryEntry(tr("MXM working directory"), m_workingDir, tr("Choose the MXM working directory"));
+	addDirectoryEntry(tr("VST plugins directory"), m_vstDir, tr("Choose your VST plugins directory"));
 	addPathEntry(tr("LADSPA plugins directories"), m_ladspaDir,
-		SLOT(setLADSPADir(const QString&)),
-		SLOT(openLADSPADir()),
-		m_ladspaDirLineEdit, "add_folder");
-	addPathEntry(tr("SF2 directory"), m_sf2Dir,
-		SLOT(setSF2Dir(const QString&)),
-		SLOT(openSF2Dir()),
-		m_sf2DirLineEdit);
+		[this](const QString& start) {
+			const QString startDir = start.section(QLatin1Char(','), 0, 0).trimmed();
+			const QStringList chosen = MultiFolderDialog::getDirectories(this,
+				tr("Choose additional LADSPA plugins directories"),
+				startDir.isEmpty() ? QDir::homePath() : startDir);
+			return chosen.isEmpty() ? QString() : appendUniqueCommaPaths(start, chosen);
+		}, "add_folder");
+	addDirectoryEntry(tr("SF2 directory"), m_sf2Dir, tr("Choose your SF2 directory"));
 #ifdef MXM_HAVE_FLUIDSYNTH
 	addPathEntry(tr("Default SF2"), m_sf2File,
-		SLOT(setSF2File(const QString&)),
-		SLOT(openSF2File()),
-		m_sf2FileLineEdit);
+		[this](const QString& start) {
+			return FileDialog::getOpenFileName(this,
+				tr("Choose your default SF2"), start, "SoundFont 2 files (*.sf2)");
+		});
 #endif
-	addPathEntry(tr("GIG directory"), m_gigDir,
-		SLOT(setGIGDir(const QString&)),
-		SLOT(openGIGDir()),
-		m_gigDirLineEdit);
-	addPathEntry(tr("Theme directory"), m_themeDir,
-		SLOT(setThemeDir(const QString&)),
-		SLOT(openThemeDir()),
-		m_themeDirLineEdit);
+	addDirectoryEntry(tr("GIG directory"), m_gigDir, tr("Choose your GIG directory"));
+	addDirectoryEntry(tr("Theme directory"), m_themeDir, tr("Choose your theme directory"));
 	addPathEntry(tr("Background artwork"), m_backgroundPicFile,
-		SLOT(setBackgroundPicFile(const QString&)),
-		SLOT(openBackgroundPicFile()),
-		m_backgroundPicFileLineEdit);
+		[this](const QString& start) {
+			QStringList fileTypes;
+			for (const QByteArray& format : QImageReader::supportedImageFormats()) {
+				if (format != format.toUpper()) { fileTypes << "*." + QString(format); }
+			}
+			return FileDialog::getOpenFileName(this,
+				tr("Choose your background picture"),
+				start.isEmpty() ? m_themeDir : start,
+				"Picture files (" + fileTypes.join(QLatin1Char(' ')) + ")");
+		});
+
+	auto addMultiPathSection = [&](const QString& groupTitle, const QList<LibraryCategory>& categories) {
+		auto* sectionBox = new QGroupBox(groupTitle, pathSelectors);
+		auto* sectionLayout = new QVBoxLayout(sectionBox);
+		sectionLayout->setContentsMargins(8, 12, 8, 8);
+		sectionLayout->setSpacing(8);
+
+		for (LibraryCategory cat : categories)
+		{
+			auto* catLayout = new QVBoxLayout();
+			catLayout->setContentsMargins(0, 0, 0, 0);
+			catLayout->setSpacing(4);
+
+			auto* headerRow = new QHBoxLayout();
+			headerRow->setContentsMargins(0, 0, 0, 0);
+			headerRow->setSpacing(6);
+
+			auto* titleLbl = new QLabel(WorkstationPaths::categoryLabel(cat), sectionBox);
+			titleLbl->setStyleSheet(QStringLiteral("font-weight: 600;"));
+			headerRow->addWidget(titleLbl);
+			headerRow->addStretch(1);
+
+			auto* addBtn = new QPushButton(embed::getIconPixmap("add_folder", 14, 14), tr("Add Folders"), sectionBox);
+			addBtn->setCursor(Qt::PointingHandCursor);
+			addBtn->setToolTip(tr("Add additional %1 search directories").arg(WorkstationPaths::categoryLabel(cat)));
+			addBtn->setAccessibleName(tr("Add %1 folders").arg(WorkstationPaths::categoryLabel(cat)));
+			auto* removeBtn = new QPushButton(tr("Remove"), sectionBox);
+			removeBtn->setCursor(Qt::PointingHandCursor);
+			removeBtn->setToolTip(tr("Remove selected search root (files on disk are never deleted)"));
+			removeBtn->setAccessibleName(tr("Remove selected %1 folder").arg(WorkstationPaths::categoryLabel(cat)));
+			removeBtn->setEnabled(false);
+
+			headerRow->addWidget(addBtn);
+			headerRow->addWidget(removeBtn);
+			catLayout->addLayout(headerRow);
+
+			QStringList builtIns = WorkstationPaths::instance().standardPaths(cat);
+			for (const QString& ep : WorkstationPaths::instance().environmentPaths(cat))
+			{
+				builtIns << (ep + tr(" (env)"));
+			}
+			auto* standardLbl = new QLabel(
+				builtIns.isEmpty()
+					? tr("Standard: none")
+					: tr("Standard: %1").arg(builtIns.join(QStringLiteral(", "))),
+				sectionBox);
+			standardLbl->setWordWrap(true);
+			standardLbl->setStyleSheet(
+				QStringLiteral("color: %1; font-size: %2px;")
+					.arg(theme::cssColor(theme::textSecondary()))
+					.arg(theme::FontSizeCaption));
+			catLayout->addWidget(standardLbl);
+
+			auto* listWidget = new QListWidget(sectionBox);
+			listWidget->setMaximumHeight(76);
+			listWidget->setSelectionMode(QAbstractItemView::SingleSelection);
+			listWidget->setAccessibleName(tr("Additional %1 folders").arg(WorkstationPaths::categoryLabel(cat)));
+			for (const QString& p : WorkstationPaths::instance().additionalPaths(cat))
+			{
+				auto* item = addAdditionalPathItem(listWidget, p);
+				if (!QFileInfo(p).isDir())
+				{
+					item->setText(QStringLiteral("[%1: %2] %3")
+						.arg(theme::semanticStateCue(theme::SemanticState::Warning),
+							tr("missing"), QDir::toNativeSeparators(p)));
+					item->setToolTip(tr("Directory currently unavailable on disk"));
+					item->setForeground(theme::semanticColor(theme::SemanticState::Warning));
+				}
+			}
+			m_additionalPathLists.insert(cat, listWidget);
+			catLayout->addWidget(listWidget);
+
+			connect(listWidget, &QListWidget::currentRowChanged, removeBtn, [removeBtn](int row) {
+				removeBtn->setEnabled(row >= 0);
+			});
+			connect(addBtn, &QPushButton::clicked, this, [this, cat, listWidget] {
+				appendAdditionalPaths(listWidget, cat, MultiFolderDialog::getDirectories(
+					this,
+					tr("Add %1 Folders").arg(WorkstationPaths::categoryLabel(cat)),
+					QDir::homePath()));
+			});
+			connect(removeBtn, &QPushButton::clicked, this, [listWidget] {
+				delete listWidget->takeItem(listWidget->currentRow());
+			});
+
+			sectionLayout->addLayout(catLayout);
+		}
+
+		pathSelectorsLayout->addWidget(sectionBox);
+		pathSelectorsLayout->addSpacing(10);
+	};
+
+	addMultiPathSection(tr("Additional Library Folders"), {
+		LibraryCategory::Samples, LibraryCategory::Presets, LibraryCategory::Projects
+	});
+	addMultiPathSection(tr("Additional Plugin Search Paths"), {
+		LibraryCategory::Vst2, LibraryCategory::Vst3, LibraryCategory::Lv2, LibraryCategory::Clap
+	});
 
 	pathSelectorsLayout->addStretch();
 
@@ -890,32 +958,25 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 	pathsScroll->setWidgetResizable(true);
 
 	paths_layout->addWidget(pathsScroll, 1);
-	paths_layout->addStretch();
 
 	// Add all main widgets to the layout of the settings widget
 	// This is needed so that we automatically get the correct sizes.
-	settingsLayout->addWidget(general_w);
-	settingsLayout->addWidget(performance_w);
-	settingsLayout->addWidget(audio_w);
-	settingsLayout->addWidget(midi_w);
-	settingsLayout->addWidget(paths_w);
+	for (QWidget* page : {general_w, performance_w, audio_w, midi_w, paths_w})
+	{
+		settingsLayout->addWidget(page);
+	}
 
 	// Major tabs ordering.
-	m_tabBar->addTab(general_w,
-			tr("General"), 0, false, true, false)->setIcon(
-					embed::getIconPixmap("setup_general"));
-	m_tabBar->addTab(performance_w,
-			tr("Performance"), 1, false, true, false)->setIcon(
-					embed::getIconPixmap("setup_performance"));
-	m_tabBar->addTab(audio_w,
-			tr("Audio"), 2, false, true, false)->setIcon(
-					embed::getIconPixmap("setup_audio"));
-	m_tabBar->addTab(midi_w,
-			tr("MIDI"), 3, false, true, false)->setIcon(
-					embed::getIconPixmap("setup_midi"));
-	m_tabBar->addTab(paths_w,
-			tr("Paths"), 4, true, true, false)->setIcon(
-					embed::getIconPixmap("setup_directories"));
+	auto addTab = [this](QWidget* page, const QString& title, int index, bool stretch,
+		const char* icon) {
+		m_tabBar->addTab(page, title, index, stretch, true, false)
+			->setIcon(embed::getIconPixmap(icon));
+	};
+	addTab(general_w, tr("General"), 0, false, "setup_general");
+	addTab(performance_w, tr("Performance"), 1, false, "setup_performance");
+	addTab(audio_w, tr("Audio"), 2, false, "setup_audio");
+	addTab(midi_w, tr("MIDI"), 3, false, "setup_midi");
+	addTab(paths_w, tr("Paths"), 4, true, "setup_directories");
 
 	m_tabBar->setActiveTab(static_cast<int>(tab_to_open));
 
@@ -961,23 +1022,12 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 	vlayout->addSpacing(10);
 	vlayout->addWidget(extras_w);
 	vlayout->addSpacing(10);
-
-	// Ensure that we cannot make the dialog smaller than it wants to be
-	setMinimumWidth(width());
-
-	show();
 }
-
-
-
 
 SetupDialog::~SetupDialog()
 {
 	Engine::projectJournal()->setJournalling(true);
 }
-
-
-
 
 void SetupDialog::accept()
 {
@@ -986,200 +1036,97 @@ void SetupDialog::accept()
 	from taking mouse input, rendering the application unusable. */
 	QDialog::accept();
 
-	ConfigManager::inst()->setValue("tooltips", "disabled",
-					QString::number(!m_tooltips));
-	ConfigManager::inst()->setValue("ui", "displaywaveform",
-					QString::number(m_displayWaveform));
-	ConfigManager::inst()->setValue("ui", "printnotelabels",
-					QString::number(m_printNoteLabels));
-	ConfigManager::inst()->setValue("ui", "showfaderticks",
-					QString::number(m_showFaderTicks));
-	ConfigManager::inst()->setValue("ui", "compacttrackbuttons",
-					QString::number(m_compactTrackButtons));
-	ConfigManager::inst()->setValue("ui", "oneinstrumenttrackwindow",
-					QString::number(m_oneInstrumentTrackWindow));
-	ConfigManager::inst()->setValue("ui", "sidebaronright",
-					QString::number(m_sideBarOnRight));
-	ConfigManager::inst()->setValue("ui", "letpreviewsfinish",
-					QString::number(m_letPreviewsFinish));
-	ConfigManager::inst()->setValue("app", "sololegacybehavior",
-					QString::number(m_soloLegacyBehavior));
-	ConfigManager::inst()->setValue("ui", "trackdeletionwarning",
-					QString::number(m_trackDeletionWarning));
-	ConfigManager::inst()->setValue("ui", "mixerchanneldeletionwarning",
-					QString::number(m_mixerChannelDeletionWarning));
-	ConfigManager::inst()->setValue("app", "nommpz",
-					QString::number(!m_MMPZ));
-	ConfigManager::inst()->setValue("app", "disablebackup",
-					QString::number(!m_disableBackup));
-	ConfigManager::inst()->setValue("app", "openlastproject",
-					QString::number(m_openLastProject));
-	ConfigManager::inst()->setValue("ui", "detachbehavior", m_detachBehavior);
-	ConfigManager::inst()->setValue("app", "loopmarkermode", m_loopMarkerMode);
-	ConfigManager::inst()->setValue("app", "language", m_lang);
-	ConfigManager::inst()->setValue("ui", "autoscroll", m_autoScroll);
-	ConfigManager::inst()->setValue("ui", "saveinterval",
-					QString::number(m_saveInterval));
-	ConfigManager::inst()->setValue("ui", "enableautosave",
-					QString::number(m_enableAutoSave));
-	ConfigManager::inst()->setValue("ui", "enablerunningautosave",
-					QString::number(m_enableRunningAutoSave));
-	ConfigManager::inst()->setValue("ui", "smoothscroll",
-					QString::number(m_smoothScroll));
-	ConfigManager::inst()->setValue("ui", "animateafp",
-					QString::number(m_animateAFP));
-	ConfigManager::inst()->setValue("ui", "vstembedmethod",
-					m_vstEmbedComboBox->currentData().toString());
-	ConfigManager::inst()->setValue("ui", "vstalwaysontop",
-					QString::number(m_vstAlwaysOnTop));
-	ConfigManager::inst()->setValue("ui", "disableautoquit",
-					QString::number(m_disableAutoQuit));
-	ConfigManager::inst()->setValue("audioengine", "audiodev",
-					m_audioIfaceNames[m_audioInterfaces->currentText()]);
-	ConfigManager::inst()->setValue("audioengine", "sanitizemix",
-					QString::number(m_mixSanitization));
-	ConfigManager::inst()->setValue("audioengine", "samplerate",
-					QString::number(m_sampleRate));
-	ConfigManager::inst()->setValue("audioengine", "samplerateauto",
-					QString::number(m_sampleRateAuto));
-	ConfigManager::inst()->setValue("audioengine", "framesperaudiobuffer",
-					QString::number(m_bufferSize));
-	ConfigManager::inst()->setValue("audioengine", "mididev",
-					m_midiIfaceNames[m_midiInterfaces->currentText()]);
-	ConfigManager::inst()->setValue("midi", "midiautoassign",
-					m_assignableMidiDevices->currentText());
-	ConfigManager::inst()->setValue("midi", "autoquantize", QString::number(m_midiAutoQuantize));
+	auto* conf = ConfigManager::inst();
+	auto setBool = [conf](const char* cls, const char* key, bool v) {
+		conf->setValue(cls, key, QString::number(v ? 1 : 0));
+	};
+	auto setInt = [conf](const char* cls, const char* key, int v) {
+		conf->setValue(cls, key, QString::number(v));
+	};
+	auto setStr = [conf](const char* cls, const char* key, const QString& v) {
+		conf->setValue(cls, key, v);
+	};
+	setBool("tooltips", "disabled", !m_tooltips);
+	setBool("ui", "displaywaveform", m_displayWaveform);
+	setBool("ui", "printnotelabels", m_printNoteLabels);
+	setBool("ui", "showfaderticks", m_showFaderTicks);
+	setBool("ui", "compacttrackbuttons", m_compactTrackButtons);
+	setBool("ui", "oneinstrumenttrackwindow", m_oneInstrumentTrackWindow);
+	setBool("ui", "sidebaronright", m_sideBarOnRight);
+	setBool("ui", "letpreviewsfinish", m_letPreviewsFinish);
+	setBool("app", "sololegacybehavior", m_soloLegacyBehavior);
+	setBool("ui", "trackdeletionwarning", m_trackDeletionWarning);
+	setBool("ui", "mixerchanneldeletionwarning", m_mixerChannelDeletionWarning);
+	setBool("app", "nommpz", !m_MMPZ);
+	setBool("app", "disablebackup", !m_disableBackup);
+	setBool("app", "openlastproject", m_openLastProject);
+	setStr("ui", "detachbehavior", m_detachBehavior);
+	setStr("app", "loopmarkermode", m_loopMarkerMode);
+	setStr("app", "language", m_lang);
+	setStr("ui", "autoscroll", m_autoScroll);
+	setInt("ui", "saveinterval", m_saveInterval);
+	setBool("ui", "enableautosave", m_enableAutoSave);
+	setBool("ui", "enablerunningautosave", m_enableRunningAutoSave);
+	setBool("ui", "smoothscroll", m_smoothScroll);
+	setBool("ui", "animateafp", m_animateAFP);
+	setBool("ui", "vstalwaysontop", m_vstAlwaysOnTop);
+	setBool("ui", "disableautoquit", m_disableAutoQuit);
+	setStr("audioengine", "audiodev", m_audioIfaceNames[m_audioInterfaces->currentText()]);
+	setBool("audioengine", "sanitizemix", m_mixSanitization);
+	setInt("audioengine", "samplerate", m_sampleRate);
+	setBool("audioengine", "samplerateauto", m_sampleRateAuto);
+	setInt("audioengine", "framesperaudiobuffer", m_bufferSize);
+	setStr("audioengine", "mididev", m_midiIfaceNames[m_midiInterfaces->currentText()]);
+	setStr("midi", "midiautoassign", m_assignableMidiDevices->currentText());
+	setBool("midi", "autoquantize", m_midiAutoQuantize);
 
-
-	ConfigManager::inst()->setWorkingDir(QDir::fromNativeSeparators(m_workingDir));
-	ConfigManager::inst()->setVSTDir(QDir::fromNativeSeparators(m_vstDir));
-	ConfigManager::inst()->setLADSPADir(QDir::fromNativeSeparators(m_ladspaDir));
-	ConfigManager::inst()->setSF2Dir(QDir::fromNativeSeparators(m_sf2Dir));
+	const QString previousVstDir = WorkstationPaths::canonicalDedupeKey(conf->vstDir());
+	const QString nextVstDir = QDir::fromNativeSeparators(m_vstDir);
+	conf->setWorkingDir(QDir::fromNativeSeparators(m_workingDir));
+	conf->setVSTDir(nextVstDir);
+	conf->setLADSPADir(QDir::fromNativeSeparators(m_ladspaDir));
+	conf->setSF2Dir(QDir::fromNativeSeparators(m_sf2Dir));
 #ifdef MXM_HAVE_FLUIDSYNTH
-	ConfigManager::inst()->setSF2File(m_sf2File);
+	conf->setSF2File(QDir::fromNativeSeparators(m_sf2File));
 #endif
-	ConfigManager::inst()->setGIGDir(QDir::fromNativeSeparators(m_gigDir));
-	ConfigManager::inst()->setThemeDir(QDir::fromNativeSeparators(m_themeDir));
-	ConfigManager::inst()->setBackgroundPicFile(m_backgroundPicFile);
+	conf->setGIGDir(QDir::fromNativeSeparators(m_gigDir));
+	conf->setThemeDir(QDir::fromNativeSeparators(m_themeDir));
+	conf->setBackgroundPicFile(QDir::fromNativeSeparators(m_backgroundPicFile));
 
 	// Tell all audio-settings-widgets to save their settings.
-	for(AswMap::iterator it = m_audioIfaceSetupWidgets.begin();
-		it != m_audioIfaceSetupWidgets.end(); ++it)
+	for (auto* widget : m_audioIfaceSetupWidgets)
 	{
-		if (it.value()) { it.value()->saveSettings(); }
+		if (widget) { widget->saveSettings(); }
 	}
 	// Tell all MIDI-settings-widgets to save their settings.
-	for(MswMap::iterator it = m_midiIfaceSetupWidgets.begin();
-		it != m_midiIfaceSetupWidgets.end(); ++it)
+	for (auto* widget : m_midiIfaceSetupWidgets) { widget->saveSettings(); }
+	// Persist workstation additional library & plugin search paths in one batch.
+	QMap<LibraryCategory, QStringList> updatedPaths;
+	for (auto it = m_additionalPathLists.cbegin(); it != m_additionalPathLists.cend(); ++it)
 	{
-		it.value()->saveSettings();
+		QStringList updated;
+		QListWidget* listWidget = it.value();
+		for (int i = 0; i < listWidget->count(); ++i)
+		{
+			updated.append(listWidget->item(i)->data(Qt::UserRole).toString());
+		}
+		updatedPaths.insert(it.key(), updated);
 	}
-	ConfigManager::inst()->saveConfigFile();
+	const QList<LibraryCategory> changedCategories =
+		WorkstationPaths::instance().setAdditionalPathsBatch(updatedPaths, /*saveConfig=*/false);
+	conf->saveConfigFile();
+
+	const bool primaryVstDirChanged =
+		WorkstationPaths::canonicalDedupeKey(nextVstDir) != previousVstDir;
+	const int changedPluginCount = std::count_if(
+		changedCategories.cbegin(), changedCategories.cend(),
+		[](LibraryCategory cat) { return WorkstationPaths::isPluginCategory(cat); });
+	if (primaryVstDirChanged && changedPluginCount <= 1
+		&& !changedCategories.contains(LibraryCategory::Vst2))
+	{
+		PluginCatalog::instance().rescan(PluginFormat::Vst2);
+	}
 }
-
-
-
-
-// General settings slots.
-
-void SetupDialog::toggleTooltips(bool enabled)
-{
-	m_tooltips = enabled;
-}
-
-
-void SetupDialog::toggleDisplayWaveform(bool enabled)
-{
-	m_displayWaveform = enabled;
-}
-
-
-void SetupDialog::toggleNoteLabels(bool enabled)
-{
-	m_printNoteLabels = enabled;
-}
-
-void SetupDialog::toggleShowFaderTicks(bool enabled)
-{
-	m_showFaderTicks = enabled;
-}
-
-void SetupDialog::toggleCompactTrackButtons(bool enabled)
-{
-	m_compactTrackButtons = enabled;
-}
-
-
-void SetupDialog::toggleOneInstrumentTrackWindow(bool enabled)
-{
-	m_oneInstrumentTrackWindow = enabled;
-}
-
-
-void SetupDialog::toggleSideBarOnRight(bool enabled)
-{
-	m_sideBarOnRight = enabled;
-}
-
-
-void SetupDialog::toggleLetPreviewsFinish(bool enabled)
-{
-	m_letPreviewsFinish = enabled;
-}
-
-
-void SetupDialog::toggleTrackDeletionWarning(bool enabled)
-{
-	m_trackDeletionWarning = enabled;
-}
-
-void SetupDialog::toggleMixerChannelDeletionWarning(bool enabled)
-{
-	m_mixerChannelDeletionWarning = enabled;
-}
-
-
-void SetupDialog::toggleMMPZ(bool enabled)
-{
-	m_MMPZ = enabled;
-}
-
-
-void SetupDialog::toggleDisableBackup(bool enabled)
-{
-	m_disableBackup = enabled;
-}
-
-
-void SetupDialog::toggleOpenLastProject(bool enabled)
-{
-	m_openLastProject = enabled;
-}
-
-
-void SetupDialog::detachBehaviorChanged()
-{
-	m_detachBehavior = m_detachBehaviorComboBox->currentData().toString();
-}
-
-
-void SetupDialog::loopMarkerModeChanged()
-{
-	m_loopMarkerMode = m_loopMarkerComboBox->currentData().toString();
-}
-
-
-void SetupDialog::setLanguage(int lang)
-{
-	m_lang = m_languages[lang];
-}
-
-
-void SetupDialog::toggleSoloLegacyBehavior(bool enabled)
-{
-	m_soloLegacyBehavior = enabled;
-}
-
 
 // Performance settings slots.
 
@@ -1194,7 +1141,6 @@ void SetupDialog::setAutoSaveInterval(int value)
 		tr("Autosave interval: %1").arg(minutes));
 }
 
-
 void SetupDialog::toggleAutoSave(bool enabled)
 {
 	m_enableAutoSave = enabled;
@@ -1203,13 +1149,6 @@ void SetupDialog::toggleAutoSave(bool enabled)
 	setAutoSaveInterval(m_saveIntervalSlider->value());
 }
 
-
-void SetupDialog::toggleRunningAutoSave(bool enabled)
-{
-	m_enableRunningAutoSave = enabled;
-}
-
-
 void SetupDialog::resetAutoSave()
 {
 	setAutoSaveInterval(MainWindow::DEFAULT_SAVE_INTERVAL_MINUTES);
@@ -1217,49 +1156,11 @@ void SetupDialog::resetAutoSave()
 	m_runningAutoSave->setChecked(false);
 }
 
-
-void SetupDialog::toggleSmoothScroll(bool enabled)
-{
-	m_smoothScroll = enabled;
-}
-
-
-void SetupDialog::toggleAnimateAFP(bool enabled)
-{
-	m_animateAFP = enabled;
-}
-
-
-void SetupDialog::vstEmbedMethodChanged()
-{
-	m_vstEmbedMethod = m_vstEmbedComboBox->currentData().toString();
-	m_vstAlwaysOnTopCheckBox->setVisible(m_vstEmbedMethod == "none");
-}
-
-
-void SetupDialog::toggleVSTAlwaysOnTop(bool enabled)
-{
-	m_vstAlwaysOnTop = enabled;
-}
-
-
-void SetupDialog::toggleDisableAutoQuit(bool enabled)
-{
-	m_disableAutoQuit = enabled;
-}
-
-void SetupDialog::toggleMixSanitization(bool enabled)
-{
-	m_mixSanitization = enabled;
-	Engine::audioEngine()->setSanitizationEnabled(m_mixSanitization);
-}
-
 void SetupDialog::audioInterfaceChanged(const QString & iface)
 {
-	for(AswMap::iterator it = m_audioIfaceSetupWidgets.begin();
-		it != m_audioIfaceSetupWidgets.end(); ++it)
+	for (auto* widget : m_audioIfaceSetupWidgets)
 	{
-		if (it.value()) { it.value()->hide(); }
+		if (widget) { widget->hide(); }
 	}
 
 	const auto device = m_audioIfaceNames.value(iface);
@@ -1275,28 +1176,34 @@ void SetupDialog::audioInterfaceChanged(const QString & iface)
 	if (widget) { widget->show(); }
 }
 
-
 void SetupDialog::updateBufferSizeWarning(int value)
 {
-	QString text = "<ul>";
+	QStringList warnings;
 	// 'value' is not a power of 2 (for value > 0) and under 256. On buffer sizes larger than 256
 	// mxm works with chunks of size 256 and only the final mix will use the actual buffer size.
 	// Plugins don't see a larger buffer size than 256 so anything larger than this is functionally
 	// a 'power of 2' value.
 	if(((value & (value - 1)) != 0) && value < 256)
 	{
-		text += "<li>" + tr("The currently selected value is not a power of 2 "
-					"(32, 64, 128, 256). Some plugins may not be available.") + "</li>";
+		warnings << tr("The currently selected value is not a power of 2 "
+					"(32, 64, 128, 256). Some plugins may not be available.");
 	}
 	if(value <= 32)
 	{
-		text += "<li>" + tr("The currently selected value is less than or equal to 32. "
-					"Some plugins may not be available.") + "</li>";
+		warnings << tr("The currently selected value is less than or equal to 32. "
+					"Some plugins may not be available.");
 	}
-	text += "</ul>";
-	m_bufferSizeWarnLbl->setText(text);
+	if (warnings.isEmpty())
+	{
+		m_bufferSizeWarnLbl->clear();
+		m_bufferSizeWarnLbl->hide();
+	}
+	else
+	{
+		m_bufferSizeWarnLbl->setText(QStringLiteral("<ul><li>") + warnings.join(QStringLiteral("</li><li>")) + QStringLiteral("</li></ul>"));
+		m_bufferSizeWarnLbl->show();
+	}
 }
-
 
 void SetupDialog::setBufferSize(int value)
 {
@@ -1326,207 +1233,23 @@ void SetupDialog::setBufferSize(int value)
 	updateBufferSizeWarning(m_bufferSize);
 }
 
-
 void SetupDialog::resetBufferSize()
 {
 	setBufferSize(DEFAULT_BUFFER_SIZE / BUFFERSIZE_RESOLUTION);
 }
 
-
 // MIDI settings slots.
 
 void SetupDialog::midiInterfaceChanged(const QString & iface)
 {
-	for(MswMap::iterator it = m_midiIfaceSetupWidgets.begin();
-		it != m_midiIfaceSetupWidgets.end(); ++it)
-	{
-		it.value()->hide();
-	}
+	for (auto* widget : m_midiIfaceSetupWidgets) { widget->hide(); }
 
 	m_midiIfaceSetupWidgets[m_midiIfaceNames[iface]]->show();
 }
-
-void SetupDialog::toggleMidiAutoQuantization(bool enabled)
-{
-	m_midiAutoQuantize = enabled;
-}
-
-
-// Paths settings slots.
-
-void SetupDialog::openWorkingDir()
-{
-	QString new_dir = FileDialog::getExistingDirectory(this,
-		tr("Choose the MXM working directory"), m_workingDir);
-	if (!new_dir.isEmpty())
-	{
-		m_workingDirLineEdit->setText(new_dir);
-	}
-}
-
-
-void SetupDialog::setWorkingDir(const QString & workingDir)
-{
-	m_workingDir = workingDir;
-}
-
-
-void SetupDialog::openVSTDir()
-{
-	QString new_dir = FileDialog::getExistingDirectory(this,
-		tr("Choose your VST plugins directory"), m_vstDir);
-	if (!new_dir.isEmpty())
-	{
-		m_vstDirLineEdit->setText(new_dir);
-	}
-}
-
-
-void SetupDialog::setVSTDir(const QString & vstDir)
-{
-	m_vstDir = vstDir;
-}
-
-
-void SetupDialog::openLADSPADir()
-{
-	QString new_dir = FileDialog::getExistingDirectory(this,
-		tr("Choose your LADSPA plugins directory"), m_ladspaDir);
-	if (!new_dir.isEmpty())
-	{
-		if(m_ladspaDirLineEdit->text() == "")
-		{
-			m_ladspaDirLineEdit->setText(new_dir);
-		}
-		else
-		{
-			m_ladspaDirLineEdit->setText(m_ladspaDirLineEdit->text() + "," +
-								new_dir);
-		}
-	}
-}
-
-
-void SetupDialog::setLADSPADir(const QString & ladspaDir)
-{
-	m_ladspaDir = ladspaDir;
-}
-
-
-void SetupDialog::openSF2Dir()
-{
-	QString new_dir = FileDialog::getExistingDirectory(this,
-		tr("Choose your SF2 directory"), m_sf2Dir);
-	if (!new_dir.isEmpty())
-	{
-		m_sf2DirLineEdit->setText(new_dir);
-	}
-}
-
-
-void SetupDialog::setSF2Dir(const QString & sf2Dir)
-{
-	m_sf2Dir = sf2Dir;
-}
-
-
-void SetupDialog::openSF2File()
-{
-#ifdef MXM_HAVE_FLUIDSYNTH
-	QString new_file = FileDialog::getOpenFileName(this,
-		tr("Choose your default SF2"), m_sf2File, "SoundFont 2 files (*.sf2)");
-
-	if (!new_file.isEmpty())
-	{
-		m_sf2FileLineEdit->setText(new_file);
-	}
-#endif
-}
-
-
-void SetupDialog::setSF2File(const QString & sf2File)
-{
-#ifdef MXM_HAVE_FLUIDSYNTH
-	m_sf2File = sf2File;
-#endif
-}
-
-
-void SetupDialog::openGIGDir()
-{
-	QString new_dir = FileDialog::getExistingDirectory(this,
-		tr("Choose your GIG directory"), m_gigDir);
-	if(!new_dir.isEmpty())
-	{
-		m_gigDirLineEdit->setText(new_dir);
-	}
-}
-
-
-void SetupDialog::setGIGDir(const QString & gigDir)
-{
-	m_gigDir = gigDir;
-}
-
-
-void SetupDialog::openThemeDir()
-{
-	QString new_dir = FileDialog::getExistingDirectory(this,
-		tr("Choose your theme directory"), m_themeDir);
-	if(!new_dir.isEmpty())
-	{
-		m_themeDirLineEdit->setText(new_dir);
-	}
-}
-
-
-void SetupDialog::setThemeDir(const QString & themeDir)
-{
-	m_themeDir = themeDir;
-}
-
-
-void SetupDialog::openBackgroundPicFile()
-{
-	QList<QByteArray> fileTypesList = QImageReader::supportedImageFormats();
-	QString fileTypes;
-	for(int i = 0; i < fileTypesList.count(); i++)
-	{
-		if(fileTypesList[i] != fileTypesList[i].toUpper())
-		{
-			if(!fileTypes.isEmpty())
-			{
-				fileTypes += " ";
-			}
-			fileTypes += "*." + QString(fileTypesList[i]);
-		}
-	}
-
-	QString dir = (m_backgroundPicFile.isEmpty()) ?
-		m_themeDir :
-		m_backgroundPicFile;
-	QString new_file = FileDialog::getOpenFileName(this,
-		tr("Choose your background picture"), dir, "Picture files (" + fileTypes + ")");
-
-	if(!new_file.isEmpty())
-	{
-		m_backgroundPicFileLineEdit->setText(new_file);
-	}
-}
-
-
-void SetupDialog::setBackgroundPicFile(const QString & backgroundPicFile)
-{
-	m_backgroundPicFile = backgroundPicFile;
-}
-
-
-
 
 void SetupDialog::showRestartWarning()
 {
 	restartWarningLbl->show();
 }
-
 
 } // namespace mxm::gui

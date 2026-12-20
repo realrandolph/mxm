@@ -34,10 +34,12 @@
 #include "mxm_export.h"
 #include "Lv2Basics.h"
 #include <memory>
+#include <QPointer>
 
 
 class QHBoxLayout;
 class QPushButton;
+class QScrollArea;
 class QMdiSubWindow;
 namespace mxm
 {
@@ -50,6 +52,8 @@ class Lv2ControlBase;
 namespace gui
 {
 
+class ParameterPanelScaffold;
+
 #ifdef MXM_HAVE_LV2_UI
 class Lv2UiHost;
 #endif
@@ -60,11 +64,11 @@ class Lv2ViewProc : public LinkedModelGroupView
 {
 public:
 	//! @param colNum numbers of columns for the controls
-	Lv2ViewProc(QWidget *parent, Lv2Proc *proc, int colNum);
+	Lv2ViewProc(QWidget *parent, Lv2Proc *proc, LilvWorld *world, int colNum);
 	~Lv2ViewProc() override = default;
 
 private:
-	static AutoLilvNode uri(const char *uriStr);
+	LilvWorld* m_world = nullptr;
 };
 
 
@@ -93,7 +97,6 @@ protected:
 	~Lv2ViewBase();
 
 	// these widgets must be connected by child widgets
-	QPushButton* m_reloadPluginButton = nullptr;
 	QPushButton* m_toggleUIButton = nullptr;
 	QPushButton* m_helpButton = nullptr;
 	QHBoxLayout* m_buttonLayout = nullptr;
@@ -101,33 +104,26 @@ protected:
 	void toggleUI();
 	void toggleHelp(bool visible);
 	void closeHelpWindow();
+	void updateHeaderVisibility();
 
 	// to be called by child virtuals
 	//! Reconnect models if model changed
 	void modelChanged(Lv2ControlBase* ctrlBase);
 
 private:
-	enum Rows
-	{
-		ButtonRow,
-		ProcRow
-	};
-
-	static AutoLilvNode uri(const char *uriStr);
 	LinkedModelGroupView* getGroupView() override { return m_procView; }
-	void onHelpWindowClosed();
 	void closeNativeUi();
 
-	Lv2ViewProc* m_procView;
+	Lv2ViewProc* m_procView = nullptr;
+	QScrollArea* m_scrollArea = nullptr;
+	ParameterPanelScaffold* m_scaffold = nullptr;
 	QWidget* m_pluginWidget = nullptr;
 	Lv2ControlBase* m_ctrlBase = nullptr;
 #ifdef MXM_HAVE_LV2_UI
 	std::unique_ptr<Lv2UiHost> m_uiHost;
 #endif
 
-	//! Numbers of controls per row
-	const int m_colNum = 6;
-	QMdiSubWindow* m_helpWindow = nullptr;
+	QPointer<QMdiSubWindow> m_helpWindow;
 	HelpWindowEventFilter m_helpWindowEventFilter;
 };
 

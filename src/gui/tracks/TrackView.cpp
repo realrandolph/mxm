@@ -27,6 +27,7 @@
 
 #include <QApplication>
 #include <QHBoxLayout>
+#include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QStyleOption>
@@ -39,6 +40,9 @@
 #include "DeprecationHelper.h"
 #include "Engine.h"
 #include "FadeButton.h"
+#include "GuiApplication.h"
+#include "Mixer.h"
+#include "MixerView.h"
 #include "StringPairDrag.h"
 #include "Track.h"
 #include "TrackGrip.h"
@@ -145,9 +149,43 @@ void TrackView::update()
 
 QMenu * TrackView::createMixerMenu(QString title, QString newMixerLabel)
 {
-	Q_UNUSED(title)
-	Q_UNUSED(newMixerLabel)
-	return nullptr;
+	IntModel* channelModel = mixerChannelModel();
+	if (channelModel == nullptr) { return nullptr; }
+
+	const int channelIndex = channelModel->value();
+	MixerChannel* mixerChannel = Engine::mixer()->mixerChannel(channelIndex);
+	if (title.contains(QStringLiteral("%2")))
+	{
+		title = title.arg(channelIndex).arg(mixerChannel->m_name);
+	}
+
+	auto* mixerMenu = new QMenu(title);
+	mixerMenu->addAction(newMixerLabel, this, [this, channelModel]
+	{
+		const int newIndex = getGUI()->mixerView()->addNewChannel();
+		auto* channel = Engine::mixer()->mixerChannel(newIndex);
+		channel->m_name = getTrack()->name();
+		channel->setColor(getTrack()->color());
+		channelModel->setValue(newIndex);
+		getGUI()->mixerView()->setCurrentMixerChannel(newIndex);
+	});
+	mixerMenu->addSeparator();
+
+	for (int i = 0; i < Engine::mixer()->numChannels(); ++i)
+	{
+		MixerChannel* currentChannel = Engine::mixer()->mixerChannel(i);
+		if (currentChannel != mixerChannel)
+		{
+			const int index = currentChannel->index();
+			mixerMenu->addAction(tr("%1: %2").arg(index).arg(currentChannel->m_name),
+				this, [channelModel, index]
+				{
+					channelModel->setValue(index);
+					getGUI()->mixerView()->setCurrentMixerChannel(index);
+				});
+		}
+	}
+	return mixerMenu;
 }
 
 

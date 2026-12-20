@@ -29,7 +29,6 @@
 
 #include <QApplication>
 #include <QHBoxLayout>
-#include <QMenu>
 #include <QProgressBar>
 #include <QSpacerItem>
 #include <QVBoxLayout>
@@ -41,8 +40,6 @@
 #include "embed.h"
 #include "Engine.h"
 #include "FadeButton.h"
-#include "Mixer.h"
-#include "MixerView.h"
 #include "GuiApplication.h"
 #include "Knob.h"
 #include "RecordButton.h"
@@ -52,6 +49,7 @@
 #include "StringPairDrag.h"
 #include "TrackContainerView.h"
 #include "TrackLabelButton.h"
+#include "UiTheme.h"
 
 
 namespace mxm::gui
@@ -84,39 +82,55 @@ SampleTrackView::SampleTrackView( SampleTrack * _t, TrackContainerView* tcv ) :
 	m_activityIndicator->setFixedSize(8, 28);
 	m_activityIndicator->show();
 
-	auto recordControls = new QWidget(getTrackSettingsWidget());
-	auto recordControlsLayout = new QVBoxLayout(recordControls);
-	recordControlsLayout->setContentsMargins(0, 0, 0, 0);
-	recordControlsLayout->setSpacing(1);
+	const bool compact = ConfigManager::inst()->value("ui", "compacttrackbuttons").toInt() == 1;
+	const int gap = compact ? TRACK_CONTROL_GAP_COMPACT : TRACK_CONTROL_GAP;
 
-	m_recordButton = createRecordButton(_t, recordControls, tr("Record audio"),
+	m_recordButton = createRecordButton(_t, getTrackSettingsWidget(), tr("Record audio"),
 		tr("Arm this sample track for recording."),
 		[this] { updateRecordingControls(); });
-	recordControlsLayout->addWidget(m_recordButton);
+	m_recordButton->setFixedSize(compact ? TRACK_RECORD_BUTTON_WIDTH_COMPACT : TRACK_RECORD_BUTTON_WIDTH, 18);
 
-	m_inputLevelMeter = new QProgressBar(recordControls);
+	// Place input level meter in the shared aux column right of ARM so ARM,
+	// activity indicator, VOL, and PAN align vertically with Instrument tracks.
+	auto* meterSlot = new QWidget(getTrackSettingsWidget());
+	meterSlot->setFixedWidth(TRACK_AUX_SLOT_WIDTH);
+	auto* meterSlotLayout = new QHBoxLayout(meterSlot);
+	meterSlotLayout->setContentsMargins(1, 0, 1, 0);
+	meterSlotLayout->setSpacing(0);
+
+	m_inputLevelMeter = new QProgressBar(meterSlot);
 	m_inputLevelMeter->setObjectName("inputLevelMeter");
 	m_inputLevelMeter->setRange(0, 100);
 	m_inputLevelMeter->setValue(0);
 	m_inputLevelMeter->setTextVisible(false);
-	m_inputLevelMeter->setFixedSize(m_recordButton->width(), 7);
+	m_inputLevelMeter->setFixedSize(TRACK_AUX_SLOT_WIDTH - 2, 8);
 	m_inputLevelMeter->setToolTip(tr("Audio input level"));
 	m_inputLevelMeter->setAccessibleName(tr("Audio input level"));
-	m_inputLevelMeter->setStyleSheet(
-		"QProgressBar { border: 1px solid palette(mid); border-radius: 2px; background: palette(base); }"
-		"QProgressBar::chunk { background-color: #55b86a; }");
-	recordControlsLayout->addWidget(m_inputLevelMeter);
+	m_inputLevelMeter->setStyleSheet(QStringLiteral(
+		"QProgressBar { border: 1px solid %1; border-radius: 2px; background: %2; }"
+		"QProgressBar::chunk { background-color: %3; border-radius: 1px; }")
+		.arg(theme::cssColor(theme::hairline()),
+			theme::cssColor(theme::recessedBg()),
+			theme::cssColor(theme::phosphorGreen())));
+	meterSlotLayout->addWidget(m_inputLevelMeter, 0, Qt::AlignCenter);
 
 	auto masterLayout = new QVBoxLayout(getTrackSettingsWidget());
-	masterLayout->setContentsMargins(0, 1, 0, 0);
+	masterLayout->setContentsMargins(TRACK_SETTINGS_LEFT_MARGIN, 1, TRACK_SETTINGS_LEFT_MARGIN, 0);
+	masterLayout->setSpacing(0);
 	auto layout = new QHBoxLayout();
 	layout->setContentsMargins(0, 0, 0, 0);
 	layout->setSpacing(0);
-	layout->addWidget(m_tlb);
-	layout->addWidget(recordControls, 0, Qt::AlignVCenter);
-	layout->addWidget(m_activityIndicator);
-	layout->addWidget(m_volumeKnob);
-	layout->addWidget(m_panningKnob);
+	layout->addWidget(m_tlb, 0, Qt::AlignVCenter);
+	layout->addSpacing(gap);
+	layout->addWidget(m_recordButton, 0, Qt::AlignVCenter);
+	layout->addSpacing(gap);
+	layout->addWidget(meterSlot, 0, Qt::AlignVCenter);
+	if (!compact) { layout->addSpacing(2); }
+	layout->addWidget(m_activityIndicator, 0, Qt::AlignVCenter);
+	if (!compact) { layout->addSpacing(2); }
+	layout->addWidget(m_volumeKnob, 0, Qt::AlignVCenter);
+	layout->addWidget(m_panningKnob, 0, Qt::AlignVCenter);
+	layout->addStretch(1);
 	masterLayout->addLayout(layout);
 	masterLayout->addSpacerItem(new QSpacerItem(0, 0, QSizePolicy::Minimum, QSizePolicy::Expanding));
 
@@ -155,44 +169,6 @@ SampleTrackView::~SampleTrackView()
 
 
 
-//FIXME: This is identical to InstrumentTrackView::createMixerMenu
-QMenu * SampleTrackView::createMixerMenu(QString title, QString newMixerLabel)
-{
-	int channelIndex = model()->mixerChannelModel()->value();
-
-	MixerChannel *mixerChannel = Engine::mixer()->mixerChannel(channelIndex);
-
-	// If title allows interpolation, pass channel index and name
-	if (title.contains("%2"))
-	{
-		title = title.arg(channelIndex).arg(mixerChannel->m_name);
-	}
-
-	auto mixerMenu = new QMenu(title);
-
-	mixerMenu->addAction(newMixerLabel, this, SLOT(createMixerLine()));
-	mixerMenu->addSeparator();
-
-	for (int i = 0; i < Engine::mixer()->numChannels(); ++i)
-	{
-		MixerChannel * currentChannel = Engine::mixer()->mixerChannel(i);
-
-		if (currentChannel != mixerChannel)
-		{
-			const auto index = currentChannel->index();
-			QString label = tr("%1: %2").arg(index).arg(currentChannel->m_name);
-			mixerMenu->addAction(label, [this, index](){
-				assignMixerLine(index);
-			});
-		}
-	}
-
-	return mixerMenu;
-}
-
-
-
-
 void SampleTrackView::showEffects()
 {
 	m_window->toggleVisibility(m_window->parentWidget()->isHidden());
@@ -204,6 +180,7 @@ void SampleTrackView::modelChanged()
 {
 	auto st = castModel<SampleTrack>();
 	m_volumeKnob->setModel(&st->m_volumeModel);
+	m_panningKnob->setModel(&st->m_panningModel);
 	updateRecordingControls();
 
 	TrackView::modelChanged();
@@ -251,27 +228,6 @@ void SampleTrackView::dropEvent(QDropEvent *de)
 
 
 
-void SampleTrackView::createMixerLine()
-{
-	int channelIndex = getGUI()->mixerView()->addNewChannel();
-	auto channel = Engine::mixer()->mixerChannel(channelIndex);
-
-	channel->m_name = getTrack()->name();
-	channel->setColor(getTrack()->color());
-
-	assignMixerLine(channelIndex);
-}
-
-
-
-
-void SampleTrackView::assignMixerLine(int channelIndex)
-{
-	model()->mixerChannelModel()->setValue(channelIndex);
-
-	getGUI()->mixerView()->setCurrentMixerChannel(channelIndex);
-}
-
 void SampleTrackView::corruptStateUpdate()
 {
 	if (model()->audioBusHandle()->isCorrupted())
@@ -292,11 +248,12 @@ void SampleTrackView::updateRecordingControls()
 	track->updateRecordingClipLength();
 	const auto audioDevice = Engine::audioEngine()->audioDev();
 	const bool captureAvailable = audioDevice && audioDevice->supportsCapture();
-	const auto assignmentStatus = track->inputAssignmentStatus();
+	auto peak = 0.f;
+	const auto assignmentStatus = track->inputState(&peak);
 	updateRecordButton(m_recordButton, track, track->isRecording(), true,
 		!assignmentStatus.isEmpty() && captureAvailable ? assignmentStatus : QString{});
 
-	const auto inputLevel = std::clamp(track->inputPeak(), 0.f, 1.f);
+	const auto inputLevel = std::clamp(peak, 0.f, 1.f);
 	m_inputLevelMeter->setValue(static_cast<int>(std::round(inputLevel * 100.f)));
 }
 

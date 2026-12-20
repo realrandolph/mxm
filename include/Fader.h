@@ -171,6 +171,7 @@ private:
 	};
 
 	bool updateChannelPeak(ChannelMeter& meter, float fPeak);
+	void updatePeak(int channel, float fPeak);
 	void updateToolTipText();
 	int minimumWidthForLayout() const;
 
@@ -209,6 +210,7 @@ private:
 	QColor m_unityMarker {63, 63, 63, 255};
 
 	bool m_renderUnityLine {true};
+	bool m_journallingSuspended {false};
 } ;
 
 

@@ -65,6 +65,8 @@ EffectRackView::EffectRackView( EffectChain* model, QWidget* parent ) :
 
 	auto addButton = new QPushButton;
 	addButton->setText( tr( "Add effect" ) );
+	addButton->setToolTip( tr( "Add an audio effect to a channel. Effects shape or polish the audio: EQ, compression, reverb, delay, distortion, modulation and more. Use them to change the tone, space, dynamics or character of instruments and samples. Effects process in order from top to bottom." ) );
+	addButton->setAccessibleName( tr( "Add effect" ) );
 	addButton->setFocusPolicy(Qt::NoFocus);
 
 	effectsLayout->addWidget( addButton );

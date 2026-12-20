@@ -34,9 +34,6 @@ namespace mxm
 
 class LadspaControl;
 using control_list_t = QVector<LadspaControl*>;
-namespace gui {
-class LadspaControlDialog;
-}
 class LadspaEffect;
 
 
@@ -80,7 +77,6 @@ private:
 	QVector<control_list_t> m_controls;
 
 
-	friend class gui::LadspaControlDialog;
 	friend class gui::LadspaMatrixControlDialog;
 	friend class LadspaEffect;
 

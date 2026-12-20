@@ -24,10 +24,10 @@
 
 #include "TrackOperationsWidget.h"
 
-#include <QCheckBox>
 #include <QHBoxLayout>
+#include <QInputDialog>
+#include <QLineEdit>
 #include <QMenu>
-#include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPushButton>
@@ -40,6 +40,7 @@
 #include "embed.h"
 #include "Engine.h"
 #include "InstrumentTrackView.h"
+#include "MainWindow.h"
 #include "mxm_math.h"
 #include "KeyboardShortcuts.h"
 #include "Song.h"
@@ -84,6 +85,7 @@ TrackOperationsWidget::TrackOperationsWidget(TrackView* parent)
 	m_trackOps->setFocusPolicy( Qt::NoFocus );
 	m_trackOps->setMenu( toMenu );
 	m_trackOps->setToolTip(tr("Actions"));
+	m_trackOps->setAccessibleName(tr("Track actions"));
 	m_trackOps->setCursor(Qt::PointingHandCursor);
 
 	m_muteBtn = new AutomatableButton(operationsWidget, tr("Mute"));
@@ -123,36 +125,12 @@ void TrackOperationsWidget::paintEvent(QPaintEvent*)
 
 bool TrackOperationsWidget::confirmRemoval()
 {
-	bool needConfirm = ConfigManager::inst()->value("ui", "trackdeletionwarning", "1").toInt();
-	if (!needConfirm){ return true; }
-	
-	QString messageRemoveTrack = tr("After removing a track, it can not "
-					"be recovered. Are you sure you want to remove track \"%1\"?")
-					.arg(m_trackView->getTrack()->name());
-	QString messageTitleRemoveTrack = tr("Confirm removal");
-	QString askAgainText = tr("Don't ask again");
-	auto askAgainCheckBox = new QCheckBox(askAgainText, nullptr);
-	auto onCheckedStateChanged = [](auto state){
-		// Invert button state, if it's checked we *shouldn't* ask again
-		ConfigManager::inst()->setValue("ui", "trackdeletionwarning", state != Qt::Unchecked ? "0" : "1");
-	};
-
-#if (QT_VERSION >= QT_VERSION_CHECK(6, 7, 0))
-	connect(askAgainCheckBox, &QCheckBox::checkStateChanged, onCheckedStateChanged);
-#else
-	connect(askAgainCheckBox, &QCheckBox::stateChanged, onCheckedStateChanged);
-#endif
-
-	QMessageBox mb;
-	mb.setText(messageRemoveTrack);
-	mb.setWindowTitle(messageTitleRemoveTrack);
-	mb.setIcon(QMessageBox::Warning);
-	mb.addButton(QMessageBox::Cancel);
-	mb.addButton(QMessageBox::Ok);
-	mb.setCheckBox(askAgainCheckBox);
-	mb.setDefaultButton(QMessageBox::Cancel);
-
-	return mb.exec() == QMessageBox::Ok;
+	return MainWindow::confirmWithDontAskAgain(
+		this, "ui", "trackdeletionwarning",
+		tr("Confirm removal"),
+		tr("After removing a track, it can not "
+			"be recovered. Are you sure you want to remove track \"%1\"?")
+			.arg(m_trackView->getTrack()->name()));
 }
 
 
@@ -280,6 +258,79 @@ void TrackOperationsWidget::updateMenu()
 	colorMenu->addAction(tr("Pick random"), this, SLOT(randomizeTrackColor()));
 	colorMenu->addSeparator();
 	colorMenu->addAction(tr("Reset clip colors"), this, SLOT(resetClipColors()));
+
+	if (Track* track = m_trackView->getTrack(); track && track->trackContainer())
+	{
+		TrackContainer* tc = track->trackContainer();
+		QMenu* orgMenu = toMenu->addMenu(tr("Organize"));
+
+		const auto addMembershipMenu = [this, track](QMenu* parent,
+			const QString& title, const QString& newActionText, const QString& dialogTitle,
+			const QString& prompt, const QString& defaultName, const QString& removeActionText,
+			const QString& currentId, const auto& entries,
+			void (Track::*assign)(const QString&), auto createEntry)
+		{
+			QMenu* menu = parent->addMenu(title);
+			menu->addAction(newActionText, this,
+				[this, track, assign, createEntry, dialogTitle, prompt, defaultName]()
+				{
+					bool ok = false;
+					const QString name = QInputDialog::getText(
+						this, dialogTitle, prompt, QLineEdit::Normal, defaultName, &ok);
+					if (!ok || name.trimmed().isEmpty()) { return; }
+					// create*() snapshots the pre-edit state, including this
+					// track's membership, so avoid a second intermediate checkpoint.
+					const QString id = createEntry(name.trimmed());
+					track->saveJournallingState(false);
+					(track->*assign)(id);
+					track->restoreJournallingState();
+				});
+			if (!currentId.isEmpty())
+			{
+				menu->addAction(removeActionText, this,
+					[track, assign]() { (track->*assign)({}); });
+			}
+			if (!entries.empty())
+			{
+				menu->addSeparator();
+				for (const auto& entry : entries)
+				{
+					const QString id = entry.id;
+					QAction* act = menu->addAction(entry.name, this,
+						[track, assign, id]() { (track->*assign)(id); });
+					act->setCheckable(true);
+					act->setChecked(currentId == id);
+				}
+			}
+		};
+
+		addMembershipMenu(orgMenu, tr("Folder"), tr("New Folder..."),
+			tr("New Track Folder"), tr("Folder name:"), tr("Folder"),
+			tr("Remove from Folder"), track->folderId(), tc->folders(),
+			&Track::setFolderId,
+			[tc, track](const QString& name) { return tc->createFolder(name, track->folderId()); });
+		addMembershipMenu(orgMenu, tr("Track Group"), tr("New Group..."),
+			tr("New Track Group"), tr("Group name:"), tr("Group"),
+			tr("Remove from Group"), track->groupId(), tc->trackGroups(),
+			&Track::setGroupId,
+			[tc](const QString& name) { return tc->createTrackGroup(name); });
+
+		// --- Mute Group submenu (1..16) ---
+		QMenu* muteGroupMenu = orgMenu->addMenu(tr("Mute Group (Choke)"));
+		const auto addMuteGroupAction = [this, track, muteGroupMenu](const QString& text, int group)
+		{
+			QAction* act = muteGroupMenu->addAction(text, this,
+				[track, group]() { track->setMuteGroup(group); });
+			act->setCheckable(true);
+			act->setChecked(track->muteGroup() == group);
+		};
+		addMuteGroupAction(tr("None"), 0);
+		muteGroupMenu->addSeparator();
+		for (int g = 1; g <= Track::MaxMuteGroups; ++g)
+		{
+			addMuteGroupAction(tr("Mute Group %1").arg(g), g);
+		}
+	}
 }
 
 

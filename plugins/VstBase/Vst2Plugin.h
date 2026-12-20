@@ -26,6 +26,7 @@
 #define MXM_VST2_PLUGIN_H
 
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <utility>
@@ -46,8 +47,32 @@ namespace mxm
 {
 
 class MxmPluginBridge;
+class Plugin;
 class Vst2Plugin;
 class VstPlugin;
+
+enum class Vst2LoadStatus
+{
+	Loaded,
+	PluginFailed,
+	BridgeInvalid
+};
+
+struct Vst2LoadOptions
+{
+	QString title;
+	QString message;
+	bool guiThreadOnly = true;
+	bool keepInvalidBridge = false;
+	bool reportInvalidBridgeError = true;
+};
+
+//! Loads @a file into a new VstPlugin and initializes the VST2 bridge.
+//! Shows the loading overlay when the GUI is available and reports load
+//! failures through the standard error handler.
+VSTBASE_EXPORT auto loadVst2Bridge(Plugin* owner, const QString& file,
+	std::unique_ptr<MxmPluginBridge>& bridge, Vst2Plugin*& vst2,
+	const Vst2LoadOptions& options) -> Vst2LoadStatus;
 
 //! Restores bridged VST2 settings, migrating pre-bridge XML attributes and
 //! `<paramN>` children when no `<state>` element is present.
@@ -129,6 +154,7 @@ public:
 	bool openEditor(void* parentWindowHandle) override;
 	void closeEditor() override;
 	QSize editorSize() const override;
+	void setEditorResizeCallback(std::function<void(int32_t, int32_t)> callback) override;
 
 private:
 	struct Parameter
@@ -170,6 +196,8 @@ private:
 	double m_sampleRate = 0.0;
 	std::optional<bool> m_savedEditorVisible;
 	QMetaObject::Connection m_latencyConnection;
+	QMetaObject::Connection m_geometryConnection;
+	std::function<void(int32_t, int32_t)> m_resizeCallback;
 };
 
 } // namespace mxm

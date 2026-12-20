@@ -90,21 +90,25 @@ const char *toStr(Vis pv)
 
 
 std::vector<PluginIssue> Meta::get(const LilvPlugin *plugin,
-									std::size_t portNum)
+									std::size_t portNum, LilvWorld* world)
 {
 	std::vector<PluginIssue> portIssues;
 	auto issue = [&portIssues](PluginIssueType i, std::string msg = "") {
 		portIssues.emplace_back(i, std::move(msg)); };
 
-	Lv2Manager* man = Engine::getLv2Manager();
+	if (world == nullptr)
+	{
+		world = Engine::getLv2Manager()->world();
+	}
 
 	const LilvPort* lilvPort = lilv_plugin_get_port_by_index(
 								plugin, static_cast<uint32_t>(portNum));
 
-	auto portFunc = [&plugin, &lilvPort, &man](
+	auto portFunc = [&plugin, &lilvPort, world](
 		bool (*fptr)(const LilvPlugin*, const LilvPort*, const LilvNode*),
 		const char* str) {
-		return fptr(plugin, lilvPort, man->uri(str).get());
+		AutoLilvNode uri(lilv_new_uri(world, str));
+		return fptr(plugin, lilvPort, uri.get());
 	};
 
 	auto hasProperty = [&portFunc](const char* str) {
@@ -236,8 +240,8 @@ std::vector<PluginIssue> Meta::get(const LilvPlugin *plugin,
 	else if (isA(LV2_CORE__AudioPort)) { m_type = Type::Audio; }
 	else if (isA(LV2_ATOM__AtomPort))
 	{
-		AutoLilvNode uriAtomSequence(Engine::getLv2Manager()->uri(LV2_ATOM__Sequence));
-		AutoLilvNode uriAtomBufferType(Engine::getLv2Manager()->uri(LV2_ATOM__bufferType));
+		AutoLilvNode uriAtomSequence(lilv_new_uri(world, LV2_ATOM__Sequence));
+		AutoLilvNode uriAtomBufferType(lilv_new_uri(world, LV2_ATOM__bufferType));
 		AutoLilvNodes bufferTypes(lilv_port_get_value(plugin, lilvPort, uriAtomBufferType.get()));
 
 		if (lilv_nodes_contains(bufferTypes.get(), uriAtomSequence.get()))

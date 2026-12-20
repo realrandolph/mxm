@@ -23,6 +23,7 @@
  */
 
 
+#include <optional>
 #include "Engine.h"
 #include "AudioEngine.h"
 #include "ConfigManager.h"
@@ -31,6 +32,7 @@
 #include "Lv2Manager.h"
 #include "PatternStore.h"
 #include "Plugin.h"
+#include "PluginCatalog.h"
 #include "PresetPreviewPlayHandle.h"
 #include "ProjectJournal.h"
 #include "Song.h"
@@ -51,6 +53,10 @@ Lv2Manager * Engine::s_lv2Manager = nullptr;
 #endif
 Ladspa2MXM * Engine::s_ladspaManager = nullptr;
 void* Engine::s_dndPluginKey = nullptr;
+namespace
+{
+std::optional<Plugin::Descriptor::SubPluginFeatures::Key> s_dndPluginKeyStorage;
+}
 
 
 
@@ -120,6 +126,10 @@ bool Engine::isPluginCatalogReady()
 
 void Engine::destroy()
 {
+	// Stop plugin catalog background workers (e.g. VST2 probing) before any
+	// Engine or ConfigManager state they depend on is torn down.
+	PluginCatalog::instance().shutdown();
+
 	s_projectJournal->stopAllJournalling();
 	s_audioEngine->stopProcessing();
 
@@ -171,8 +181,18 @@ void Engine::updateFramesPerTick()
 
 void Engine::setDndPluginKey(void *newKey)
 {
-	Q_ASSERT(static_cast<Plugin::Descriptor::SubPluginFeatures::Key*>(newKey));
-	s_dndPluginKey = newKey;
+	auto* key = static_cast<Plugin::Descriptor::SubPluginFeatures::Key*>(newKey);
+	Q_ASSERT(key);
+	if (key)
+	{
+		s_dndPluginKeyStorage = *key;
+		s_dndPluginKey = &(*s_dndPluginKeyStorage);
+	}
+	else
+	{
+		s_dndPluginKeyStorage.reset();
+		s_dndPluginKey = nullptr;
+	}
 }
 
 

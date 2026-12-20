@@ -29,14 +29,11 @@
 #include <memory>
 
 #include "Effect.h"
+#include "Vst2Plugin.h"
 #include "VstEffectControls.h"
 
 namespace mxm
 {
-
-class MxmPluginBridge;
-class Vst2Plugin;
-class VstPlugin;
 
 class VstEffect : public Effect
 {
@@ -46,10 +43,10 @@ public:
 
 	EffectControls* controls() override { return &m_vstControls; }
 
-	auto pluginBridge() -> MxmPluginBridge* override;
-	auto pluginBridge() const -> const MxmPluginBridge* override;
+	auto pluginBridge() -> MxmPluginBridge* override { return m_bridge.get(); }
+	auto pluginBridge() const -> const MxmPluginBridge* override { return m_bridge.get(); }
 
-	VstPlugin* vstPlugin() const;
+	VstPlugin* vstPlugin() const { return m_vst2 != nullptr ? m_vst2->vstPlugin() : nullptr; }
 	Vst2Plugin* vst2Plugin() const { return m_vst2; }
 	auto bridge() -> std::unique_ptr<MxmPluginBridge>& { return m_bridge; }
 	auto bridge() const -> const std::unique_ptr<MxmPluginBridge>& { return m_bridge; }
@@ -62,7 +59,6 @@ private:
 	VstEffectControls m_vstControls;
 
 	friend class VstEffectControls;
-	friend class gui::VstEffectControlDialog;
 };
 
 } // namespace mxm

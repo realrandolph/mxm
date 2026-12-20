@@ -24,6 +24,8 @@
 
 #include "StereoDelay.h"
 
+#include <algorithm>
+
 #include "SampleFrame.h"
 
 namespace mxm
@@ -81,9 +83,11 @@ void StereoDelay::setSampleRate( int sampleRate )
 		delete[] m_buffer;
 	}
 
-	int bufferSize = ( int )( sampleRate * m_maxTime );
-	m_buffer = new SampleFrame[bufferSize];
-	for( int i = 0 ; i < bufferSize ; i++)
+	m_maxLength = static_cast<int>(sampleRate * m_maxTime);
+	m_length = std::min(m_length, static_cast<float>(m_maxLength));
+	m_writeIndex = 0;
+	m_buffer = new SampleFrame[m_maxLength];
+	for( int i = 0 ; i < m_maxLength ; i++)
 	{
 		m_buffer[i][0] = 0.0;
 		m_buffer[i][1] = 0.0;

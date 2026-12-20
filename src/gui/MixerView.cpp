@@ -115,6 +115,7 @@ MixerView::MixerView(Mixer* mixer) :
 		m_mixerChannelViews[i] = new MixerChannelView(m_channelAreaWidget, this, i);
 		connectToSoloAndMute(i);
 		chLayout->addWidget(m_mixerChannelViews[i]);
+		m_racksLayout->addWidget(m_mixerChannelViews[i]->m_effectRackView);
 	}
 
 	// add the scrolling section to the main layout
@@ -136,7 +137,7 @@ MixerView::MixerView(Mixer* mixer) :
 	channelArea->setWidget(m_channelAreaWidget);
 	channelArea->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 	channelArea->setFrameStyle(QFrame::NoFrame);
-	channelArea->setMinimumWidth(mixerChannelSize.width() * 6);
+	channelArea->setMinimumWidth(mixerChannelSize.width() * 3);
 	channelArea->setWidgetResizable(true);
 
 	int const scrollBarExtent = style()->pixelMetric(QStyle::PM_ScrollBarExtent);
@@ -147,6 +148,8 @@ MixerView::MixerView(Mixer* mixer) :
 	// show the add new mixer channel button
 	auto newChannelBtn = new QPushButton(embed::getIconPixmap("new_channel"), QString(), this);
 	newChannelBtn->setObjectName("newChannelBtn");
+	newChannelBtn->setToolTip(tr("Add mixer channel"));
+	newChannelBtn->setAccessibleName(tr("Add mixer channel"));
 	newChannelBtn->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Expanding);
 	newChannelBtn->setFixedWidth(mixerChannelSize.width());
 	newChannelBtn->setFocusPolicy(Qt::NoFocus);
@@ -172,7 +175,6 @@ MixerView::MixerView(Mixer* mixer) :
 	mainWindow->addWindowedWidget(this);
 
 	parentWidget()->setAttribute(Qt::WA_DeleteOnClose, false);
-	parentWidget()->move(5, 310);
 
 	// we want to receive dataChanged-signals in order to update
 	setModel(mixer);
@@ -210,7 +212,11 @@ void MixerView::refreshDisplay()
 
 		auto * mixerChannelView = m_mixerChannelViews[i];
 		chLayout->removeWidget(mixerChannelView);
-		m_racksLayout->removeWidget(mixerChannelView->m_effectRackView);
+		if (auto* rack = mixerChannelView->m_effectRackView)
+		{
+			m_racksLayout->removeWidget(rack);
+			delete rack;
+		}
 
 		delete mixerChannelView;
 	}
@@ -383,6 +389,10 @@ void MixerView::updateMixerChannel(int index)
 		thisLine->m_sendArrow->setToolTip(sendHelp);
 		thisLine->m_sendArrow->setAccessibleName(sendHelp);
 	}
+	else if (thisLine->m_sendKnob->model() != nullptr)
+	{
+		thisLine->m_sendKnob->setModel(nullptr);
+	}
 
 	const auto receivesFromThis = mixer->channelSendRoute(index, currentIndex) != nullptr;
 	thisLine->m_receiveArrowOrSendButton->setCurrentIndex(receivesFromThis
@@ -446,7 +456,12 @@ void MixerView::deleteChannel(int index)
 	mixer->deleteChannel(index);
 
 	chLayout->removeWidget(m_mixerChannelViews[index]);
-	m_racksLayout->removeWidget(m_mixerChannelViews[index]);
+	if (auto* rack = m_mixerChannelViews[index]->m_effectRackView)
+	{
+		m_racksLayout->removeWidget(rack);
+		rack->hide();
+		rack->deleteLater();
+	}
 	// delete MixerChannelView later to prevent a crash when deleting from context menu
 	m_mixerChannelViews[index]->hide();
 	m_mixerChannelViews[index]->deleteLater();

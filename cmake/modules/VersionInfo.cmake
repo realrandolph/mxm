@@ -72,7 +72,11 @@ IF(Git_FOUND AND NOT FORCE_VERSION)
 	# 3 dashes: Assume untagged with 1 dash in latest tag name => pre-release + commits
 	ELSEIF(TAG_LIST_LENGTH EQUAL 4)
 		# Get the pre-release stage, number of commits, and latest commit hash
-		LIST(GET TAG_LIST 1 VERSION_STAGE)
+		# For untagged commits on the configured release, the source stage is
+		# authoritative: the nearest tag may belong to an earlier alpha.
+		IF(NOT (FORCE_VERSION STREQUAL "${VERSION_MAJOR}.${VERSION_MINOR}.${VERSION_RELEASE}" AND VERSION_STAGE))
+			LIST(GET TAG_LIST 1 VERSION_STAGE)
+		ENDIF()
 		LIST(GET TAG_LIST 2 EXTRA_COMMITS)
 		# Prefer PR hash from above if present
 		if(NOT COMMIT_HASH)

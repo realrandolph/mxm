@@ -30,19 +30,21 @@
 
 #include "GuiApplication.h"
 #include "MainWindow.h"
+#include "UiTheme.h"
 
 namespace mxm::gui
 {
 
 
 SimpleTextFloat::SimpleTextFloat() :
-	QWidget(getGUI()->mainWindow(), Qt::ToolTip)
+	QWidget(getGUI() ? getGUI()->mainWindow() : nullptr, Qt::ToolTip)
 {
 	QHBoxLayout * layout = new QHBoxLayout(this);
 	layout->setContentsMargins(3, 3, 3, 3);
 	setLayout(layout);
 
 	m_textLabel = new QLabel(this);
+	m_textLabel->setFont(theme::tabularMonoFont(theme::FontSizeCaption));
 	layout->addWidget(m_textLabel);
 
 	m_showTimer = new QTimer(this);

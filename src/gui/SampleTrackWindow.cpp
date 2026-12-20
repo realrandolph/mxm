@@ -24,14 +24,18 @@
 
 #include "SampleTrackWindow.h"
 
+#include <algorithm>
+
+#include <QAbstractItemView>
 #include <QCloseEvent>
 #include <QCheckBox>
 #include <QComboBox>
-#include <QFormLayout>
+#include <QFrame>
 #include <QGridLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
+#include <QPainter>
 #include <QSignalBlocker>
 #include <QVBoxLayout>
 
@@ -41,19 +45,21 @@
 #include "Engine.h"
 #include "EffectRackView.h"
 #include "embed.h"
+#include "FontHelper.h"
 #include "GuiApplication.h"
 #include "Knob.h"
 #include "MainWindow.h"
 #include "MixerChannelLcdSpinBox.h"
+#include "NeoComboBox.h"
 #include "SampleTrackView.h"
 #include "Song.h"
 #include "SubWindow.h"
 #include "SurroundPannerWidget.h"
 #include "TrackLabelButton.h"
+#include "UiTheme.h"
 
 namespace mxm::gui
 {
-
 
 SampleTrackWindow::SampleTrackWindow(SampleTrackView* stv)
 	: QWidget{}
@@ -69,6 +75,8 @@ SampleTrackWindow::SampleTrackWindow(SampleTrackView* stv)
 
 	auto generalSettingsWidget = new QWidget(this);
 	auto generalSettingsLayout = new QVBoxLayout(generalSettingsWidget);
+	generalSettingsLayout->setContentsMargins(8, 6, 8, 6);
+	generalSettingsLayout->setSpacing(6);
 
 	auto nameWidget = new QWidget(generalSettingsWidget);
 	auto nameLayout = new QHBoxLayout(nameWidget);
@@ -80,24 +88,31 @@ SampleTrackWindow::SampleTrackWindow(SampleTrackView* stv)
 	connect(m_nameLineEdit, SIGNAL(textChanged(const QString&)),
 				this, SLOT(textChanged(const QString&)));
 
-	m_nameLineEdit->setSizePolicy(QSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred));
+	m_nameLineEdit->setSizePolicy(QSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed));
 	nameLayout->addWidget(m_nameLineEdit);
 
 
 	generalSettingsLayout->addWidget(nameWidget);
 
 	auto basicControlsLayout = new QGridLayout;
-	basicControlsLayout->setHorizontalSpacing(3);
-	basicControlsLayout->setVerticalSpacing(0);
+	basicControlsLayout->setHorizontalSpacing(4);
+	basicControlsLayout->setVerticalSpacing(3);
 	basicControlsLayout->setContentsMargins(0, 0, 0, 0);
 
-	QString labelStyleSheet = "font-size: 10px;";
+	const QFont labelFont = theme::microLegendFont(font(), 9, true);
+	const QString labelStyleSheet = QStringLiteral("color: #8f9db2; background: transparent;");
+	auto makeControlLabel = [&](const QString& text) {
+		auto* lbl = new QLabel(text, this);
+		lbl->setFont(labelFont);
+		lbl->setStyleSheet(labelStyleSheet);
+		return lbl;
+	};
 	Qt::Alignment labelAlignment = Qt::AlignHCenter | Qt::AlignTop;
-	Qt::Alignment widgetAlignment = Qt::AlignHCenter | Qt::AlignCenter;
+	Qt::Alignment widgetAlignment = Qt::AlignHCenter | Qt::AlignVCenter;
 	
 	auto soloMuteLayout = new QVBoxLayout();
 	soloMuteLayout->setContentsMargins(0, 0, 2, 0);
-	soloMuteLayout->setSpacing(2);
+	soloMuteLayout->setSpacing(3);
 
 	m_muteBtn = new AutomatableButton(this, tr("Mute"));
 	m_muteBtn->setModel(&m_track->m_mutedModel);
@@ -122,8 +137,7 @@ SampleTrackWindow::SampleTrackWindow(SampleTrackView* stv)
 	basicControlsLayout->addWidget(m_volumeKnob, 0, 1);
 	basicControlsLayout->setAlignment(m_volumeKnob, widgetAlignment);
 
-	auto label = new QLabel(tr("VOL"), this);
-	label->setStyleSheet(labelStyleSheet);
+	auto label = makeControlLabel(tr("VOL"));
 	basicControlsLayout->addWidget(label, 1, 1);
 	basicControlsLayout->setAlignment(label, labelAlignment);
 
@@ -134,8 +148,7 @@ SampleTrackWindow::SampleTrackWindow(SampleTrackView* stv)
 	basicControlsLayout->addWidget(m_panningKnob, 0, 2);
 	basicControlsLayout->setAlignment(m_panningKnob, widgetAlignment);
 
-	label = new QLabel(tr("PAN"),this);
-	label->setStyleSheet(labelStyleSheet);
+	label = makeControlLabel(tr("PAN"));
 	basicControlsLayout->addWidget(label, 1, 2);
 	basicControlsLayout->setAlignment(label, labelAlignment);
 
@@ -144,13 +157,12 @@ SampleTrackWindow::SampleTrackWindow(SampleTrackView* stv)
 	// Output channel layout (mono through surround). Multichannel clips are
 	// preserved natively when this track bus has a matching layout.
 	m_channelLayoutComboBox = new ComboBox(this, tr("Output channel layout"));
-	m_channelLayoutComboBox->setFixedWidth(82);
+	m_channelLayoutComboBox->setFixedSize(82, 26);
 	m_channelLayoutComboBox->setToolTip(tr("Output channel layout of this sample track"));
 	basicControlsLayout->addWidget(m_channelLayoutComboBox, 0, 3);
 	basicControlsLayout->setAlignment(m_channelLayoutComboBox, widgetAlignment);
 
-	label = new QLabel(tr("OUT"), this);
-	label->setStyleSheet(labelStyleSheet);
+	label = makeControlLabel(tr("OUT"));
 	basicControlsLayout->addWidget(label, 1, 3);
 	basicControlsLayout->setAlignment(label, labelAlignment);
 
@@ -160,8 +172,7 @@ SampleTrackWindow::SampleTrackWindow(SampleTrackView* stv)
 	basicControlsLayout->addWidget(m_mixerChannelNumber, 0, 4);
 	basicControlsLayout->setAlignment(m_mixerChannelNumber, widgetAlignment);
 
-	label = new QLabel(tr("CHAN"), this);
-	label->setStyleSheet(labelStyleSheet);
+	label = makeControlLabel(tr("CHAN"));
 	basicControlsLayout->addWidget(label, 1, 4);
 	basicControlsLayout->setAlignment(label, labelAlignment);
 
@@ -171,34 +182,57 @@ SampleTrackWindow::SampleTrackWindow(SampleTrackView* stv)
 	m_surroundPanner->hide();
 	generalSettingsLayout->addWidget(m_surroundPanner);
 
-	auto recordingControlsLayout = new QFormLayout;
-	recordingControlsLayout->setContentsMargins(0, 2, 0, 0);
-	recordingControlsLayout->setHorizontalSpacing(6);
-	recordingControlsLayout->setVerticalSpacing(2);
+	// Recessed Neo-Machina recording/input routing bay matching the OUT dropdown style
+	auto* recordingBay = new QFrame(generalSettingsWidget);
+	recordingBay->setObjectName(QStringLiteral("consoleBay"));
+	auto* recordingBayLayout = new QVBoxLayout(recordingBay);
+	recordingBayLayout->setContentsMargins(6, 6, 6, 6);
+	recordingBayLayout->setSpacing(5);
 
-	m_inputSourceComboBox = new QComboBox(this);
+	auto* recordingGrid = new QGridLayout();
+	recordingGrid->setContentsMargins(0, 0, 0, 0);
+	recordingGrid->setHorizontalSpacing(6);
+	recordingGrid->setVerticalSpacing(3);
+	recordingGrid->setColumnStretch(0, 1);
+	recordingGrid->setColumnStretch(1, 1);
+
+	m_inputSourceComboBox = new NeoComboBox(recordingBay);
 	m_inputSourceComboBox->setObjectName("inputSourceComboBox");
-	recordingControlsLayout->addRow(tr("Input"), m_inputSourceComboBox);
+	recordingGrid->addWidget(m_inputSourceComboBox, 0, 0);
 
-	m_inputStatusLabel = new QLabel(this);
-	m_inputStatusLabel->setObjectName("inputStatusLabel");
-	m_inputStatusLabel->setStyleSheet(labelStyleSheet);
-	m_inputStatusLabel->setWordWrap(true);
-	recordingControlsLayout->addRow(QString{}, m_inputStatusLabel);
+	auto* inputLabel = makeControlLabel(tr("INPUT"));
+	recordingGrid->addWidget(inputLabel, 1, 0, labelAlignment);
 
-	m_recordChannelComboBox = new QComboBox(this);
+	m_recordChannelComboBox = new NeoComboBox(recordingBay);
 	m_recordChannelComboBox->setObjectName("recordChannelComboBox");
 	m_recordChannelComboBox->addItem(tr("All channels (Auto)"), 0);
 	m_recordChannelComboBox->addItem(tr("Left channel only"), 1);
 	m_recordChannelComboBox->addItem(tr("Right channel only"), 2);
 	m_recordChannelComboBox->setToolTip(tr("Choose which output channel receives the audio input. Auto preserves the input layout, duplicating mono input to both channels."));
-	recordingControlsLayout->addRow(tr("Record to"), m_recordChannelComboBox);
+	recordingGrid->addWidget(m_recordChannelComboBox, 0, 1);
 
-	m_inputMonitoringCheckBox = new QCheckBox(tr("Monitor input"), this);
+	auto* recordToLabel = makeControlLabel(tr("RECORD TO"));
+	recordingGrid->addWidget(recordToLabel, 1, 1, labelAlignment);
+
+	recordingBayLayout->addLayout(recordingGrid);
+
+	m_inputMonitoringCheckBox = new QCheckBox(tr("Monitor input"), recordingBay);
 	m_inputMonitoringCheckBox->setObjectName("inputMonitoringCheckBox");
+	m_inputMonitoringCheckBox->setCursor(Qt::PointingHandCursor);
+	m_inputMonitoringCheckBox->setStyleSheet(QStringLiteral(
+		"QCheckBox { color: #c7d4e6; font-size: 11px; background: transparent; padding-left: 1px; }"
+		"QCheckBox:hover { color: #ffffff; }"));
 	m_inputMonitoringCheckBox->setToolTip(tr("Send live input to this track while recording"));
-	recordingControlsLayout->addRow(QString{}, m_inputMonitoringCheckBox);
-	generalSettingsLayout->addLayout(recordingControlsLayout);
+	recordingBayLayout->addWidget(m_inputMonitoringCheckBox, 0, Qt::AlignLeft);
+
+	m_inputStatusLabel = new QLabel(recordingBay);
+	m_inputStatusLabel->setObjectName("inputStatusLabel");
+	m_inputStatusLabel->setStyleSheet(QStringLiteral("color: #f5a623; font-size: 10px; background: transparent;"));
+	m_inputStatusLabel->setWordWrap(true);
+	m_inputStatusLabel->hide();
+	recordingBayLayout->addWidget(m_inputStatusLabel);
+
+	generalSettingsLayout->addWidget(recordingBay);
 
 	connect(m_inputSourceComboBox, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int index) {
 		const auto sourceId = m_inputSourceComboBox->itemData(index).toString();
@@ -283,7 +317,8 @@ void SampleTrackWindow::modelChanged()
 	connect(m_track->channelLayoutModel(), &ComboBoxModel::dataChanged,
 		this, &SampleTrackWindow::updateSurroundPanner, Qt::UniqueConnection);
 	m_surroundPanner->setModels(&m_track->m_panningModel,
-		&m_track->m_surroundFrontBackModel, &m_track->m_lfeSendModel);
+		&m_track->m_surroundFrontBackModel, &m_track->m_lfeSendModel,
+		&m_track->m_surroundHeightModel);
 	updateSurroundPanner();
 	{
 		const QSignalBlocker blocker(m_recordChannelComboBox);

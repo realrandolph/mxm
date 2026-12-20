@@ -26,7 +26,6 @@
 #include "AudioEngine.h"
 #include "AutomationClip.h"
 #include "ConfigManager.h"
-#include "ChannelLayoutModel.h"
 #include "ControllerConnection.h"
 #include "DataFile.h"
 #include "GuiApplication.h"
@@ -51,6 +50,7 @@ namespace mxm
 InstrumentTrack::InstrumentTrack(TrackContainer* tc) :
 	Track(Track::Type::Instrument, tc),
 	MidiEventProcessor(),
+	TrackBusState(this, &m_mutedModel, tr("unnamed_track"), "mxm::InstrumentTrack"),
 	m_midiPort(tr("unnamed_track"), Engine::audioEngine()->midiClient(), this, this),
 	m_notes(),
 	m_sustainPedalPressed(false),
@@ -60,18 +60,9 @@ InstrumentTrack::InstrumentTrack(TrackContainer* tc) :
 	m_firstKeyModel(0, 0, NumKeys - 1, this, tr("First note")),
 	m_lastKeyModel(0, 0, NumKeys - 1, this, tr("Last note")),
 	m_hasAutoMidiDev(false),
-	m_volumeModel(DefaultVolume, MinVolume, MaxVolume, 0.1f, this, tr("Volume")),
-	m_panningModel(DefaultPanning, PanningLeft, PanningRight, 0.1f, this, tr("Panning")),
-	m_surroundFrontBackModel(0.0f, -100.0f, 100.0f, 0.1f, this, tr("Front/Back")),
-	m_lfeSendModel(0.0f, 0.0f, 100.0f, 0.1f, this, tr("LFE send")),
 	m_instrument(nullptr),
-	m_audioBusHandle(tr("unnamed_track"), true, &m_volumeModel, &m_panningModel, &m_mutedModel,
-		&m_surroundFrontBackModel, &m_lfeSendModel),
 	m_pitchModel(0, MinPitchDefault, MaxPitchDefault, 1, this, tr("Pitch")),
 	m_pitchRangeModel(1, 1, 60, this, tr("Pitch range")),
-	m_mixerChannelModel(0, 0, 0, this, tr("Mixer channel")),
-	m_channelLayoutModel(this),
-	m_layoutChoices(),
 	m_useMasterPitchModel(true, this, tr("Master pitch")),
 	m_soundShaping(this),
 	m_arpeggio(this),
@@ -79,17 +70,13 @@ InstrumentTrack::InstrumentTrack(TrackContainer* tc) :
 	m_piano(this),
 	m_microtuner()
 {
+	attachAudioBusToEngine();
 	m_midiPort.setOutputChannel(0);
 	m_pitchModel.setCenterValue( 0 );
 	m_pitchModel.setStrictStepSize(true);
-	m_panningModel.setCenterValue( DefaultPanning );
-	m_surroundFrontBackModel.setCenterValue(0.0f);
 	m_baseNoteModel.setInitValue( DefaultKey );
 	m_firstKeyModel.setInitValue(0);
 	m_lastKeyModel.setInitValue(NumKeys - 1);
-
-	m_mixerChannelModel.setRange( 0, Engine::mixer()->numChannels()-1, 1);
-	populateChannelLayoutModel(m_channelLayoutModel, m_layoutChoices, m_audioBusHandle.channelLayout());
 
 	for( int i = 0; i < NumKeys; ++i )
 	{
@@ -233,8 +220,8 @@ InstrumentTrack::~InstrumentTrack()
 
 void InstrumentTrack::processAudioBuffer( SampleFrame* buf, const f_cnt_t frames, NotePlayHandle* n )
 {
-	// we must not play the sound if this InstrumentTrack is muted...
-	if( isMuted() || ( Engine::getSong()->playMode() != Song::PlayMode::MidiClip &&
+	// we must not play the sound if this InstrumentTrack is effectively muted...
+	if( isEffectivelyMuted() || ( Engine::getSong()->playMode() != Song::PlayMode::MidiClip &&
 				n && n->isPatternTrackMuted() ) || ! m_instrument )
 	{
 		return;
@@ -276,11 +263,46 @@ void InstrumentTrack::processAudioBuffer( SampleFrame* buf, const f_cnt_t frames
 		const float vol = ( (float) n->getVolume() * DefaultVolumeRatio );
 		const panning_t pan = std::clamp(n->getPanning(), PanningLeft, PanningRight);
 		StereoVolumeVector vv = panningToVolumeVector( pan, vol );
-		for( f_cnt_t f = offset; f < frames; ++f )
+		const f_cnt_t activeFrames = frames - offset;
+		if (activeFrames > 0)
 		{
-			for( int c = 0; c < 2; ++c )
+			if (!n->m_hasSmoothedGain)
 			{
-				buf[f][c] *= vv.vol[c];
+				n->m_smoothedGain[0] = vv.vol[0];
+				n->m_smoothedGain[1] = vv.vol[1];
+				n->m_hasSmoothedGain = true;
+			}
+			const bool needsRamp =
+				std::abs(vv.vol[0] - n->m_smoothedGain[0]) > 1e-6f ||
+				std::abs(vv.vol[1] - n->m_smoothedGain[1]) > 1e-6f;
+			if (!needsRamp)
+			{
+				for (f_cnt_t f = offset; f < frames; ++f)
+				{
+					buf[f][0] *= vv.vol[0];
+					buf[f][1] *= vv.vol[1];
+				}
+			}
+			else
+			{
+				const f_cnt_t rampFrames = std::min<f_cnt_t>(activeFrames,
+					std::max<f_cnt_t>(32, Engine::audioEngine()->outputSampleRate() / 200));
+				const float step0 = (vv.vol[0] - n->m_smoothedGain[0]) / static_cast<float>(rampFrames);
+				const float step1 = (vv.vol[1] - n->m_smoothedGain[1]) / static_cast<float>(rampFrames);
+				for (f_cnt_t i = 0; i < rampFrames; ++i)
+				{
+					n->m_smoothedGain[0] += step0;
+					n->m_smoothedGain[1] += step1;
+					buf[offset + i][0] *= n->m_smoothedGain[0];
+					buf[offset + i][1] *= n->m_smoothedGain[1];
+				}
+				n->m_smoothedGain[0] = vv.vol[0];
+				n->m_smoothedGain[1] = vv.vol[1];
+				for (f_cnt_t f = offset + rampFrames; f < frames; ++f)
+				{
+					buf[f][0] *= vv.vol[0];
+					buf[f][1] *= vv.vol[1];
+				}
 			}
 		}
 	}
@@ -328,6 +350,10 @@ void InstrumentTrack::processCCEvent(int controller)
 
 void InstrumentTrack::processInEvent( const MidiEvent& event, const TimePos& time, f_cnt_t offset )
 {
+	// Note handles and the track's active-note lists are also accessed by the
+	// render graph. External MIDI and keyboard events must not mutate them
+	// while a period is being processed.
+	const auto guard = Engine::audioEngine()->requestChangesGuard();
 	if (Engine::getSong()->isExporting() && event.source() == MidiEvent::Source::External)
 	{
 		return;
@@ -395,6 +421,10 @@ void InstrumentTrack::processInEvent( const MidiEvent& event, const TimePos& tim
 					{
 						if (m_notes[event.key()] == nph) { m_notes[event.key()] = nullptr; }
 					}
+					else if (muteGroup() > 0 && trackContainer())
+					{
+						trackContainer()->triggerMuteGroup(this);
+					}
 				}
 				eventHandled = true;
 				break;
@@ -414,7 +444,6 @@ void InstrumentTrack::processInEvent( const MidiEvent& event, const TimePos& tim
 			{
 				// do actual note off and remove internal reference to NotePlayHandle (which itself will
 				// be deleted later automatically)
-				Engine::audioEngine()->requestChangeInModel();
 				note->noteOff( offset );
 				if (isSustainPedalPressed() &&
 					note->origin() ==
@@ -423,7 +452,6 @@ void InstrumentTrack::processInEvent( const MidiEvent& event, const TimePos& tim
 					m_sustainedNotes << note;
 				}
 				if (m_notes[event.key()] == note) { m_notes[event.key()] = nullptr; }
-				Engine::audioEngine()->doneChangeInModel();
 			}
 			eventHandled = true;
 			break;
@@ -740,7 +768,7 @@ void InstrumentTrack::updatePitchRange()
 
 void InstrumentTrack::updateMixerChannel()
 {
-	m_audioBusHandle.setNextMixerChannel(m_mixerChannelModel.value());
+	TrackBusState::applyMixerChannel();
 }
 
 
@@ -748,9 +776,7 @@ void InstrumentTrack::updateMixerChannel()
 
 void InstrumentTrack::updateChannelLayout()
 {
-	m_audioBusHandle.setChannelLayout(
-		channelLayoutAt(m_layoutChoices, m_channelLayoutModel.value()));
-	Engine::getSong()->setModified();
+	TrackBusState::applyChannelLayout();
 }
 
 
@@ -808,7 +834,9 @@ bool InstrumentTrack::play( const TimePos & _start, const f_cnt_t _frames,
 			_start, m_pitchModel.value(), gui::getGUI() && gui::getGUI()->pianoRoll()->isRecording());
 	}
 
-	if ( clips.size() == 0 )
+	// Do not send new MIDI notes to an effectively muted instrument. Muting only its audio
+	// output still leaves single-stream plugins synthesizing every scheduled note.
+	if (isEffectivelyMuted() || clips.empty())
 	{
 		unlock();
 		return false;
@@ -884,6 +912,10 @@ bool InstrumentTrack::play( const TimePos & _start, const f_cnt_t _frames,
 		}
 	}
 	unlock();
+	if (played_a_note && muteGroup() > 0 && trackContainer())
+	{
+		trackContainer()->triggerMuteGroup(this);
+	}
 	return played_a_note;
 }
 
@@ -910,21 +942,9 @@ gui::TrackView* InstrumentTrack::createView( gui::TrackContainerView* tcv )
 
 void InstrumentTrack::saveTrackSpecificSettings(QDomDocument& doc, QDomElement& thisElement, bool presetMode)
 {
-	m_volumeModel.saveSettings( doc, thisElement, "vol" );
-	m_panningModel.saveSettings( doc, thisElement, "pan" );
-	if (m_surroundFrontBackModel.value() != 0.f || m_surroundFrontBackModel.isAutomatedOrControlled())
-	{
-		m_surroundFrontBackModel.saveSettings(doc, thisElement, "pan_y");
-	}
-	if (m_lfeSendModel.value() != 0.f || m_lfeSendModel.isAutomatedOrControlled())
-	{
-		m_lfeSendModel.saveSettings(doc, thisElement, "lfe");
-	}
+	TrackBusState::saveChannelSettings(doc, thisElement);
 	m_pitchModel.saveSettings( doc, thisElement, "pitch" );
 	m_pitchRangeModel.saveSettings( doc, thisElement, "pitchrange" );
-
-	m_mixerChannelModel.saveSettings( doc, thisElement, "mixch" );
-	thisElement.setAttribute("channel_layout", m_audioBusHandle.channelLayout().toString());
 	m_baseNoteModel.saveSettings( doc, thisElement, "basenote" );
 	m_firstKeyModel.saveSettings(doc, thisElement, "firstkey");
 	m_lastKeyModel.saveSettings(doc, thisElement, "lastkey");
@@ -989,23 +1009,9 @@ void InstrumentTrack::loadTrackSpecificSettings( const QDomElement & thisElement
 
 	lock();
 
-	m_volumeModel.loadSettings( thisElement, "vol" );
-	m_panningModel.loadSettings( thisElement, "pan" );
-	m_surroundFrontBackModel.setInitValue(0.f);
-	m_surroundFrontBackModel.loadSettings(thisElement, "pan_y");
-	m_lfeSendModel.setInitValue(0.f);
-	m_lfeSendModel.loadSettings(thisElement, "lfe");
+	TrackBusState::loadChannelSettings(thisElement, !m_previewMode);
 	m_pitchRangeModel.loadSettings( thisElement, "pitchrange" );
 	m_pitchModel.loadSettings( thisElement, "pitch" );
-	m_mixerChannelModel.setRange( 0, Engine::mixer()->numChannels()-1 );
-	if ( !m_previewMode )
-	{
-		m_mixerChannelModel.loadSettings( thisElement, "mixch" );
-	}
-	const auto layout = AudioChannelLayout::fromString(
-		thisElement.attribute("channel_layout"), DEFAULT_CHANNELS);
-	populateChannelLayoutModel(m_channelLayoutModel, m_layoutChoices, layout);
-	m_audioBusHandle.setChannelLayout(layout);
 	m_baseNoteModel.loadSettings( thisElement, "basenote" );
 	m_firstKeyModel.loadSettings(thisElement, "firstkey");
 	m_lastKeyModel.loadSettings(thisElement, "lastkey");
