@@ -125,8 +125,9 @@ if(CPACK_STK_RAWWAVE_ROOT)
 	file(COPY ${RAWWAVES} DESTINATION "${STK_RAWWAVE_TARGET}")
 endif()
 
-# Ensure project's "qmake" executable is first on the PATH
+# Use the same Qt installation as the build, even when qmake defaults to Qt 5.
 get_filename_component(QTBIN "${CPACK_QMAKE_EXECUTABLE}" DIRECTORY)
+set(ENV{QMAKE} "${CPACK_QMAKE_EXECUTABLE}")
 set(ENV{PATH} "${QTBIN}:$ENV{PATH}")
 
 # Promote finding our own libraries first
