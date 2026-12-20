@@ -105,12 +105,16 @@ if(CPACK_HAVE_VST_32)
 	list(APPEND DEPLOY_DEPS --deploy-deps-only "${APP}/usr/lib/${mxm}/32/")
 endif()
 
-# Copy Suil modules
+# MXM hosts native X11 UIs directly; other Suil wrappers target different
+# toolkits and can introduce incompatible Qt 5 dependencies into the AppImage.
 if(CPACK_SUIL_MODULES)
-	set(SUIL_MODULES_TARGET "${APP}/usr/lib/suil-0/")
-	file(MAKE_DIRECTORY "${SUIL_MODULES_TARGET}")
-	file(COPY ${CPACK_SUIL_MODULES} DESTINATION "${SUIL_MODULES_TARGET}")
-	list(APPEND DEPLOY_DEPS --deploy-deps-only "${APP}/usr/lib/suil-0/")
+	list(FILTER CPACK_SUIL_MODULES INCLUDE REGEX "/libsuil_x11\\.so$")
+	if(CPACK_SUIL_MODULES)
+		set(SUIL_MODULES_TARGET "${APP}/usr/lib/suil-0/")
+		file(MAKE_DIRECTORY "${SUIL_MODULES_TARGET}")
+		file(COPY ${CPACK_SUIL_MODULES} DESTINATION "${SUIL_MODULES_TARGET}")
+		list(APPEND DEPLOY_DEPS --deploy-deps-only "${SUIL_MODULES_TARGET}")
+	endif()
 endif()
 
 # Copy stk/rawwaves
