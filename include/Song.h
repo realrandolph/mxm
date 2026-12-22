@@ -67,6 +67,20 @@ const bpm_t MaxTempo = 999;
 const tick_t MaxSongLength = 9999 * DefaultTicksPerBar;
 
 
+class MXM_EXPORT ScopedCachedPluginState
+{
+public:
+	explicit ScopedCachedPluginState(bool enabled);
+	~ScopedCachedPluginState();
+	ScopedCachedPluginState(const ScopedCachedPluginState&) = delete;
+	ScopedCachedPluginState& operator=(const ScopedCachedPluginState&) = delete;
+
+private:
+	bool m_previous;
+};
+
+MXM_EXPORT bool useCachedPluginState();
+
 class MXM_EXPORT Song : public TrackContainer
 {
 	Q_OBJECT
@@ -254,7 +268,7 @@ public:
 	bool guiSaveProject();
 	bool guiSaveProjectAs(const QString & filename);
 	bool saveProjectFile(const QString & filename, bool withResources = false);
-	QByteArray saveProjectToByteArray();
+	QByteArray saveProjectToByteArray(bool allowCachedPluginState = false);
 
 	const QString & projectFileName() const
 	{

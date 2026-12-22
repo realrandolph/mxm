@@ -26,21 +26,29 @@
 #include <chrono>
 #include <map>
 #include <utility>
+#include <vector>
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QDomDocument>
+#include <QDomDocumentType>
 #include <QDomElement>
+#include <QDomImplementation>
+#include <QDomNamedNodeMap>
 #include <QDomNodeList>
+#include <QDomProcessingInstruction>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QSet>
 #include <QSqlDatabase>
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QSysInfo>
+#include <QTextStream>
 #include <QUuid>
 #include <QVariant>
 
@@ -224,7 +232,19 @@ bool ensureSchema(QSqlDatabase& db, QString* errorOut)
 		"  host TEXT NOT NULL,"
 		"  acquired_at_ms INTEGER NOT NULL,"
 		"  heartbeat_ms INTEGER NOT NULL"
-		");"
+		");",
+		"CREATE TABLE IF NOT EXISTS working_objects ("
+		"  branch_name TEXT NOT NULL,"
+		"  entity_key TEXT NOT NULL,"
+		"  kind TEXT NOT NULL,"
+		"  sort_order INTEGER NOT NULL,"
+		"  payload_blob BLOB NOT NULL,"
+		"  sha256 TEXT NOT NULL,"
+		"  updated_at_ms INTEGER NOT NULL,"
+		"  PRIMARY KEY (branch_name, entity_key)"
+		");",
+		"CREATE INDEX IF NOT EXISTS idx_working_objects_branch_order "
+		"ON working_objects (branch_name, sort_order);"
 	};
 
 	for (const char* stmt : ddl)
@@ -272,6 +292,564 @@ QString readMeta(QSqlDatabase& db, const QString& key, const QString& fallback =
 		return q.value(0).toString();
 	}
 	return fallback;
+}
+
+struct WorkingEntity
+{
+	QString entityKey;
+	QString kind;
+	int sortOrder = 0;
+	QByteArray payloadBlob;
+	QString sha256;
+};
+
+struct EntityCacheEntry
+{
+	QString sha256;
+	int sortOrder = 0;
+};
+
+using BranchEntityCache = std::map<QString, EntityCacheEntry>;
+using BranchEntityCacheMap = std::map<QString, BranchEntityCache>;
+
+QJsonObject attributesToJsonObject(const QDomElement& el)
+{
+	QJsonObject obj;
+	const QDomNamedNodeMap attrs = el.attributes();
+	for (int i = 0; i < attrs.count(); ++i)
+	{
+		const QDomAttr attr = attrs.item(i).toAttr();
+		if (!attr.isNull())
+		{
+			obj.insert(attr.name(), attr.value());
+		}
+	}
+	return obj;
+}
+
+void applyJsonObjectToElement(QDomElement& el, const QJsonObject& obj)
+{
+	for (auto it = obj.constBegin(); it != obj.constEnd(); ++it)
+	{
+		el.setAttribute(it.key(), it.value().toString());
+	}
+}
+
+QByteArray jsonObjectToBytes(const QJsonObject& obj)
+{
+	return QJsonDocument(obj).toJson(QJsonDocument::Compact);
+}
+
+QJsonObject bytesToJsonObject(const QByteArray& bytes, bool* okOut = nullptr)
+{
+	QJsonParseError err;
+	const QJsonDocument doc = QJsonDocument::fromJson(bytes, &err);
+	if (err.error != QJsonParseError::NoError || !doc.isObject())
+	{
+		if (okOut) { *okOut = false; }
+		return {};
+	}
+	if (okOut) { *okOut = true; }
+	return doc.object();
+}
+
+QByteArray serializeElementUtf8(const QDomElement& el)
+{
+	QString out;
+	QTextStream stream(&out);
+	el.save(stream, 0);
+	return out.toUtf8();
+}
+
+QDomElement parseElementFragment(QDomDocument& targetDoc, const QByteArray& payload)
+{
+	QDomDocument frag;
+	if (!static_cast<bool>(frag.setContent(payload)))
+	{
+		return {};
+	}
+	const QDomElement el = frag.documentElement();
+	if (el.isNull())
+	{
+		return {};
+	}
+	return targetDoc.importNode(el, true).toElement();
+}
+
+void appendWorkingEntity(std::vector<WorkingEntity>* out,
+	const QString& entityKey,
+	const QString& kind,
+	int sortOrder,
+	const QByteArray& payload)
+{
+	WorkingEntity entity;
+	entity.entityKey = entityKey;
+	entity.kind = kind;
+	entity.sortOrder = sortOrder;
+	entity.payloadBlob = payload;
+	entity.sha256 = sha256Hex(payload);
+	out->push_back(std::move(entity));
+}
+
+bool decomposeProjectXml(const QByteArray& xmlBytes, std::vector<WorkingEntity>* out)
+{
+	if (!out || xmlBytes.isEmpty())
+	{
+		return false;
+	}
+
+	QDomDocument doc;
+	if (!static_cast<bool>(doc.setContent(xmlBytes)))
+	{
+		return false;
+	}
+
+	const QDomElement root = doc.documentElement();
+	if (root.isNull())
+	{
+		return false;
+	}
+
+	out->clear();
+	int sortOrder = 0;
+
+	QJsonObject meta;
+	meta.insert(QStringLiteral("root_tag"), root.tagName());
+	meta.insert(QStringLiteral("root_attrs"), attributesToJsonObject(root));
+	const QDomDocumentType doctype = doc.doctype();
+	if (!doctype.isNull())
+	{
+		meta.insert(QStringLiteral("doctype"), doctype.name());
+	}
+	for (QDomNode n = doc.firstChild(); !n.isNull(); n = n.nextSibling())
+	{
+		if (n.isProcessingInstruction())
+		{
+			const QDomProcessingInstruction pi = n.toProcessingInstruction();
+			if (pi.target().compare(QStringLiteral("xml"), Qt::CaseInsensitive) == 0)
+			{
+				meta.insert(QStringLiteral("xml_decl_target"), pi.target());
+				meta.insert(QStringLiteral("xml_decl_data"), pi.data());
+				break;
+			}
+		}
+	}
+	constexpr int kRootStride = 10000000;
+	constexpr int kSongChildStride = 10000;
+
+	appendWorkingEntity(out, QStringLiteral("meta:doc"), QStringLiteral("meta"), 0, jsonObjectToBytes(meta));
+	Q_UNUSED(sortOrder);
+
+	bool seenSong = false;
+	bool seenMixer = false;
+	int nextTcIdx = 0;
+	int rootChildIdx = 0;
+	std::map<QString, int> rootOtherOcc;
+
+	for (QDomElement child = root.firstChildElement(); !child.isNull(); child = child.nextSiblingElement())
+	{
+		const int rootBase = (++rootChildIdx) * kRootStride;
+		const QString tag = child.tagName();
+		if (tag == QStringLiteral("song") && !seenSong)
+		{
+			seenSong = true;
+			appendWorkingEntity(out, QStringLiteral("song:attrs"), QStringLiteral("song_attrs"),
+				rootBase, jsonObjectToBytes(attributesToJsonObject(child)));
+
+			int songChildIdx = 0;
+			std::map<QString, int> songOtherOcc;
+			for (QDomElement songChild = child.firstChildElement(); !songChild.isNull(); songChild = songChild.nextSiblingElement())
+			{
+				const int songChildBase = rootBase + (++songChildIdx) * kSongChildStride;
+				const QString sTag = songChild.tagName();
+				if (sTag == QStringLiteral("trackcontainer"))
+				{
+					const int tcIdx = nextTcIdx++;
+					QJsonObject tcMeta;
+					tcMeta.insert(QStringLiteral("tc_idx"), tcIdx);
+					tcMeta.insert(QStringLiteral("attrs"), attributesToJsonObject(songChild));
+					appendWorkingEntity(out,
+						QStringLiteral("trackcontainer:%1:attrs").arg(tcIdx),
+						QStringLiteral("trackcontainer_attrs"),
+						songChildBase,
+						jsonObjectToBytes(tcMeta));
+
+					int trackIdx = 0;
+					int tcChildOrder = 0;
+					std::map<QString, int> tcOtherOcc;
+					for (QDomElement tcChild = songChild.firstChildElement(); !tcChild.isNull(); tcChild = tcChild.nextSiblingElement())
+					{
+						const QString tcTag = tcChild.tagName();
+						if (tcTag == QStringLiteral("track"))
+						{
+							appendWorkingEntity(out,
+								QStringLiteral("track:%1:%2").arg(tcIdx).arg(trackIdx++),
+								QStringLiteral("track"),
+								songChildBase + (++tcChildOrder),
+								serializeElementUtf8(tcChild));
+						}
+						else
+						{
+							const int occ = tcOtherOcc[tcTag]++;
+							appendWorkingEntity(out,
+								QStringLiteral("trackcontainer:%1:other:%2:%3").arg(tcIdx).arg(tcTag).arg(occ),
+								QStringLiteral("trackcontainer_child"),
+								songChildBase + (++tcChildOrder),
+								serializeElementUtf8(tcChild));
+						}
+					}
+				}
+				else if (sTag == QStringLiteral("mixer") && !seenMixer)
+				{
+					seenMixer = true;
+					appendWorkingEntity(out,
+						QStringLiteral("mixer:attrs"),
+						QStringLiteral("mixer_attrs"),
+						songChildBase,
+						jsonObjectToBytes(attributesToJsonObject(songChild)));
+
+					int chIdx = 0;
+					int mixerChildOrder = 0;
+					QSet<QString> usedChKeys;
+					std::map<QString, int> mixerOtherOcc;
+					for (QDomElement mChild = songChild.firstChildElement(); !mChild.isNull(); mChild = mChild.nextSiblingElement())
+					{
+						const QString mTag = mChild.tagName();
+						if (mTag == QStringLiteral("mixerchannel"))
+						{
+							QString num = mChild.attribute(QStringLiteral("num"));
+							if (num.isEmpty())
+							{
+								num = QString::number(chIdx);
+							}
+							QString key = QStringLiteral("mixerchannel:%1").arg(num);
+							if (usedChKeys.contains(key))
+							{
+								key = QStringLiteral("mixerchannel:%1:%2").arg(num).arg(chIdx);
+							}
+							usedChKeys.insert(key);
+							++chIdx;
+							appendWorkingEntity(out,
+								key,
+								QStringLiteral("mixerchannel"),
+								songChildBase + (++mixerChildOrder),
+								serializeElementUtf8(mChild));
+						}
+						else
+						{
+							const int occ = mixerOtherOcc[mTag]++;
+							appendWorkingEntity(out,
+								QStringLiteral("mixer:other:%1:%2").arg(mTag).arg(occ),
+								QStringLiteral("mixer_child"),
+								songChildBase + (++mixerChildOrder),
+								serializeElementUtf8(mChild));
+						}
+					}
+				}
+				else
+				{
+					const int occ = songOtherOcc[sTag]++;
+					appendWorkingEntity(out,
+						QStringLiteral("song:%1:%2").arg(sTag).arg(occ),
+						QStringLiteral("song_child"),
+						songChildBase,
+						serializeElementUtf8(songChild));
+				}
+			}
+		}
+		else
+		{
+			const int occ = rootOtherOcc[tag]++;
+			appendWorkingEntity(out,
+				QStringLiteral("root:%1:%2").arg(tag).arg(occ),
+				QStringLiteral("root_child"),
+				rootBase,
+				serializeElementUtf8(child));
+		}
+	}
+
+	return true;
+}
+
+QByteArray reassembleProjectXml(QSqlDatabase& db,
+	const QString& branchName,
+	const QByteArray& legacyStateXml)
+{
+	QSqlQuery q(db);
+	q.prepare(QStringLiteral(
+		"SELECT entity_key, kind, sort_order, payload_blob "
+		"FROM working_objects WHERE branch_name = :b ORDER BY sort_order ASC;"));
+	q.bindValue(QStringLiteral(":b"), branchName);
+	if (!q.exec())
+	{
+		return legacyStateXml;
+	}
+
+	std::vector<WorkingEntity> rows;
+	const WorkingEntity* metaRow = nullptr;
+	int metaIdx = -1;
+	while (q.next())
+	{
+		WorkingEntity row;
+		row.entityKey = q.value(0).toString();
+		row.kind = q.value(1).toString();
+		row.sortOrder = q.value(2).toInt();
+		row.payloadBlob = q.value(3).toByteArray();
+		if (row.kind == QStringLiteral("meta") && metaIdx < 0)
+		{
+			metaIdx = static_cast<int>(rows.size());
+		}
+		rows.push_back(std::move(row));
+	}
+
+	if (rows.empty() || metaIdx < 0)
+	{
+		return legacyStateXml;
+	}
+
+	metaRow = &rows[static_cast<std::size_t>(metaIdx)];
+	bool metaOk = false;
+	const QJsonObject meta = bytesToJsonObject(metaRow->payloadBlob, &metaOk);
+	if (!metaOk)
+	{
+		return legacyStateXml;
+	}
+
+	const QString rootTag = meta.value(QStringLiteral("root_tag")).toString();
+	if (rootTag.isEmpty())
+	{
+		return legacyStateXml;
+	}
+
+	QDomDocument doc;
+	const QString doctypeName = meta.value(QStringLiteral("doctype")).toString();
+	if (!doctypeName.isEmpty())
+	{
+		QDomImplementation impl;
+		doc = QDomDocument(impl.createDocumentType(doctypeName, QString(), QString()));
+	}
+
+	const QString declTarget = meta.value(QStringLiteral("xml_decl_target")).toString();
+	const QString declData = meta.value(QStringLiteral("xml_decl_data")).toString();
+	if (!declTarget.isEmpty())
+	{
+		doc.appendChild(doc.createProcessingInstruction(declTarget, declData));
+	}
+
+	QDomElement root = doc.createElement(rootTag);
+	applyJsonObjectToElement(root, meta.value(QStringLiteral("root_attrs")).toObject());
+	doc.appendChild(root);
+
+	QDomElement songEl;
+	QDomElement mixerEl;
+	std::map<int, QDomElement> tcMap;
+
+	auto ensureSong = [&]() -> QDomElement& {
+		if (songEl.isNull())
+		{
+			songEl = doc.createElement(QStringLiteral("song"));
+			root.appendChild(songEl);
+		}
+		return songEl;
+	};
+
+	auto ensureMixer = [&]() -> QDomElement& {
+		if (mixerEl.isNull())
+		{
+			mixerEl = doc.createElement(QStringLiteral("mixer"));
+			ensureSong().appendChild(mixerEl);
+		}
+		return mixerEl;
+	};
+
+	for (const WorkingEntity& row : rows)
+	{
+		if (row.kind == QStringLiteral("meta"))
+		{
+			continue;
+		}
+		else if (row.kind == QStringLiteral("root_child"))
+		{
+			const QDomElement el = parseElementFragment(doc, row.payloadBlob);
+			if (!el.isNull())
+			{
+				root.appendChild(el);
+			}
+		}
+		else if (row.kind == QStringLiteral("song_attrs"))
+		{
+			songEl = doc.createElement(QStringLiteral("song"));
+			applyJsonObjectToElement(songEl, bytesToJsonObject(row.payloadBlob));
+			root.appendChild(songEl);
+		}
+		else if (row.kind == QStringLiteral("song_child"))
+		{
+			const QDomElement el = parseElementFragment(doc, row.payloadBlob);
+			if (!el.isNull())
+			{
+				ensureSong().appendChild(el);
+			}
+		}
+		else if (row.kind == QStringLiteral("trackcontainer_attrs"))
+		{
+			const QJsonObject tcMeta = bytesToJsonObject(row.payloadBlob);
+			const int tcIdx = tcMeta.value(QStringLiteral("tc_idx")).toInt();
+			QDomElement tcEl = doc.createElement(QStringLiteral("trackcontainer"));
+			applyJsonObjectToElement(tcEl, tcMeta.value(QStringLiteral("attrs")).toObject());
+			ensureSong().appendChild(tcEl);
+			tcMap[tcIdx] = tcEl;
+		}
+		else if (row.kind == QStringLiteral("track") || row.kind == QStringLiteral("trackcontainer_child"))
+		{
+			bool idxOk = false;
+			const int tcIdx = row.entityKey.section(QLatin1Char(':'), 1, 1).toInt(&idxOk);
+			if (idxOk)
+			{
+				auto it = tcMap.find(tcIdx);
+				if (it == tcMap.end())
+				{
+					QDomElement tcEl = doc.createElement(QStringLiteral("trackcontainer"));
+					ensureSong().appendChild(tcEl);
+					it = tcMap.emplace(tcIdx, tcEl).first;
+				}
+				const QDomElement el = parseElementFragment(doc, row.payloadBlob);
+				if (!el.isNull())
+				{
+					it->second.appendChild(el);
+				}
+			}
+		}
+		else if (row.kind == QStringLiteral("mixer_attrs"))
+		{
+			mixerEl = doc.createElement(QStringLiteral("mixer"));
+			applyJsonObjectToElement(mixerEl, bytesToJsonObject(row.payloadBlob));
+			ensureSong().appendChild(mixerEl);
+		}
+		else if (row.kind == QStringLiteral("mixerchannel") || row.kind == QStringLiteral("mixer_child"))
+		{
+			const QDomElement el = parseElementFragment(doc, row.payloadBlob);
+			if (!el.isNull())
+			{
+				ensureMixer().appendChild(el);
+			}
+		}
+	}
+
+	return doc.toByteArray(2);
+}
+
+bool writeBranchEntities(QSqlDatabase& db,
+	const QString& branchName,
+	const QByteArray& xmlBytes,
+	qint64 nowMs,
+	bool* wroteEntitiesOut,
+	QString* errorOut,
+	BranchEntityCacheMap* cacheMap = nullptr,
+	BranchEntityCache* nextCacheOut = nullptr)
+{
+	if (wroteEntitiesOut) { *wroteEntitiesOut = false; }
+
+	std::vector<WorkingEntity> entities;
+	if (!decomposeProjectXml(xmlBytes, &entities))
+	{
+		return true;
+	}
+
+	BranchEntityCache existing;
+	bool loadedFromCache = false;
+	if (cacheMap)
+	{
+		const auto it = cacheMap->find(branchName);
+		if (it != cacheMap->end())
+		{
+			existing = it->second;
+			loadedFromCache = true;
+		}
+	}
+
+	if (!loadedFromCache)
+	{
+		QSqlQuery sel(db);
+		sel.prepare(QStringLiteral(
+			"SELECT entity_key, sha256, sort_order FROM working_objects WHERE branch_name = :b;"));
+		sel.bindValue(QStringLiteral(":b"), branchName);
+		if (!sel.exec())
+		{
+			if (errorOut) { *errorOut = sel.lastError().text(); }
+			return false;
+		}
+		while (sel.next())
+		{
+			existing.emplace(
+				sel.value(0).toString(),
+				EntityCacheEntry{ sel.value(1).toString(), sel.value(2).toInt() });
+		}
+	}
+
+	QSqlQuery upsert(db);
+	upsert.prepare(QStringLiteral(
+		"INSERT INTO working_objects "
+		"(branch_name, entity_key, kind, sort_order, payload_blob, sha256, updated_at_ms) "
+		"VALUES (:b, :k, :kind, :ord, :blob, :sha, :ts) "
+		"ON CONFLICT(branch_name, entity_key) DO UPDATE SET "
+		"kind = excluded.kind, "
+		"sort_order = excluded.sort_order, "
+		"payload_blob = excluded.payload_blob, "
+		"sha256 = excluded.sha256, "
+		"updated_at_ms = excluded.updated_at_ms;"));
+
+	BranchEntityCache nextCache;
+	for (const WorkingEntity& entity : entities)
+	{
+		nextCache.emplace(entity.entityKey, EntityCacheEntry{ entity.sha256, entity.sortOrder });
+
+		const auto it = existing.find(entity.entityKey);
+		const bool unchanged = (it != existing.end()
+			&& it->second.sha256 == entity.sha256
+			&& it->second.sortOrder == entity.sortOrder);
+		if (unchanged)
+		{
+			continue;
+		}
+
+		upsert.bindValue(QStringLiteral(":b"), branchName);
+		upsert.bindValue(QStringLiteral(":k"), entity.entityKey);
+		upsert.bindValue(QStringLiteral(":kind"), entity.kind);
+		upsert.bindValue(QStringLiteral(":ord"), entity.sortOrder);
+		upsert.bindValue(QStringLiteral(":blob"), entity.payloadBlob);
+		upsert.bindValue(QStringLiteral(":sha"), entity.sha256);
+		upsert.bindValue(QStringLiteral(":ts"), nowMs);
+		if (!upsert.exec())
+		{
+			if (errorOut) { *errorOut = upsert.lastError().text(); }
+			return false;
+		}
+	}
+
+	QSqlQuery del(db);
+	del.prepare(QStringLiteral(
+		"DELETE FROM working_objects WHERE branch_name = :b AND entity_key = :k;"));
+	for (const auto& [oldKey, oldEntry] : existing)
+	{
+		Q_UNUSED(oldEntry);
+		if (nextCache.find(oldKey) == nextCache.end())
+		{
+			del.bindValue(QStringLiteral(":b"), branchName);
+			del.bindValue(QStringLiteral(":k"), oldKey);
+			if (!del.exec())
+			{
+				if (errorOut) { *errorOut = del.lastError().text(); }
+				return false;
+			}
+		}
+	}
+
+	if (nextCacheOut)
+	{
+		*nextCacheOut = std::move(nextCache);
+	}
+	if (wroteEntitiesOut) { *wroteEntitiesOut = true; }
+	return true;
 }
 
 bool quarantineCorruptDatabase(const QString& dbPath, QString* quarantinePathOut)
@@ -737,7 +1315,7 @@ std::optional<RecoverableWorkingState> ProjectWorkingState::findLatestRecoverabl
 					stateQ.bindValue(QStringLiteral(":b"), activeBranch);
 					if (stateQ.exec() && stateQ.next())
 					{
-						const QByteArray xml = stateQ.value(0).toByteArray();
+						const QByteArray xml = reassembleProjectXml(db, activeBranch, stateQ.value(0).toByteArray());
 						const bool dirty = stateQ.value(1).toInt() != 0;
 						const qint64 updatedAt = stateQ.value(2).toLongLong();
 						if (dirty && !xml.isEmpty())
@@ -957,7 +1535,7 @@ bool ProjectWorkingState::open(const QString& storeFilePath,
 				if (branchQuery.exec() && branchQuery.next())
 				{
 					loadedCommittedSeq = branchQuery.value(0).toULongLong();
-					loadedWorkingXml = branchQuery.value(1).toByteArray();
+					loadedWorkingXml = reassembleProjectXml(db, loadedBranch, branchQuery.value(1).toByteArray());
 					loadedOpaqueSummary = branchQuery.value(2).toString();
 					loadedDirty = branchQuery.value(3).toInt() != 0;
 					loadedUpdatedAt = branchQuery.value(4).toLongLong();
@@ -1242,7 +1820,7 @@ std::optional<BranchSnapshot> ProjectWorkingState::readBranchSnapshot(const QStr
 				snap.branchName = q.value(0).toString();
 				snap.committedSeq = q.value(1).toULongLong();
 				snap.formatVersion = q.value(2).toUInt();
-				snap.stateXml = q.value(3).toByteArray();
+				snap.stateXml = reassembleProjectXml(db, targetBranch, q.value(3).toByteArray());
 				snap.canonicalSha256 = q.value(4).toString();
 				snap.assetManifestJson = q.value(5).toByteArray();
 				snap.opaquePluginSummary = q.value(6).toString();
@@ -1535,7 +2113,7 @@ bool ProjectWorkingState::switchBranchState(const QString& targetBranch,
 				sel.bindValue(QStringLiteral(":b"), targetBranch);
 				if (sel.exec() && sel.next())
 				{
-					restoredXml = sel.value(0).toByteArray();
+					restoredXml = reassembleProjectXml(db, targetBranch, sel.value(0).toByteArray());
 					restoredDirty = sel.value(1).toInt() != 0;
 					updatedAt = sel.value(2).toLongLong();
 				}
@@ -1543,24 +2121,32 @@ bool ProjectWorkingState::switchBranchState(const QString& targetBranch,
 				{
 					restoredXml = fallbackXmlIfMissing;
 					restoredDirty = false;
-					QSqlQuery ins(db);
-					ins.prepare(QStringLiteral(
-						"INSERT INTO branch_state "
-						"(branch_name, committed_seq, format_version, state_xml, canonical_sha256, "
-						"asset_manifest_json, opaque_plugin_summary, dirty_since_save, updated_at_ms) "
-						"VALUES (:b, :seq, :ver, :xml, :sha, :manifest, :opaque, 0, :ts);"));
-					ins.bindValue(QStringLiteral(":b"), targetBranch);
-					ins.bindValue(QStringLiteral(":seq"), nextSeq);
-					ins.bindValue(QStringLiteral(":ver"), ProjectSchema::formatVersion());
-					ins.bindValue(QStringLiteral(":xml"), restoredXml);
-					ins.bindValue(QStringLiteral(":sha"), computeCanonicalSha256(restoredXml));
-					ins.bindValue(QStringLiteral(":manifest"), QByteArray());
-					ins.bindValue(QStringLiteral(":opaque"), QString());
-					ins.bindValue(QStringLiteral(":ts"), updatedAt);
-					if (!ins.exec())
+					bool wroteEntities = false;
+					if (!writeBranchEntities(db, targetBranch, restoredXml, updatedAt, &wroteEntities, &err))
 					{
 						ok = false;
-						err = ins.lastError().text();
+					}
+					if (ok)
+					{
+						QSqlQuery ins(db);
+						ins.prepare(QStringLiteral(
+							"INSERT INTO branch_state "
+							"(branch_name, committed_seq, format_version, state_xml, canonical_sha256, "
+							"asset_manifest_json, opaque_plugin_summary, dirty_since_save, updated_at_ms) "
+							"VALUES (:b, :seq, :ver, :xml, :sha, :manifest, :opaque, 0, :ts);"));
+						ins.bindValue(QStringLiteral(":b"), targetBranch);
+						ins.bindValue(QStringLiteral(":seq"), nextSeq);
+						ins.bindValue(QStringLiteral(":ver"), ProjectSchema::formatVersion());
+						ins.bindValue(QStringLiteral(":xml"), wroteEntities ? QByteArray("") : restoredXml);
+						ins.bindValue(QStringLiteral(":sha"), computeCanonicalSha256(restoredXml));
+						ins.bindValue(QStringLiteral(":manifest"), QByteArray());
+						ins.bindValue(QStringLiteral(":opaque"), QString());
+						ins.bindValue(QStringLiteral(":ts"), updatedAt);
+						if (!ins.exec())
+						{
+							ok = false;
+							err = ins.lastError().text();
+						}
 					}
 				}
 
@@ -1597,6 +2183,7 @@ bool ProjectWorkingState::switchBranchState(const QString& targetBranch,
 		m_differsFromSaved = restoredDirty;
 		m_latestCommittedSeq = qMax(m_latestCommittedSeq, nextSeq);
 		m_lastCommittedAtMs = updatedAt;
+		++m_entityCacheEpoch;
 		m_durability = DurabilityState::Committed;
 	}
 
@@ -2110,6 +2697,8 @@ void ProjectWorkingState::workerLoop(QString dbPath, QString connectionName)
 		else
 		{
 			configurePragmas(db, nullptr);
+			BranchEntityCacheMap entityCache;
+			quint64 observedEpoch = 0;
 			while (true)
 			{
 				PendingOp op;
@@ -2125,6 +2714,11 @@ void ProjectWorkingState::workerLoop(QString dbPath, QString connectionName)
 						}
 						continue;
 					}
+					if (m_entityCacheEpoch != observedEpoch)
+					{
+						entityCache.clear();
+						observedEpoch = m_entityCacheEpoch;
+					}
 					op = std::move(m_queue.front());
 					m_queue.pop_front();
 					baselineSha = m_savedBaselineSha256;
@@ -2132,7 +2726,7 @@ void ProjectWorkingState::workerLoop(QString dbPath, QString connectionName)
 
 				QString opErr;
 				bool computedDirty = op.dirtySinceSave;
-				const bool ok = applyOperationLocked(&db, op, baselineSha, &opErr, &computedDirty);
+				const bool ok = applyOperationLocked(&db, op, baselineSha, &entityCache, &opErr, &computedDirty);
 				bool emitDiff = false;
 				QByteArray diffBaseXml;
 				QByteArray diffWorkXml;
@@ -2197,10 +2791,12 @@ void ProjectWorkingState::workerLoop(QString dbPath, QString connectionName)
 bool ProjectWorkingState::applyOperationLocked(void* dbHandle,
 	const PendingOp& op,
 	const QString& baselineSha,
+	void* entityCacheHandle,
 	QString* errorOut,
 	bool* computedDirtyOut)
 {
 	auto* db = static_cast<QSqlDatabase*>(dbHandle);
+	auto* entityCache = static_cast<BranchEntityCacheMap*>(entityCacheHandle);
 	if (!db || !db->isOpen())
 	{
 		if (errorOut) { *errorOut = tr("Working-state database connection is closed."); }
@@ -2217,9 +2813,12 @@ bool ProjectWorkingState::applyOperationLocked(void* dbHandle,
 	bool ok = true;
 	QString err;
 	bool dirty = op.dirtySinceSave;
+	bool wroteEntities = false;
+	BranchEntityCache nextBranchCache;
 
 	if (op.kind == PendingOp::Kind::StateUpdate || op.kind == PendingOp::Kind::RevertToSaved)
 	{
+		const qint64 ts = op.timestampMs > 0 ? op.timestampMs : now;
 		const QString canonicalSha = computeCanonicalSha256(op.payloadXml);
 		if (op.kind == PendingOp::Kind::StateUpdate)
 		{
@@ -2229,34 +2828,42 @@ bool ProjectWorkingState::applyOperationLocked(void* dbHandle,
 		{
 			dirty = false;
 		}
-		QSqlQuery q(*db);
-		q.prepare(QStringLiteral(
-			"INSERT INTO branch_state "
-			"(branch_name, committed_seq, format_version, state_xml, canonical_sha256, "
-			"asset_manifest_json, opaque_plugin_summary, dirty_since_save, updated_at_ms) "
-			"VALUES (:b, :seq, :ver, :xml, :sha, :manifest, :opaque, :dirty, :ts) "
-			"ON CONFLICT(branch_name) DO UPDATE SET "
-			"committed_seq = excluded.committed_seq, "
-			"format_version = excluded.format_version, "
-			"state_xml = excluded.state_xml, "
-			"canonical_sha256 = excluded.canonical_sha256, "
-			"asset_manifest_json = excluded.asset_manifest_json, "
-			"opaque_plugin_summary = excluded.opaque_plugin_summary, "
-			"dirty_since_save = excluded.dirty_since_save, "
-			"updated_at_ms = excluded.updated_at_ms;"));
-		q.bindValue(QStringLiteral(":b"), op.branchName);
-		q.bindValue(QStringLiteral(":seq"), op.seq);
-		q.bindValue(QStringLiteral(":ver"), ProjectSchema::formatVersion());
-		q.bindValue(QStringLiteral(":xml"), op.payloadXml);
-		q.bindValue(QStringLiteral(":sha"), canonicalSha);
-		q.bindValue(QStringLiteral(":manifest"), op.assetManifestJson);
-		q.bindValue(QStringLiteral(":opaque"), op.opaqueSummary);
-		q.bindValue(QStringLiteral(":dirty"), dirty ? 1 : 0);
-		q.bindValue(QStringLiteral(":ts"), op.timestampMs > 0 ? op.timestampMs : now);
-		if (!q.exec())
+		if (!writeBranchEntities(*db, op.branchName, op.payloadXml, ts,
+				&wroteEntities, &err, entityCache, &nextBranchCache))
 		{
 			ok = false;
-			err = q.lastError().text();
+		}
+		if (ok)
+		{
+			QSqlQuery q(*db);
+			q.prepare(QStringLiteral(
+				"INSERT INTO branch_state "
+				"(branch_name, committed_seq, format_version, state_xml, canonical_sha256, "
+				"asset_manifest_json, opaque_plugin_summary, dirty_since_save, updated_at_ms) "
+				"VALUES (:b, :seq, :ver, :xml, :sha, :manifest, :opaque, :dirty, :ts) "
+				"ON CONFLICT(branch_name) DO UPDATE SET "
+				"committed_seq = excluded.committed_seq, "
+				"format_version = excluded.format_version, "
+				"state_xml = excluded.state_xml, "
+				"canonical_sha256 = excluded.canonical_sha256, "
+				"asset_manifest_json = excluded.asset_manifest_json, "
+				"opaque_plugin_summary = excluded.opaque_plugin_summary, "
+				"dirty_since_save = excluded.dirty_since_save, "
+				"updated_at_ms = excluded.updated_at_ms;"));
+			q.bindValue(QStringLiteral(":b"), op.branchName);
+			q.bindValue(QStringLiteral(":seq"), op.seq);
+			q.bindValue(QStringLiteral(":ver"), ProjectSchema::formatVersion());
+			q.bindValue(QStringLiteral(":xml"), wroteEntities ? QByteArray("") : op.payloadXml);
+			q.bindValue(QStringLiteral(":sha"), canonicalSha);
+			q.bindValue(QStringLiteral(":manifest"), op.assetManifestJson);
+			q.bindValue(QStringLiteral(":opaque"), op.opaqueSummary);
+			q.bindValue(QStringLiteral(":dirty"), dirty ? 1 : 0);
+			q.bindValue(QStringLiteral(":ts"), ts);
+			if (!q.exec())
+			{
+				ok = false;
+				err = q.lastError().text();
+			}
 		}
 	}
 	else if (op.kind == PendingOp::Kind::SetBaseline)
@@ -2302,11 +2909,23 @@ bool ProjectWorkingState::applyOperationLocked(void* dbHandle,
 		{
 			ok = false;
 			err = db->lastError().text();
+			if (entityCache)
+			{
+				entityCache->erase(op.branchName);
+			}
+		}
+		else if (wroteEntities && entityCache)
+		{
+			(*entityCache)[op.branchName] = std::move(nextBranchCache);
 		}
 	}
 	else
 	{
 		db->rollback();
+		if (entityCache)
+		{
+			entityCache->erase(op.branchName);
+		}
 	}
 
 	if (ok && computedDirtyOut)

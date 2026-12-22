@@ -63,6 +63,27 @@
 namespace mxm
 {
 
+namespace
+{
+thread_local bool g_useCachedPluginState = false;
+} // namespace
+
+ScopedCachedPluginState::ScopedCachedPluginState(bool enabled)
+	: m_previous(g_useCachedPluginState)
+{
+	g_useCachedPluginState = enabled;
+}
+
+ScopedCachedPluginState::~ScopedCachedPluginState()
+{
+	g_useCachedPluginState = m_previous;
+}
+
+bool useCachedPluginState()
+{
+	return g_useCachedPluginState;
+}
+
 tick_t TimePos::s_ticksPerBar = DefaultTicksPerBar;
 
 
@@ -1422,6 +1443,7 @@ bool Song::saveProjectFile(const QString & filename, bool withResources)
 	QHashSeed::setDeterministicGlobalSeed();
 #endif
 
+	ScopedCachedPluginState cacheGuard(false);
 	DataFile dataFile( DataFile::Type::SongProject );
 	populateProjectDataFile( dataFile );
 
@@ -1439,7 +1461,7 @@ bool Song::saveProjectFile(const QString & filename, bool withResources)
 
 
 // serialize current song directly to UTF-8 XML in memory without disk I/O
-QByteArray Song::saveProjectToByteArray()
+QByteArray Song::saveProjectToByteArray(bool allowCachedPluginState)
 {
 	// ensure property order in XML is consistent across snapshots
 #if QT_VERSION < QT_VERSION_CHECK(6, 6, 0)
@@ -1448,6 +1470,7 @@ QByteArray Song::saveProjectToByteArray()
 	QHashSeed::setDeterministicGlobalSeed();
 #endif
 
+	ScopedCachedPluginState cacheGuard(allowCachedPluginState);
 	DataFile dataFile( DataFile::Type::SongProject );
 	populateProjectDataFile( dataFile );
 

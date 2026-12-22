@@ -223,7 +223,7 @@ private:
 	bool guiSaveProjectAs( const QString & filename );
 	void syncWorkingStateForProject(const QString& projectFilePath);
 	void updateWorkingStateFromDiskBaseline(const QString& projectFilePath);
-	QByteArray snapshotCurrentSongXml(QString* errorOut = nullptr) const;
+	QByteArray snapshotCurrentSongXml(QString* errorOut = nullptr, bool allowCachedPluginState = false) const;
 	bool loadProjectXmlPreservingPath(const QByteArray& xmlBytes, const QString& canonicalPath, QString* errorOut = nullptr);
 	void refreshProjectContextToolbar(bool snapshotLiveSong = false);
 	void refreshHistoryMetadataCache();

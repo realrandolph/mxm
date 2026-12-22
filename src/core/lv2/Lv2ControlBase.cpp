@@ -39,6 +39,7 @@
 #include <QtGlobal>
 
 #include "AudioEngine.h"
+#include "AutomatableModel.h"
 #include "Engine.h"
 #include "mxm_constants.h"
 #include "Lv2Basics.h"
@@ -47,6 +48,7 @@
 #include "Lv2Proc.h"
 #include "MidiEvent.h"
 #include "MxmPluginBridge.h"
+#include "Song.h"
 
 
 namespace mxm
@@ -347,6 +349,8 @@ Lv2ControlBase::Lv2ControlBase(Model* that, const QString &uri) :
 
 Lv2ControlBase::~Lv2ControlBase()
 {
+	for (const auto& conn : m_modelDirtyConnections) { QObject::disconnect(conn); }
+	m_modelDirtyConnections.clear();
 	if (m_uiCloseCallback) { m_uiCloseCallback(); }
 }
 
@@ -377,6 +381,7 @@ void Lv2ControlBase::init(Model* meAsModel)
 	{
 		addProc();
 	}
+	connectModelDirtySignals();
 }
 
 
@@ -397,7 +402,26 @@ void Lv2ControlBase::reload()
 	const auto guard = Engine::audioEngine()->requestChangesGuard();
 	for (const auto& proc : m_procs) { proc->reload(); }
 	buildAudioBuses();
+	connectModelDirtySignals();
+	m_stateCacheDirty.store(true, std::memory_order_release);
 	if (m_reloadCallback) { m_reloadCallback(); }
+}
+
+void Lv2ControlBase::connectModelDirtySignals()
+{
+	for (const auto& conn : m_modelDirtyConnections) { QObject::disconnect(conn); }
+	m_modelDirtyConnections.clear();
+	for (const auto& proc : m_procs)
+	{
+		if (!proc) { continue; }
+		proc->foreach_model([this](const std::string&, LinkedModelGroup::ModelInfo& info)
+		{
+			if (!info.m_model) { return; }
+			m_modelDirtyConnections.push_back(QObject::connect(
+				info.m_model, &AutomatableModel::dataChanged,
+				[this]() { m_stateCacheDirty.store(true, std::memory_order_release); }));
+		});
+	}
 }
 
 
@@ -445,18 +469,31 @@ bool Lv2ControlBase::setUiControlValueAll(uint32_t port, float value)
 			anyUpdated = true;
 		}
 	}
+	if (anyUpdated)
+	{
+		m_stateCacheDirty.store(true, std::memory_order_release);
+	}
 	return anyUpdated;
 }
 
 bool Lv2ControlBase::enqueueUiEventAll(uint32_t port, uint32_t size, uint32_t protocol, const void* buffer)
 {
 	bool allEnqueued = !m_procs.empty();
+	bool anyEnqueued = false;
 	for (const auto& proc : m_procs)
 	{
-		if (!proc || !proc->enqueueUiEvent(port, size, protocol, buffer))
+		if (proc && proc->enqueueUiEvent(port, size, protocol, buffer))
+		{
+			anyEnqueued = true;
+		}
+		else
 		{
 			allEnqueued = false;
 		}
+	}
+	if (anyEnqueued)
+	{
+		m_stateCacheDirty.store(true, std::memory_order_release);
 	}
 	return allEnqueued;
 }
@@ -969,22 +1006,43 @@ void Lv2ControlBase::run(f_cnt_t frames)
 
 void Lv2ControlBase::saveSettings(QDomDocument &doc, QDomElement &that)
 {
+	if (useCachedPluginState()
+		&& !m_stateCacheDirty.load(std::memory_order_acquire)
+		&& m_cachedStatesBase64.size() == m_procs.size())
+	{
+		LinkedModelGroups::saveSettings(doc, that);
+		for (std::size_t i = 0; i < m_cachedStatesBase64.size(); ++i)
+		{
+			if (!m_cachedStatesBase64[i].isEmpty())
+			{
+				QDomElement stateElement = doc.createElement("lv2state");
+				stateElement.setAttribute("index", static_cast<qulonglong>(i));
+				stateElement.setAttribute("encoding", "base64");
+				stateElement.appendChild(doc.createTextNode(m_cachedStatesBase64[i]));
+				that.appendChild(stateElement);
+			}
+		}
+		return;
+	}
+
 	const auto guard = Engine::audioEngine()->requestChangesGuard();
 	LinkedModelGroups::saveSettings(doc, that);
 
+	m_cachedStatesBase64.assign(m_procs.size(), QString{});
 	// Linked instances have independent LV2 states; preserve every index.
 	for (std::size_t i = 0; i < m_procs.size(); ++i)
 	{
 		if (const auto state = m_procs[i]->saveState())
 		{
+			m_cachedStatesBase64[i] = QString::fromLatin1(state->toBase64());
 			QDomElement stateElement = doc.createElement("lv2state");
 			stateElement.setAttribute("index", static_cast<qulonglong>(i));
 			stateElement.setAttribute("encoding", "base64");
-			stateElement.appendChild(doc.createTextNode(
-				QString::fromLatin1(state->toBase64())));
+			stateElement.appendChild(doc.createTextNode(m_cachedStatesBase64[i]));
 			that.appendChild(stateElement);
 		}
 	}
+	m_stateCacheDirty.store(false, std::memory_order_release);
 }
 
 
@@ -1014,6 +1072,7 @@ void Lv2ControlBase::loadSettings(const QDomElement &that)
 
 	LinkedModelGroups::loadSettings(that);
 	copyModelsFromLmms();
+	m_stateCacheDirty.store(true, std::memory_order_release);
 }
 
 
@@ -1022,6 +1081,7 @@ void Lv2ControlBase::loadSettings(const QDomElement &that)
 void Lv2ControlBase::loadFile(const QString &file)
 {
 	(void)file;
+	m_stateCacheDirty.store(true, std::memory_order_release);
 }
 
 

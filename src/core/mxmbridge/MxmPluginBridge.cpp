@@ -571,6 +571,7 @@ void MxmPluginBridge::onParameterModelChanged(int index)
 {
 	if (m_loading || m_syncingFromPlugin.load(std::memory_order_relaxed)) { return; }
 
+	m_stateCacheDirty.store(true, std::memory_order_release);
 	const auto idx = static_cast<std::size_t>(index);
 	markParameterPending(idx);
 
@@ -595,6 +596,7 @@ void MxmPluginBridge::parameterEdited(uint32_t id, float valueNormalized)
 {
 	const int index = parameterIndex(id);
 	if (index < 0) { return; }
+	m_stateCacheDirty.store(true, std::memory_order_release);
 	applyPluginValue(index, valueNormalized);
 
 	// Forward native UI edits to the audio processor queue so dual-component
@@ -1024,14 +1026,33 @@ void MxmPluginBridge::handleMidiEvent(const MidiEvent& event, f_cnt_t offset)
 
 void MxmPluginBridge::saveSettings(QDomDocument& doc, QDomElement& that)
 {
-	// Persist the plugin's binary state.
-	QByteArray state;
-	if (m_plugin->saveState(state) && !state.isEmpty())
+	// Persist the plugin's binary state, reusing the cached blob when clean.
+	if (useCachedPluginState() && !m_stateCacheDirty.load(std::memory_order_acquire))
 	{
-		QDomElement stateElement = doc.createElement("state");
-		stateElement.setAttribute("encoding", "base64");
-		stateElement.appendChild(doc.createTextNode(QString::fromLatin1(state.toBase64())));
-		that.appendChild(stateElement);
+		if (!m_cachedStateBase64.isEmpty())
+		{
+			QDomElement stateElement = doc.createElement("state");
+			stateElement.setAttribute("encoding", "base64");
+			stateElement.appendChild(doc.createTextNode(m_cachedStateBase64));
+			that.appendChild(stateElement);
+		}
+	}
+	else
+	{
+		QByteArray state;
+		if (m_plugin->saveState(state) && !state.isEmpty())
+		{
+			m_cachedStateBase64 = QString::fromLatin1(state.toBase64());
+			QDomElement stateElement = doc.createElement("state");
+			stateElement.setAttribute("encoding", "base64");
+			stateElement.appendChild(doc.createTextNode(m_cachedStateBase64));
+			that.appendChild(stateElement);
+		}
+		else
+		{
+			m_cachedStateBase64.clear();
+		}
+		m_stateCacheDirty.store(false, std::memory_order_release);
 	}
 
 	// Persist the automatable parameter models (values, automation linkage).
@@ -1061,6 +1082,7 @@ void MxmPluginBridge::loadSettings(const QDomElement& that)
 	// Sync the models with the authoritative restored plugin state.
 	syncModelsFromPlugin();
 
+	m_stateCacheDirty.store(true, std::memory_order_release);
 	m_loading = false;
 }
 

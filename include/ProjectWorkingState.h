@@ -257,6 +257,7 @@ private:
 	bool applyOperationLocked(void* dbHandle,
 		const PendingOp& op,
 		const QString& baselineSha,
+		void* entityCacheHandle,
 		QString* errorOut,
 		bool* computedDirtyOut = nullptr);
 	void emitStatusSnapshot();
@@ -291,6 +292,7 @@ private:
 
 	QByteArray m_latestWorkingXml;
 	QString m_latestOpaqueSummary;
+	quint64 m_entityCacheEpoch = 0;
 };
 
 } // namespace mxm

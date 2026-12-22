@@ -21,13 +21,20 @@
  * Boston, MA 02110-1301 USA.
  */
 
+#include <map>
+
 #include <QDir>
+#include <QDomDocument>
 #include <QFile>
 #include <QFileInfo>
 #include <QSignalSpy>
+#include <QSqlDatabase>
+#include <QSqlQuery>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QThread>
 
+#include "ProjectSchema.h"
 #include "ProjectWorkingState.h"
 
 namespace
@@ -85,6 +92,66 @@ QByteArray readRawFile(const QString& path)
 	return f.readAll();
 }
 
+QString canonicalizeXml(const QByteArray& xmlBytes)
+{
+	QDomDocument doc;
+	if (!static_cast<bool>(doc.setContent(xmlBytes)))
+	{
+		return QString::fromUtf8(xmlBytes);
+	}
+	return mxm::ProjectSchema::canonicalizeXml(doc);
+}
+
+std::map<QString, qint64> readEntityTimestamps(const QString& dbPath, const QString& branchName)
+{
+	std::map<QString, qint64> out;
+	const QString conn = QStringLiteral("ws_test_ts_%1").arg(reinterpret_cast<quintptr>(&out));
+	{
+		QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), conn);
+		db.setDatabaseName(dbPath);
+		if (db.open())
+		{
+			QSqlQuery q(db);
+			q.prepare(QStringLiteral(
+				"SELECT entity_key, updated_at_ms FROM working_objects WHERE branch_name = :b;"));
+			q.bindValue(QStringLiteral(":b"), branchName);
+			if (q.exec())
+			{
+				while (q.next())
+				{
+					out.emplace(q.value(0).toString(), q.value(1).toLongLong());
+				}
+			}
+			db.close();
+		}
+	}
+	QSqlDatabase::removeDatabase(conn);
+	return out;
+}
+
+QByteArray readRawBranchStateXml(const QString& dbPath, const QString& branchName)
+{
+	QByteArray out;
+	const QString conn = QStringLiteral("ws_test_raw_%1").arg(reinterpret_cast<quintptr>(&out));
+	{
+		QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), conn);
+		db.setDatabaseName(dbPath);
+		if (db.open())
+		{
+			QSqlQuery q(db);
+			q.prepare(QStringLiteral("SELECT state_xml FROM branch_state WHERE branch_name = :b;"));
+			q.bindValue(QStringLiteral(":b"), branchName);
+			if (q.exec() && q.next())
+			{
+				out = q.value(0).toByteArray();
+			}
+			db.close();
+		}
+	}
+	QSqlDatabase::removeDatabase(conn);
+	return out;
+}
+
 } // namespace
 
 class ProjectWorkingStateTest : public QObject
@@ -126,7 +193,7 @@ private slots:
 			QVERIFY2(ws.open(storePath, projectPath, &err), qPrintable(err));
 			const auto snap = ws.readBranchSnapshot();
 			QVERIFY(snap.has_value());
-			QCOMPARE(snap->stateXml, editedXml);
+			QCOMPARE(canonicalizeXml(snap->stateXml), canonicalizeXml(editedXml));
 			QCOMPARE(snap->dirtySinceSave, true);
 			ws.close();
 		}
@@ -287,14 +354,14 @@ private slots:
 
 			QByteArray restored;
 			QVERIFY(ws.switchBranchState(QStringLiteral("chorus-alt"), canonicalXml, &restored));
-			QCOMPARE(restored, canonicalXml);
+			QCOMPARE(canonicalizeXml(restored), canonicalizeXml(canonicalXml));
 			ws.enqueueStateUpdate(altWip);
 			QVERIFY(ws.flush());
 
 			QCOMPARE(ws.listBranches(), QStringList({ QStringLiteral("chorus-alt"), QStringLiteral("main") }));
 
 			QVERIFY(ws.switchBranchState(QStringLiteral("main"), canonicalXml, &restored));
-			QCOMPARE(restored, mainWip);
+			QCOMPARE(canonicalizeXml(restored), canonicalizeXml(mainWip));
 			ws.close();
 		}
 
@@ -309,8 +376,8 @@ private slots:
 			const auto altSnap = ws.readBranchSnapshot(QStringLiteral("chorus-alt"));
 			QVERIFY(mainSnap.has_value());
 			QVERIFY(altSnap.has_value());
-			QCOMPARE(mainSnap->stateXml, mainWip);
-			QCOMPARE(altSnap->stateXml, altWip);
+			QCOMPARE(canonicalizeXml(mainSnap->stateXml), canonicalizeXml(mainWip));
+			QCOMPARE(canonicalizeXml(altSnap->stateXml), canonicalizeXml(altWip));
 			ws.close();
 		}
 	}
@@ -361,7 +428,7 @@ private slots:
 		QVERIFY(QFileInfo::exists(recoveryPath));
 		const auto snap = ws.readBranchSnapshot();
 		QVERIFY(snap.has_value());
-		QCOMPARE(snap->stateXml, recoveryXml);
+		QCOMPARE(canonicalizeXml(snap->stateXml), canonicalizeXml(recoveryXml));
 
 		ws.close();
 	}
@@ -517,8 +584,10 @@ private slots:
 		mxm::ProjectWorkingState ws;
 		const QString storePath = mxm::ProjectWorkingState::createEphemeralStorePath(tmp.path());
 		QVERIFY(ws.open(storePath));
+		QSignalSpy baselineSpy(&ws, &mxm::ProjectWorkingState::netChangesReady);
 		QVERIFY(ws.resetToBaseline(baselineXml, QString(), 0));
 		QVERIFY(ws.flush());
+		QVERIFY(baselineSpy.count() >= 1 || baselineSpy.wait(5000));
 		QCoreApplication::processEvents();
 
 		QSignalSpy spy(&ws, &mxm::ProjectWorkingState::netChangesReady);
@@ -567,12 +636,162 @@ private slots:
 		const auto found = mxm::ProjectWorkingState::findLatestRecoverableState(tmp.path());
 		QVERIFY(found.has_value());
 		QCOMPARE(found->storePath, unsavedStore);
-		QCOMPARE(found->stateXml, crashXml);
+		QCOMPARE(canonicalizeXml(found->stateXml), canonicalizeXml(crashXml));
 		QVERIFY(found->dirtySinceSave);
 
 		mxm::ProjectWorkingState::removeStoreFiles(unsavedStore);
 		const auto afterRemove = mxm::ProjectWorkingState::findLatestRecoverableState(tmp.path());
 		QVERIFY(!afterRemove.has_value());
+	}
+
+	void pointWiseWorkingObjectsDiffAndLegacyFallback()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+
+		const QString projectPath = tmp.filePath(QStringLiteral("pointwise.mmp"));
+		const QString storePath = mxm::ProjectWorkingState::storePathForProject(projectPath, tmp.path());
+
+		const QByteArray initialXml =
+			"<?xml version=\"1.0\"?>\n"
+			"<lmms-project version=\"31\" type=\"song\" creator=\"MXM\">\n"
+			"  <head bpm=\"120\" timesig_numerator=\"4\" timesig_denominator=\"4\" mastervol=\"100\" masterpitch=\"0\"/>\n"
+			"  <song>\n"
+			"    <trackcontainer type=\"song\">\n"
+			"      <track type=\"0\" name=\"Kick\">\n"
+			"        <instrumenttrack/>\n"
+			"        <midiclip pos=\"0\" len=\"192\"/>\n"
+			"      </track>\n"
+			"      <track type=\"0\" name=\"Snare\">\n"
+			"        <instrumenttrack/>\n"
+			"        <midiclip pos=\"0\" len=\"192\"/>\n"
+			"      </track>\n"
+			"    </trackcontainer>\n"
+			"    <mixer hrtf=\"0\">\n"
+			"      <mixerchannel num=\"0\" name=\"Master\" volume=\"1\" channel_layout=\"stereo\"/>\n"
+			"    </mixer>\n"
+			"  </song>\n"
+			"</lmms-project>\n";
+
+		const QByteArray hrtfChangedXml =
+			"<?xml version=\"1.0\"?>\n"
+			"<lmms-project version=\"31\" type=\"song\" creator=\"MXM\">\n"
+			"  <head bpm=\"120\" timesig_numerator=\"4\" timesig_denominator=\"4\" mastervol=\"100\" masterpitch=\"0\"/>\n"
+			"  <song>\n"
+			"    <trackcontainer type=\"song\">\n"
+			"      <track type=\"0\" name=\"Kick\">\n"
+			"        <instrumenttrack/>\n"
+			"        <midiclip pos=\"0\" len=\"192\"/>\n"
+			"      </track>\n"
+			"      <track type=\"0\" name=\"Snare\">\n"
+			"        <instrumenttrack/>\n"
+			"        <midiclip pos=\"0\" len=\"192\"/>\n"
+			"      </track>\n"
+			"    </trackcontainer>\n"
+			"    <mixer hrtf=\"1\">\n"
+			"      <mixerchannel num=\"0\" name=\"Master\" volume=\"1\" channel_layout=\"stereo\"/>\n"
+			"    </mixer>\n"
+			"  </song>\n"
+			"</lmms-project>\n";
+
+		const QByteArray snareDeletedXml =
+			"<?xml version=\"1.0\"?>\n"
+			"<lmms-project version=\"31\" type=\"song\" creator=\"MXM\">\n"
+			"  <head bpm=\"120\" timesig_numerator=\"4\" timesig_denominator=\"4\" mastervol=\"100\" masterpitch=\"0\"/>\n"
+			"  <song>\n"
+			"    <trackcontainer type=\"song\">\n"
+			"      <track type=\"0\" name=\"Kick\">\n"
+			"        <instrumenttrack/>\n"
+			"        <midiclip pos=\"0\" len=\"192\">\n"
+			"          <note pos=\"0\" len=\"12\" key=\"57\" vol=\"100\" pan=\"0\"/>\n"
+			"        </midiclip>\n"
+			"      </track>\n"
+			"    </trackcontainer>\n"
+			"    <mixer hrtf=\"1\">\n"
+			"      <mixerchannel num=\"0\" name=\"Master\" volume=\"1\" channel_layout=\"stereo\"/>\n"
+			"    </mixer>\n"
+			"  </song>\n"
+			"</lmms-project>\n";
+
+		mxm::ProjectWorkingState ws;
+		QString err;
+		QVERIFY2(ws.open(storePath, projectPath, &err), qPrintable(err));
+		QVERIFY(ws.setSavedBaseline(initialXml, projectPath));
+		QVERIFY(ws.waitForSequence(ws.enqueueStateUpdate(initialXml)));
+
+		// 1. Initial write populates working_objects and leaves branch_state.state_xml empty.
+		QCOMPARE(readRawBranchStateXml(storePath, QStringLiteral("main")), QByteArray());
+		const auto tsInitial = readEntityTimestamps(storePath, QStringLiteral("main"));
+		QVERIFY(tsInitial.count(QStringLiteral("meta:doc")) == 1);
+		QVERIFY(tsInitial.count(QStringLiteral("track:0:0")) == 1);
+		QVERIFY(tsInitial.count(QStringLiteral("track:0:1")) == 1);
+		QVERIFY(tsInitial.count(QStringLiteral("mixer:attrs")) == 1);
+		QVERIFY(tsInitial.count(QStringLiteral("mixerchannel:0")) == 1);
+
+		const auto snapInitial = ws.readBranchSnapshot();
+		QVERIFY(snapInitial.has_value());
+		QCOMPARE(canonicalizeXml(snapInitial->stateXml), canonicalizeXml(initialXml));
+
+		// 2. Editing a single entity updates ONLY that entity's row.
+		QThread::msleep(15);
+		QVERIFY(ws.waitForSequence(ws.enqueueStateUpdate(hrtfChangedXml)));
+		const auto tsAfterHrtf = readEntityTimestamps(storePath, QStringLiteral("main"));
+		QCOMPARE(tsAfterHrtf.size(), tsInitial.size());
+		for (const auto& [key, oldTs] : tsInitial)
+		{
+			if (key == QStringLiteral("mixer:attrs"))
+			{
+				QVERIFY(tsAfterHrtf.at(key) > oldTs);
+			}
+			else
+			{
+				QCOMPARE(tsAfterHrtf.at(key), oldTs);
+			}
+		}
+
+		// 3. Deleting a track removes its row and updating Kick touches only Kick.
+		QThread::msleep(15);
+		QVERIFY(ws.waitForSequence(ws.enqueueStateUpdate(snareDeletedXml)));
+		const auto tsAfterDelete = readEntityTimestamps(storePath, QStringLiteral("main"));
+		QVERIFY(tsAfterDelete.count(QStringLiteral("track:0:1")) == 0);
+		QVERIFY(tsAfterDelete.at(QStringLiteral("track:0:0")) > tsAfterHrtf.at(QStringLiteral("track:0:0")));
+		QCOMPARE(tsAfterDelete.at(QStringLiteral("mixer:attrs")), tsAfterHrtf.at(QStringLiteral("mixer:attrs")));
+		QCOMPARE(tsAfterDelete.at(QStringLiteral("mixerchannel:0")), tsAfterHrtf.at(QStringLiteral("mixerchannel:0")));
+
+		// 4. Reassembled XML from readBranchSnapshot() and findLatestRecoverableState() matches canonical XML.
+		const auto snapAfterDelete = ws.readBranchSnapshot();
+		QVERIFY(snapAfterDelete.has_value());
+		QCOMPARE(canonicalizeXml(snapAfterDelete->stateXml), canonicalizeXml(snareDeletedXml));
+		ws.close();
+
+		const auto recovered = mxm::ProjectWorkingState::findLatestRecoverableState(tmp.path());
+		QVERIFY(recovered.has_value());
+		QCOMPARE(canonicalizeXml(recovered->stateXml), canonicalizeXml(snareDeletedXml));
+
+		// 5. Legacy fallback: clearing working_objects and populating branch_state.state_xml still loads.
+		{
+			const QString conn = QStringLiteral("ws_test_legacy_inject");
+			{
+				QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), conn);
+				db.setDatabaseName(storePath);
+				QVERIFY(db.open());
+				QSqlQuery del(db);
+				QVERIFY(del.exec(QStringLiteral("DELETE FROM working_objects;")));
+				QSqlQuery upd(db);
+				upd.prepare(QStringLiteral("UPDATE branch_state SET state_xml = :xml WHERE branch_name = 'main';"));
+				upd.bindValue(QStringLiteral(":xml"), initialXml);
+				QVERIFY(upd.exec());
+				db.close();
+			}
+			QSqlDatabase::removeDatabase(conn);
+		}
+
+		mxm::ProjectWorkingState legacyWs;
+		QVERIFY2(legacyWs.open(storePath, projectPath, &err), qPrintable(err));
+		const auto legacySnap = legacyWs.readBranchSnapshot();
+		QVERIFY(legacySnap.has_value());
+		QCOMPARE(canonicalizeXml(legacySnap->stateXml), canonicalizeXml(initialXml));
+		legacyWs.close();
 	}
 };
 

@@ -2120,7 +2120,7 @@ bool MainWindow::resumeWorkingState(const RecoverableWorkingState& state)
 	return true;
 }
 
-QByteArray MainWindow::snapshotCurrentSongXml(QString* errorOut) const
+QByteArray MainWindow::snapshotCurrentSongXml(QString* errorOut, bool allowCachedPluginState) const
 {
 	Song* song = Engine::getSong();
 	if (!song)
@@ -2129,7 +2129,7 @@ QByteArray MainWindow::snapshotCurrentSongXml(QString* errorOut) const
 		return {};
 	}
 
-	const QByteArray xml = song->saveProjectToByteArray();
+	const QByteArray xml = song->saveProjectToByteArray(allowCachedPluginState);
 	if (xml.isEmpty() && errorOut)
 	{
 		*errorOut = tr("Could not capture the current project state.");
@@ -2205,7 +2205,7 @@ void MainWindow::refreshProjectContextToolbar(bool snapshotLiveSong)
 
 	if (snapshotLiveSong && m_workingState && m_workingState->isOpen())
 	{
-		const QByteArray liveXml = snapshotCurrentSongXml();
+		const QByteArray liveXml = snapshotCurrentSongXml(nullptr, true);
 		if (!liveXml.isEmpty())
 		{
 			m_workingState->enqueueStateUpdate(liveXml);
