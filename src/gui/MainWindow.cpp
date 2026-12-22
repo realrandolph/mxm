@@ -2195,7 +2195,6 @@ void MainWindow::onRevertToSavedProject()
 	song->stop();
 	setCursor(Qt::WaitCursor);
 	song->loadProject(projectPath);
-	song->setModified(false);
 	m_contextRefreshTimer.stop();
 	setCursor(Qt::ArrowCursor);
 	resetWindowTitle();
