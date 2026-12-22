@@ -1220,9 +1220,13 @@ void MainWindow::updateWindowToolButtons()
 		if (button->isChecked() != isOpen)
 		{
 			button->setChecked(isOpen);
-			if (auto* opacity = qobject_cast<QGraphicsOpacityEffect*>(button->graphicsEffect()))
+		}
+		if (auto* opacity = qobject_cast<QGraphicsOpacityEffect*>(button->graphicsEffect()))
+		{
+			const qreal targetOpacity = isOpen ? 1.0 : 0.5;
+			if (!qFuzzyCompare(opacity->opacity(), targetOpacity))
 			{
-				opacity->setOpacity(isOpen ? 1.0 : 0.5);
+				opacity->setOpacity(targetOpacity);
 			}
 		}
 	}
