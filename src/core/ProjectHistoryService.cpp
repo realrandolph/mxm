@@ -475,6 +475,7 @@ ProjectHistoryService::ProcessResult ProjectHistoryService::runGit(
 	proc.setProcessEnvironment(env);
 
 	QStringList fullArgs = {
+		QStringLiteral("-c"), QStringLiteral("safe.directory=*"),
 		QStringLiteral("-c"), QStringLiteral("user.name=MXM Producer"),
 		QStringLiteral("-c"), QStringLiteral("user.email=local@mxm.invalid"),
 		QStringLiteral("-c"), QStringLiteral("core.autocrlf=false"),

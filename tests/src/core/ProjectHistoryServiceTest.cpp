@@ -109,8 +109,14 @@ QString runRawGit(const QString& repoPath, const QStringList& args, int* exitCod
 {
 	QProcess proc;
 	proc.setWorkingDirectory(repoPath);
-	proc.start(QStringLiteral("git"), args);
-	if (!proc.waitForStarted(10000) || !proc.waitForFinished(10000))
+	QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+	env.insert(QStringLiteral("LC_ALL"), QStringLiteral("C"));
+	env.insert(QStringLiteral("GIT_TERMINAL_PROMPT"), QStringLiteral("0"));
+	proc.setProcessEnvironment(env);
+	QStringList fullArgs = {QStringLiteral("-c"), QStringLiteral("safe.directory=*")};
+	fullArgs.append(args);
+	proc.start(QStringLiteral("git"), fullArgs);
+	if (!proc.waitForStarted(30000) || !proc.waitForFinished(30000))
 	{
 		if (exitCodeOut)
 		{
