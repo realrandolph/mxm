@@ -1,0 +1,211 @@
+/*
+ * ProjectHistoryService.h - headless producer-friendly project version history
+ *                           and variation service backed by a local VCS store
+ *
+ * Copyright (c) 2026 MXM contributors
+ *
+ * This file is part of MXM (Musica ex Machina), a fork of LMMS - https://lmms.io
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public
+ * License along with this program (see COPYING); if not, write to the
+ * Free Software Foundation, Inc., 51 Franklin Street, Fifth Floor,
+ * Boston, MA 02110-1301 USA.
+ */
+
+#ifndef MXM_PROJECT_HISTORY_SERVICE_H
+#define MXM_PROJECT_HISTORY_SERVICE_H
+
+#include <optional>
+#include <vector>
+
+#include <QByteArray>
+#include <QMap>
+#include <QSet>
+#include <QString>
+#include <QStringList>
+#include <QtGlobal>
+
+#include "ProjectAssetService.h"
+#include "mxm_export.h"
+
+namespace mxm
+{
+
+class ProjectWorkingState;
+
+struct ProjectVersionEntry
+{
+	QString internalId;
+	int sequenceNumber = 0;
+	QString label;
+	QString description;
+	QString variationName;
+	qint64 createdAtMs = 0;
+	bool isAutomaticCheckpoint = false;
+	bool isCurrent = false;
+	int assetCount = 0;
+	int missingAssetCount = 0;
+};
+
+struct ProjectVariation
+{
+	QString name;
+	QString internalBranchName;
+	bool isCurrent = false;
+	bool hasUnpublishedWorkingChanges = false;
+	int versionCount = 0;
+	qint64 lastUpdatedMs = 0;
+};
+
+struct SemanticDiffItem
+{
+	QString category;
+	QString subject;
+	QString summary;
+};
+
+struct SemanticComparisonResult
+{
+	bool success = false;
+	QString fromLabel;
+	QString toLabel;
+	bool identical = false;
+	std::vector<SemanticDiffItem> items;
+	QString summaryText;
+	QString userErrorMessage;
+};
+
+struct HistoryOperationResult
+{
+	bool success = false;
+	QString versionId;
+	QString variationName;
+	QByteArray restoredProjectXml;
+	QStringList missingAssets;
+	QString userMessage;
+	QString userErrorMessage;
+};
+
+//! Manages producer-friendly project history, named versions, variations,
+//! safe restore checkpoints, and semantic comparisons using a local Git
+//! repository hidden behind strict zero-VCS user-facing terminology.
+class MXM_EXPORT ProjectHistoryService
+{
+public:
+	ProjectHistoryService() = default;
+
+	static QString repositoryPathForProject(const QString& projectFilePath);
+	static QString sanitizeBranchName(const QString& variationName);
+	static bool containsForbiddenVcsTerms(const QString& userFacingText);
+	static QString translateBackendError(const QString& operationContext, const QString& rawDetail);
+
+	bool initializeHistory(const QString& projectFilePath,
+		const QByteArray& initialProjectXml,
+		ProjectWorkingState* workingState = nullptr,
+		QString* userErrorOut = nullptr);
+
+	bool openHistory(const QString& projectFilePath, QString* userErrorOut = nullptr);
+
+	bool isInitialized() const;
+	QString historyRepositoryPath() const;
+	QString currentVariationName() const;
+	QString currentInternalBranchName() const;
+	//! Developer-only diagnostic message for logs/tests. Never display in UI.
+	QString lastDeveloperDiagnostic() const;
+
+	HistoryOperationResult createVersion(const QString& label,
+		const QString& description,
+		ProjectWorkingState& workingState,
+		const QString& projectDir = {},
+		bool isAutoCheckpoint = false);
+
+	std::vector<ProjectVersionEntry> listVersions(const QString& variationName = {}) const;
+
+	std::optional<QByteArray> inspectVersionXml(const QString& versionId,
+		QString* userErrorOut = nullptr) const;
+	std::optional<AssetManifest> inspectVersionAssetManifest(const QString& versionId) const;
+
+	HistoryOperationResult restoreVersion(const QString& versionId,
+		ProjectWorkingState& workingState,
+		const QString& projectDir = {},
+		bool saveSafetyCheckpoint = true);
+
+	std::vector<ProjectVariation> listVariations(const ProjectWorkingState* workingState = nullptr) const;
+
+	HistoryOperationResult createVariation(const QString& variationName,
+		ProjectWorkingState& workingState,
+		const QString& projectDir = {});
+
+	HistoryOperationResult switchVariation(const QString& variationName,
+		ProjectWorkingState& workingState,
+		const QString& projectDir = {});
+
+	SemanticComparisonResult compareVersions(const QString& fromVersionId,
+		const QString& toVersionId) const;
+	SemanticComparisonResult compareWithCurrent(const QString& versionId,
+		const ProjectWorkingState& workingState) const;
+
+	QSet<QString> computeAllRetainedAssets(const ProjectWorkingState* workingState = nullptr) const;
+	bool detectExternalRepositoryChanges() const;
+
+private:
+	struct ProcessResult
+	{
+		bool started = false;
+		bool timedOut = false;
+		int exitCode = -1;
+		QByteArray stdoutData;
+		QByteArray stderrData;
+	};
+
+	ProcessResult runGit(const QStringList& args, const QString& workingDirOverride = {}) const;
+	bool ensureGitIgnoreFile(QString* userErrorOut) const;
+	bool writeSnapshotFiles(const QByteArray& canonicalXml,
+		const AssetManifest& manifest,
+		const QString& label,
+		const QString& description,
+		const QString& variationName,
+		qint64 timestampMs,
+		bool isAutoCheckpoint,
+		QString* userErrorOut) const;
+	bool commitSnapshot(const QString& message, QString* commitIdOut, QString* userErrorOut) const;
+	bool verifyCommitExists(const QString& versionId) const;
+	bool branchExists(const QString& branchName) const;
+	QStringList listInternalBranches() const;
+	QString variationDisplayNameForBranch(const QString& branchName) const;
+	void saveVariationDisplayName(const QString& branchName, const QString& displayName) const;
+	QString resolveBranchForVariationName(const QString& variationName) const;
+	QString readCurrentBranch() const;
+	QString readHeadId() const;
+	QMap<QString, QString> readBranchHeads() const;
+	void captureKnownRepositoryState();
+	std::optional<QByteArray> readFileAtCommit(const QString& commitId, const QString& relPath) const;
+	QString latestCommitForBranch(const QString& branchName) const;
+	QByteArray readWorkingXml(const ProjectWorkingState& workingState, const QString& branchName) const;
+	QStringList findMissingAssets(const AssetManifest& manifest, const QString& projectDir) const;
+	SemanticComparisonResult compareXmlDocuments(const QByteArray& fromXml,
+		const QByteArray& toXml,
+		const QString& fromLabel,
+		const QString& toLabel) const;
+
+	QString m_projectFilePath;
+	QString m_repoPath;
+	bool m_initialized = false;
+	QString m_lastKnownHeadId;
+	QMap<QString, QString> m_lastKnownBranchHeads;
+	mutable QString m_lastDeveloperDiagnostic;
+};
+
+} // namespace mxm
+
+#endif // MXM_PROJECT_HISTORY_SERVICE_H

@@ -70,6 +70,7 @@
 #include "PatternEditor.h"
 #include "PianoRoll.h"
 #include "PianoView.h"
+#include "ProjectHistoryDialog.h"
 #include "ProjectPortabilityDialog.h"
 #include "PluginBrowser.h"
 #include "PluginFactory.h"
@@ -381,6 +382,14 @@ void MainWindow::finalize()
 	addAction(project_menu, "midi_file", tr("Export &MIDI..."), &MainWindow::onExportProjectMidi,
 		keySequence(Qt::CTRL, Qt::Key_M));
 	project_menu->addSeparator();
+	QAction* historyAction = addAction(
+		project_menu,
+		"restore",
+		tr("Project &History && Variations..."),
+		&MainWindow::onProjectHistory);
+	historyAction->setToolTip(tr("Save named project versions, explore variations, compare changes, and safely restore earlier states."));
+	historyAction->setStatusTip(tr("Save named project versions, explore variations, compare changes, and safely restore earlier states."));
+	historyAction->setProperty("accessibleName", tr("Project History and Variations"));
 	QAction* portabilityAction = addAction(
 		project_menu,
 		"project_save",
@@ -1735,6 +1744,12 @@ void MainWindow::onExportProject()
 void MainWindow::onExportProjectTracks()
 {
 	exportProject(true);
+}
+
+void MainWindow::onProjectHistory()
+{
+	ProjectHistoryDialog dialog(m_workingState, this);
+	dialog.exec();
 }
 
 void MainWindow::onProjectPortability()
