@@ -97,8 +97,8 @@ struct HistoryOperationResult
 };
 
 //! Manages producer-friendly project history, named versions, variations,
-//! safe restore checkpoints, and semantic comparisons using a local Git
-//! repository hidden behind strict zero-VCS user-facing terminology.
+//! safe restore checkpoints, and semantic comparisons using a local history
+//! store hidden behind strict zero-VCS user-facing terminology.
 class MXM_EXPORT ProjectHistoryService
 {
 public:
@@ -159,16 +159,6 @@ public:
 	bool detectExternalRepositoryChanges() const;
 
 private:
-	struct ProcessResult
-	{
-		bool started = false;
-		bool timedOut = false;
-		int exitCode = -1;
-		QByteArray stdoutData;
-		QByteArray stderrData;
-	};
-
-	ProcessResult runGit(const QStringList& args, const QString& workingDirOverride = {}) const;
 	bool ensureGitIgnoreFile(QString* userErrorOut) const;
 	bool writeSnapshotFiles(const QByteArray& canonicalXml,
 		const AssetManifest& manifest,

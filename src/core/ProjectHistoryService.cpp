@@ -1,6 +1,6 @@
 /*
  * ProjectHistoryService.cpp - headless producer-friendly project version history
- *                             and variation service backed by a local VCS store
+ *                             and variation service backed by embedded libgit2
  *
  * Copyright (c) 2026 MXM contributors
  *
@@ -25,7 +25,11 @@
 #include "ProjectHistoryService.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <map>
+#include <memory>
+
+#include <git2.h>
 
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -38,8 +42,6 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QProcess>
-#include <QProcessEnvironment>
 #include <QRegularExpression>
 #include <QSaveFile>
 
@@ -52,13 +54,14 @@ namespace mxm
 namespace
 {
 
-constexpr int kProcessTimeoutMs = 30000;
 constexpr const char* kProjectFileName = "project.mmp";
 constexpr const char* kAssetManifestFileName = "asset-manifest.json";
 constexpr const char* kVersionMetaFileName = "version-meta.json";
 constexpr const char* kGitIgnoreFileName = ".gitignore";
 constexpr const char* kMainBranch = "main";
 constexpr const char* kDefaultMainVariationName = "Main";
+constexpr const char* kAuthorName = "MXM Producer";
+constexpr const char* kAuthorEmail = "local@mxm.invalid";
 
 const char* kGitIgnoreContents =
 	"# Live working-state databases\n"
@@ -79,6 +82,255 @@ const char* kGitIgnoreContents =
 	"*.sf2\n"
 	"*.gig\n"
 	"resources/\n";
+
+// Process-lifetime libgit2 runtime guard.
+struct LibGit2Runtime
+{
+	LibGit2Runtime() { git_libgit2_init(); }
+	~LibGit2Runtime() { git_libgit2_shutdown(); }
+	LibGit2Runtime(const LibGit2Runtime&) = delete;
+	LibGit2Runtime& operator=(const LibGit2Runtime&) = delete;
+};
+
+void ensureLibGit2Initialized()
+{
+	static LibGit2Runtime s_runtime;
+	(void)s_runtime;
+}
+
+struct GitRepoDeleter { void operator()(git_repository* p) const noexcept { if (p) { git_repository_free(p); } } };
+struct GitIndexDeleter { void operator()(git_index* p) const noexcept { if (p) { git_index_free(p); } } };
+struct GitTreeDeleter { void operator()(git_tree* p) const noexcept { if (p) { git_tree_free(p); } } };
+struct GitTreeEntryDeleter { void operator()(git_tree_entry* p) const noexcept { if (p) { git_tree_entry_free(p); } } };
+struct GitCommitDeleter { void operator()(git_commit* p) const noexcept { if (p) { git_commit_free(p); } } };
+struct GitRefDeleter { void operator()(git_reference* p) const noexcept { if (p) { git_reference_free(p); } } };
+struct GitObjDeleter { void operator()(git_object* p) const noexcept { if (p) { git_object_free(p); } } };
+struct GitSigDeleter { void operator()(git_signature* p) const noexcept { if (p) { git_signature_free(p); } } };
+struct GitRevwalkDeleter { void operator()(git_revwalk* p) const noexcept { if (p) { git_revwalk_free(p); } } };
+struct GitBlobDeleter { void operator()(git_blob* p) const noexcept { if (p) { git_blob_free(p); } } };
+struct GitConfigDeleter { void operator()(git_config* p) const noexcept { if (p) { git_config_free(p); } } };
+struct GitBranchIterDeleter { void operator()(git_branch_iterator* p) const noexcept { if (p) { git_branch_iterator_free(p); } } };
+
+using GitRepoPtr = std::unique_ptr<git_repository, GitRepoDeleter>;
+using GitIndexPtr = std::unique_ptr<git_index, GitIndexDeleter>;
+using GitTreePtr = std::unique_ptr<git_tree, GitTreeDeleter>;
+using GitTreeEntryPtr = std::unique_ptr<git_tree_entry, GitTreeEntryDeleter>;
+using GitCommitPtr = std::unique_ptr<git_commit, GitCommitDeleter>;
+using GitRefPtr = std::unique_ptr<git_reference, GitRefDeleter>;
+using GitObjPtr = std::unique_ptr<git_object, GitObjDeleter>;
+using GitSigPtr = std::unique_ptr<git_signature, GitSigDeleter>;
+using GitRevwalkPtr = std::unique_ptr<git_revwalk, GitRevwalkDeleter>;
+using GitBlobPtr = std::unique_ptr<git_blob, GitBlobDeleter>;
+using GitConfigPtr = std::unique_ptr<git_config, GitConfigDeleter>;
+using GitBranchIterPtr = std::unique_ptr<git_branch_iterator, GitBranchIterDeleter>;
+
+struct GitBufGuard
+{
+	git_buf buf = GIT_BUF_INIT;
+	GitBufGuard() = default;
+	~GitBufGuard() { git_buf_dispose(&buf); }
+	GitBufGuard(const GitBufGuard&) = delete;
+	GitBufGuard& operator=(const GitBufGuard&) = delete;
+};
+
+QString lastGitErrorMessage()
+{
+	const git_error* err = git_error_last();
+	if (err && err->message)
+	{
+		return QString::fromUtf8(err->message);
+	}
+	return {};
+}
+
+QString oidToHex(const git_oid& oid)
+{
+	char hex[GIT_OID_HEXSZ + 1];
+	git_oid_tostr(hex, sizeof(hex), &oid);
+	return QString::fromLatin1(hex);
+}
+
+GitRepoPtr openRepo(const QString& repoPath, QString* diagOut = nullptr)
+{
+	ensureLibGit2Initialized();
+	if (repoPath.isEmpty())
+	{
+		return nullptr;
+	}
+	git_repository* raw = nullptr;
+	const QByteArray pathUtf8 = QDir::cleanPath(repoPath).toUtf8();
+	if (git_repository_open(&raw, pathUtf8.constData()) != 0)
+	{
+		if (diagOut)
+		{
+			*diagOut = lastGitErrorMessage();
+		}
+		return nullptr;
+	}
+	return GitRepoPtr(raw);
+}
+
+GitConfigPtr openLocalConfig(git_repository* repo, QString* diagOut = nullptr)
+{
+	if (!repo)
+	{
+		return nullptr;
+	}
+	git_config* rawCfg = nullptr;
+	if (git_repository_config(&rawCfg, repo) != 0)
+	{
+		if (diagOut)
+		{
+			*diagOut = lastGitErrorMessage();
+		}
+		return nullptr;
+	}
+	GitConfigPtr cfg(rawCfg);
+
+	git_config* rawLocal = nullptr;
+	if (git_config_open_level(&rawLocal, cfg.get(), GIT_CONFIG_LEVEL_LOCAL) != 0)
+	{
+		if (diagOut)
+		{
+			*diagOut = lastGitErrorMessage();
+		}
+		return nullptr;
+	}
+	return GitConfigPtr(rawLocal);
+}
+
+GitCommitPtr lookupCommit(git_repository* repo, const QString& id)
+{
+	if (!repo)
+	{
+		return nullptr;
+	}
+	const QByteArray utf8 = id.trimmed().toUtf8();
+	if (utf8.isEmpty())
+	{
+		return nullptr;
+	}
+	git_oid oid{};
+	if (git_oid_fromstrp(&oid, utf8.constData()) != 0)
+	{
+		return nullptr;
+	}
+	git_commit* raw = nullptr;
+	const std::size_t len = static_cast<std::size_t>(utf8.size());
+	const int rc = (len < GIT_OID_HEXSZ)
+		? git_commit_lookup_prefix(&raw, repo, &oid, len)
+		: git_commit_lookup(&raw, repo, &oid);
+	if (rc != 0)
+	{
+		return nullptr;
+	}
+	return GitCommitPtr(raw);
+}
+
+GitCommitPtr lookupBranchTipCommit(git_repository* repo, const QString& branchName)
+{
+	if (!repo || branchName.isEmpty())
+	{
+		return nullptr;
+	}
+	git_reference* rawRef = nullptr;
+	const QByteArray branchUtf8 = branchName.toUtf8();
+	if (git_branch_lookup(&rawRef, repo, branchUtf8.constData(), GIT_BRANCH_LOCAL) != 0)
+	{
+		return nullptr;
+	}
+	GitRefPtr ref(rawRef);
+
+	git_object* rawObj = nullptr;
+	if (git_reference_peel(&rawObj, ref.get(), GIT_OBJECT_COMMIT) != 0)
+	{
+		return nullptr;
+	}
+	GitObjPtr obj(rawObj);
+	return GitCommitPtr(reinterpret_cast<git_commit*>(obj.release()));
+}
+
+GitCommitPtr lookupHeadCommit(git_repository* repo)
+{
+	if (!repo)
+	{
+		return nullptr;
+	}
+	git_reference* rawHead = nullptr;
+	if (git_repository_head(&rawHead, repo) != 0)
+	{
+		return nullptr;
+	}
+	GitRefPtr headRef(rawHead);
+
+	git_object* rawObj = nullptr;
+	if (git_reference_peel(&rawObj, headRef.get(), GIT_OBJECT_COMMIT) != 0)
+	{
+		return nullptr;
+	}
+	GitObjPtr obj(rawObj);
+	return GitCommitPtr(reinterpret_cast<git_commit*>(obj.release()));
+}
+
+std::optional<QByteArray> readBlobFromCommit(git_repository* repo, git_commit* commit, const char* relPath)
+{
+	if (!repo || !commit || !relPath)
+	{
+		return std::nullopt;
+	}
+	git_tree* rawTree = nullptr;
+	if (git_commit_tree(&rawTree, commit) != 0)
+	{
+		return std::nullopt;
+	}
+	GitTreePtr tree(rawTree);
+
+	git_tree_entry* rawEntry = nullptr;
+	if (git_tree_entry_bypath(&rawEntry, tree.get(), relPath) != 0)
+	{
+		return std::nullopt;
+	}
+	GitTreeEntryPtr entry(rawEntry);
+
+	const git_oid* blobOid = git_tree_entry_id(entry.get());
+	if (!blobOid)
+	{
+		return std::nullopt;
+	}
+	git_blob* rawBlob = nullptr;
+	if (git_blob_lookup(&rawBlob, repo, blobOid) != 0)
+	{
+		return std::nullopt;
+	}
+	GitBlobPtr blob(rawBlob);
+
+	const void* data = git_blob_rawcontent(blob.get());
+	const git_object_size_t size = git_blob_rawsize(blob.get());
+	if (size == 0)
+	{
+		return QByteArray();
+	}
+	if (!data)
+	{
+		return std::nullopt;
+	}
+	return QByteArray(static_cast<const char*>(data), static_cast<qsizetype>(size));
+}
+
+bool checkoutHeadForce(git_repository* repo, QString* diagOut)
+{
+	git_checkout_options opts = GIT_CHECKOUT_OPTIONS_INIT;
+	opts.checkout_strategy = GIT_CHECKOUT_FORCE;
+	if (git_checkout_head(repo, &opts) != 0)
+	{
+		if (diagOut)
+		{
+			*diagOut = lastGitErrorMessage();
+		}
+		return false;
+	}
+	return true;
+}
 
 QString sanitizeConfigKeySegment(const QString& input)
 {
@@ -456,63 +708,6 @@ QString ProjectHistoryService::translateBackendError(const QString& operationCon
 	return QStringLiteral("Project History could not complete this operation. Your project file was not modified.");
 }
 
-ProjectHistoryService::ProcessResult ProjectHistoryService::runGit(
-	const QStringList& args,
-	const QString& workingDirOverride) const
-{
-	ProcessResult res;
-	QProcess proc;
-	const QString workDir = workingDirOverride.isEmpty() ? m_repoPath : workingDirOverride;
-	if (!workDir.isEmpty())
-	{
-		proc.setWorkingDirectory(workDir);
-	}
-
-	QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-	env.insert(QStringLiteral("LC_ALL"), QStringLiteral("C"));
-	env.insert(QStringLiteral("GIT_TERMINAL_PROMPT"), QStringLiteral("0"));
-	env.insert(QStringLiteral("GIT_CONFIG_NOSYSTEM"), QStringLiteral("1"));
-	proc.setProcessEnvironment(env);
-
-	QStringList fullArgs = {
-		QStringLiteral("-c"), QStringLiteral("safe.directory=*"),
-		QStringLiteral("-c"), QStringLiteral("user.name=MXM Producer"),
-		QStringLiteral("-c"), QStringLiteral("user.email=local@mxm.invalid"),
-		QStringLiteral("-c"), QStringLiteral("core.autocrlf=false"),
-		QStringLiteral("-c"), QStringLiteral("core.safecrlf=false"),
-		QStringLiteral("-c"), QStringLiteral("init.defaultBranch=main")
-	};
-	fullArgs.append(args);
-
-	proc.start(QStringLiteral("git"), fullArgs);
-	if (!proc.waitForStarted(kProcessTimeoutMs))
-	{
-		res.started = false;
-		m_lastDeveloperDiagnostic = QStringLiteral("git failed to start: %1").arg(proc.errorString());
-		return res;
-	}
-	res.started = true;
-	if (!proc.waitForFinished(kProcessTimeoutMs))
-	{
-		proc.kill();
-		proc.waitForFinished(2000);
-		res.timedOut = true;
-		m_lastDeveloperDiagnostic = QStringLiteral("git timed out for args: %1").arg(args.join(QLatin1Char(' ')));
-		return res;
-	}
-	res.exitCode = proc.exitCode();
-	res.stdoutData = proc.readAllStandardOutput();
-	res.stderrData = proc.readAllStandardError();
-	if (res.exitCode != 0)
-	{
-		m_lastDeveloperDiagnostic = QStringLiteral("git %1 exited %2: %3")
-			.arg(args.value(0))
-			.arg(res.exitCode)
-			.arg(QString::fromUtf8(res.stderrData).trimmed());
-	}
-	return res;
-}
-
 bool ProjectHistoryService::ensureGitIgnoreFile(QString* userErrorOut) const
 {
 	const QString path = QDir(m_repoPath).filePath(QString::fromLatin1(kGitIgnoreFileName));
@@ -580,43 +775,129 @@ bool ProjectHistoryService::commitSnapshot(const QString& message,
 	QString* commitIdOut,
 	QString* userErrorOut) const
 {
-	const ProcessResult addRes = runGit({
-		QStringLiteral("add"),
-		QString::fromLatin1(kGitIgnoreFileName),
-		QString::fromLatin1(kProjectFileName),
-		QString::fromLatin1(kAssetManifestFileName),
-		QString::fromLatin1(kVersionMetaFileName)
-	});
-	if (!addRes.started || addRes.timedOut || addRes.exitCode != 0)
+	QString diag;
+	GitRepoPtr repo = openRepo(m_repoPath, &diag);
+	if (!repo)
 	{
+		m_lastDeveloperDiagnostic = diag;
 		if (userErrorOut)
 		{
-			*userErrorOut = translateBackendError(
-				QStringLiteral("save version"),
-				addRes.started ? QString::fromUtf8(addRes.stderrData) : QStringLiteral("failed to start"));
+			*userErrorOut = translateBackendError(QStringLiteral("save version"), diag);
 		}
 		return false;
 	}
+
+	git_index* rawIndex = nullptr;
+	if (git_repository_index(&rawIndex, repo.get()) != 0)
+	{
+		diag = lastGitErrorMessage();
+		m_lastDeveloperDiagnostic = diag;
+		if (userErrorOut)
+		{
+			*userErrorOut = translateBackendError(QStringLiteral("save version"), diag);
+		}
+		return false;
+	}
+	GitIndexPtr index(rawIndex);
+
+	const char* trackedFiles[] = {
+		kGitIgnoreFileName,
+		kProjectFileName,
+		kAssetManifestFileName,
+		kVersionMetaFileName
+	};
+	for (const char* relPath : trackedFiles)
+	{
+		if (git_index_add_bypath(index.get(), relPath) != 0)
+		{
+			diag = lastGitErrorMessage();
+			m_lastDeveloperDiagnostic = diag;
+			if (userErrorOut)
+			{
+				*userErrorOut = translateBackendError(QStringLiteral("save version"), diag);
+			}
+			return false;
+		}
+	}
+
+	if (git_index_write(index.get()) != 0)
+	{
+		diag = lastGitErrorMessage();
+		m_lastDeveloperDiagnostic = diag;
+		if (userErrorOut)
+		{
+			*userErrorOut = translateBackendError(QStringLiteral("save version"), diag);
+		}
+		return false;
+	}
+
+	git_oid treeOid{};
+	if (git_index_write_tree(&treeOid, index.get()) != 0)
+	{
+		diag = lastGitErrorMessage();
+		m_lastDeveloperDiagnostic = diag;
+		if (userErrorOut)
+		{
+			*userErrorOut = translateBackendError(QStringLiteral("save version"), diag);
+		}
+		return false;
+	}
+
+	git_tree* rawTree = nullptr;
+	if (git_tree_lookup(&rawTree, repo.get(), &treeOid) != 0)
+	{
+		diag = lastGitErrorMessage();
+		m_lastDeveloperDiagnostic = diag;
+		if (userErrorOut)
+		{
+			*userErrorOut = translateBackendError(QStringLiteral("save version"), diag);
+		}
+		return false;
+	}
+	GitTreePtr tree(rawTree);
+
+	git_signature* rawSig = nullptr;
+	if (git_signature_now(&rawSig, kAuthorName, kAuthorEmail) != 0)
+	{
+		diag = lastGitErrorMessage();
+		m_lastDeveloperDiagnostic = diag;
+		if (userErrorOut)
+		{
+			*userErrorOut = translateBackendError(QStringLiteral("save version"), diag);
+		}
+		return false;
+	}
+	GitSigPtr sig(rawSig);
+
+	GitCommitPtr parentCommit = lookupHeadCommit(repo.get());
+	const git_commit* parents[1] = { parentCommit.get() };
+	const std::size_t parentCount = parentCommit ? 1 : 0;
 
 	const QString safeMsg = message.trimmed().isEmpty() ? QStringLiteral("Project version") : message.trimmed();
-	const ProcessResult commitRes = runGit({
-		QStringLiteral("commit"),
-		QStringLiteral("--allow-empty"),
-		QStringLiteral("-m"),
-		safeMsg
-	});
-	if (!commitRes.started || commitRes.timedOut || commitRes.exitCode != 0)
+	const QByteArray msgUtf8 = safeMsg.toUtf8();
+
+	git_oid commitOid{};
+	if (git_commit_create(&commitOid,
+		repo.get(),
+		"HEAD",
+		sig.get(),
+		sig.get(),
+		"UTF-8",
+		msgUtf8.constData(),
+		tree.get(),
+		parentCount,
+		parentCount > 0 ? parents : nullptr) != 0)
 	{
+		diag = lastGitErrorMessage();
+		m_lastDeveloperDiagnostic = diag;
 		if (userErrorOut)
 		{
-			*userErrorOut = translateBackendError(
-				QStringLiteral("save version"),
-				commitRes.started ? QString::fromUtf8(commitRes.stderrData) : QStringLiteral("failed to start"));
+			*userErrorOut = translateBackendError(QStringLiteral("save version"), diag);
 		}
 		return false;
 	}
 
-	const QString id = readHeadId();
+	const QString id = oidToHex(commitOid);
 	if (commitIdOut)
 	{
 		*commitIdOut = id;
@@ -630,15 +911,12 @@ bool ProjectHistoryService::verifyCommitExists(const QString& versionId) const
 	{
 		return false;
 	}
-	const ProcessResult res = runGit({
-		QStringLiteral("cat-file"),
-		QStringLiteral("-t"),
-		versionId.trimmed()
-	});
-	return res.started
-		&& !res.timedOut
-		&& res.exitCode == 0
-		&& QString::fromUtf8(res.stdoutData).trimmed() == QStringLiteral("commit");
+	GitRepoPtr repo = openRepo(m_repoPath);
+	if (!repo)
+	{
+		return false;
+	}
+	return lookupCommit(repo.get(), versionId) != nullptr;
 }
 
 bool ProjectHistoryService::branchExists(const QString& branchName) const
@@ -647,67 +925,84 @@ bool ProjectHistoryService::branchExists(const QString& branchName) const
 	{
 		return false;
 	}
-	const ProcessResult res = runGit({
-		QStringLiteral("show-ref"),
-		QStringLiteral("--verify"),
-		QStringLiteral("--quiet"),
-		QStringLiteral("refs/heads/%1").arg(branchName)
-	});
-	return res.started && !res.timedOut && res.exitCode == 0;
+	GitRepoPtr repo = openRepo(m_repoPath);
+	if (!repo)
+	{
+		return false;
+	}
+	git_reference* rawRef = nullptr;
+	const QByteArray branchUtf8 = branchName.toUtf8();
+	if (git_branch_lookup(&rawRef, repo.get(), branchUtf8.constData(), GIT_BRANCH_LOCAL) != 0)
+	{
+		return false;
+	}
+	GitRefPtr ref(rawRef);
+	return true;
 }
 
 QStringList ProjectHistoryService::listInternalBranches() const
 {
 	QStringList branches;
-	const ProcessResult res = runGit({
-		QStringLiteral("for-each-ref"),
-		QStringLiteral("--format=%(refname:short)"),
-		QStringLiteral("refs/heads")
-	});
-	if (!res.started || res.timedOut || res.exitCode != 0)
+	GitRepoPtr repo = openRepo(m_repoPath);
+	if (!repo)
 	{
 		return branches;
 	}
-	const QString output = QString::fromUtf8(res.stdoutData);
-	for (const QString& line : output.split(QLatin1Char('\n'), Qt::SkipEmptyParts))
+	git_branch_iterator* rawIter = nullptr;
+	if (git_branch_iterator_new(&rawIter, repo.get(), GIT_BRANCH_LOCAL) != 0)
 	{
-		const QString trimmed = line.trimmed();
-		if (!trimmed.isEmpty())
-		{
-			branches.append(trimmed);
-		}
+		return branches;
 	}
+	GitBranchIterPtr iter(rawIter);
+
+	git_reference* rawRef = nullptr;
+	git_branch_t type = GIT_BRANCH_LOCAL;
+	while (git_branch_next(&rawRef, &type, iter.get()) == 0)
+	{
+		GitRefPtr ref(rawRef);
+		const char* name = nullptr;
+		if (git_branch_name(&name, ref.get()) == 0 && name)
+		{
+			branches.append(QString::fromUtf8(name));
+		}
+		rawRef = nullptr;
+	}
+	branches.sort();
 	return branches;
 }
 
 QString ProjectHistoryService::variationDisplayNameForBranch(const QString& branchName) const
 {
-	const QString key = QStringLiteral("mxm.variation.%1.name").arg(sanitizeConfigKeySegment(branchName));
-	const ProcessResult res = runGit({
-		QStringLiteral("config"),
-		QStringLiteral("--local"),
-		QStringLiteral("--get"),
-		key
-	});
-	if (res.started && !res.timedOut && res.exitCode == 0)
+	GitRepoPtr repo = openRepo(m_repoPath);
+	if (repo)
 	{
-		const QString stored = QString::fromUtf8(res.stdoutData).trimmed();
-		if (!stored.isEmpty())
+		GitConfigPtr cfg = openLocalConfig(repo.get());
+		if (cfg)
 		{
-			return stored;
-		}
-	}
-
-	const QString tip = latestCommitForBranch(branchName);
-	if (!tip.isEmpty())
-	{
-		const auto metaData = readFileAtCommit(tip, QString::fromLatin1(kVersionMetaFileName));
-		if (metaData.has_value())
-		{
-			const ParsedVersionMeta meta = parseVersionMetaJson(*metaData);
-			if (meta.valid && !meta.variationName.isEmpty())
+			const QByteArray keyUtf8 = QStringLiteral("mxm.variation.%1.name")
+				.arg(sanitizeConfigKeySegment(branchName)).toUtf8();
+			GitBufGuard buf;
+			if (git_config_get_string_buf(&buf.buf, cfg.get(), keyUtf8.constData()) == 0 && buf.buf.ptr)
 			{
-				return meta.variationName;
+				const QString stored = QString::fromUtf8(buf.buf.ptr, static_cast<qsizetype>(buf.buf.size)).trimmed();
+				if (!stored.isEmpty())
+				{
+					return stored;
+				}
+			}
+		}
+
+		GitCommitPtr tip = lookupBranchTipCommit(repo.get(), branchName);
+		if (tip)
+		{
+			const auto metaData = readBlobFromCommit(repo.get(), tip.get(), kVersionMetaFileName);
+			if (metaData.has_value())
+			{
+				const ParsedVersionMeta meta = parseVersionMetaJson(*metaData);
+				if (meta.valid && !meta.variationName.isEmpty())
+				{
+					return meta.variationName;
+				}
 			}
 		}
 	}
@@ -716,13 +1011,26 @@ QString ProjectHistoryService::variationDisplayNameForBranch(const QString& bran
 
 void ProjectHistoryService::saveVariationDisplayName(const QString& branchName, const QString& displayName) const
 {
-	const QString key = QStringLiteral("mxm.variation.%1.name").arg(sanitizeConfigKeySegment(branchName));
-	runGit({
-		QStringLiteral("config"),
-		QStringLiteral("--local"),
-		key,
-		displayName.trimmed()
-	});
+	QString diag;
+	GitRepoPtr repo = openRepo(m_repoPath, &diag);
+	if (!repo)
+	{
+		m_lastDeveloperDiagnostic = diag;
+		return;
+	}
+	GitConfigPtr cfg = openLocalConfig(repo.get(), &diag);
+	if (!cfg)
+	{
+		m_lastDeveloperDiagnostic = diag;
+		return;
+	}
+	const QByteArray keyUtf8 = QStringLiteral("mxm.variation.%1.name")
+		.arg(sanitizeConfigKeySegment(branchName)).toUtf8();
+	const QByteArray valUtf8 = displayName.trimmed().toUtf8();
+	if (git_config_set_string(cfg.get(), keyUtf8.constData(), valUtf8.constData()) != 0)
+	{
+		m_lastDeveloperDiagnostic = lastGitErrorMessage();
+	}
 }
 
 QString ProjectHistoryService::resolveBranchForVariationName(const QString& variationName) const
@@ -744,61 +1052,81 @@ QString ProjectHistoryService::resolveBranchForVariationName(const QString& vari
 			return branch;
 		}
 	}
-	const QString sanitized = sanitizeBranchName(trimmed);
-	if (branches.contains(sanitized))
-	{
-		return sanitized;
-	}
-	return sanitized;
+	return sanitizeBranchName(trimmed);
 }
 
 QString ProjectHistoryService::readCurrentBranch() const
 {
-	const ProcessResult res = runGit({
-		QStringLiteral("symbolic-ref"),
-		QStringLiteral("--short"),
-		QStringLiteral("HEAD")
-	});
-	if (res.started && !res.timedOut && res.exitCode == 0)
+	GitRepoPtr repo = openRepo(m_repoPath);
+	if (!repo)
 	{
-		return QString::fromUtf8(res.stdoutData).trimmed();
+		return {};
 	}
-	return {};
+	git_reference* rawHead = nullptr;
+	if (git_repository_head(&rawHead, repo.get()) != 0)
+	{
+		return {};
+	}
+	GitRefPtr head(rawHead);
+	if (git_repository_head_detached(repo.get()) == 1)
+	{
+		return {};
+	}
+	const char* shorthand = git_reference_shorthand(head.get());
+	return shorthand ? QString::fromUtf8(shorthand) : QString();
 }
 
 QString ProjectHistoryService::readHeadId() const
 {
-	const ProcessResult res = runGit({
-		QStringLiteral("rev-parse"),
-		QStringLiteral("HEAD")
-	});
-	if (res.started && !res.timedOut && res.exitCode == 0)
+	GitRepoPtr repo = openRepo(m_repoPath);
+	if (!repo)
 	{
-		return QString::fromUtf8(res.stdoutData).trimmed();
+		return {};
 	}
-	return {};
+	GitCommitPtr headCommit = lookupHeadCommit(repo.get());
+	if (!headCommit)
+	{
+		return {};
+	}
+	const git_oid* oid = git_commit_id(headCommit.get());
+	return oid ? oidToHex(*oid) : QString();
 }
 
 QMap<QString, QString> ProjectHistoryService::readBranchHeads() const
 {
 	QMap<QString, QString> heads;
-	const ProcessResult res = runGit({
-		QStringLiteral("for-each-ref"),
-		QStringLiteral("--format=%(refname:short)\t%(objectname)"),
-		QStringLiteral("refs/heads")
-	});
-	if (!res.started || res.timedOut || res.exitCode != 0)
+	GitRepoPtr repo = openRepo(m_repoPath);
+	if (!repo)
 	{
 		return heads;
 	}
-	const QString output = QString::fromUtf8(res.stdoutData);
-	for (const QString& line : output.split(QLatin1Char('\n'), Qt::SkipEmptyParts))
+	git_branch_iterator* rawIter = nullptr;
+	if (git_branch_iterator_new(&rawIter, repo.get(), GIT_BRANCH_LOCAL) != 0)
 	{
-		const QStringList parts = line.split(QLatin1Char('\t'));
-		if (parts.size() == 2)
+		return heads;
+	}
+	GitBranchIterPtr iter(rawIter);
+
+	git_reference* rawRef = nullptr;
+	git_branch_t type = GIT_BRANCH_LOCAL;
+	while (git_branch_next(&rawRef, &type, iter.get()) == 0)
+	{
+		GitRefPtr ref(rawRef);
+		const char* name = nullptr;
+		if (git_branch_name(&name, ref.get()) == 0 && name)
 		{
-			heads.insert(parts[0].trimmed(), parts[1].trimmed());
+			git_object* rawObj = nullptr;
+			if (git_reference_peel(&rawObj, ref.get(), GIT_OBJECT_COMMIT) == 0)
+			{
+				GitObjPtr obj(rawObj);
+				const git_oid* oid = git_object_id(obj.get());
+				if (oid)
+				{
+					heads.insert(QString::fromUtf8(name), oidToHex(*oid));
+				}
+			}
 		}
+		rawRef = nullptr;
 	}
 	return heads;
 }
@@ -813,30 +1141,34 @@ std::optional<QByteArray> ProjectHistoryService::readFileAtCommit(
 	const QString& commitId,
 	const QString& relPath) const
 {
-	const ProcessResult res = runGit({
-		QStringLiteral("show"),
-		QStringLiteral("%1:%2").arg(commitId, relPath)
-	});
-	if (!res.started || res.timedOut || res.exitCode != 0)
+	GitRepoPtr repo = openRepo(m_repoPath);
+	if (!repo)
 	{
 		return std::nullopt;
 	}
-	return res.stdoutData;
+	GitCommitPtr commit = lookupCommit(repo.get(), commitId);
+	if (!commit)
+	{
+		return std::nullopt;
+	}
+	const QByteArray relUtf8 = relPath.toUtf8();
+	return readBlobFromCommit(repo.get(), commit.get(), relUtf8.constData());
 }
 
 QString ProjectHistoryService::latestCommitForBranch(const QString& branchName) const
 {
-	const ProcessResult res = runGit({
-		QStringLiteral("rev-list"),
-		QStringLiteral("-n"),
-		QStringLiteral("1"),
-		branchName
-	});
-	if (res.started && !res.timedOut && res.exitCode == 0)
+	GitRepoPtr repo = openRepo(m_repoPath);
+	if (!repo)
 	{
-		return QString::fromUtf8(res.stdoutData).trimmed();
+		return {};
 	}
-	return {};
+	GitCommitPtr commit = lookupBranchTipCommit(repo.get(), branchName);
+	if (!commit)
+	{
+		return {};
+	}
+	const git_oid* oid = git_commit_id(commit.get());
+	return oid ? oidToHex(*oid) : QString();
 }
 
 QByteArray ProjectHistoryService::readWorkingXml(
@@ -910,6 +1242,7 @@ bool ProjectHistoryService::initializeHistory(const QString& projectFilePath,
 	ProjectWorkingState* workingState,
 	QString* userErrorOut)
 {
+	ensureLibGit2Initialized();
 	m_lastDeveloperDiagnostic.clear();
 	if (projectFilePath.isEmpty())
 	{
@@ -940,34 +1273,32 @@ bool ProjectHistoryService::initializeHistory(const QString& projectFilePath,
 		return false;
 	}
 
-	ProcessResult initRes = runGit({QStringLiteral("init"), QStringLiteral("-b"), QString::fromLatin1(kMainBranch)});
-	if (!initRes.started)
+	git_repository_init_options initOpts = GIT_REPOSITORY_INIT_OPTIONS_INIT;
+	initOpts.flags = GIT_REPOSITORY_INIT_MKPATH;
+	initOpts.initial_head = kMainBranch;
+
+	git_repository* rawRepo = nullptr;
+	const QByteArray pathUtf8 = QDir::cleanPath(m_repoPath).toUtf8();
+	if (git_repository_init_ext(&rawRepo, pathUtf8.constData(), &initOpts) != 0)
 	{
+		const QString diag = lastGitErrorMessage();
+		m_lastDeveloperDiagnostic = diag;
 		if (userErrorOut)
 		{
-			*userErrorOut = translateBackendError(QStringLiteral("history setup"), QStringLiteral("failed to start"));
+			*userErrorOut = translateBackendError(QStringLiteral("history setup"), diag);
 		}
 		return false;
 	}
-	if (initRes.exitCode != 0)
 	{
-		// Fallback for older Git versions without `init -b`.
-		initRes = runGit({QStringLiteral("init")});
-		if (!initRes.started || initRes.timedOut || initRes.exitCode != 0)
+		GitRepoPtr repo(rawRepo);
+		GitConfigPtr cfg = openLocalConfig(repo.get());
+		if (cfg)
 		{
-			if (userErrorOut)
-			{
-				*userErrorOut = translateBackendError(
-					QStringLiteral("history setup"),
-					QString::fromUtf8(initRes.stderrData));
-			}
-			return false;
+			git_config_set_string(cfg.get(), "user.name", kAuthorName);
+			git_config_set_string(cfg.get(), "user.email", kAuthorEmail);
+			git_config_set_bool(cfg.get(), "core.autocrlf", 0);
 		}
-		runGit({QStringLiteral("symbolic-ref"), QStringLiteral("HEAD"), QStringLiteral("refs/heads/main")});
 	}
-
-	runGit({QStringLiteral("config"), QStringLiteral("--local"), QStringLiteral("user.name"), QStringLiteral("MXM Producer")});
-	runGit({QStringLiteral("config"), QStringLiteral("--local"), QStringLiteral("user.email"), QStringLiteral("local@mxm.invalid")});
 
 	QByteArray xmlToSave = initialProjectXml;
 	if (xmlToSave.isEmpty() && workingState && workingState->isOpen())
@@ -1015,6 +1346,7 @@ bool ProjectHistoryService::initializeHistory(const QString& projectFilePath,
 
 bool ProjectHistoryService::openHistory(const QString& projectFilePath, QString* userErrorOut)
 {
+	ensureLibGit2Initialized();
 	m_lastDeveloperDiagnostic.clear();
 	if (projectFilePath.isEmpty())
 	{
@@ -1027,10 +1359,14 @@ bool ProjectHistoryService::openHistory(const QString& projectFilePath, QString*
 
 	const QFileInfo info(projectFilePath);
 	const QString repoPath = repositoryPathForProject(info.absoluteFilePath());
-	if (!QFileInfo::exists(QDir(repoPath).filePath(QStringLiteral(".git"))))
+	QString diag;
+	GitRepoPtr repo = openRepo(repoPath, &diag);
+	if (!repo)
 	{
 		m_initialized = false;
-		m_lastDeveloperDiagnostic = QStringLiteral("No history storage at %1").arg(repoPath);
+		m_lastDeveloperDiagnostic = diag.isEmpty()
+			? QStringLiteral("No history storage at %1").arg(repoPath)
+			: diag;
 		if (userErrorOut)
 		{
 			*userErrorOut = QStringLiteral("Project History has not been enabled for this project yet.");
@@ -1191,37 +1527,56 @@ std::vector<ProjectVersionEntry> ProjectHistoryService::listVersions(const QStri
 	const QString headId = readHeadId();
 	const QString displayVarName = variationDisplayNameForBranch(targetBranch);
 
-	const ProcessResult res = runGit({
-		QStringLiteral("log"),
-		QStringLiteral("--format=%H\t%ct\t%s"),
-		targetBranch
-	});
-	if (!res.started || res.timedOut || res.exitCode != 0)
+	GitRepoPtr repo = openRepo(m_repoPath);
+	if (!repo)
 	{
 		return entries;
 	}
 
-	const QStringList lines = QString::fromUtf8(res.stdoutData).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
-	const int totalCount = static_cast<int>(lines.size());
-	entries.reserve(static_cast<std::size_t>(totalCount));
+	git_revwalk* rawWalk = nullptr;
+	if (git_revwalk_new(&rawWalk, repo.get()) != 0)
+	{
+		m_lastDeveloperDiagnostic = lastGitErrorMessage();
+		return entries;
+	}
+	GitRevwalkPtr walk(rawWalk);
+	git_revwalk_sorting(walk.get(), GIT_SORT_TIME | GIT_SORT_TOPOLOGICAL);
+
+	const QByteArray refName = QStringLiteral("refs/heads/%1").arg(targetBranch).toUtf8();
+	if (git_revwalk_push_ref(walk.get(), refName.constData()) != 0)
+	{
+		return entries;
+	}
+
+	std::vector<git_oid> oids;
+	git_oid oid{};
+	while (git_revwalk_next(&oid, walk.get()) == 0)
+	{
+		oids.push_back(oid);
+	}
+
+	const int totalCount = static_cast<int>(oids.size());
+	entries.reserve(oids.size());
 
 	for (int i = 0; i < totalCount; ++i)
 	{
-		const QStringList parts = lines[i].split(QLatin1Char('\t'));
-		if (parts.size() < 3)
+		git_commit* rawCommit = nullptr;
+		if (git_commit_lookup(&rawCommit, repo.get(), &oids[static_cast<std::size_t>(i)]) != 0)
 		{
 			continue;
 		}
+		GitCommitPtr commit(rawCommit);
 
 		ProjectVersionEntry entry;
-		entry.internalId = parts[0].trimmed();
+		entry.internalId = oidToHex(oids[static_cast<std::size_t>(i)]);
 		entry.sequenceNumber = totalCount - i;
-		entry.createdAtMs = parts[1].trimmed().toLongLong() * 1000LL;
-		entry.label = parts.mid(2).join(QLatin1Char('\t')).trimmed();
+		entry.createdAtMs = static_cast<qint64>(git_commit_time(commit.get())) * 1000LL;
+		const char* summary = git_commit_summary(commit.get());
+		entry.label = summary ? QString::fromUtf8(summary).trimmed() : QString();
 		entry.variationName = displayVarName;
 		entry.isCurrent = (!headId.isEmpty() && entry.internalId == headId);
 
-		const auto metaBytes = readFileAtCommit(entry.internalId, QString::fromLatin1(kVersionMetaFileName));
+		const auto metaBytes = readBlobFromCommit(repo.get(), commit.get(), kVersionMetaFileName);
 		if (metaBytes.has_value())
 		{
 			const ParsedVersionMeta meta = parseVersionMetaJson(*metaBytes);
@@ -1244,11 +1599,15 @@ std::vector<ProjectVersionEntry> ProjectHistoryService::listVersions(const QStri
 			}
 		}
 
-		const auto manifest = inspectVersionAssetManifest(entry.internalId);
-		if (manifest.has_value())
+		const auto manifestBytes = readBlobFromCommit(repo.get(), commit.get(), kAssetManifestFileName);
+		if (manifestBytes.has_value())
 		{
-			entry.assetCount = static_cast<int>(manifest->entries.size());
-			entry.missingAssetCount = manifest->missingCount();
+			const auto manifest = AssetManifest::fromJson(*manifestBytes);
+			if (manifest.has_value())
+			{
+				entry.assetCount = static_cast<int>(manifest->entries.size());
+				entry.missingAssetCount = manifest->missingCount();
+			}
 		}
 
 		entries.push_back(std::move(entry));
@@ -1410,6 +1769,7 @@ std::vector<ProjectVariation> ProjectHistoryService::listVariations(const Projec
 	const QStringList branches = listInternalBranches();
 	result.reserve(static_cast<std::size_t>(branches.size()));
 
+	GitRepoPtr repo = openRepo(m_repoPath);
 	for (const QString& branch : branches)
 	{
 		ProjectVariation var;
@@ -1417,29 +1777,29 @@ std::vector<ProjectVariation> ProjectHistoryService::listVariations(const Projec
 		var.name = variationDisplayNameForBranch(branch);
 		var.isCurrent = (branch == currentBranch);
 
-		const ProcessResult countRes = runGit({
-			QStringLiteral("rev-list"),
-			QStringLiteral("--count"),
-			branch
-		});
-		if (countRes.started && !countRes.timedOut && countRes.exitCode == 0)
+		if (repo)
 		{
-			var.versionCount = QString::fromUtf8(countRes.stdoutData).trimmed().toInt();
-		}
-
-		const QString tipId = latestCommitForBranch(branch);
-		if (!tipId.isEmpty())
-		{
-			const ProcessResult dateRes = runGit({
-				QStringLiteral("log"),
-				QStringLiteral("-n"),
-				QStringLiteral("1"),
-				QStringLiteral("--format=%ct"),
-				tipId
-			});
-			if (dateRes.started && !dateRes.timedOut && dateRes.exitCode == 0)
+			git_revwalk* rawWalk = nullptr;
+			if (git_revwalk_new(&rawWalk, repo.get()) == 0)
 			{
-				var.lastUpdatedMs = QString::fromUtf8(dateRes.stdoutData).trimmed().toLongLong() * 1000LL;
+				GitRevwalkPtr walk(rawWalk);
+				const QByteArray refName = QStringLiteral("refs/heads/%1").arg(branch).toUtf8();
+				if (git_revwalk_push_ref(walk.get(), refName.constData()) == 0)
+				{
+					int count = 0;
+					git_oid oid{};
+					while (git_revwalk_next(&oid, walk.get()) == 0)
+					{
+						++count;
+					}
+					var.versionCount = count;
+				}
+			}
+
+			GitCommitPtr tip = lookupBranchTipCommit(repo.get(), branch);
+			if (tip)
+			{
+				var.lastUpdatedMs = static_cast<qint64>(git_commit_time(tip.get())) * 1000LL;
 			}
 		}
 
@@ -1496,16 +1856,52 @@ HistoryOperationResult ProjectHistoryService::createVariation(const QString& var
 	const QString oldBranch = readCurrentBranch();
 	const QByteArray seedXml = readWorkingXml(workingState, oldBranch.isEmpty() ? QString::fromLatin1(kMainBranch) : oldBranch);
 
-	const ProcessResult checkoutRes = runGit({
-		QStringLiteral("checkout"),
-		QStringLiteral("-b"),
-		newBranch
-	});
-	if (!checkoutRes.started || checkoutRes.timedOut || checkoutRes.exitCode != 0)
+	QString diag;
+	GitRepoPtr repo = openRepo(m_repoPath, &diag);
+	if (!repo)
 	{
-		result.userErrorMessage = translateBackendError(
-			QStringLiteral("create variation"),
-			checkoutRes.started ? QString::fromUtf8(checkoutRes.stderrData) : QStringLiteral("failed to start"));
+		m_lastDeveloperDiagnostic = diag;
+		result.userErrorMessage = translateBackendError(QStringLiteral("create variation"), diag);
+		return result;
+	}
+
+	GitCommitPtr headCommit = lookupHeadCommit(repo.get());
+	if (!headCommit)
+	{
+		diag = lastGitErrorMessage();
+		m_lastDeveloperDiagnostic = diag;
+		result.userErrorMessage = translateBackendError(QStringLiteral("create variation"), diag);
+		return result;
+	}
+
+	const QByteArray newBranchUtf8 = newBranch.toUtf8();
+	git_reference* rawNewRef = nullptr;
+	if (git_branch_create(&rawNewRef, repo.get(), newBranchUtf8.constData(), headCommit.get(), 0) != 0)
+	{
+		diag = lastGitErrorMessage();
+		m_lastDeveloperDiagnostic = diag;
+		result.userErrorMessage = translateBackendError(QStringLiteral("create variation"), diag);
+		return result;
+	}
+	GitRefPtr newRef(rawNewRef);
+
+	const QByteArray newRefFull = QStringLiteral("refs/heads/%1").arg(newBranch).toUtf8();
+	if (git_repository_set_head(repo.get(), newRefFull.constData()) != 0
+		|| !checkoutHeadForce(repo.get(), &diag))
+	{
+		if (diag.isEmpty())
+		{
+			diag = lastGitErrorMessage();
+		}
+		if (!oldBranch.isEmpty())
+		{
+			const QByteArray oldRefFull = QStringLiteral("refs/heads/%1").arg(oldBranch).toUtf8();
+			git_repository_set_head(repo.get(), oldRefFull.constData());
+			checkoutHeadForce(repo.get(), nullptr);
+		}
+		git_branch_delete(newRef.get());
+		m_lastDeveloperDiagnostic = diag;
+		result.userErrorMessage = translateBackendError(QStringLiteral("create variation"), diag);
 		return result;
 	}
 
@@ -1517,11 +1913,14 @@ HistoryOperationResult ProjectHistoryService::createVariation(const QString& var
 		QString wsErr;
 		if (!workingState.switchBranchState(newBranch, seedXml, &restoredXml, &wsErr))
 		{
-			// Roll back Git branch switch so working state and history remain consistent.
+			// Roll back branch switch so working state and history remain consistent.
 			if (!oldBranch.isEmpty())
 			{
-				runGit({QStringLiteral("checkout"), oldBranch});
+				const QByteArray oldRefFull = QStringLiteral("refs/heads/%1").arg(oldBranch).toUtf8();
+				git_repository_set_head(repo.get(), oldRefFull.constData());
+				checkoutHeadForce(repo.get(), nullptr);
 			}
+			git_branch_delete(newRef.get());
 			m_lastDeveloperDiagnostic = QStringLiteral("WorkingState switch failed: %1").arg(wsErr);
 			result.userErrorMessage = translateBackendError(QStringLiteral("create variation"), wsErr);
 			return result;
@@ -1607,20 +2006,24 @@ HistoryOperationResult ProjectHistoryService::switchVariation(const QString& var
 		restoredXml = fallbackXml;
 	}
 
-	const ProcessResult checkoutRes = runGit({
-		QStringLiteral("checkout"),
-		targetBranch
-	});
-	if (!checkoutRes.started || checkoutRes.timedOut || checkoutRes.exitCode != 0)
+	QString diag;
+	GitRepoPtr repo = openRepo(m_repoPath, &diag);
+	const QByteArray targetRefFull = QStringLiteral("refs/heads/%1").arg(targetBranch).toUtf8();
+	if (!repo
+		|| git_repository_set_head(repo.get(), targetRefFull.constData()) != 0
+		|| !checkoutHeadForce(repo.get(), &diag))
 	{
+		if (diag.isEmpty())
+		{
+			diag = lastGitErrorMessage();
+		}
 		if (workingState.isOpen() && !oldBranch.isEmpty())
 		{
 			QByteArray rollbackXml;
 			workingState.switchBranchState(oldBranch, {}, &rollbackXml, nullptr);
 		}
-		result.userErrorMessage = translateBackendError(
-			QStringLiteral("switch variation"),
-			checkoutRes.started ? QString::fromUtf8(checkoutRes.stderrData) : QStringLiteral("failed to start"));
+		m_lastDeveloperDiagnostic = diag;
+		result.userErrorMessage = translateBackendError(QStringLiteral("switch variation"), diag);
 		return result;
 	}
 
@@ -1985,19 +2388,35 @@ QSet<QString> ProjectHistoryService::computeAllRetainedAssets(const ProjectWorki
 
 	if (m_initialized)
 	{
-		const ProcessResult res = runGit({
-			QStringLiteral("rev-list"),
-			QStringLiteral("--all")
-		});
-		if (res.started && !res.timedOut && res.exitCode == 0)
+		GitRepoPtr repo = openRepo(m_repoPath);
+		if (repo)
 		{
-			const QStringList commits = QString::fromUtf8(res.stdoutData).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
-			for (const QString& commit : commits)
+			git_revwalk* rawWalk = nullptr;
+			if (git_revwalk_new(&rawWalk, repo.get()) == 0)
 			{
-				const auto manifest = inspectVersionAssetManifest(commit.trimmed());
-				if (manifest.has_value())
+				GitRevwalkPtr walk(rawWalk);
+				if (git_revwalk_push_glob(walk.get(), "refs/heads/*") == 0)
 				{
-					manifests.push_back(*manifest);
+					git_oid oid{};
+					while (git_revwalk_next(&oid, walk.get()) == 0)
+					{
+						git_commit* rawCommit = nullptr;
+						if (git_commit_lookup(&rawCommit, repo.get(), &oid) != 0)
+						{
+							continue;
+						}
+						GitCommitPtr commit(rawCommit);
+						const auto manifestBytes = readBlobFromCommit(repo.get(), commit.get(), kAssetManifestFileName);
+						if (!manifestBytes.has_value())
+						{
+							continue;
+						}
+						const auto manifest = AssetManifest::fromJson(*manifestBytes);
+						if (manifest.has_value())
+						{
+							manifests.push_back(*manifest);
+						}
+					}
 				}
 			}
 		}

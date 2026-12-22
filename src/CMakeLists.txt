@@ -186,6 +186,7 @@ SET(MXM_REQUIRED_LIBS ${MXM_REQUIRED_LIBS}
 	${FFTW3F_LIBRARIES}
 	SampleRate::samplerate
 	SndFile::sndfile
+	mxm_libgit2
 	${EXTRA_LIBRARIES}
 )
 

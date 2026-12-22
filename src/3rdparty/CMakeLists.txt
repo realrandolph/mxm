@@ -33,3 +33,65 @@ ENDIF()
 # Generate ringbuffer configuration headers
 configure_file(ringbuffer/src/ringbuffer-config.h.in  ringbuffer-config.h)
 configure_file(ringbuffer/src/ringbuffer-version.h.in ringbuffer-version.h)
+
+# Bundled static local-only libgit2 for ProjectHistoryService (Issue #48)
+include(FetchContent)
+
+# Save generic option variables so libgit2 does not clobber MXM or plugin builds.
+foreach(_mxm_lg2_var BUILD_SHARED_LIBS BUILD_TESTS BUILD_CLI BUILD_EXAMPLES BUILD_FUZZERS)
+	if(DEFINED ${_mxm_lg2_var})
+		set(_mxm_lg2_had_${_mxm_lg2_var} ON)
+		set(_mxm_lg2_prev_${_mxm_lg2_var} "${${_mxm_lg2_var}}")
+	else()
+		set(_mxm_lg2_had_${_mxm_lg2_var} OFF)
+	endif()
+endforeach()
+
+set(BUILD_SHARED_LIBS OFF)
+set(BUILD_TESTS OFF)
+set(BUILD_CLI OFF)
+set(BUILD_EXAMPLES OFF)
+set(BUILD_FUZZERS OFF)
+set(USE_SSH OFF CACHE BOOL "" FORCE)
+set(USE_HTTPS OFF CACHE BOOL "" FORCE)
+set(USE_NTLMCLIENT OFF CACHE BOOL "" FORCE)
+set(USE_GSSAPI OFF CACHE BOOL "" FORCE)
+set(USE_ICONV OFF CACHE BOOL "" FORCE)
+set(USE_HTTP_PARSER builtin CACHE STRING "" FORCE)
+set(USE_BUNDLED_ZLIB ON CACHE BOOL "" FORCE)
+set(REGEX_BACKEND builtin CACHE STRING "" FORCE)
+set(USE_SHA1 CollisionDetection CACHE STRING "" FORCE)
+set(USE_SHA256 Builtin CACHE STRING "" FORCE)
+set(ENABLE_WERROR OFF CACHE BOOL "" FORCE)
+
+if(POLICY CMP0135)
+	FetchContent_Declare(libgit2
+		URL https://github.com/libgit2/libgit2/archive/refs/tags/v1.8.4.tar.gz
+		DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+	)
+else()
+	FetchContent_Declare(libgit2
+		URL https://github.com/libgit2/libgit2/archive/refs/tags/v1.8.4.tar.gz
+	)
+endif()
+FetchContent_MakeAvailable(libgit2)
+
+foreach(_mxm_lg2_var BUILD_SHARED_LIBS BUILD_TESTS BUILD_CLI BUILD_EXAMPLES BUILD_FUZZERS)
+	if(_mxm_lg2_had_${_mxm_lg2_var})
+		set(${_mxm_lg2_var} "${_mxm_lg2_prev_${_mxm_lg2_var}}")
+	else()
+		unset(${_mxm_lg2_var})
+	endif()
+endforeach()
+
+add_library(mxm_libgit2 INTERFACE)
+if(TARGET libgit2::libgit2package)
+	target_link_libraries(mxm_libgit2 INTERFACE libgit2::libgit2package)
+elseif(TARGET libgit2package)
+	target_link_libraries(mxm_libgit2 INTERFACE libgit2package)
+elseif(TARGET git2)
+	target_link_libraries(mxm_libgit2 INTERFACE git2)
+else()
+	message(FATAL_ERROR "libgit2 FetchContent did not define an expected library target")
+endif()
+target_include_directories(mxm_libgit2 SYSTEM INTERFACE "${libgit2_SOURCE_DIR}/include")
