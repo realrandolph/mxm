@@ -275,7 +275,9 @@ MixerChannelView::MixerChannelView(QWidget* parent, MixerView* mixerView, int ch
 		{
 			m_hrtfButton->setChecked(engine->hrtfEnabled());
 			connect(m_hrtfButton, &QToolButton::toggled, this, [engine](bool checked) {
+				Engine::mixer()->addJournalCheckPoint();
 				engine->setHrtfEnabled(checked);
+				Engine::getSong()->setModified();
 			});
 			connect(engine, &AudioEngine::hrtfChanged, this, &MixerChannelView::updateHrtfUi);
 		}
@@ -339,7 +341,9 @@ void MixerChannelView::contextMenuEvent(QContextMenuEvent*)
 			hrtfAction->setCheckable(true);
 			hrtfAction->setChecked(engine->hrtfEnabled());
 			connect(hrtfAction, &QAction::toggled, this, [engine](bool checked) {
+				Engine::mixer()->addJournalCheckPoint();
 				engine->setHrtfEnabled(checked);
+				Engine::getSong()->setModified();
 			});
 		}
 	}
@@ -723,6 +727,7 @@ void MixerChannelView::populateChannelLayoutMenu(QMenu& layoutMenu)
 		action->setChecked(index == currentLayout);
 		layoutGroup->addAction(action);
 		connect(action, &QAction::triggered, this, [this, index] {
+			Engine::mixer()->addJournalCheckPoint();
 			mixerChannel()->setChannelLayout(AudioChannelLayout::fromPresetIndex(index));
 			Engine::getSong()->setModified();
 			// A layout change can invalidate sends in either direction.

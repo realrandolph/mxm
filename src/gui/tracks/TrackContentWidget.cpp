@@ -612,6 +612,7 @@ void TrackContentWidget::mousePressEvent( QMouseEvent * me )
 		const float snapSize = getGUI()->songEditor()->m_editor->getSnapSize();
 		const TimePos timePos = TimePos(getPosition(pos.x())).quantize(snapSize, true);
 		getTrack()->createClip(timePos);
+		Engine::getSong()->setModified();
 	}
 }
 

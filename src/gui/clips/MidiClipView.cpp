@@ -472,6 +472,7 @@ void MidiClipView::mousePressEvent( QMouseEvent * _me )
 
 		if( n == nullptr )
 		{
+			m_clip->addJournalCheckPoint();
 			m_clip->addStepNote( step );
 		}
 		else // note at step found

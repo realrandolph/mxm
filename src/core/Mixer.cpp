@@ -2045,6 +2045,10 @@ void Mixer::clearChannel(mix_ch_t index)
 
 void Mixer::saveSettings( QDomDocument & _doc, QDomElement & _this )
 {
+	if (auto* engine = Engine::audioEngine())
+	{
+		_this.setAttribute(QStringLiteral("hrtf"), engine->hrtfEnabled() ? 1 : 0);
+	}
 	// save channels
 	for (auto i = std::size_t{0}; i < m_mixerChannels.size(); ++i)
 	{
@@ -2092,6 +2096,11 @@ void Mixer::allocateChannelsTo(int num)
 void Mixer::loadSettings( const QDomElement & _this )
 {
 	clear();
+
+	if (_this.hasAttribute(QStringLiteral("hrtf")) && Engine::audioEngine())
+	{
+		Engine::audioEngine()->setHrtfEnabled(_this.attribute(QStringLiteral("hrtf")).toInt() != 0);
+	}
 
 	// Load every channel layout before creating any send so that saved channel
 	// mappings are validated against their final endpoints regardless of the

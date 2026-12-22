@@ -400,6 +400,75 @@ private slots:
 		QVERIFY(second.open(lockPath));
 		second.close();
 	}
+
+	void patternEditorStepNotesCountExactly()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+
+		const QByteArray baselineXml =
+			"<?xml version=\"1.0\"?>\n"
+			"<lmms-project version=\"31\" type=\"song\" creator=\"MXM\">\n"
+			"  <head bpm=\"140\" timesig_numerator=\"4\" timesig_denominator=\"4\" mastervol=\"100\" masterpitch=\"0\"/>\n"
+			"  <song>\n"
+			"    <trackcontainer type=\"song\">\n"
+			"      <track type=\"1\" name=\"ClubMix\">\n"
+			"        <patterntrack>\n"
+			"          <trackcontainer type=\"patternstore\">\n"
+			"            <track type=\"0\" name=\"kick_hard01.ogg\">\n"
+			"              <instrumenttrack/>\n"
+			"              <midiclip pos=\"0\" steps=\"16\" type=\"0\"/>\n"
+			"            </track>\n"
+			"          </trackcontainer>\n"
+			"        </patterntrack>\n"
+			"      </track>\n"
+			"    </trackcontainer>\n"
+			"    <mixer hrtf=\"0\">\n"
+			"      <mixerchannel num=\"0\" name=\"Master\" volume=\"1\" channel_layout=\"stereo\"/>\n"
+			"    </mixer>\n"
+			"  </song>\n"
+			"</lmms-project>\n";
+
+		const QByteArray twoStepsXml =
+			"<?xml version=\"1.0\"?>\n"
+			"<lmms-project version=\"31\" type=\"song\" creator=\"MXM\">\n"
+			"  <head bpm=\"140\" timesig_numerator=\"4\" timesig_denominator=\"4\" mastervol=\"100\" masterpitch=\"0\"/>\n"
+			"  <song>\n"
+			"    <trackcontainer type=\"song\">\n"
+			"      <track type=\"1\" name=\"ClubMix\">\n"
+			"        <patterntrack>\n"
+			"          <trackcontainer type=\"patternstore\">\n"
+			"            <track type=\"0\" name=\"kick_hard01.ogg\">\n"
+			"              <instrumenttrack/>\n"
+			"              <midiclip pos=\"0\" steps=\"16\" type=\"0\">\n"
+			"                <note pos=\"0\" len=\"12\" key=\"57\" vol=\"100\" pan=\"0\"/>\n"
+			"                <note pos=\"36\" len=\"12\" key=\"57\" vol=\"100\" pan=\"0\"/>\n"
+			"              </midiclip>\n"
+			"            </track>\n"
+			"          </trackcontainer>\n"
+			"        </patterntrack>\n"
+			"      </track>\n"
+			"    </trackcontainer>\n"
+			"    <mixer hrtf=\"0\">\n"
+			"      <mixerchannel num=\"0\" name=\"Master\" volume=\"1\" channel_layout=\"stereo\"/>\n"
+			"    </mixer>\n"
+			"  </song>\n"
+			"</lmms-project>\n";
+
+		mxm::ProjectWorkingState ws;
+		const QString storePath = mxm::ProjectWorkingState::createEphemeralStorePath(tmp.path());
+		QVERIFY(ws.open(storePath));
+		QVERIFY(ws.resetToBaseline(baselineXml, QString(), 0));
+
+		QVERIFY(ws.waitForSequence(ws.enqueueStateUpdate(twoStepsXml)));
+		const auto diff = ws.computeNetChanges();
+		QVERIFY(diff.differsFromSaved);
+		QCOMPARE(diff.additions, 2);
+		QCOMPARE(diff.deletions, 0);
+		QCOMPARE(diff.tracksModified, 0);
+
+		ws.close();
+	}
 };
 
 QTEST_GUILESS_MAIN(ProjectWorkingStateTest)

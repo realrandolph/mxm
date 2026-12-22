@@ -126,26 +126,32 @@ ProjectContextToolbarWidget::ProjectContextToolbarWidget(QWidget* parent)
 
 	m_versionLabel = new QLabel(m_versionButton);
 	m_versionLabel->setFont(monoFont);
+	m_versionLabel->setAlignment(Qt::AlignVCenter | Qt::AlignLeft);
 	m_versionLabel->setAttribute(Qt::WA_TransparentForMouseEvents, true);
-	m_versionLabel->setStyleSheet(QStringLiteral("color: %1; background: transparent; border: none;")
+	m_versionLabel->setStyleSheet(QStringLiteral(
+		"color: %1; background: transparent; border: none; padding: 0px; margin: 0px;")
 		.arg(theme::cssColor(theme::textPrimary())));
-	buttonLayout->addWidget(m_versionLabel);
+	buttonLayout->addWidget(m_versionLabel, 0, Qt::AlignVCenter);
 
 	m_additionsLabel = new QLabel(m_versionButton);
 	m_additionsLabel->setFont(monoFont);
+	m_additionsLabel->setAlignment(Qt::AlignVCenter | Qt::AlignLeft);
 	m_additionsLabel->setAttribute(Qt::WA_TransparentForMouseEvents, true);
-	m_additionsLabel->setStyleSheet(QStringLiteral("color: %1; background: transparent; border: none;")
+	m_additionsLabel->setStyleSheet(QStringLiteral(
+		"color: %1; background: transparent; border: none; padding: 0px; margin: 0px;")
 		.arg(theme::cssColor(theme::semanticColor(theme::SemanticState::Active))));
 	m_additionsLabel->setVisible(false);
-	buttonLayout->addWidget(m_additionsLabel);
+	buttonLayout->addWidget(m_additionsLabel, 0, Qt::AlignVCenter);
 
 	m_deletionsLabel = new QLabel(m_versionButton);
 	m_deletionsLabel->setFont(monoFont);
+	m_deletionsLabel->setAlignment(Qt::AlignVCenter | Qt::AlignLeft);
 	m_deletionsLabel->setAttribute(Qt::WA_TransparentForMouseEvents, true);
-	m_deletionsLabel->setStyleSheet(QStringLiteral("color: %1; background: transparent; border: none;")
+	m_deletionsLabel->setStyleSheet(QStringLiteral(
+		"color: %1; background: transparent; border: none; padding: 0px; margin: 0px;")
 		.arg(theme::cssColor(theme::semanticColor(theme::SemanticState::Error))));
 	m_deletionsLabel->setVisible(false);
-	buttonLayout->addWidget(m_deletionsLabel);
+	buttonLayout->addWidget(m_deletionsLabel, 0, Qt::AlignVCenter);
 
 	connect(m_versionButton, &QPushButton::clicked,
 		this, &ProjectContextToolbarWidget::historyRequested);

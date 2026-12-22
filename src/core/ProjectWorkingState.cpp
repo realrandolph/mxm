@@ -324,6 +324,53 @@ QString trackIdentityKey(const QDomElement& trackEl, int occurrenceIndex)
 	return QStringLiteral("%1|%2|%3").arg(type, name).arg(occurrenceIndex);
 }
 
+QString trackOwnSettingsCanonicalXml(const QDomElement& trackEl)
+{
+	if (trackEl.isNull())
+	{
+		return {};
+	}
+	QDomDocument wrapper;
+	QDomElement copy = wrapper.importNode(trackEl, true).toElement();
+	QDomNode child = copy.firstChild();
+	while (!child.isNull())
+	{
+		QDomNode next = child.nextSibling();
+		if (child.isElement())
+		{
+			const QString tag = child.toElement().tagName();
+			if (tag == QStringLiteral("midiclip")
+				|| tag == QStringLiteral("sampleclip")
+				|| tag == QStringLiteral("patternclip")
+				|| tag == QStringLiteral("automationclip"))
+			{
+				copy.removeChild(child);
+			}
+			else if (tag == QStringLiteral("patterntrack") || tag == QStringLiteral("bbtrack"))
+			{
+				// Nested patternstore tracks/clips are compared individually; do
+				// not double-count the enclosing PatternTrack as modified when a
+				// step note or instrument inside the pattern store changes.
+				QDomNode ptChild = child.firstChild();
+				while (!ptChild.isNull())
+				{
+					QDomNode ptNext = ptChild.nextSibling();
+					if (ptChild.isElement()
+						&& (ptChild.toElement().tagName() == QStringLiteral("trackcontainer")
+							|| ptChild.toElement().tagName() == QStringLiteral("patternstore")))
+					{
+						child.removeChild(ptChild);
+					}
+					ptChild = ptNext;
+				}
+			}
+		}
+		child = next;
+	}
+	wrapper.appendChild(copy);
+	return ProjectSchema::canonicalizeXml(wrapper);
+}
+
 std::map<QString, QString> extractTrackMap(const QDomDocument& doc)
 {
 	std::map<QString, QString> tracks;
@@ -339,9 +386,25 @@ std::map<QString, QString> extractTrackMap(const QDomDocument& doc)
 		const QString baseKey = el.attribute(QStringLiteral("type")) + QLatin1Char('|')
 			+ el.attribute(QStringLiteral("name"));
 		const int count = seenCounts[baseKey]++;
-		tracks.emplace(trackIdentityKey(el, count), elementCanonicalXml(el));
+		tracks.emplace(trackIdentityKey(el, count), trackOwnSettingsCanonicalXml(el));
 	}
 	return tracks;
+}
+
+std::map<QString, int> extractNoteCounts(const QDomDocument& doc)
+{
+	std::map<QString, int> counts;
+	const QDomNodeList notes = doc.elementsByTagName(QStringLiteral("note"));
+	for (int i = 0; i < notes.count(); ++i)
+	{
+		const QDomElement el = notes.at(i).toElement();
+		if (el.isNull())
+		{
+			continue;
+		}
+		counts[elementCanonicalXml(el)] += 1;
+	}
+	return counts;
 }
 
 std::map<QString, int> extractElementCounts(const QDomDocument& doc, const QStringList& tagNames)
@@ -1587,6 +1650,38 @@ NetChangeSummary ProjectWorkingState::computeNetChanges() const
 	if (summary.clipsChanged > 0)
 	{
 		summary.highlights.push_back(tr("%1 clip count change(s).").arg(summary.clipsChanged));
+	}
+
+	// Note-level comparison (multiset diff of <note> elements so adding two
+	// step notes in Pattern Editor reports +2 -0 instead of double-counting
+	// enclosing tracks as modified).
+	const auto baseNotes = extractNoteCounts(baseDoc);
+	const auto workNotes = extractNoteCounts(workDoc);
+	int notesAdded = 0;
+	int notesRemoved = 0;
+	for (const auto& [fp, workCount] : workNotes)
+	{
+		const auto it = baseNotes.find(fp);
+		const int baseCount = (it == baseNotes.end()) ? 0 : it->second;
+		if (workCount > baseCount)
+		{
+			notesAdded += (workCount - baseCount);
+		}
+	}
+	for (const auto& [fp, baseCount] : baseNotes)
+	{
+		const auto it = workNotes.find(fp);
+		const int workCount = (it == workNotes.end()) ? 0 : it->second;
+		if (baseCount > workCount)
+		{
+			notesRemoved += (baseCount - workCount);
+		}
+	}
+	summary.additions += notesAdded;
+	summary.deletions += notesRemoved;
+	if (notesAdded > 0 || notesRemoved > 0)
+	{
+		summary.highlights.push_back(tr("Notes changed (+%1 -%2).").arg(notesAdded).arg(notesRemoved));
 	}
 
 	// Mixer comparison.
