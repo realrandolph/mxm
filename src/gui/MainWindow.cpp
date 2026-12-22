@@ -286,8 +286,8 @@ MainWindow::MainWindow() :
 
 	if (ConfigManager::inst()->value("ui", "enableautosave").toInt())
 	{
-		// The auto save timer is started once a project exists; see autoSaveTimerReset().
-		connect(&m_autoSaveTimer, SIGNAL(timeout()), this, SLOT(autoSave()));
+		// Legacy periodic recover.mmp autosave is replaced by continuous SQLite
+		// working-state persistence in ProjectWorkingState.
 	}
 
 	connect( Engine::getSong(), SIGNAL(playbackStateChanged()),
@@ -799,6 +799,23 @@ bool MainWindow::mayChangeProject(bool stopPlayback)
 	}
 	else if( answer == QMessageBox::Discard )
 	{
+		// Explicitly discarded changes must not resurrect on next launch.
+		if (m_workingState && m_workingState->isOpen())
+		{
+			const QString curProjectPath = Engine::getSong()->projectFileName();
+			if (curProjectPath.isEmpty())
+			{
+				const QString oldStore = m_workingState->storeFilePath();
+				m_workingState->close();
+				ProjectWorkingState::removeStoreFiles(oldStore);
+			}
+			else
+			{
+				updateWorkingStateFromDiskBaseline(curProjectPath);
+				QByteArray restored;
+				m_workingState->revertToSaved(&restored);
+			}
+		}
 		if( getSession() == SessionState::Recover )
 		{
 			sessionCleanup();
@@ -1347,13 +1364,19 @@ void MainWindow::closeEvent( QCloseEvent * _ce )
 {
 	if( mayChangeProject(true) )
 	{
-		// delete recovery file
-		if( ConfigManager::inst()->
-				value( "ui", "enableautosave" ).toInt() )
+		if (m_workingState && m_workingState->isOpen())
 		{
-			sessionCleanup();
-			_ce->accept();
+			const QString curProjectPath = Engine::getSong()->projectFileName();
+			const QString oldStore = m_workingState->storeFilePath();
+			m_workingState->close();
+			if (curProjectPath.isEmpty())
+			{
+				// Clean close of an unsaved project discards its ephemeral working store.
+				ProjectWorkingState::removeStoreFiles(oldStore);
+			}
 		}
+		sessionCleanup();
+		_ce->accept();
 	}
 	else
 	{
@@ -1636,25 +1659,9 @@ void MainWindow::browseHelp()
 
 void MainWindow::autoSave()
 {
-	if( !Engine::getSong()->isExporting() &&
-		!Engine::getSong()->isLoadingProject() &&
-		!RemotePluginBase::isMainThreadWaiting() &&
-		!QApplication::mouseButtons() &&
-		( ConfigManager::inst()->value( "ui",
-				"enablerunningautosave" ).toInt() ||
-			! Engine::getSong()->isPlaying() ) )
-	{
-		Engine::getSong()->saveProjectFile(ConfigManager::inst()->recoveryFile());
-		autoSaveTimerReset();  // Reset timer
-	}
-	else
-	{
-		// try again in 10 seconds
-		if( getAutoSaveTimerInterval() != m_autoSaveShortTime )
-		{
-			autoSaveTimerReset( m_autoSaveShortTime );
-		}
-	}
+	// Legacy periodic recover.mmp autosave is superseded by continuous SQLite
+	// working-state persistence in ProjectWorkingState.
+	m_autoSaveTimer.stop();
 }
 
 void MainWindow::onExportProjectMidi()
@@ -1887,12 +1894,18 @@ void MainWindow::syncWorkingStateForProject(const QString& projectFilePath)
 	QString err;
 	if (projectFilePath.isEmpty() || projectFilePath.endsWith(QStringLiteral(".mpt"), Qt::CaseInsensitive))
 	{
+		const QString oldStore = m_workingState->storeFilePath();
 		const QString storePath = ProjectWorkingState::createEphemeralStorePath();
 		if (!m_workingState->open(storePath, QString(), &err))
 		{
 			statusBar()->showMessage(err, 8000);
 			refreshProjectContextToolbar(false);
 			return;
+		}
+		if (!oldStore.isEmpty() && oldStore != storePath
+			&& QFileInfo(oldStore).fileName().startsWith(QStringLiteral("unsaved-")))
+		{
+			ProjectWorkingState::removeStoreFiles(oldStore);
 		}
 		const QByteArray snapshotXml = snapshotCurrentSongXml();
 		m_workingState->resetToBaseline(snapshotXml, QString(), 0);
@@ -1925,6 +1938,25 @@ void MainWindow::syncWorkingStateForProject(const QString& projectFilePath)
 	}
 
 	const QFileInfo info(projectFilePath);
+	const auto existingSnap = m_workingState->readBranchSnapshot();
+	const bool hasDirtyWorkingState = existingSnap.has_value()
+		&& existingSnap->dirtySinceSave
+		&& !existingSnap->stateXml.isEmpty();
+
+	if (hasDirtyWorkingState)
+	{
+		// Automatically resume the project's last committed working state without prompting.
+		m_workingState->setSavedBaseline(
+			baselineXml,
+			info.absoluteFilePath(),
+			info.exists() ? info.lastModified().toMSecsSinceEpoch() : 0);
+		QString loadErr;
+		loadProjectXmlPreservingPath(existingSnap->stateXml, projectFilePath, &loadErr);
+		m_historyService->ensureInitialized(projectFilePath, baselineXml, m_workingState);
+		refreshProjectContextToolbar(false);
+		return;
+	}
+
 	m_workingState->resetToBaseline(
 		baselineXml,
 		info.absoluteFilePath(),
@@ -1932,6 +1964,43 @@ void MainWindow::syncWorkingStateForProject(const QString& projectFilePath)
 
 	m_historyService->ensureInitialized(projectFilePath, baselineXml, m_workingState);
 	refreshProjectContextToolbar(false);
+}
+
+bool MainWindow::resumeWorkingState(const RecoverableWorkingState& state)
+{
+	m_contextRefreshTimer.stop();
+	if (!m_workingState)
+	{
+		return false;
+	}
+
+	m_workingState->close();
+	m_historyService = std::make_unique<ProjectHistoryService>();
+
+	QString err;
+	if (!m_workingState->open(state.storePath, state.canonicalProjectPath, &err, /*forceTakeLock=*/true))
+	{
+		statusBar()->showMessage(err, 8000);
+		return false;
+	}
+
+	QString loadErr;
+	if (!loadProjectXmlPreservingPath(state.stateXml, state.canonicalProjectPath, &loadErr))
+	{
+		statusBar()->showMessage(loadErr, 8000);
+		return false;
+	}
+
+	if (!state.canonicalProjectPath.isEmpty() && QFileInfo::exists(state.canonicalProjectPath))
+	{
+		updateWorkingStateFromDiskBaseline(state.canonicalProjectPath);
+		m_historyService->ensureInitialized(state.canonicalProjectPath, state.stateXml, m_workingState);
+	}
+
+	resetWindowTitle();
+	refreshProjectContextToolbar(false);
+	statusBar()->showMessage(tr("Resumed your last working state."), 5000);
+	return true;
 }
 
 QByteArray MainWindow::snapshotCurrentSongXml(QString* errorOut) const

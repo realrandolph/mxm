@@ -640,6 +640,121 @@ QString ProjectWorkingState::createEphemeralStorePath(const QString& storeDir)
 	return QDir(baseDir).filePath(QStringLiteral("unsaved-%1.sqlite").arg(id));
 }
 
+QString ProjectWorkingState::storeFilePath() const
+{
+	std::lock_guard<std::mutex> lock(m_mutex);
+	return m_storePath;
+}
+
+void ProjectWorkingState::removeStoreFiles(const QString& storeFilePath)
+{
+	if (storeFilePath.isEmpty())
+	{
+		return;
+	}
+	QFile::remove(storeFilePath);
+	QFile::remove(storeFilePath + QStringLiteral("-wal"));
+	QFile::remove(storeFilePath + QStringLiteral("-shm"));
+}
+
+std::optional<RecoverableWorkingState> ProjectWorkingState::findLatestRecoverableState(const QString& storeDir)
+{
+	const QString dirPath = storeDir.isEmpty() ? defaultStoreDirectory() : storeDir;
+	const QDir dir(dirPath);
+	if (!dir.exists())
+	{
+		return std::nullopt;
+	}
+
+	const QStringList candidates = dir.entryList(QStringList{ QStringLiteral("*.sqlite") }, QDir::Files);
+	std::optional<RecoverableWorkingState> best;
+	const qint64 nowMs = currentTimeMs();
+
+	for (const QString& fileName : candidates)
+	{
+		const QString path = dir.absoluteFilePath(fileName);
+		const QString lockKey = normalizeStoreKey(path);
+		{
+			std::lock_guard<std::mutex> lockGuard(g_activeLocksMutex);
+			if (g_activeStoreLocks.contains(lockKey))
+			{
+				continue;
+			}
+		}
+
+		const QString conn = uniqueConnectionName("mxm_ws_scan");
+		std::optional<RecoverableWorkingState> candidate;
+		{
+			QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), conn);
+			db.setDatabaseName(path);
+			db.setConnectOptions(QStringLiteral("QSQLITE_OPEN_READONLY"));
+			if (db.open())
+			{
+				// Skip stores actively locked by another live MXM process.
+				bool lockedByOther = false;
+				{
+					QSqlQuery lockQ(db);
+					if (lockQ.exec(QStringLiteral("SELECT pid, host, heartbeat_ms FROM instance_lock WHERE lock_id = 1;"))
+						&& lockQ.next())
+					{
+						const qint64 lockPid = lockQ.value(0).toLongLong();
+						const QString lockHost = lockQ.value(1).toString();
+						const qint64 heartbeat = lockQ.value(2).toLongLong();
+						const qint64 myPid = QCoreApplication::applicationPid();
+						const QString myHost = QSysInfo::machineHostName();
+						const bool fresh = (nowMs - heartbeat) < kLockHeartbeatStaleMs;
+						if (lockHost == myHost && lockPid != myPid && isProcessAlive(lockPid))
+						{
+							lockedByOther = true;
+						}
+						else if (lockHost != myHost && fresh)
+						{
+							lockedByOther = true;
+						}
+					}
+				}
+
+				if (!lockedByOther)
+				{
+					const QString activeBranch = readMeta(db, QStringLiteral("active_branch"), QString::fromLatin1(kDefaultBranch));
+					const QString canonicalPath = readMeta(db, QStringLiteral("canonical_project_path"));
+					QSqlQuery stateQ(db);
+					stateQ.prepare(QStringLiteral(
+						"SELECT state_xml, dirty_since_save, updated_at_ms "
+						"FROM branch_state WHERE branch_name = :b;"));
+					stateQ.bindValue(QStringLiteral(":b"), activeBranch);
+					if (stateQ.exec() && stateQ.next())
+					{
+						const QByteArray xml = stateQ.value(0).toByteArray();
+						const bool dirty = stateQ.value(1).toInt() != 0;
+						const qint64 updatedAt = stateQ.value(2).toLongLong();
+						if (dirty && !xml.isEmpty())
+						{
+							RecoverableWorkingState rec;
+							rec.storePath = path;
+							rec.canonicalProjectPath = canonicalPath;
+							rec.activeBranch = activeBranch;
+							rec.stateXml = xml;
+							rec.updatedAtMs = updatedAt;
+							rec.dirtySinceSave = true;
+							candidate = std::move(rec);
+						}
+					}
+				}
+				db.close();
+			}
+		}
+		QSqlDatabase::removeDatabase(conn);
+
+		if (candidate.has_value() && (!best.has_value() || candidate->updatedAtMs > best->updatedAtMs))
+		{
+			best = std::move(candidate);
+		}
+	}
+
+	return best;
+}
+
 bool ProjectWorkingState::open(const QString& storeFilePath,
 	const QString& canonicalProjectPath,
 	QString* errorOut,

@@ -45,6 +45,7 @@ namespace mxm
 
 class ProjectHistoryService;
 class ProjectWorkingState;
+struct RecoverableWorkingState;
 
 namespace gui
 {
@@ -149,6 +150,7 @@ public:
 	}
 
 	void sessionCleanup();
+	bool resumeWorkingState(const RecoverableWorkingState& state);
 
 	void clearKeyModifiers();
 

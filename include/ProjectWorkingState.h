@@ -103,6 +103,16 @@ struct SavePublicationResult
 	quint64 publishedSeq = 0;
 };
 
+struct RecoverableWorkingState
+{
+	QString storePath;
+	QString canonicalProjectPath;
+	QString activeBranch;
+	QByteArray stateXml;
+	qint64 updatedAtMs = 0;
+	bool dirtySinceSave = false;
+};
+
 //! Coalesces rapid edit streams into durable checkpoint boundaries without flooding SQLite.
 class MXM_EXPORT EditBoundaryTracker
 {
@@ -156,6 +166,8 @@ public:
 	static QString defaultStoreDirectory();
 	static QString storePathForProject(const QString& canonicalProjectPath, const QString& storeDir = {});
 	static QString createEphemeralStorePath(const QString& storeDir = {});
+	static std::optional<RecoverableWorkingState> findLatestRecoverableState(const QString& storeDir = {});
+	static void removeStoreFiles(const QString& storeFilePath);
 
 	bool open(const QString& storeFilePath,
 		const QString& canonicalProjectPath = {},
@@ -163,6 +175,7 @@ public:
 		bool forceTakeLock = false);
 	void close();
 	bool isOpen() const;
+	QString storeFilePath() const;
 
 	QString storeFilePath() const;
 	QString canonicalProjectPath() const;

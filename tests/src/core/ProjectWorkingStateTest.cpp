@@ -469,6 +469,34 @@ private slots:
 
 		ws.close();
 	}
+
+	void findLatestRecoverableStateFindsDirtyCrashState()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+
+		const QString unsavedStore = mxm::ProjectWorkingState::createEphemeralStorePath(tmp.path());
+		const QByteArray baseXml = makeProjectXml(120, QStringLiteral("Default"));
+		const QByteArray crashXml = makeProjectXml(145, QStringLiteral("CrashEdit"));
+
+		{
+			mxm::ProjectWorkingState ws;
+			QVERIFY(ws.open(unsavedStore));
+			QVERIFY(ws.resetToBaseline(baseXml, QString(), 0));
+			QVERIFY(ws.waitForSequence(ws.enqueueStateUpdate(crashXml)));
+			ws.close();
+		}
+
+		const auto found = mxm::ProjectWorkingState::findLatestRecoverableState(tmp.path());
+		QVERIFY(found.has_value());
+		QCOMPARE(found->storePath, unsavedStore);
+		QCOMPARE(found->stateXml, crashXml);
+		QVERIFY(found->dirtySinceSave);
+
+		mxm::ProjectWorkingState::removeStoreFiles(unsavedStore);
+		const auto afterRemove = mxm::ProjectWorkingState::findLatestRecoverableState(tmp.path());
+		QVERIFY(!afterRemove.has_value());
+	}
 };
 
 QTEST_GUILESS_MAIN(ProjectWorkingStateTest)
