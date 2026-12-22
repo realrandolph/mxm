@@ -472,20 +472,51 @@ bool DataFile::writeFile(const QString& filename, bool withResources)
 		return false;
 	}
 
-	if (ConfigManager::inst()->value("app", "disablebackup").toInt())
+	const bool disableBackup = ConfigManager::inst()->value("app", "disablebackup").toInt() != 0;
+	bool movedExistingToBak = false;
+
+	if (disableBackup)
 	{
-		// remove current file
-		QFile::remove(fullName);
+		if (QFile::exists(fullName) && !QFile::remove(fullName))
+		{
+			QFile::remove(fullNameTemp);
+			showError(SongEditor::tr("Could not write file"),
+				SongEditor::tr("Could not replace existing file %1. Check permissions and disk space.").arg(fullName));
+			return false;
+		}
 	}
-	else
+	else if (QFile::exists(fullName))
 	{
-		// remove old backup file
-		QFile::remove(fullNameBak);
-		// move current file to backup file
-		QFile::rename(fullName, fullNameBak);
+		if (QFile::exists(fullNameBak) && !QFile::remove(fullNameBak))
+		{
+			QFile::remove(fullNameTemp);
+			showError(SongEditor::tr("Could not write file"),
+				SongEditor::tr("Could not remove previous backup file %1. Check permissions and disk space.").arg(fullNameBak));
+			return false;
+		}
+		if (!QFile::rename(fullName, fullNameBak))
+		{
+			QFile::remove(fullNameTemp);
+			showError(SongEditor::tr("Could not write file"),
+				SongEditor::tr("Could not move existing file %1 to backup %2.").arg(fullName, fullNameBak));
+			return false;
+		}
+		movedExistingToBak = true;
 	}
-	// move temporary file to current file
-	QFile::rename(fullNameTemp, fullName);
+
+	if (!QFile::rename(fullNameTemp, fullName))
+	{
+		if (movedExistingToBak)
+		{
+			if (!QFile::rename(fullNameBak, fullName))
+			{
+				qWarning() << "Failed to restore backup file" << fullNameBak << "to" << fullName;
+			}
+		}
+		showError(SongEditor::tr("Could not write file"),
+			SongEditor::tr("Could not finalize saved file %1. Your previous file has been preserved where possible.").arg(fullName));
+		return false;
+	}
 
 	return true;
 }

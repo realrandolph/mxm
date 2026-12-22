@@ -41,6 +41,8 @@ class QLabel;
 namespace mxm
 {
 
+class ProjectWorkingState;
+
 namespace gui
 {
 
@@ -49,6 +51,7 @@ class PluginBrowser;
 class SideBar;
 class SubWindow;
 class ToolButton;
+class WorkingStateStatusWidget;
 
 
 class MainWindow : public QMainWindow
@@ -153,6 +156,7 @@ public:
 	void setAllSubWindowsDetached(bool detached);
 	void applyDefaultWorkspaceLayout(bool revealDefaults = false);
 	void resetDefaultWorkspaceLayout();
+	ProjectWorkingState* workingState() const { return m_workingState; }
 
 	bool eventFilter(QObject* watched, QEvent* event) override;
 
@@ -213,6 +217,8 @@ private:
 	void handleSaveResult(QString const & filename, bool songSavedSuccessfully);
 	bool guiSaveProject();
 	bool guiSaveProjectAs( const QString & filename );
+	void syncWorkingStateForProject(const QString& projectFilePath);
+	void updateWorkingStateFromDiskBaseline(const QString& projectFilePath);
 
 	class MovableQMdiArea : public QMdiArea
 	{
@@ -265,6 +271,8 @@ private:
 
 	ToolButton * m_metronomeToggle;
 	QAction* m_stopRecordingAction = nullptr;
+	ProjectWorkingState* m_workingState = nullptr;
+	WorkingStateStatusWidget* m_workingStateWidget = nullptr;
 
 	SessionState m_session;
 	
@@ -280,6 +288,7 @@ private slots:
 	void onExportProjectTracks();
 	void onImportProject();
 	void onProjectPortability();
+	void onRevertToSavedProject();
 	void updateRecordingStatus();
 
 signals:

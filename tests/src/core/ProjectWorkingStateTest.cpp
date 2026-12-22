@@ -1,0 +1,364 @@
+/*
+ * ProjectWorkingStateTest.cpp - unit tests for SQLite-backed ProjectWorkingState
+ *
+ * Copyright (c) 2026 MXM contributors
+ *
+ * This file is part of MXM (Musica ex Machina), a fork of LMMS - https://lmms.io
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public
+ * License along with this program (see COPYING); if not, write to the
+ * Free Software Foundation, Inc., 51 Franklin Street, Fifth Floor,
+ * Boston, MA 02110-1301 USA.
+ */
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QTemporaryDir>
+#include <QTest>
+
+#include "ProjectWorkingState.h"
+
+namespace
+{
+
+QByteArray makeProjectXml(int bpm, const QString& trackName, bool includeOpaque = false, const QString& opaqueVal = QStringLiteral("v1"))
+{
+	QString xml = QStringLiteral(
+		"<?xml version=\"1.0\"?>\n"
+		"<lmms-project version=\"31\" type=\"song\" creator=\"MXM\" creatorversion=\"1.0\">\n"
+		"  <head bpm=\"%1\" timesig_numerator=\"4\" timesig_denominator=\"4\" mastervol=\"100\" masterpitch=\"0\"/>\n"
+		"  <song>\n"
+		"    <trackcontainer type=\"song\">\n"
+		"      <track type=\"0\" name=\"%2\">\n"
+		"        <instrumenttrack/>\n"
+		"        <midiclip pos=\"0\" len=\"192\"/>\n"
+		"      </track>\n")
+		.arg(bpm)
+		.arg(trackName);
+
+	if (includeOpaque)
+	{
+		xml += QStringLiteral("      <track type=\"0\" name=\"Synth\">\n"
+			"        <instrumenttrack>\n"
+			"          <instrument name=\"vestige\">\n"
+			"            <vestige chunk=\"%1\"/>\n"
+			"          </instrument>\n"
+			"        </instrumenttrack>\n"
+			"      </track>\n").arg(opaqueVal);
+	}
+
+	xml += QStringLiteral(
+		"    </trackcontainer>\n"
+		"    <mixer/>\n"
+		"  </song>\n"
+		"</lmms-project>\n");
+	return xml.toUtf8();
+}
+
+void writeRawFile(const QString& path, const QByteArray& content)
+{
+	QFile f(path);
+	QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+	QCOMPARE(f.write(content), static_cast<qint64>(content.size()));
+	f.close();
+}
+
+QByteArray readRawFile(const QString& path)
+{
+	QFile f(path);
+	if (!f.open(QIODevice::ReadOnly))
+	{
+		return {};
+	}
+	return f.readAll();
+}
+
+} // namespace
+
+class ProjectWorkingStateTest : public QObject
+{
+	Q_OBJECT
+
+private slots:
+	void continuousPersistenceAcrossReopen()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+
+		const QString projectPath = tmp.filePath(QStringLiteral("demo.mmp"));
+		const QString storePath = mxm::ProjectWorkingState::storePathForProject(projectPath, tmp.path());
+		const QByteArray savedXml = makeProjectXml(120, QStringLiteral("Kick"));
+		const QByteArray editedXml = makeProjectXml(134, QStringLiteral("Snare"));
+		writeRawFile(projectPath, savedXml);
+
+		{
+			mxm::ProjectWorkingState ws;
+			QString err;
+			QVERIFY2(ws.open(storePath, projectPath, &err), qPrintable(err));
+			QVERIFY(ws.setSavedBaseline(savedXml, projectPath));
+			const quint64 seq = ws.enqueueStateUpdate(editedXml);
+			QVERIFY(seq > 0);
+			QVERIFY(ws.flush());
+			QCOMPARE(ws.status().differsFromSaved, true);
+			QCOMPARE(ws.status().durability, mxm::DurabilityState::Committed);
+			ws.close();
+		}
+
+		// Canonical .mmp must remain untouched.
+		QCOMPARE(readRawFile(projectPath), savedXml);
+
+		// Reopen and verify working state survived.
+		{
+			mxm::ProjectWorkingState ws;
+			QString err;
+			QVERIFY2(ws.open(storePath, projectPath, &err), qPrintable(err));
+			const auto snap = ws.readBranchSnapshot();
+			QVERIFY(snap.has_value());
+			QCOMPARE(snap->stateXml, editedXml);
+			QCOMPARE(snap->dirtySinceSave, true);
+			ws.close();
+		}
+	}
+
+	void editBoundaryTrackerCoalescing()
+	{
+		mxm::EditBoundaryTracker tracker(250, 10000);
+
+		tracker.beginGesture(1000);
+		QVERIFY(tracker.inGesture());
+		QCOMPARE(tracker.gestureDepth(), 1);
+		QVERIFY(!tracker.shouldCheckpoint(1500));
+
+		// Nested gesture does not trigger close yet.
+		tracker.beginGesture(2000);
+		QCOMPARE(tracker.gestureDepth(), 2);
+		QVERIFY(!tracker.endGesture(2200));
+		QCOMPARE(tracker.gestureDepth(), 1);
+
+		// Long gesture forces periodic checkpoint after 10s.
+		QVERIFY(!tracker.shouldCheckpoint(10999));
+		QVERIFY(tracker.shouldCheckpoint(11000));
+		tracker.markCheckpointed(11000);
+		QVERIFY(!tracker.shouldCheckpoint(12000));
+
+		// Outermost gesture close signals immediate checkpoint boundary.
+		QVERIFY(tracker.endGesture(12500));
+		QVERIFY(!tracker.inGesture());
+		tracker.markCheckpointed(12500);
+		QVERIFY(!tracker.hasPendingEdit());
+
+		// Continuous edit stream settles after idleSettleMs.
+		tracker.recordContinuousEdit(20000);
+		QVERIFY(tracker.hasPendingEdit());
+		QVERIFY(!tracker.shouldCheckpoint(20200));
+		QVERIFY(tracker.shouldCheckpoint(20250));
+	}
+
+	void explicitSaveBarrierAndExternalConflict()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+
+		const QString projectPath = tmp.filePath(QStringLiteral("barrier.mmp"));
+		const QString storePath = mxm::ProjectWorkingState::storePathForProject(projectPath, tmp.path());
+		const QByteArray initialXml = makeProjectXml(120, QStringLiteral("Bass"));
+		const QByteArray editBeforeSave = makeProjectXml(128, QStringLiteral("Bass"));
+		const QByteArray editAfterSave = makeProjectXml(140, QStringLiteral("Lead"));
+		writeRawFile(projectPath, initialXml);
+
+		mxm::ProjectWorkingState ws;
+		QString err;
+		QVERIFY2(ws.open(storePath, projectPath, &err), qPrintable(err));
+		QVERIFY(ws.setSavedBaseline(initialXml, projectPath));
+
+		ws.enqueueStateUpdate(editBeforeSave);
+		const auto pub = ws.publishToCanonicalFile(projectPath, false, false);
+		QVERIFY2(pub.success, qPrintable(pub.errorMessage));
+		QVERIFY(!pub.externalConflict);
+		QVERIFY(QFileInfo::exists(projectPath));
+		QCOMPARE(ws.status().differsFromSaved, false);
+
+		// Post-barrier edit marks working state unsaved again.
+		ws.enqueueStateUpdate(editAfterSave);
+		QVERIFY(ws.flush());
+		QCOMPARE(ws.status().differsFromSaved, true);
+
+		// External modification on disk must be detected instead of overwritten.
+		const QByteArray externalXml = makeProjectXml(95, QStringLiteral("External"));
+		writeRawFile(projectPath, externalXml);
+		const auto conflictPub = ws.publishToCanonicalFile(projectPath, false, false);
+		QVERIFY(!conflictPub.success);
+		QVERIFY(conflictPub.externalConflict);
+		QCOMPARE(readRawFile(projectPath), externalXml);
+
+		ws.close();
+	}
+
+	void netChangesAndUndoneEdits()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+
+		const QString projectPath = tmp.filePath(QStringLiteral("diff.mmp"));
+		const QString storePath = mxm::ProjectWorkingState::storePathForProject(projectPath, tmp.path());
+		const QByteArray baseXml = makeProjectXml(120, QStringLiteral("Pad"), true, QStringLiteral("v1"));
+		const QByteArray changedXml = makeProjectXml(135, QStringLiteral("Pluck"), true, QStringLiteral("v2"));
+
+		mxm::ProjectWorkingState ws;
+		QVERIFY(ws.open(storePath, projectPath));
+		QVERIFY(ws.setSavedBaseline(baseXml, projectPath));
+
+		ws.enqueueStateUpdate(changedXml);
+		QVERIFY(ws.flush());
+		const auto summary = ws.computeNetChanges();
+		QVERIFY(summary.differsFromSaved);
+		QVERIFY(summary.tempoOrTimeSigChanged);
+		QVERIFY(summary.tracksAdded >= 1);
+		QVERIFY(summary.tracksRemoved >= 1);
+		QVERIFY(summary.opaquePluginChanges);
+
+		// Reverting content back to baseline reports no net changes.
+		ws.enqueueStateUpdate(baseXml);
+		QVERIFY(ws.flush());
+		const auto undoneSummary = ws.computeNetChanges();
+		QVERIFY(!undoneSummary.differsFromSaved);
+
+		ws.close();
+	}
+
+	void branchSpecificWorkingStatesAcrossSwitchAndRestart()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+
+		const QString projectPath = tmp.filePath(QStringLiteral("variations.mmp"));
+		const QString storePath = mxm::ProjectWorkingState::storePathForProject(projectPath, tmp.path());
+		const QByteArray canonicalXml = makeProjectXml(110, QStringLiteral("Base"));
+		const QByteArray mainWip = makeProjectXml(118, QStringLiteral("MainWip"));
+		const QByteArray altWip = makeProjectXml(145, QStringLiteral("AltWip"));
+		writeRawFile(projectPath, canonicalXml);
+
+		{
+			mxm::ProjectWorkingState ws;
+			QVERIFY(ws.open(storePath, projectPath));
+			QVERIFY(ws.setSavedBaseline(canonicalXml, projectPath));
+			ws.enqueueStateUpdate(mainWip);
+			QVERIFY(ws.flush());
+
+			QByteArray restored;
+			QVERIFY(ws.switchBranchState(QStringLiteral("chorus-alt"), canonicalXml, &restored));
+			QCOMPARE(restored, canonicalXml);
+			ws.enqueueStateUpdate(altWip);
+			QVERIFY(ws.flush());
+
+			QCOMPARE(ws.listBranches(), QStringList({ QStringLiteral("chorus-alt"), QStringLiteral("main") }));
+
+			QVERIFY(ws.switchBranchState(QStringLiteral("main"), canonicalXml, &restored));
+			QCOMPARE(restored, mainWip);
+			ws.close();
+		}
+
+		// Canonical .mmp untouched across variation switches.
+		QCOMPARE(readRawFile(projectPath), canonicalXml);
+
+		// Both variations persist across restart.
+		{
+			mxm::ProjectWorkingState ws;
+			QVERIFY(ws.open(storePath, projectPath));
+			const auto mainSnap = ws.readBranchSnapshot(QStringLiteral("main"));
+			const auto altSnap = ws.readBranchSnapshot(QStringLiteral("chorus-alt"));
+			QVERIFY(mainSnap.has_value());
+			QVERIFY(altSnap.has_value());
+			QCOMPARE(mainSnap->stateXml, mainWip);
+			QCOMPARE(altSnap->stateXml, altWip);
+			ws.close();
+		}
+	}
+
+	void revertToSavedAndLegacyRecoveryImport()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+
+		const QString projectPath = tmp.filePath(QStringLiteral("revert.mmp"));
+		const QString recoveryPath = tmp.filePath(QStringLiteral("recover.mmp"));
+		const QString storePath = mxm::ProjectWorkingState::storePathForProject(projectPath, tmp.path());
+		const QByteArray savedXml = makeProjectXml(120, QStringLiteral("Saved"));
+		const QByteArray dirtyXml = makeProjectXml(150, QStringLiteral("Dirty"));
+		const QByteArray recoveryXml = makeProjectXml(132, QStringLiteral("Recovered"));
+		writeRawFile(recoveryPath, recoveryXml);
+
+		QVERIFY(mxm::ProjectWorkingState::hasLegacyRecoveryFile(recoveryPath));
+
+		mxm::ProjectWorkingState ws;
+		QVERIFY(ws.open(storePath, projectPath));
+		QVERIFY(ws.setSavedBaseline(savedXml, projectPath));
+		ws.enqueueStateUpdate(dirtyXml);
+		QVERIFY(ws.flush());
+
+		QByteArray revertedXml;
+		QVERIFY(ws.revertToSaved(&revertedXml));
+		QCOMPARE(revertedXml, savedXml);
+		QCOMPARE(ws.status().differsFromSaved, false);
+
+		// Import legacy recover.mmp without deleting it.
+		QString err;
+		QVERIFY2(ws.importLegacyRecoveryFile(recoveryPath, &err), qPrintable(err));
+		QVERIFY(QFileInfo::exists(recoveryPath));
+		const auto snap = ws.readBranchSnapshot();
+		QVERIFY(snap.has_value());
+		QCOMPARE(snap->stateXml, recoveryXml);
+
+		ws.close();
+	}
+
+	void corruptDatabaseQuarantineAndLockDetection()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+
+		const QString corruptPath = tmp.filePath(QStringLiteral("corrupt.sqlite"));
+		writeRawFile(corruptPath, QByteArrayLiteral("this is definitely not a valid sqlite database"));
+
+		{
+			mxm::ProjectWorkingState ws;
+			QString err;
+			QVERIFY(!ws.open(corruptPath, {}, &err));
+			QVERIFY(!err.isEmpty());
+			QVERIFY(!QFileInfo::exists(corruptPath));
+
+			const QStringList quarantined = QDir(tmp.path()).entryList(
+				QStringList({ QStringLiteral("corrupt.sqlite.corrupt-*") }), QDir::Files);
+			QCOMPARE(quarantined.size(), 1);
+		}
+
+		// Concurrent instance lock detection.
+		const QString lockPath = tmp.filePath(QStringLiteral("locked.sqlite"));
+		mxm::ProjectWorkingState first;
+		QVERIFY(first.open(lockPath));
+
+		mxm::ProjectWorkingState second;
+		QString lockErr;
+		QVERIFY(!second.open(lockPath, {}, &lockErr));
+		QVERIFY(!lockErr.isEmpty());
+		QCOMPARE(second.status().durability, mxm::DurabilityState::Conflict);
+
+		first.close();
+		QVERIFY(second.open(lockPath));
+		second.close();
+	}
+};
+
+QTEST_GUILESS_MAIN(ProjectWorkingStateTest)
+#include "ProjectWorkingStateTest.moc"

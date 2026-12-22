@@ -137,6 +137,7 @@ SET(MXM_SRCS
 	gui/widgets/TextFloat.cpp
 	gui/widgets/TimeDisplayWidget.cpp
 	gui/widgets/ToolButton.cpp
+	gui/widgets/WorkingStateStatusWidget.cpp
 
 	PARENT_SCOPE
 )

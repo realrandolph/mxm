@@ -73,6 +73,7 @@ set(MXM_SRCS
 	core/ProjectRenderer.cpp
 	core/ProjectSchema.cpp
 	core/ProjectVersion.cpp
+	core/ProjectWorkingState.cpp
 	core/RemotePlugin.cpp
 	core/RenderManager.cpp
 	core/RingBuffer.cpp

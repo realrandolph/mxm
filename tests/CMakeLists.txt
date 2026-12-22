@@ -27,6 +27,7 @@ set(MXM_TESTS
 	src/core/ProjectAssetServiceTest.cpp
 	src/core/ProjectSchemaTest.cpp
 	src/core/ProjectVersionTest.cpp
+	src/core/ProjectWorkingStateTest.cpp
 	src/core/RecordingSessionTest.cpp
 	src/core/RelativePathsTest.cpp
 	src/core/SampleBufferTest.cpp

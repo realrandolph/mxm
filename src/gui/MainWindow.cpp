@@ -31,6 +31,8 @@
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QCoreApplication>
+#include <QDateTime>
+#include <QFile>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QKeySequence>
@@ -75,6 +77,7 @@
 #include "ProjectJournal.h"
 #include "ProjectNotes.h"
 #include "ProjectRenderer.h"
+#include "ProjectWorkingState.h"
 #include "RecentProjectsMenu.h"
 #include "RemotePluginBase.h"
 #include "SetupDialog.h"
@@ -87,6 +90,7 @@
 #include "ToolPlugin.h"
 #include "UiTheme.h"
 #include "VersionedSaveDialog.h"
+#include "WorkingStateStatusWidget.h"
 
 #include "mxmversion.h"
 
@@ -165,6 +169,7 @@ MainWindow::MainWindow() :
 	m_autoSaveTimer( this ),
 	m_viewMenu( nullptr ),
 	m_metronomeToggle( 0 ),
+	m_workingState(new ProjectWorkingState(this)),
 	m_session( SessionState::Normal )
 {
 	setAttribute( Qt::WA_DeleteOnClose );
@@ -359,6 +364,14 @@ void MainWindow::finalize()
 	addAction(project_menu, "project_save", tr("Save as New &Version"), &MainWindow::saveProjectAsNewVersion,
 		keySequence(Qt::CTRL, Qt::ALT, Qt::Key_S));
 	addAction(project_menu, "project_save", tr("Save as default template"), &MainWindow::saveProjectAsDefaultTemplate);
+	QAction* revertAction = addAction(
+		project_menu,
+		"restore",
+		tr("&Revert to Saved Project..."),
+		&MainWindow::onRevertToSavedProject);
+	revertAction->setToolTip(tr("Discard unpublished changes since the last save and reload the saved project."));
+	revertAction->setStatusTip(tr("Discard unpublished changes since the last save and reload the saved project."));
+	revertAction->setProperty("accessibleName", tr("Revert to Saved Project"));
 	project_menu->addSeparator();
 	addAction(project_menu, "project_import", tr("Import..."), &MainWindow::onImportProject);
 	addAction(project_menu, "project_export", tr("E&xport..."), &MainWindow::onExportProject,
@@ -498,6 +511,10 @@ void MainWindow::finalize()
 	{
 		connect( subWindow, SIGNAL(windowStateChanged(Qt::WindowStates,Qt::WindowStates)), this, SLOT(resetWindowTitle()));
 	}
+
+	m_workingStateWidget = new WorkingStateStatusWidget(m_workingState, this);
+	statusBar()->addPermanentWidget(m_workingStateWidget);
+	syncWorkingStateForProject(Engine::getSong()->projectFileName());
 }
 
 
@@ -839,6 +856,7 @@ void MainWindow::createNewProject()
 	{
 		Engine::getSong()->createNewProject();
 		resetDefaultWorkspaceLayout();
+		syncWorkingStateForProject({});
 	}
 }
 
@@ -861,6 +879,7 @@ void MainWindow::openProject()
 			song->stop();
 			setCursor( Qt::WaitCursor );
 			song->loadProject( ofd.selectedFiles()[0] );
+			syncWorkingStateForProject(ofd.selectedFiles()[0]);
 			setCursor( Qt::ArrowCursor );
 		}
 	}
@@ -1680,6 +1699,7 @@ void MainWindow::handleSaveResult(QString const & filename, bool songSavedSucces
 		TextFloat::displayMessage( tr( "Project saved" ), tr( "The project %1 is now saved.").arg( filename ),
 				embed::getIconPixmap( "project_save", 24, 24 ), 2000 );
 		ConfigManager::inst()->addRecentlyOpenedProject(filename);
+		updateWorkingStateFromDiskBaseline(filename);
 		resetWindowTitle();
 	}
 	else
@@ -1721,6 +1741,85 @@ void MainWindow::onProjectPortability()
 {
 	ProjectPortabilityDialog dialog(this);
 	dialog.exec();
+}
+
+void MainWindow::syncWorkingStateForProject(const QString& projectFilePath)
+{
+	if (!m_workingState) { return; }
+	const QString storePath = ProjectWorkingState::storePathForProject(projectFilePath);
+	QString err;
+	if (!m_workingState->open(storePath, projectFilePath, &err))
+	{
+		statusBar()->showMessage(err, 8000);
+		return;
+	}
+	if (!projectFilePath.isEmpty())
+	{
+		updateWorkingStateFromDiskBaseline(projectFilePath);
+	}
+}
+
+void MainWindow::updateWorkingStateFromDiskBaseline(const QString& projectFilePath)
+{
+	if (!m_workingState || !m_workingState->isOpen() || projectFilePath.isEmpty()) { return; }
+	QFile file(projectFilePath);
+	if (!file.open(QIODevice::ReadOnly)) { return; }
+	QByteArray data = file.readAll();
+	file.close();
+	if (projectFilePath.endsWith(QStringLiteral(".mmpz"), Qt::CaseInsensitive))
+	{
+		const QByteArray decompressed = qUncompress(data);
+		if (!decompressed.isEmpty()) { data = decompressed; }
+	}
+	const QFileInfo info(projectFilePath);
+	m_workingState->setSavedBaseline(
+		data,
+		info.absoluteFilePath(),
+		info.exists() ? info.lastModified().toMSecsSinceEpoch() : 0);
+}
+
+void MainWindow::onRevertToSavedProject()
+{
+	Song* song = Engine::getSong();
+	const QString projectPath = song->projectFileName();
+	if (projectPath.isEmpty() || !QFileInfo::exists(projectPath))
+	{
+		QMessageBox::information(this,
+			tr("Revert to Saved Project"),
+			tr("This project has not been saved to a file yet, so there is no saved version to revert to."));
+		return;
+	}
+
+	const auto answer = QMessageBox::warning(
+		this,
+		tr("Revert to Saved Project?"),
+		tr("This will discard all unpublished changes made since the last save and reload \"%1\".\n\n"
+		   "Recorded audio files remain on disk, and separate project versions or backup files are not deleted.\n\n"
+		   "Do you want to revert to the saved project?")
+			.arg(QFileInfo(projectPath).fileName()),
+		QMessageBox::Yes | QMessageBox::Cancel,
+		QMessageBox::Cancel);
+
+	if (answer != QMessageBox::Yes)
+	{
+		return;
+	}
+
+	if (m_workingState && m_workingState->isOpen())
+	{
+		QString revertErr;
+		if (!m_workingState->revertToSaved(nullptr, &revertErr))
+		{
+			statusBar()->showMessage(revertErr, 8000);
+		}
+	}
+
+	song->stop();
+	setCursor(Qt::WaitCursor);
+	song->loadProject(projectPath);
+	updateWorkingStateFromDiskBaseline(projectPath);
+	setCursor(Qt::ArrowCursor);
+	resetWindowTitle();
 }
 
 void MainWindow::onImportProject()

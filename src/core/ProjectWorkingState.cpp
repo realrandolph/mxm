@@ -1,0 +1,1885 @@
+/*
+ * ProjectWorkingState.cpp - durable SQLite-backed project working-state store
+ *
+ * Copyright (c) 2026 MXM contributors
+ *
+ * This file is part of MXM (Musica ex Machina), a fork of LMMS - https://lmms.io
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public
+ * License along with this program (see COPYING); if not, write to the
+ * Free Software Foundation, Inc., 51 Franklin Street, Fifth Floor,
+ * Boston, MA 02110-1301 USA.
+ */
+
+#include "ProjectWorkingState.h"
+
+#include <chrono>
+#include <map>
+#include <utility>
+
+#include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QDateTime>
+#include <QDir>
+#include <QDomDocument>
+#include <QDomElement>
+#include <QDomNodeList>
+#include <QFile>
+#include <QFileInfo>
+#include <QSet>
+#include <QSqlDatabase>
+#include <QSqlError>
+#include <QSqlQuery>
+#include <QSysInfo>
+#include <QVariant>
+
+#include "ConfigManager.h"
+#include "DataFile.h"
+#include "ProjectSchema.h"
+
+#ifdef Q_OS_UNIX
+#include <cerrno>
+#include <csignal>
+#include <sys/types.h>
+#endif
+
+namespace mxm
+{
+
+namespace
+{
+
+constexpr int kLockHeartbeatStaleMs = 60 * 1000;
+constexpr const char* kDefaultBranch = "main";
+
+std::atomic<quint64> g_connectionCounter{1};
+std::mutex g_activeLocksMutex;
+QSet<QString> g_activeStoreLocks;
+
+qint64 currentTimeMs()
+{
+	return QDateTime::currentMSecsSinceEpoch();
+}
+
+QString normalizeStoreKey(const QString& path)
+{
+	const QFileInfo info(path);
+	const QString canonical = info.canonicalFilePath();
+	return canonical.isEmpty() ? QDir::cleanPath(info.absoluteFilePath()) : canonical;
+}
+
+QString uniqueConnectionName(const char* prefix)
+{
+	const quint64 id = g_connectionCounter.fetch_add(1, std::memory_order_relaxed);
+	return QStringLiteral("%1_%2_%3")
+		.arg(QLatin1String(prefix))
+		.arg(QCoreApplication::applicationPid())
+		.arg(id);
+}
+
+QString sha256Hex(const QByteArray& data)
+{
+	return QString::fromLatin1(QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex());
+}
+
+QByteArray readProjectFileAsXml(const QString& filePath, QString* errorOut = nullptr)
+{
+	QFile file(filePath);
+	if (!file.open(QIODevice::ReadOnly))
+	{
+		if (errorOut)
+		{
+			*errorOut = QObject::tr("Could not read project file %1: %2")
+				.arg(filePath, file.errorString());
+		}
+		return {};
+	}
+
+	QByteArray raw = file.readAll();
+	file.close();
+
+	if (filePath.endsWith(QStringLiteral(".mmpz"), Qt::CaseInsensitive)
+		|| filePath.endsWith(QStringLiteral(".xptz"), Qt::CaseInsensitive))
+	{
+		const QByteArray decompressed = qUncompress(raw);
+		if (!decompressed.isEmpty())
+		{
+			return decompressed;
+		}
+	}
+	return raw;
+}
+
+QString canonicalizeXmlBytes(const QByteArray& xmlBytes, bool* validXmlOut = nullptr)
+{
+	if (xmlBytes.isEmpty())
+	{
+		if (validXmlOut) { *validXmlOut = false; }
+		return {};
+	}
+
+	QDomDocument doc;
+	if (!doc.setContent(xmlBytes))
+	{
+		if (validXmlOut) { *validXmlOut = false; }
+		return {};
+	}
+
+	if (validXmlOut) { *validXmlOut = true; }
+	return ProjectSchema::canonicalizeXml(doc);
+}
+
+QString computeCanonicalSha256(const QByteArray& xmlBytes)
+{
+	bool validXml = false;
+	const QString canonical = canonicalizeXmlBytes(xmlBytes, &validXml);
+	if (validXml)
+	{
+		return sha256Hex(canonical.toUtf8());
+	}
+	return sha256Hex(xmlBytes);
+}
+
+bool isProcessAliveOnThisHost(qint64 pid, const QString& host)
+{
+	if (pid <= 0)
+	{
+		return false;
+	}
+	const QString localHost = QSysInfo::machineHostName();
+	if (!host.isEmpty() && host != localHost)
+	{
+		return true;
+	}
+#ifdef Q_OS_UNIX
+	if (pid == QCoreApplication::applicationPid())
+	{
+		return true;
+	}
+	const int rc = ::kill(static_cast<pid_t>(pid), 0);
+	return rc == 0 || errno == EPERM;
+#else
+	Q_UNUSED(pid);
+	return true;
+#endif
+}
+
+bool configurePragmas(QSqlDatabase& db, QString* errorOut)
+{
+	const char* pragmas[] = {
+		"PRAGMA journal_mode=WAL;",
+		"PRAGMA synchronous=NORMAL;",
+		"PRAGMA busy_timeout=5000;",
+		"PRAGMA foreign_keys=ON;"
+	};
+
+	for (const char* stmt : pragmas)
+	{
+		QSqlQuery q(db);
+		if (!q.exec(QLatin1String(stmt)))
+		{
+			if (errorOut)
+			{
+				*errorOut = QObject::tr("Working-state database configuration failed: %1")
+					.arg(q.lastError().text());
+			}
+			return false;
+		}
+	}
+	return true;
+}
+
+bool ensureSchema(QSqlDatabase& db, QString* errorOut)
+{
+	const char* ddl[] = {
+		"CREATE TABLE IF NOT EXISTS meta ("
+		"  key TEXT PRIMARY KEY,"
+		"  value TEXT NOT NULL"
+		");",
+		"CREATE TABLE IF NOT EXISTS branch_state ("
+		"  branch_name TEXT PRIMARY KEY,"
+		"  committed_seq INTEGER NOT NULL,"
+		"  format_version INTEGER NOT NULL,"
+		"  state_xml BLOB NOT NULL,"
+		"  canonical_sha256 TEXT NOT NULL,"
+		"  asset_manifest_json BLOB,"
+		"  opaque_plugin_summary TEXT,"
+		"  dirty_since_save INTEGER NOT NULL,"
+		"  updated_at_ms INTEGER NOT NULL"
+		");",
+		"CREATE TABLE IF NOT EXISTS instance_lock ("
+		"  lock_id INTEGER PRIMARY KEY CHECK(lock_id = 1),"
+		"  pid INTEGER NOT NULL,"
+		"  host TEXT NOT NULL,"
+		"  acquired_at_ms INTEGER NOT NULL,"
+		"  heartbeat_ms INTEGER NOT NULL"
+		");"
+	};
+
+	for (const char* stmt : ddl)
+	{
+		QSqlQuery q(db);
+		if (!q.exec(QLatin1String(stmt)))
+		{
+			if (errorOut)
+			{
+				*errorOut = QObject::tr("Could not initialize working-state tables: %1")
+					.arg(q.lastError().text());
+			}
+			return false;
+		}
+	}
+	return true;
+}
+
+bool writeMeta(QSqlDatabase& db, const QString& key, const QString& value, QString* errorOut = nullptr)
+{
+	QSqlQuery q(db);
+	q.prepare(QStringLiteral(
+		"INSERT INTO meta (key, value) VALUES (:k, :v) "
+		"ON CONFLICT(key) DO UPDATE SET value = excluded.value;"));
+	q.bindValue(QStringLiteral(":k"), key);
+	q.bindValue(QStringLiteral(":v"), value);
+	if (!q.exec())
+	{
+		if (errorOut)
+		{
+			*errorOut = q.lastError().text();
+		}
+		return false;
+	}
+	return true;
+}
+
+QString readMeta(QSqlDatabase& db, const QString& key, const QString& fallback = {})
+{
+	QSqlQuery q(db);
+	q.prepare(QStringLiteral("SELECT value FROM meta WHERE key = :k;"));
+	q.bindValue(QStringLiteral(":k"), key);
+	if (q.exec() && q.next())
+	{
+		return q.value(0).toString();
+	}
+	return fallback;
+}
+
+bool quarantineCorruptDatabase(const QString& dbPath, QString* quarantinePathOut)
+{
+	const QString stamp = QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyyMMdd-hhmmss"));
+	QString target = dbPath + QStringLiteral(".corrupt-") + stamp;
+	int suffix = 1;
+	while (QFileInfo::exists(target))
+	{
+		target = dbPath + QStringLiteral(".corrupt-") + stamp + QStringLiteral("-%1").arg(suffix++);
+	}
+
+	if (!QFile::rename(dbPath, target))
+	{
+		return false;
+	}
+
+	// Best-effort quarantine of SQLite sidecar files.
+	for (const char* ext : { "-wal", "-shm" })
+	{
+		const QString sidecar = dbPath + QLatin1String(ext);
+		if (QFileInfo::exists(sidecar))
+		{
+			QFile::rename(sidecar, target + QLatin1String(ext));
+		}
+	}
+
+	if (quarantinePathOut)
+	{
+		*quarantinePathOut = target;
+	}
+	return true;
+}
+
+QString elementCanonicalXml(const QDomElement& el)
+{
+	if (el.isNull())
+	{
+		return {};
+	}
+	QDomDocument wrapper;
+	wrapper.appendChild(wrapper.importNode(el, true));
+	return ProjectSchema::canonicalizeXml(wrapper);
+}
+
+QString trackIdentityKey(const QDomElement& trackEl, int occurrenceIndex)
+{
+	const QString type = trackEl.attribute(QStringLiteral("type"));
+	const QString name = trackEl.attribute(QStringLiteral("name"));
+	return QStringLiteral("%1|%2|%3").arg(type, name).arg(occurrenceIndex);
+}
+
+std::map<QString, QString> extractTrackMap(const QDomDocument& doc)
+{
+	std::map<QString, QString> tracks;
+	std::map<QString, int> seenCounts;
+	const QDomNodeList nodes = doc.elementsByTagName(QStringLiteral("track"));
+	for (int i = 0; i < nodes.count(); ++i)
+	{
+		const QDomElement el = nodes.at(i).toElement();
+		if (el.isNull())
+		{
+			continue;
+		}
+		const QString baseKey = el.attribute(QStringLiteral("type")) + QLatin1Char('|')
+			+ el.attribute(QStringLiteral("name"));
+		const int count = seenCounts[baseKey]++;
+		tracks.emplace(trackIdentityKey(el, count), elementCanonicalXml(el));
+	}
+	return tracks;
+}
+
+std::map<QString, int> extractElementCounts(const QDomDocument& doc, const QStringList& tagNames)
+{
+	std::map<QString, int> counts;
+	for (const QString& tag : tagNames)
+	{
+		counts[tag] = doc.elementsByTagName(tag).count();
+	}
+	return counts;
+}
+
+void collectOpaqueElements(const QDomElement& el, QStringList& out)
+{
+	if (ProjectSchema::isOpaqueExtensionElement(el.tagName()))
+	{
+		out.push_back(elementCanonicalXml(el));
+		return;
+	}
+	for (QDomElement child = el.firstChildElement(); !child.isNull(); child = child.nextSiblingElement())
+	{
+		collectOpaqueElements(child, out);
+	}
+}
+
+QStringList extractOpaquePluginFingerprints(const QDomDocument& doc)
+{
+	QStringList out;
+	const QDomElement root = doc.documentElement();
+	if (!root.isNull())
+	{
+		collectOpaqueElements(root, out);
+	}
+	out.sort();
+	return out;
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// EditBoundaryTracker
+// ---------------------------------------------------------------------------
+
+EditBoundaryTracker::EditBoundaryTracker(int idleSettleMs, int longGestureCheckpointMs)
+	: m_idleSettleMs(qMax(1, idleSettleMs))
+	, m_longGestureCheckpointMs(qMax(1, longGestureCheckpointMs))
+{
+}
+
+qint64 EditBoundaryTracker::resolveNow(qint64 nowMs)
+{
+	return nowMs >= 0 ? nowMs : currentTimeMs();
+}
+
+void EditBoundaryTracker::beginGesture(qint64 nowMs)
+{
+	const qint64 t = resolveNow(nowMs);
+	if (m_gestureDepth == 0)
+	{
+		m_gestureStartMs = t;
+		m_lastCheckpointMs = t;
+	}
+	++m_gestureDepth;
+	m_hasPendingEdit = true;
+	m_lastEditMs = t;
+}
+
+bool EditBoundaryTracker::endGesture(qint64 nowMs)
+{
+	const qint64 t = resolveNow(nowMs);
+	if (m_gestureDepth <= 0)
+	{
+		return false;
+	}
+	--m_gestureDepth;
+	m_lastEditMs = t;
+	m_hasPendingEdit = true;
+	return m_gestureDepth == 0;
+}
+
+void EditBoundaryTracker::recordContinuousEdit(qint64 nowMs)
+{
+	const qint64 t = resolveNow(nowMs);
+	if (!m_hasPendingEdit)
+	{
+		m_gestureStartMs = t;
+		if (m_lastCheckpointMs == 0)
+		{
+			m_lastCheckpointMs = t;
+		}
+	}
+	m_hasPendingEdit = true;
+	m_lastEditMs = t;
+}
+
+bool EditBoundaryTracker::shouldCheckpoint(qint64 nowMs) const
+{
+	if (!m_hasPendingEdit)
+	{
+		return false;
+	}
+	const qint64 t = resolveNow(nowMs);
+	if (m_gestureDepth > 0)
+	{
+		return (t - m_lastCheckpointMs) >= m_longGestureCheckpointMs;
+	}
+	return (t - m_lastEditMs) >= m_idleSettleMs;
+}
+
+void EditBoundaryTracker::markCheckpointed(qint64 nowMs)
+{
+	const qint64 t = resolveNow(nowMs);
+	m_lastCheckpointMs = t;
+	if (m_gestureDepth == 0)
+	{
+		m_hasPendingEdit = false;
+	}
+	else
+	{
+		m_hasPendingEdit = true;
+	}
+}
+
+void EditBoundaryTracker::reset()
+{
+	m_gestureDepth = 0;
+	m_hasPendingEdit = false;
+	m_lastEditMs = 0;
+	m_lastCheckpointMs = 0;
+	m_gestureStartMs = 0;
+}
+
+// ---------------------------------------------------------------------------
+// ProjectWorkingState
+// ---------------------------------------------------------------------------
+
+ProjectWorkingState::ProjectWorkingState(QObject* parent)
+	: QObject(parent)
+{
+	qRegisterMetaType<mxm::WorkingStateStatus>();
+}
+
+ProjectWorkingState::~ProjectWorkingState()
+{
+	close();
+}
+
+QString ProjectWorkingState::defaultStoreDirectory()
+{
+	return QDir::cleanPath(ConfigManager::inst()->workingDir() + QStringLiteral("working-state"));
+}
+
+QString ProjectWorkingState::storePathForProject(const QString& canonicalProjectPath, const QString& storeDir)
+{
+	const QString baseDir = storeDir.isEmpty() ? defaultStoreDirectory() : storeDir;
+	const QString key = canonicalProjectPath.isEmpty()
+		? QStringLiteral("untitled")
+		: normalizeStoreKey(canonicalProjectPath);
+	const QString hash = sha256Hex(key.toUtf8()).left(24);
+	return QDir(baseDir).filePath(QStringLiteral("project-%1.sqlite").arg(hash));
+}
+
+bool ProjectWorkingState::open(const QString& storeFilePath,
+	const QString& canonicalProjectPath,
+	QString* errorOut,
+	bool forceTakeLock)
+{
+	close();
+
+	if (storeFilePath.isEmpty())
+	{
+		if (errorOut)
+		{
+			*errorOut = tr("Working-state file path is empty.");
+		}
+		return false;
+	}
+
+	const QFileInfo storeInfo(storeFilePath);
+	QDir parentDir = storeInfo.absoluteDir();
+	if (!parentDir.exists() && !parentDir.mkpath(QStringLiteral(".")))
+	{
+		const QString msg = tr("Could not create working-state folder %1.").arg(parentDir.absolutePath());
+		if (errorOut) { *errorOut = msg; }
+		{
+			std::lock_guard<std::mutex> lock(m_mutex);
+			m_durability = DurabilityState::Error;
+			m_lastError = msg;
+		}
+		emitStatusSnapshot();
+		return false;
+	}
+
+	const QString lockKey = normalizeStoreKey(storeFilePath);
+	bool acquiredInProcessLock = false;
+	{
+		std::lock_guard<std::mutex> procLock(g_activeLocksMutex);
+		if (g_activeStoreLocks.contains(lockKey) && !forceTakeLock)
+		{
+			const QString msg = tr("This project working state is already open in another session.");
+			if (errorOut) { *errorOut = msg; }
+			{
+				std::lock_guard<std::mutex> lock(m_mutex);
+				m_durability = DurabilityState::Conflict;
+				m_lastError = msg;
+			}
+			emitStatusSnapshot();
+			return false;
+		}
+		g_activeStoreLocks.insert(lockKey);
+		acquiredInProcessLock = true;
+	}
+
+	auto rollbackProcessLock = [&]() {
+		if (acquiredInProcessLock)
+		{
+			std::lock_guard<std::mutex> procLock(g_activeLocksMutex);
+			g_activeStoreLocks.remove(lockKey);
+			acquiredInProcessLock = false;
+		}
+	};
+
+	const bool fileExisted = QFileInfo::exists(storeFilePath);
+	const qint64 now = currentTimeMs();
+	const qint64 pid = QCoreApplication::applicationPid();
+	const QString host = QSysInfo::machineHostName();
+
+	QString loadedBranch = QString::fromLatin1(kDefaultBranch);
+	QString loadedBaselinePath = canonicalProjectPath;
+	QByteArray loadedBaselineXml;
+	QString loadedBaselineSha;
+	qint64 loadedBaselineMtime = 0;
+	QByteArray loadedWorkingXml;
+	QString loadedOpaqueSummary;
+	quint64 loadedCommittedSeq = 0;
+	bool loadedDirty = false;
+	qint64 loadedUpdatedAt = 0;
+
+	// Validate integrity (if existing), initialize schema, and acquire instance_lock.
+	{
+		const QString initConn = uniqueConnectionName("mxm_ws_init");
+		bool ok = true;
+		QString err;
+		bool needsQuarantine = false;
+
+		{
+			QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), initConn);
+			db.setDatabaseName(storeFilePath);
+			if (!db.open())
+			{
+				ok = false;
+				needsQuarantine = fileExisted;
+				err = tr("Could not open working-state database: %1").arg(db.lastError().text());
+			}
+			else if (fileExisted)
+			{
+				QSqlQuery check(db);
+				if (!check.exec(QStringLiteral("PRAGMA quick_check;")) || !check.next()
+					|| check.value(0).toString().compare(QStringLiteral("ok"), Qt::CaseInsensitive) != 0)
+				{
+					ok = false;
+					needsQuarantine = true;
+					err = tr("Working-state database failed integrity check.");
+				}
+			}
+
+			if (ok && !configurePragmas(db, &err))
+			{
+				ok = false;
+			}
+			if (ok && !ensureSchema(db, &err))
+			{
+				ok = false;
+			}
+
+			if (ok)
+			{
+				QSqlQuery lockQuery(db);
+				if (lockQuery.exec(QStringLiteral(
+						"SELECT pid, host, heartbeat_ms FROM instance_lock WHERE lock_id = 1;"))
+					&& lockQuery.next())
+				{
+					const qint64 holderPid = lockQuery.value(0).toLongLong();
+					const QString holderHost = lockQuery.value(1).toString();
+					const qint64 heartbeat = lockQuery.value(2).toLongLong();
+					const bool differentOwner = (holderPid != pid || holderHost != host);
+					const bool aliveOrFresh = ((now - heartbeat) < kLockHeartbeatStaleMs)
+						|| isProcessAliveOnThisHost(holderPid, holderHost);
+					if (differentOwner && aliveOrFresh && !forceTakeLock)
+					{
+						ok = false;
+						err = tr("This project working state is locked by another running session (PID %1 on %2).")
+							.arg(holderPid)
+							.arg(holderHost.isEmpty() ? tr("local host") : holderHost);
+					}
+				}
+			}
+
+			if (ok)
+			{
+				QSqlQuery setLock(db);
+				setLock.prepare(QStringLiteral(
+					"INSERT INTO instance_lock (lock_id, pid, host, acquired_at_ms, heartbeat_ms) "
+					"VALUES (1, :pid, :host, :acq, :hb) "
+					"ON CONFLICT(lock_id) DO UPDATE SET pid = excluded.pid, host = excluded.host, "
+					"acquired_at_ms = excluded.acquired_at_ms, heartbeat_ms = excluded.heartbeat_ms;"));
+				setLock.bindValue(QStringLiteral(":pid"), pid);
+				setLock.bindValue(QStringLiteral(":host"), host);
+				setLock.bindValue(QStringLiteral(":acq"), now);
+				setLock.bindValue(QStringLiteral(":hb"), now);
+				if (!setLock.exec())
+				{
+					ok = false;
+					err = tr("Could not acquire working-state lock: %1").arg(setLock.lastError().text());
+				}
+			}
+
+			if (ok)
+			{
+				loadedBranch = readMeta(db, QStringLiteral("active_branch"), QString::fromLatin1(kDefaultBranch));
+				if (loadedBranch.isEmpty())
+				{
+					loadedBranch = QString::fromLatin1(kDefaultBranch);
+				}
+				writeMeta(db, QStringLiteral("active_branch"), loadedBranch);
+
+				if (!canonicalProjectPath.isEmpty())
+				{
+					writeMeta(db, QStringLiteral("canonical_project_path"), canonicalProjectPath);
+					loadedBaselinePath = canonicalProjectPath;
+				}
+				else
+				{
+					loadedBaselinePath = readMeta(db, QStringLiteral("canonical_project_path"));
+				}
+
+				const QString savedXmlB64 = readMeta(db, QStringLiteral("saved_baseline_xml_b64"));
+				if (!savedXmlB64.isEmpty())
+				{
+					loadedBaselineXml = QByteArray::fromBase64(savedXmlB64.toLatin1());
+				}
+				loadedBaselineSha = readMeta(db, QStringLiteral("saved_baseline_sha256"));
+				loadedBaselineMtime = readMeta(db, QStringLiteral("saved_baseline_mtime_ms")).toLongLong();
+
+				QSqlQuery branchQuery(db);
+				branchQuery.prepare(QStringLiteral(
+					"SELECT committed_seq, state_xml, opaque_plugin_summary, dirty_since_save, updated_at_ms "
+					"FROM branch_state WHERE branch_name = :b;"));
+				branchQuery.bindValue(QStringLiteral(":b"), loadedBranch);
+				if (branchQuery.exec() && branchQuery.next())
+				{
+					loadedCommittedSeq = branchQuery.value(0).toULongLong();
+					loadedWorkingXml = branchQuery.value(1).toByteArray();
+					loadedOpaqueSummary = branchQuery.value(2).toString();
+					loadedDirty = branchQuery.value(3).toInt() != 0;
+					loadedUpdatedAt = branchQuery.value(4).toLongLong();
+				}
+			}
+
+			db.close();
+		}
+		QSqlDatabase::removeDatabase(initConn);
+
+		if (!ok)
+		{
+			if (needsQuarantine)
+			{
+				QString quarantinedPath;
+				if (quarantineCorruptDatabase(storeFilePath, &quarantinedPath))
+				{
+					err = tr("Working-state database was damaged and moved to %1 for recovery.")
+						.arg(quarantinedPath);
+				}
+			}
+			rollbackProcessLock();
+			if (errorOut) { *errorOut = err; }
+			{
+				std::lock_guard<std::mutex> lock(m_mutex);
+				m_durability = needsQuarantine ? DurabilityState::Error : DurabilityState::Conflict;
+				m_lastError = err;
+			}
+			emitStatusSnapshot();
+			return false;
+		}
+	}
+
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		m_storeFilePath = storeFilePath;
+		m_storeDir = parentDir.absolutePath();
+		m_canonicalProjectPath = canonicalProjectPath.isEmpty() ? loadedBaselinePath : canonicalProjectPath;
+		m_activeBranch = loadedBranch;
+		m_savedBaselinePath = loadedBaselinePath;
+		m_savedBaselineXml = loadedBaselineXml;
+		m_savedBaselineSha256 = loadedBaselineSha;
+		m_savedBaselineMtimeMs = loadedBaselineMtime;
+		m_latestWorkingXml = loadedWorkingXml;
+		m_latestOpaqueSummary = loadedOpaqueSummary;
+		m_latestQueuedSeq = loadedCommittedSeq;
+		m_latestCommittedSeq = loadedCommittedSeq;
+		m_lastCommittedAtMs = loadedUpdatedAt;
+		m_differsFromSaved = loadedDirty;
+		m_lastError.clear();
+		m_durability = loadedCommittedSeq > 0 ? DurabilityState::Committed : DurabilityState::Idle;
+		m_stopRequested = false;
+		m_open = true;
+		m_holdsProcessLock = true;
+		m_queue.clear();
+	}
+
+	const QString workerConn = uniqueConnectionName("mxm_ws_worker");
+	m_worker = std::thread(&ProjectWorkingState::workerLoop, this, storeFilePath, workerConn);
+	emitStatusSnapshot();
+	return true;
+}
+
+void ProjectWorkingState::close()
+{
+	std::thread workerToJoin;
+	bool releaseLock = false;
+	QString lockKey;
+	QString dbPath;
+
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		if (!m_open && !m_worker.joinable())
+		{
+			return;
+		}
+		m_stopRequested = true;
+		lockKey = normalizeStoreKey(m_storeFilePath);
+		dbPath = m_storeFilePath;
+		releaseLock = m_holdsProcessLock;
+		m_holdsProcessLock = false;
+		m_open = false;
+		workerToJoin = std::move(m_worker);
+	}
+	m_cv.notify_all();
+
+	if (workerToJoin.joinable())
+	{
+		workerToJoin.join();
+	}
+
+	if (!dbPath.isEmpty() && releaseLock)
+	{
+		const QString unlockConn = uniqueConnectionName("mxm_ws_unlock");
+		{
+			QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), unlockConn);
+			db.setDatabaseName(dbPath);
+			if (db.open())
+			{
+				QSqlQuery q(db);
+				q.prepare(QStringLiteral("DELETE FROM instance_lock WHERE lock_id = 1 AND pid = :pid;"));
+				q.bindValue(QStringLiteral(":pid"), QCoreApplication::applicationPid());
+				q.exec();
+				db.close();
+			}
+		}
+		QSqlDatabase::removeDatabase(unlockConn);
+
+		std::lock_guard<std::mutex> procLock(g_activeLocksMutex);
+		g_activeStoreLocks.remove(lockKey);
+	}
+
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		m_queue.clear();
+		m_durability = DurabilityState::Closed;
+	}
+	emitStatusSnapshot();
+}
+
+bool ProjectWorkingState::isOpen() const
+{
+	std::lock_guard<std::mutex> lock(m_mutex);
+	return m_open;
+}
+
+QString ProjectWorkingState::storeFilePath() const
+{
+	std::lock_guard<std::mutex> lock(m_mutex);
+	return m_storeFilePath;
+}
+
+QString ProjectWorkingState::canonicalProjectPath() const
+{
+	std::lock_guard<std::mutex> lock(m_mutex);
+	return m_canonicalProjectPath;
+}
+
+QString ProjectWorkingState::activeBranch() const
+{
+	std::lock_guard<std::mutex> lock(m_mutex);
+	return m_activeBranch;
+}
+
+quint64 ProjectWorkingState::enqueueStateUpdate(const QByteArray& projectXml,
+	const QByteArray& assetManifestJson,
+	const QString& opaqueSummary)
+{
+	quint64 seq = 0;
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		if (!m_open)
+		{
+			return 0;
+		}
+
+		seq = ++m_latestQueuedSeq;
+		const QString branch = m_activeBranch;
+		const QString incomingSha = computeCanonicalSha256(projectXml);
+		const bool differs = m_savedBaselineSha256.isEmpty() ? true : (incomingSha != m_savedBaselineSha256);
+
+		// Coalesce an older queued full-state update for the same branch so burst edits stay bounded.
+		bool coalesced = false;
+		if (m_queue.size() >= MAX_PENDING_OPS || !m_queue.empty())
+		{
+			for (auto it = m_queue.rbegin(); it != m_queue.rend(); ++it)
+			{
+				if (it->kind == PendingOp::Kind::StateUpdate && it->branchName == branch)
+				{
+					it->seq = seq;
+					it->payloadXml = projectXml;
+					it->assetManifestJson = assetManifestJson;
+					it->opaqueSummary = opaqueSummary;
+					it->timestampMs = currentTimeMs();
+					it->dirtySinceSave = differs;
+					coalesced = true;
+					break;
+				}
+			}
+		}
+
+		if (!coalesced)
+		{
+			PendingOp op;
+			op.kind = PendingOp::Kind::StateUpdate;
+			op.seq = seq;
+			op.branchName = branch;
+			op.payloadXml = projectXml;
+			op.assetManifestJson = assetManifestJson;
+			op.opaqueSummary = opaqueSummary;
+			op.timestampMs = currentTimeMs();
+			op.dirtySinceSave = differs;
+			m_queue.push_back(std::move(op));
+		}
+
+		m_latestWorkingXml = projectXml;
+		m_latestOpaqueSummary = opaqueSummary;
+		m_differsFromSaved = differs;
+		m_durability = m_queue.size() > LAGGING_QUEUE_THRESHOLD
+			? DurabilityState::Lagging
+			: DurabilityState::Pending;
+	}
+	m_cv.notify_one();
+	emitStatusSnapshot();
+	return seq;
+}
+
+bool ProjectWorkingState::waitForSequence(quint64 seq, int timeoutMs)
+{
+	if (seq == 0)
+	{
+		return true;
+	}
+
+	std::unique_lock<std::mutex> lock(m_mutex);
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(qMax(1, timeoutMs));
+	const bool done = m_cv.wait_until(lock, deadline, [&]() {
+		return m_latestCommittedSeq >= seq
+			|| m_durability == DurabilityState::Error
+			|| (!m_open && m_queue.empty());
+	});
+	return done && m_latestCommittedSeq >= seq && m_durability != DurabilityState::Error;
+}
+
+bool ProjectWorkingState::flush(int timeoutMs)
+{
+	quint64 targetSeq = 0;
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		targetSeq = m_latestQueuedSeq;
+	}
+	return waitForSequence(targetSeq, timeoutMs);
+}
+
+WorkingStateStatus ProjectWorkingState::status() const
+{
+	std::lock_guard<std::mutex> lock(m_mutex);
+	WorkingStateStatus st;
+	st.durability = m_durability;
+	st.differsFromSaved = m_differsFromSaved;
+	st.latestQueuedSeq = m_latestQueuedSeq;
+	st.latestCommittedSeq = m_latestCommittedSeq;
+	st.activeBranch = m_activeBranch;
+	st.lastError = m_lastError;
+	st.lastCommittedAtMs = m_lastCommittedAtMs;
+	return st;
+}
+
+std::optional<BranchSnapshot> ProjectWorkingState::readBranchSnapshot(const QString& branchName) const
+{
+	QString dbPath;
+	QString targetBranch;
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		if (m_storeFilePath.isEmpty())
+		{
+			return std::nullopt;
+		}
+		dbPath = m_storeFilePath;
+		targetBranch = branchName.isEmpty() ? m_activeBranch : branchName;
+	}
+
+	std::optional<BranchSnapshot> result;
+	const QString conn = uniqueConnectionName("mxm_ws_read");
+	{
+		QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), conn);
+		db.setDatabaseName(dbPath);
+		if (db.open())
+		{
+			configurePragmas(db, nullptr);
+			QSqlQuery q(db);
+			q.prepare(QStringLiteral(
+				"SELECT branch_name, committed_seq, format_version, state_xml, canonical_sha256, "
+				"asset_manifest_json, opaque_plugin_summary, dirty_since_save, updated_at_ms "
+				"FROM branch_state WHERE branch_name = :b;"));
+			q.bindValue(QStringLiteral(":b"), targetBranch);
+			if (q.exec() && q.next())
+			{
+				BranchSnapshot snap;
+				snap.branchName = q.value(0).toString();
+				snap.committedSeq = q.value(1).toULongLong();
+				snap.formatVersion = q.value(2).toUInt();
+				snap.stateXml = q.value(3).toByteArray();
+				snap.canonicalSha256 = q.value(4).toString();
+				snap.assetManifestJson = q.value(5).toByteArray();
+				snap.opaquePluginSummary = q.value(6).toString();
+				snap.dirtySinceSave = q.value(7).toInt() != 0;
+				snap.updatedAtMs = q.value(8).toLongLong();
+				result = snap;
+			}
+			db.close();
+		}
+	}
+	QSqlDatabase::removeDatabase(conn);
+	return result;
+}
+
+bool ProjectWorkingState::setSavedBaseline(const QByteArray& canonicalProjectXml,
+	const QString& canonicalFilePath,
+	qint64 fileMtimeMs)
+{
+	quint64 seq = 0;
+	const QString sha = computeCanonicalSha256(canonicalProjectXml);
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		if (!m_open)
+		{
+			return false;
+		}
+		seq = ++m_latestQueuedSeq;
+		m_savedBaselineXml = canonicalProjectXml;
+		m_savedBaselineSha256 = sha;
+		m_savedBaselinePath = canonicalFilePath;
+		m_savedBaselineMtimeMs = fileMtimeMs;
+		if (!canonicalFilePath.isEmpty())
+		{
+			m_canonicalProjectPath = canonicalFilePath;
+		}
+
+		// Determine if current working XML still differs from the new baseline.
+		if (m_latestWorkingXml.isEmpty())
+		{
+			m_differsFromSaved = false;
+		}
+		else
+		{
+			m_differsFromSaved = (computeCanonicalSha256(m_latestWorkingXml) != sha);
+		}
+
+		PendingOp op;
+		op.kind = PendingOp::Kind::SetBaseline;
+		op.seq = seq;
+		op.branchName = m_activeBranch;
+		op.payloadXml = canonicalProjectXml;
+		op.filePath = canonicalFilePath;
+		op.timestampMs = fileMtimeMs;
+		op.dirtySinceSave = m_differsFromSaved;
+		m_queue.push_back(std::move(op));
+		m_durability = DurabilityState::Pending;
+	}
+	m_cv.notify_one();
+	emitStatusSnapshot();
+	return waitForSequence(seq);
+}
+
+SavePublicationResult ProjectWorkingState::publishToCanonicalFile(const QString& targetFilePath,
+	bool withResources,
+	bool forceOverwriteExternal)
+{
+	SavePublicationResult result;
+
+	if (targetFilePath.isEmpty())
+	{
+		result.errorMessage = tr("No project file path was specified.");
+		return result;
+	}
+
+	quint64 barrierSeq = 0;
+	QString expectedBaselineSha;
+	QByteArray xmlToPublish;
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		if (!m_open)
+		{
+			result.errorMessage = tr("Working-state store is not open.");
+			return result;
+		}
+		barrierSeq = m_latestQueuedSeq;
+		expectedBaselineSha = m_savedBaselineSha256;
+	}
+
+	if (!waitForSequence(barrierSeq))
+	{
+		result.errorMessage = tr("Could not finish saving working state before writing the project file.");
+		return result;
+	}
+
+	if (const auto snap = readBranchSnapshot(); snap.has_value() && !snap->stateXml.isEmpty())
+	{
+		xmlToPublish = snap->stateXml;
+	}
+	else
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		xmlToPublish = !m_latestWorkingXml.isEmpty() ? m_latestWorkingXml : m_savedBaselineXml;
+	}
+
+	if (xmlToPublish.isEmpty())
+	{
+		result.errorMessage = tr("There is no project state available to save.");
+		return result;
+	}
+
+	// Detect external modification on disk before overwriting.
+	if (!forceOverwriteExternal && !expectedBaselineSha.isEmpty() && QFileInfo::exists(targetFilePath))
+	{
+		QString readErr;
+		const QByteArray diskXml = readProjectFileAsXml(targetFilePath, &readErr);
+		if (diskXml.isEmpty() && !readErr.isEmpty())
+		{
+			result.externalConflict = true;
+			result.externalConflictDetail = tr("Could not verify existing project file on disk: %1").arg(readErr);
+			return result;
+		}
+
+		const QString diskSha = computeCanonicalSha256(diskXml);
+		if (diskSha != expectedBaselineSha)
+		{
+			result.externalConflict = true;
+			result.externalConflictDetail = tr(
+				"The project file on disk changed outside this session since it was last saved or opened.");
+			return result;
+		}
+	}
+
+	DataFile dataFile(xmlToPublish);
+	if (dataFile.documentElement().isNull())
+	{
+		result.errorMessage = tr("Current working state could not be converted to a valid project file.");
+		return result;
+	}
+
+	if (!dataFile.writeFile(targetFilePath, withResources))
+	{
+		result.errorMessage = tr("Could not write project file %1.").arg(targetFilePath);
+		return result;
+	}
+
+	const QString resolvedPath = dataFile.nameWithExtension(targetFilePath);
+	const QString backupPath = resolvedPath + QStringLiteral(".bak");
+	if (QFileInfo::exists(backupPath))
+	{
+		result.backupPath = backupPath;
+	}
+
+	const QFileInfo savedInfo(resolvedPath);
+	const qint64 mtimeMs = savedInfo.exists() ? savedInfo.lastModified().toMSecsSinceEpoch() : 0;
+
+	if (!withResources)
+	{
+		setSavedBaseline(xmlToPublish, resolvedPath, mtimeMs);
+	}
+
+	result.success = true;
+	result.publishedSeq = barrierSeq;
+	return result;
+}
+
+bool ProjectWorkingState::switchBranchState(const QString& targetBranch,
+	const QByteArray& fallbackXmlIfMissing,
+	QByteArray* restoredXmlOut,
+	QString* errorOut)
+{
+	if (targetBranch.isEmpty())
+	{
+		if (errorOut)
+		{
+			*errorOut = tr("Target variation name cannot be empty.");
+		}
+		return false;
+	}
+
+	if (!flush())
+	{
+		if (errorOut)
+		{
+			*errorOut = tr("Could not flush current working state before switching variations.");
+		}
+		return false;
+	}
+
+	QString dbPath;
+	quint64 nextSeq = 0;
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		if (!m_open)
+		{
+			if (errorOut)
+			{
+				*errorOut = tr("Working-state store is not open.");
+			}
+			return false;
+		}
+		dbPath = m_storeFilePath;
+		nextSeq = ++m_latestQueuedSeq;
+	}
+
+	// Perform branch switch synchronously on the database after draining the worker queue.
+	QByteArray restoredXml;
+	bool restoredDirty = false;
+	qint64 updatedAt = currentTimeMs();
+	bool ok = true;
+	QString err;
+	const QString conn = uniqueConnectionName("mxm_ws_switch");
+	{
+		QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), conn);
+		db.setDatabaseName(dbPath);
+		if (!db.open())
+		{
+			ok = false;
+			err = db.lastError().text();
+		}
+		else
+		{
+			configurePragmas(db, nullptr);
+			if (!db.transaction())
+			{
+				ok = false;
+				err = db.lastError().text();
+			}
+			else
+			{
+				QSqlQuery sel(db);
+				sel.prepare(QStringLiteral(
+					"SELECT state_xml, dirty_since_save, updated_at_ms "
+					"FROM branch_state WHERE branch_name = :b;"));
+				sel.bindValue(QStringLiteral(":b"), targetBranch);
+				if (sel.exec() && sel.next())
+				{
+					restoredXml = sel.value(0).toByteArray();
+					restoredDirty = sel.value(1).toInt() != 0;
+					updatedAt = sel.value(2).toLongLong();
+				}
+				else
+				{
+					restoredXml = fallbackXmlIfMissing;
+					restoredDirty = false;
+					QSqlQuery ins(db);
+					ins.prepare(QStringLiteral(
+						"INSERT INTO branch_state "
+						"(branch_name, committed_seq, format_version, state_xml, canonical_sha256, "
+						"asset_manifest_json, opaque_plugin_summary, dirty_since_save, updated_at_ms) "
+						"VALUES (:b, :seq, :ver, :xml, :sha, :manifest, :opaque, 0, :ts);"));
+					ins.bindValue(QStringLiteral(":b"), targetBranch);
+					ins.bindValue(QStringLiteral(":seq"), nextSeq);
+					ins.bindValue(QStringLiteral(":ver"), ProjectSchema::formatVersion());
+					ins.bindValue(QStringLiteral(":xml"), restoredXml);
+					ins.bindValue(QStringLiteral(":sha"), computeCanonicalSha256(restoredXml));
+					ins.bindValue(QStringLiteral(":manifest"), QByteArray());
+					ins.bindValue(QStringLiteral(":opaque"), QString());
+					ins.bindValue(QStringLiteral(":ts"), updatedAt);
+					if (!ins.exec())
+					{
+						ok = false;
+						err = ins.lastError().text();
+					}
+				}
+
+				if (ok && !writeMeta(db, QStringLiteral("active_branch"), targetBranch, &err))
+				{
+					ok = false;
+				}
+
+				if (ok)
+				{
+					ok = db.commit();
+					if (!ok) { err = db.lastError().text(); }
+				}
+				else
+				{
+					db.rollback();
+				}
+			}
+			db.close();
+		}
+	}
+	QSqlDatabase::removeDatabase(conn);
+
+	if (!ok)
+	{
+		if (errorOut) { *errorOut = tr("Could not switch working-state variation: %1").arg(err); }
+		return false;
+	}
+
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		m_activeBranch = targetBranch;
+		m_latestWorkingXml = restoredXml;
+		m_differsFromSaved = restoredDirty;
+		m_latestCommittedSeq = qMax(m_latestCommittedSeq, nextSeq);
+		m_lastCommittedAtMs = updatedAt;
+		m_durability = DurabilityState::Committed;
+	}
+
+	if (restoredXmlOut)
+	{
+		*restoredXmlOut = restoredXml;
+	}
+	emitStatusSnapshot();
+	return true;
+}
+
+QStringList ProjectWorkingState::listBranches() const
+{
+	QString dbPath;
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		dbPath = m_storeFilePath;
+	}
+	if (dbPath.isEmpty())
+	{
+		return {};
+	}
+
+	QStringList branches;
+	const QString conn = uniqueConnectionName("mxm_ws_list");
+	{
+		QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), conn);
+		db.setDatabaseName(dbPath);
+		if (db.open())
+		{
+			configurePragmas(db, nullptr);
+			QSqlQuery q(db);
+			if (q.exec(QStringLiteral("SELECT branch_name FROM branch_state ORDER BY branch_name ASC;")))
+			{
+				while (q.next())
+				{
+					branches.push_back(q.value(0).toString());
+				}
+			}
+			db.close();
+		}
+	}
+	QSqlDatabase::removeDatabase(conn);
+	return branches;
+}
+
+NetChangeSummary ProjectWorkingState::computeNetChanges() const
+{
+	NetChangeSummary summary;
+	QByteArray baselineXml;
+	QByteArray workingXml;
+	QString opaqueSummary;
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		baselineXml = m_savedBaselineXml;
+		workingXml = m_latestWorkingXml;
+		opaqueSummary = m_latestOpaqueSummary;
+	}
+
+	if (workingXml.isEmpty() && baselineXml.isEmpty())
+	{
+		return summary;
+	}
+	if (baselineXml.isEmpty())
+	{
+		summary.differsFromSaved = true;
+		summary.highlights.push_back(tr("Project has never been saved to a project file."));
+		if (!opaqueSummary.isEmpty())
+		{
+			summary.opaquePluginChanges = true;
+			summary.highlights.push_back(opaqueSummary);
+		}
+		return summary;
+	}
+
+	QDomDocument baseDoc;
+	QDomDocument workDoc;
+	const bool baseValid = baseDoc.setContent(baselineXml);
+	const bool workValid = workDoc.setContent(workingXml);
+
+	if (!baseValid || !workValid)
+	{
+		if (baselineXml != workingXml)
+		{
+			summary.differsFromSaved = true;
+			summary.highlights.push_back(tr("Project content differs from the last saved file."));
+		}
+		return summary;
+	}
+
+	const QString baseCanon = ProjectSchema::canonicalizeXml(baseDoc);
+	const QString workCanon = ProjectSchema::canonicalizeXml(workDoc);
+	if (baseCanon == workCanon)
+	{
+		summary.differsFromSaved = false;
+		return summary;
+	}
+
+	summary.differsFromSaved = true;
+
+	// Head tempo / time signature comparison.
+	const QDomElement baseHead = baseDoc.documentElement().firstChildElement(QStringLiteral("head"));
+	const QDomElement workHead = workDoc.documentElement().firstChildElement(QStringLiteral("head"));
+	const QStringList headAttrs = {
+		QStringLiteral("bpm"),
+		QStringLiteral("timesig_numerator"),
+		QStringLiteral("timesig_denominator")
+	};
+	for (const QString& attr : headAttrs)
+	{
+		if (baseHead.attribute(attr) != workHead.attribute(attr))
+		{
+			summary.tempoOrTimeSigChanged = true;
+			break;
+		}
+	}
+	if (summary.tempoOrTimeSigChanged)
+	{
+		summary.highlights.push_back(tr("Tempo or time signature changed."));
+	}
+
+	// Track comparison.
+	const auto baseTracks = extractTrackMap(baseDoc);
+	const auto workTracks = extractTrackMap(workDoc);
+	for (const auto& [key, xml] : workTracks)
+	{
+		const auto it = baseTracks.find(key);
+		if (it == baseTracks.end())
+		{
+			++summary.tracksAdded;
+		}
+		else if (it->second != xml)
+		{
+			++summary.tracksModified;
+		}
+	}
+	for (const auto& [key, xml] : baseTracks)
+	{
+		Q_UNUSED(xml);
+		if (workTracks.find(key) == workTracks.end())
+		{
+			++summary.tracksRemoved;
+		}
+	}
+	if (summary.tracksAdded > 0)
+	{
+		summary.highlights.push_back(tr("%1 track(s) added.").arg(summary.tracksAdded));
+	}
+	if (summary.tracksRemoved > 0)
+	{
+		summary.highlights.push_back(tr("%1 track(s) removed.").arg(summary.tracksRemoved));
+	}
+	if (summary.tracksModified > 0)
+	{
+		summary.highlights.push_back(tr("%1 track(s) modified.").arg(summary.tracksModified));
+	}
+
+	// Clip count comparison.
+	const QStringList clipTags = {
+		QStringLiteral("midiclip"),
+		QStringLiteral("sampleclip"),
+		QStringLiteral("patternclip"),
+		QStringLiteral("automationclip")
+	};
+	const auto baseClips = extractElementCounts(baseDoc, clipTags);
+	const auto workClips = extractElementCounts(workDoc, clipTags);
+	for (const QString& tag : clipTags)
+	{
+		const int diff = std::abs(workClips.at(tag) - baseClips.at(tag));
+		summary.clipsChanged += diff;
+	}
+	if (summary.clipsChanged > 0)
+	{
+		summary.highlights.push_back(tr("%1 clip count change(s).").arg(summary.clipsChanged));
+	}
+
+	// Mixer comparison.
+	const QDomElement baseMixer = baseDoc.elementsByTagName(QStringLiteral("mixer")).at(0).toElement();
+	const QDomElement workMixer = workDoc.elementsByTagName(QStringLiteral("mixer")).at(0).toElement();
+	if (elementCanonicalXml(baseMixer) != elementCanonicalXml(workMixer))
+	{
+		summary.mixerChanges = 1;
+		summary.highlights.push_back(tr("Mixer routing or levels changed."));
+	}
+
+	// Opaque plugin state comparison.
+	const QStringList baseOpaque = extractOpaquePluginFingerprints(baseDoc);
+	const QStringList workOpaque = extractOpaquePluginFingerprints(workDoc);
+	if (baseOpaque != workOpaque || !opaqueSummary.isEmpty())
+	{
+		summary.opaquePluginChanges = true;
+		summary.highlights.push_back(opaqueSummary.isEmpty()
+			? tr("Internal plugin state changed (individual parameters cannot be summarized).")
+			: opaqueSummary);
+	}
+
+	if (summary.highlights.isEmpty())
+	{
+		summary.highlights.push_back(tr("Project metadata or settings changed."));
+	}
+	return summary;
+}
+
+bool ProjectWorkingState::revertToSaved(QByteArray* restoredSavedXmlOut, QString* errorOut)
+{
+	quint64 seq = 0;
+	QByteArray baseline;
+	QString branch;
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		if (!m_open)
+		{
+			if (errorOut) { *errorOut = tr("Working-state store is not open."); }
+			return false;
+		}
+		if (m_savedBaselineXml.isEmpty())
+		{
+			if (errorOut) { *errorOut = tr("No saved project version is available to revert to."); }
+			return false;
+		}
+		baseline = m_savedBaselineXml;
+		branch = m_activeBranch;
+		seq = ++m_latestQueuedSeq;
+
+		PendingOp op;
+		op.kind = PendingOp::Kind::RevertToSaved;
+		op.seq = seq;
+		op.branchName = branch;
+		op.payloadXml = baseline;
+		op.timestampMs = currentTimeMs();
+		op.dirtySinceSave = false;
+		m_queue.push_back(std::move(op));
+
+		m_latestWorkingXml = baseline;
+		m_latestOpaqueSummary.clear();
+		m_differsFromSaved = false;
+		m_durability = DurabilityState::Pending;
+	}
+	m_cv.notify_one();
+
+	if (!waitForSequence(seq))
+	{
+		if (errorOut) { *errorOut = tr("Failed to revert working state to the last saved project."); }
+		return false;
+	}
+
+	if (restoredSavedXmlOut)
+	{
+		*restoredSavedXmlOut = baseline;
+	}
+	return true;
+}
+
+bool ProjectWorkingState::reassociateProjectPath(const QString& newCanonicalPath,
+	bool isCopyOrSaveAs,
+	QString* newStorePathOut,
+	QString* errorOut)
+{
+	if (newCanonicalPath.isEmpty())
+	{
+		if (errorOut) { *errorOut = tr("New project file path cannot be empty."); }
+		return false;
+	}
+
+	if (!flush())
+	{
+		if (errorOut) { *errorOut = tr("Could not flush working state before updating project path."); }
+		return false;
+	}
+
+	QString currentStorePath;
+	QString storeDir;
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		currentStorePath = m_storeFilePath;
+		storeDir = m_storeDir;
+	}
+
+	const QString newStorePath = storePathForProject(newCanonicalPath, storeDir);
+	if (newStorePathOut)
+	{
+		*newStorePathOut = newStorePath;
+	}
+
+	if (isCopyOrSaveAs && newStorePath != currentStorePath)
+	{
+		const QFileInfo info(newStorePath);
+		QDir().mkpath(info.absolutePath());
+		if (QFileInfo::exists(newStorePath) && !QFile::remove(newStorePath))
+		{
+			if (errorOut) { *errorOut = tr("Could not replace target working-state file %1.").arg(newStorePath); }
+			return false;
+		}
+		if (!QFile::copy(currentStorePath, newStorePath))
+		{
+			if (errorOut) { *errorOut = tr("Could not copy working state to %1.").arg(newStorePath); }
+			return false;
+		}
+		return open(newStorePath, newCanonicalPath, errorOut);
+	}
+
+	quint64 seq = 0;
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		if (!m_open)
+		{
+			if (errorOut) { *errorOut = tr("Working-state store is not open."); }
+			return false;
+		}
+		m_canonicalProjectPath = newCanonicalPath;
+		m_savedBaselinePath = newCanonicalPath;
+		seq = ++m_latestQueuedSeq;
+
+		PendingOp op;
+		op.kind = PendingOp::Kind::UpdateMeta;
+		op.seq = seq;
+		op.filePath = newCanonicalPath;
+		op.timestampMs = currentTimeMs();
+		m_queue.push_back(std::move(op));
+		m_durability = DurabilityState::Pending;
+	}
+	m_cv.notify_one();
+	return waitForSequence(seq);
+}
+
+bool ProjectWorkingState::hasLegacyRecoveryFile(const QString& recoveryPath)
+{
+	if (recoveryPath.isEmpty())
+	{
+		return false;
+	}
+	const QFileInfo info(recoveryPath);
+	return info.exists() && info.isFile() && info.size() > 0;
+}
+
+bool ProjectWorkingState::importLegacyRecoveryFile(const QString& recoveryPath, QString* errorOut)
+{
+	if (!hasLegacyRecoveryFile(recoveryPath))
+	{
+		if (errorOut)
+		{
+			*errorOut = tr("Recovery file %1 does not exist or is empty.").arg(recoveryPath);
+		}
+		return false;
+	}
+
+	QString readErr;
+	const QByteArray xmlBytes = readProjectFileAsXml(recoveryPath, &readErr);
+	if (xmlBytes.isEmpty())
+	{
+		if (errorOut) { *errorOut = readErr; }
+		return false;
+	}
+
+	QDomDocument doc;
+	if (!doc.setContent(xmlBytes))
+	{
+		if (errorOut)
+		{
+			*errorOut = tr("Recovery file %1 does not contain valid project data.").arg(recoveryPath);
+		}
+		return false;
+	}
+
+	const quint64 seq = enqueueStateUpdate(xmlBytes);
+	if (seq == 0 || !waitForSequence(seq))
+	{
+		if (errorOut)
+		{
+			*errorOut = tr("Could not import recovery file %1 into working state.").arg(recoveryPath);
+		}
+		return false;
+	}
+	return true;
+}
+
+void ProjectWorkingState::workerLoop(QString dbPath, QString connectionName)
+{
+	{
+		QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connectionName);
+		db.setDatabaseName(dbPath);
+		if (!db.open())
+		{
+			{
+				std::lock_guard<std::mutex> lock(m_mutex);
+				m_durability = DurabilityState::Error;
+				m_lastError = tr("Worker could not open working-state database: %1").arg(db.lastError().text());
+			}
+			m_cv.notify_all();
+			emitStatusSnapshot();
+		}
+		else
+		{
+			configurePragmas(db, nullptr);
+			while (true)
+			{
+				PendingOp op;
+				{
+					std::unique_lock<std::mutex> lock(m_mutex);
+					m_cv.wait(lock, [&]() { return m_stopRequested || !m_queue.empty(); });
+					if (m_queue.empty())
+					{
+						if (m_stopRequested)
+						{
+							break;
+						}
+						continue;
+					}
+					op = std::move(m_queue.front());
+					m_queue.pop_front();
+				}
+
+				QString opErr;
+				const bool ok = applyOperationLocked(&db, op, &opErr);
+				{
+					std::lock_guard<std::mutex> lock(m_mutex);
+					if (ok)
+					{
+						m_latestCommittedSeq = qMax(m_latestCommittedSeq, op.seq);
+						m_lastCommittedAtMs = currentTimeMs();
+						if (m_queue.empty())
+						{
+							m_durability = DurabilityState::Committed;
+						}
+						else if (m_queue.size() > LAGGING_QUEUE_THRESHOLD)
+						{
+							m_durability = DurabilityState::Lagging;
+						}
+						else
+						{
+							m_durability = DurabilityState::Pending;
+						}
+						m_lastError.clear();
+					}
+					else
+					{
+						m_durability = DurabilityState::Error;
+						m_lastError = opErr;
+					}
+				}
+				m_cv.notify_all();
+				emitStatusSnapshot();
+			}
+			db.close();
+		}
+	}
+	QSqlDatabase::removeDatabase(connectionName);
+}
+
+bool ProjectWorkingState::applyOperationLocked(void* dbHandle, const PendingOp& op, QString* errorOut)
+{
+	auto* db = static_cast<QSqlDatabase*>(dbHandle);
+	if (!db || !db->isOpen())
+	{
+		if (errorOut) { *errorOut = tr("Working-state database connection is closed."); }
+		return false;
+	}
+
+	const qint64 now = currentTimeMs();
+	if (!db->transaction())
+	{
+		if (errorOut) { *errorOut = db->lastError().text(); }
+		return false;
+	}
+
+	bool ok = true;
+	QString err;
+
+	if (op.kind == PendingOp::Kind::StateUpdate || op.kind == PendingOp::Kind::RevertToSaved)
+	{
+		QSqlQuery q(*db);
+		q.prepare(QStringLiteral(
+			"INSERT INTO branch_state "
+			"(branch_name, committed_seq, format_version, state_xml, canonical_sha256, "
+			"asset_manifest_json, opaque_plugin_summary, dirty_since_save, updated_at_ms) "
+			"VALUES (:b, :seq, :ver, :xml, :sha, :manifest, :opaque, :dirty, :ts) "
+			"ON CONFLICT(branch_name) DO UPDATE SET "
+			"committed_seq = excluded.committed_seq, "
+			"format_version = excluded.format_version, "
+			"state_xml = excluded.state_xml, "
+			"canonical_sha256 = excluded.canonical_sha256, "
+			"asset_manifest_json = excluded.asset_manifest_json, "
+			"opaque_plugin_summary = excluded.opaque_plugin_summary, "
+			"dirty_since_save = excluded.dirty_since_save, "
+			"updated_at_ms = excluded.updated_at_ms;"));
+		q.bindValue(QStringLiteral(":b"), op.branchName);
+		q.bindValue(QStringLiteral(":seq"), op.seq);
+		q.bindValue(QStringLiteral(":ver"), ProjectSchema::formatVersion());
+		q.bindValue(QStringLiteral(":xml"), op.payloadXml);
+		q.bindValue(QStringLiteral(":sha"), computeCanonicalSha256(op.payloadXml));
+		q.bindValue(QStringLiteral(":manifest"), op.assetManifestJson);
+		q.bindValue(QStringLiteral(":opaque"), op.opaqueSummary);
+		q.bindValue(QStringLiteral(":dirty"), op.dirtySinceSave ? 1 : 0);
+		q.bindValue(QStringLiteral(":ts"), op.timestampMs > 0 ? op.timestampMs : now);
+		if (!q.exec())
+		{
+			ok = false;
+			err = q.lastError().text();
+		}
+	}
+	else if (op.kind == PendingOp::Kind::SetBaseline)
+	{
+		const QString sha = computeCanonicalSha256(op.payloadXml);
+		ok = writeMeta(*db, QStringLiteral("saved_baseline_xml_b64"),
+				QString::fromLatin1(op.payloadXml.toBase64()), &err)
+			&& writeMeta(*db, QStringLiteral("saved_baseline_sha256"), sha, &err)
+			&& writeMeta(*db, QStringLiteral("saved_baseline_mtime_ms"),
+				QString::number(op.timestampMs), &err);
+		if (ok && !op.filePath.isEmpty())
+		{
+			ok = writeMeta(*db, QStringLiteral("canonical_project_path"), op.filePath, &err);
+		}
+		if (ok)
+		{
+			QSqlQuery upd(*db);
+			upd.prepare(QStringLiteral(
+				"UPDATE branch_state SET dirty_since_save = :dirty, updated_at_ms = :ts "
+				"WHERE branch_name = :b;"));
+			upd.bindValue(QStringLiteral(":dirty"), op.dirtySinceSave ? 1 : 0);
+			upd.bindValue(QStringLiteral(":ts"), now);
+			upd.bindValue(QStringLiteral(":b"), op.branchName);
+			if (!upd.exec())
+			{
+				ok = false;
+				err = upd.lastError().text();
+			}
+		}
+	}
+	else if (op.kind == PendingOp::Kind::UpdateMeta)
+	{
+		ok = writeMeta(*db, QStringLiteral("canonical_project_path"), op.filePath, &err);
+	}
+
+	if (ok)
+	{
+		QSqlQuery hb(*db);
+		hb.prepare(QStringLiteral("UPDATE instance_lock SET heartbeat_ms = :hb WHERE lock_id = 1;"));
+		hb.bindValue(QStringLiteral(":hb"), now);
+		hb.exec();
+		if (!db->commit())
+		{
+			ok = false;
+			err = db->lastError().text();
+		}
+	}
+	else
+	{
+		db->rollback();
+	}
+
+	if (!ok && errorOut)
+	{
+		*errorOut = tr("Could not persist working state: %1").arg(err);
+	}
+	return ok;
+}
+
+void ProjectWorkingState::emitStatusSnapshot()
+{
+	emit statusChanged(status());
+}
+
+void ProjectWorkingState::releaseProcessLock()
+{
+	std::lock_guard<std::mutex> lock(m_mutex);
+	if (!m_holdsProcessLock)
+	{
+		return;
+	}
+	const QString lockKey = normalizeStoreKey(m_storeFilePath);
+	std::lock_guard<std::mutex> procLock(g_activeLocksMutex);
+	g_activeStoreLocks.remove(lockKey);
+	m_holdsProcessLock = false;
+}
+
+QString ProjectWorkingState::readMetaValue(const QString& key) const
+{
+	QString dbPath;
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		dbPath = m_storeFilePath;
+	}
+	if (dbPath.isEmpty())
+	{
+		return {};
+	}
+	QString value;
+	const QString conn = uniqueConnectionName("mxm_ws_meta");
+	{
+		QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), conn);
+		db.setDatabaseName(dbPath);
+		if (db.open())
+		{
+			value = readMeta(db, key);
+			db.close();
+		}
+	}
+	QSqlDatabase::removeDatabase(conn);
+	return value;
+}
+
+QByteArray ProjectWorkingState::readCurrentWorkingXml() const
+{
+	std::lock_guard<std::mutex> lock(m_mutex);
+	return m_latestWorkingXml;
+}
+
+} // namespace mxm
