@@ -632,10 +632,13 @@ bool ProjectHistoryService::verifyCommitExists(const QString& versionId) const
 	}
 	const ProcessResult res = runGit({
 		QStringLiteral("cat-file"),
-		QStringLiteral("-e"),
-		QStringLiteral("%1^{commit}").arg(versionId.trimmed())
+		QStringLiteral("-t"),
+		versionId.trimmed()
 	});
-	return res.started && !res.timedOut && res.exitCode == 0;
+	return res.started
+		&& !res.timedOut
+		&& res.exitCode == 0
+		&& QString::fromUtf8(res.stdoutData).trimmed() == QStringLiteral("commit");
 }
 
 bool ProjectHistoryService::branchExists(const QString& branchName) const
