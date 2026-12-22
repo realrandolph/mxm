@@ -35,6 +35,7 @@ class QComboBox;
 class QLabel;
 class QPushButton;
 class QTableWidget;
+class QTreeWidget;
 class QWidget;
 
 namespace mxm
@@ -50,20 +51,30 @@ class ProjectHistoryDialog : public QDialog
 	Q_OBJECT
 
 public:
-	explicit ProjectHistoryDialog(ProjectWorkingState* workingState, QWidget* parent = nullptr);
+	explicit ProjectHistoryDialog(ProjectWorkingState* workingState,
+		ProjectHistoryService* historyService = nullptr,
+		QWidget* parent = nullptr);
+
+	bool hasChanged() const { return m_hasChanged; }
+
+signals:
+	void historyChanged();
 
 private:
-	void initializeOrOpenHistory();
+	ProjectHistoryService& historyService();
+	const ProjectHistoryService& historyService() const;
+
+	void ensureHistoryReady();
 	void refreshAll();
 	void populateVariations();
-	void populateVersionTable();
+	void populateVersionTree();
 	void updateButtonStates();
-	void showStatusBanner(const QString& message, bool isError = false);
+	void showNotice(const QString& message, bool isError = false);
+	void markChanged();
 
-	void onEnableHistoryClicked();
 	void onSaveVersionClicked();
 	void onNewVariationClicked();
-	void onSwitchVariationClicked();
+	void onVariationComboActivated(int index);
 	void onCompareWithCurrentClicked();
 	void onRestoreSelectedClicked();
 
@@ -72,22 +83,20 @@ private:
 	bool loadRestoredXmlIntoSong(const QByteArray& xmlBytes, const QString& canonicalProjectPath, QString* errorOut);
 
 	ProjectWorkingState* m_workingState = nullptr;
-	ProjectHistoryService m_historyService;
+	ProjectHistoryService* m_externalHistoryService = nullptr;
+	ProjectHistoryService m_ownedHistoryService;
 	std::vector<ProjectVariation> m_variations;
 	std::vector<ProjectVersionEntry> m_versions;
+	bool m_hasChanged = false;
 
-	QWidget* m_bannerWidget = nullptr;
-	QLabel* m_statusBadgeLabel = nullptr;
-	QLabel* m_statusMessageLabel = nullptr;
+	QLabel* m_noticeLabel = nullptr;
 
-	QWidget* m_variationBar = nullptr;
+	QWidget* m_headerBar = nullptr;
 	QComboBox* m_variationCombo = nullptr;
-	QPushButton* m_switchVariationButton = nullptr;
 	QPushButton* m_newVariationButton = nullptr;
-	QLabel* m_variationStateLabel = nullptr;
+	QLabel* m_versionBadgeLabel = nullptr;
 
-	QPushButton* m_enableHistoryButton = nullptr;
-	QTableWidget* m_versionsTable = nullptr;
+	QTreeWidget* m_versionsTree = nullptr;
 
 	QWidget* m_comparePanel = nullptr;
 	QLabel* m_compareSummaryLabel = nullptr;

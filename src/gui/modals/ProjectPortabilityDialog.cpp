@@ -1,6 +1,6 @@
 /*
  * ProjectPortabilityDialog.cpp - dialog for inspecting project assets and
- *                                collecting them into a portable folder
+ *                                exporting a single-file portable package (.mxmp)
  *
  * Copyright (c) 2026 MXM contributors
  *
@@ -25,7 +25,9 @@
 #include "ProjectPortabilityDialog.h"
 
 #include <QAbstractItemView>
+#include <QCheckBox>
 #include <QDir>
+#include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
@@ -40,6 +42,7 @@
 
 #include "DataFile.h"
 #include "Engine.h"
+#include "ProjectPackageService.h"
 #include "Song.h"
 #include "UiTheme.h"
 
@@ -52,10 +55,9 @@ namespace
 enum Column
 {
 	ColAsset = 0,
-	ColKind,
+	ColType,
 	ColStatus,
 	ColSize,
-	ColDetails,
 	ColCount
 };
 
@@ -86,106 +88,107 @@ bool snapshotCurrentSong(QString& outSnapshotPath, QString& outProjectDir, QStri
 ProjectPortabilityDialog::ProjectPortabilityDialog(QWidget* parent)
 	: QDialog(parent)
 {
-	setWindowTitle(tr("Project Portability & Assets"));
-	setAccessibleName(tr("Project Portability and Assets Dialog"));
-	setMinimumSize(760, 460);
-	resize(900, 540);
+	setWindowTitle(tr("Project Portability & Package"));
+	setAccessibleName(tr("Project Portability and Package Dialog"));
+	setMinimumSize(720, 440);
+	resize(860, 520);
 
 	auto* rootLayout = new QVBoxLayout(this);
 	rootLayout->setContentsMargins(theme::SpaceLG, theme::SpaceLG, theme::SpaceLG, theme::SpaceLG);
 	rootLayout->setSpacing(theme::SpaceMD);
 
-	// Summary banner
-	m_summaryBanner = new QWidget(this);
-	m_summaryBanner->setObjectName(QStringLiteral("portabilitySummaryBanner"));
-	m_summaryBanner->setAccessibleName(tr("Portability summary"));
-	auto* bannerLayout = new QVBoxLayout(m_summaryBanner);
-	bannerLayout->setContentsMargins(theme::SpaceMD, theme::SpaceMD, theme::SpaceMD, theme::SpaceMD);
-	bannerLayout->setSpacing(theme::SpaceXS);
+	// Concise summary bar
+	m_summaryBar = new QWidget(this);
+	m_summaryBar->setObjectName(QStringLiteral("portabilitySummaryBar"));
+	m_summaryBar->setAccessibleName(tr("Portability summary"));
+	auto* summaryLayout = new QHBoxLayout(m_summaryBar);
+	summaryLayout->setContentsMargins(theme::SpaceMD, theme::SpaceSM, theme::SpaceMD, theme::SpaceSM);
+	summaryLayout->setSpacing(theme::SpaceMD);
 
-	auto* topRow = new QHBoxLayout();
-	topRow->setSpacing(theme::SpaceMD);
-
-	m_statusBadgeLabel = new QLabel(this);
-	m_statusBadgeLabel->setAccessibleName(tr("Portability status"));
-	QFont badgeFont = font();
-	badgeFont.setPixelSize(theme::FontSizeBody);
-	badgeFont.setBold(true);
-	m_statusBadgeLabel->setFont(badgeFont);
-	topRow->addWidget(m_statusBadgeLabel);
+	m_statusLabel = new QLabel(this);
+	m_statusLabel->setAccessibleName(tr("Package readiness status"));
+	QFont statusFont = font();
+	statusFont.setPixelSize(theme::FontSizeBody);
+	statusFont.setBold(true);
+	m_statusLabel->setFont(statusFont);
+	summaryLayout->addWidget(m_statusLabel);
 
 	m_countsLabel = new QLabel(this);
 	m_countsLabel->setAccessibleName(tr("Asset counts"));
 	m_countsLabel->setFont(theme::tabularMonoFont(theme::FontSizeCaption));
-	m_countsLabel->setStyleSheet(QStringLiteral("color: %1;").arg(theme::cssColor(theme::textPrimary())));
-	topRow->addWidget(m_countsLabel, 1);
+	m_countsLabel->setStyleSheet(QStringLiteral("color: %1;").arg(theme::cssColor(theme::textSecondary())));
+	summaryLayout->addWidget(m_countsLabel, 1);
 
-	bannerLayout->addLayout(topRow);
+	rootLayout->addWidget(m_summaryBar);
 
-	m_pathLabel = new QLabel(this);
-	m_pathLabel->setAccessibleName(tr("Current project path"));
-	m_pathLabel->setWordWrap(true);
-	m_pathLabel->setStyleSheet(QStringLiteral("color: %1; font-size: %2px;")
+	// Single concise subtitle
+	auto* subtitle = new QLabel(
+		tr("Normal projects keep samples in their library folders. Export a Portable Package (.mxmp) to bundle everything—including project history—into one shareable file."),
+		this);
+	subtitle->setWordWrap(true);
+	subtitle->setStyleSheet(QStringLiteral("color: %1; font-size: %2px;")
 		.arg(theme::cssColor(theme::textSecondary()))
 		.arg(theme::FontSizeCaption));
-	bannerLayout->addWidget(m_pathLabel);
+	rootLayout->addWidget(subtitle);
 
-	rootLayout->addWidget(m_summaryBanner);
-
-	// Asset inventory table
+	// Asset table
 	m_table = new QTableWidget(0, ColCount, this);
 	m_table->setAccessibleName(tr("Project assets table"));
 	m_table->setToolTip(tr("Lists audio files, instruments, embedded recordings, and plugin-managed state in this project."));
 	m_table->setHorizontalHeaderLabels({
 		tr("Asset"),
-		tr("Kind"),
+		tr("Type"),
 		tr("Status"),
-		tr("Size"),
-		tr("Details")
+		tr("Size")
 	});
 	m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
 	m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
 	m_table->setSelectionMode(QAbstractItemView::SingleSelection);
 	m_table->verticalHeader()->setVisible(false);
-	m_table->setAlternatingRowColors(false);
 	m_table->setSortingEnabled(false);
 
 	auto* header = m_table->horizontalHeader();
-	header->setSectionResizeMode(ColAsset, QHeaderView::ResizeToContents);
-	header->setSectionResizeMode(ColKind, QHeaderView::ResizeToContents);
+	header->setSectionResizeMode(ColAsset, QHeaderView::Stretch);
+	header->setSectionResizeMode(ColType, QHeaderView::ResizeToContents);
 	header->setSectionResizeMode(ColStatus, QHeaderView::ResizeToContents);
 	header->setSectionResizeMode(ColSize, QHeaderView::ResizeToContents);
-	header->setSectionResizeMode(ColDetails, QHeaderView::Stretch);
 
 	rootLayout->addWidget(m_table, 1);
 
-	// Action buttons
-	auto* buttonRow = new QHBoxLayout();
-	buttonRow->setSpacing(theme::SpaceSM);
+	// Clean footer bar
+	auto* footerLayout = new QHBoxLayout();
+	footerLayout->setSpacing(theme::SpaceSM);
+
+	m_includeHistoryCheck = new QCheckBox(tr("Include project history & variations"), this);
+	m_includeHistoryCheck->setChecked(true);
+	m_includeHistoryCheck->setToolTip(tr(
+		"Bundle all saved versions and variations inside the .mxmp package so history transfers to another workstation."));
+	m_includeHistoryCheck->setAccessibleName(tr("Include project history and variations"));
+	footerLayout->addWidget(m_includeHistoryCheck);
+
+	footerLayout->addStretch(1);
 
 	m_refreshButton = new QPushButton(tr("Refresh"), this);
 	m_refreshButton->setAccessibleName(tr("Refresh project assets list"));
-	m_refreshButton->setToolTip(tr("Rescan the current project and update the asset status report."));
-	buttonRow->addWidget(m_refreshButton);
+	m_refreshButton->setToolTip(tr("Rescan the current project for external, embedded, and missing assets."));
+	footerLayout->addWidget(m_refreshButton);
 
-	buttonRow->addStretch(1);
-
-	m_collectButton = new QPushButton(tr("Collect into Portable Folder..."), this);
-	m_collectButton->setAccessibleName(tr("Collect assets into a portable folder"));
-	m_collectButton->setToolTip(tr(
-		"Copy all available project assets into a chosen folder and save a self-contained project package. Original files are kept unchanged."));
-	m_collectButton->setDefault(true);
-	buttonRow->addWidget(m_collectButton);
+	m_exportButton = new QPushButton(tr("Export Portable Package..."), this);
+	m_exportButton->setAccessibleName(tr("Export Portable Package"));
+	m_exportButton->setToolTip(tr(
+		"Create a single self-contained .mxmp file containing this project, all required assets, and optionally its history, without duplicating files in your working folder."));
+	m_exportButton->setDefault(true);
+	footerLayout->addWidget(m_exportButton);
 
 	m_closeButton = new QPushButton(tr("Close"), this);
 	m_closeButton->setAccessibleName(tr("Close dialog"));
 	m_closeButton->setToolTip(tr("Close this dialog."));
-	buttonRow->addWidget(m_closeButton);
+	footerLayout->addWidget(m_closeButton);
 
-	rootLayout->addLayout(buttonRow);
+	rootLayout->addLayout(footerLayout);
 
 	connect(m_refreshButton, &QPushButton::clicked, this, &ProjectPortabilityDialog::refreshManifest);
-	connect(m_collectButton, &QPushButton::clicked, this, &ProjectPortabilityDialog::collectIntoPortableFolder);
+	connect(m_exportButton, &QPushButton::clicked, this, &ProjectPortabilityDialog::exportPortablePackage);
 	connect(m_closeButton, &QPushButton::clicked, this, &QDialog::accept);
 
 	refreshManifest();
@@ -222,12 +225,12 @@ void ProjectPortabilityDialog::refreshManifest()
 	populateTable(m_currentManifest);
 }
 
-void ProjectPortabilityDialog::collectIntoPortableFolder()
+void ProjectPortabilityDialog::exportPortablePackage()
 {
 	Song* song = Engine::getSong();
 	if (!song)
 	{
-		QMessageBox::warning(this, tr("Collect Failed"), tr("No active project is loaded."));
+		QMessageBox::warning(this, tr("Export Failed"), tr("No active project is loaded."));
 		return;
 	}
 
@@ -236,21 +239,34 @@ void ProjectPortabilityDialog::collectIntoPortableFolder()
 		? QDir::homePath()
 		: QFileInfo(currentProjectPath).absolutePath();
 
-	const QString targetDir = QFileDialog::getExistingDirectory(
+	QString baseName = currentProjectPath.isEmpty()
+		? QStringLiteral("project")
+		: QFileInfo(currentProjectPath).completeBaseName();
+	if (baseName.isEmpty())
+	{
+		baseName = QStringLiteral("project");
+	}
+	const QString defaultPath = QDir(startDir).absoluteFilePath(baseName + QString::fromLatin1(kPackageExtension));
+
+	QString outputPath = QFileDialog::getSaveFileName(
 		this,
-		tr("Select Folder for Portable Project Package"),
-		startDir,
-		QFileDialog::ShowDirsOnly | QFileDialog::DontResolveSymlinks);
-	if (targetDir.isEmpty())
+		tr("Export Portable Package"),
+		defaultPath,
+		tr("MXM Portable Package (*.mxmp)"));
+	if (outputPath.isEmpty())
 	{
 		return;
+	}
+	if (!outputPath.endsWith(QString::fromLatin1(kPackageExtension), Qt::CaseInsensitive))
+	{
+		outputPath += QString::fromLatin1(kPackageExtension);
 	}
 
 	QTemporaryDir tempDir;
 	if (!tempDir.isValid())
 	{
-		QMessageBox::warning(this, tr("Collect Failed"),
-			tr("Could not create a temporary folder to prepare the project package."));
+		QMessageBox::warning(this, tr("Export Failed"),
+			tr("Could not create a temporary folder to prepare the portable package."));
 		return;
 	}
 
@@ -259,63 +275,60 @@ void ProjectPortabilityDialog::collectIntoPortableFolder()
 	QString snapshotError;
 	if (!snapshotCurrentSong(snapshotPath, sourceDir, snapshotError))
 	{
-		QMessageBox::warning(this, tr("Collect Failed"), snapshotError);
+		QMessageBox::warning(this, tr("Export Failed"), snapshotError);
 		return;
 	}
 
-	QString baseName = currentProjectPath.isEmpty()
-		? QStringLiteral("project")
-		: QFileInfo(currentProjectPath).completeBaseName();
-	if (baseName.isEmpty())
+	QFile snapFile(snapshotPath);
+	if (!snapFile.open(QIODevice::ReadOnly))
 	{
-		baseName = QStringLiteral("project");
+		QMessageBox::warning(this, tr("Export Failed"),
+			tr("Could not read the temporary project snapshot."));
+		return;
 	}
-	const QString targetProjectPath = QDir(targetDir).absoluteFilePath(baseName + QStringLiteral(".mmp"));
+	const QByteArray xmlBytes = snapFile.readAll();
+	snapFile.close();
 
-	DataFile dataFile(snapshotPath);
-	AssetCollectionOptions options;
-	options.resourcesSubdir = QStringLiteral("resources");
-	options.rewriteXmlReferences = true;
-	options.overwriteExisting = false;
+	PackageExportOptions options;
+	options.includeHistory = m_includeHistoryCheck->isChecked();
 	options.includeNestedResources = true;
-	options.writeManifestFile = true;
 
-	const AssetCollectionResult result = ProjectAssetService::collectProjectAssets(
-		dataFile, currentProjectPath, targetProjectPath, options);
+	const PackageExportResult result = ProjectPackageService::exportPackage(
+		currentProjectPath, xmlBytes, outputPath, options);
 
 	if (!result.success)
 	{
-		QMessageBox::critical(this, tr("Collect Failed"), result.errorMessage);
+		QMessageBox::critical(this, tr("Export Failed"), result.userErrorMessage);
 		return;
 	}
 
-	QString summary = tr("Portable project package saved to:\n%1\n\n"
-		"Copied assets: %2\n"
-		"Reused assets: %3\n"
-		"Missing assets: %4\n"
-		"Plugin-managed items skipped: %5")
-		.arg(result.projectOutputPath)
-		.arg(result.copiedCount)
-		.arg(result.reusedCount)
-		.arg(result.missingCount)
-		.arg(result.opaqueSkippedCount);
+	QString summary = tr("Portable package saved to:\n%1\n\n"
+		"Assets bundled: %2\n"
+		"History included: %3")
+		.arg(result.packagePath)
+		.arg(result.assetCount)
+		.arg(result.historyIncluded ? tr("Yes") : tr("No"));
 
-	if (!result.manifestOutputPath.isEmpty())
+	if (result.missingAssetCount > 0)
 	{
-		summary += tr("\nManifest file: %1").arg(result.manifestOutputPath);
+		summary += tr("\nMissing assets: %1").arg(result.missingAssetCount);
+	}
+	if (result.opaquePluginCount > 0)
+	{
+		summary += tr("\nPlugin-managed items: %1").arg(result.opaquePluginCount);
 	}
 	if (!result.warnings.isEmpty())
 	{
-		summary += tr("\n\nWarnings:\n- ") + result.warnings.join(QStringLiteral("\n- "));
+		summary += tr("\n\nWarnings:\n• ") + result.warnings.join(QStringLiteral("\n• "));
 	}
 
 	if (result.warnings.isEmpty())
 	{
-		QMessageBox::information(this, tr("Portable Package Created"), summary);
+		QMessageBox::information(this, tr("Portable Package Exported"), summary);
 	}
 	else
 	{
-		QMessageBox::warning(this, tr("Portable Package Created with Warnings"), summary);
+		QMessageBox::warning(this, tr("Portable Package Exported with Warnings"), summary);
 	}
 
 	refreshManifest();
@@ -323,13 +336,13 @@ void ProjectPortabilityDialog::collectIntoPortableFolder()
 
 void ProjectPortabilityDialog::populateSummary(const AssetManifest& manifest)
 {
-	int portableCount = 0;
+	int inProjectCount = 0;
 	int embeddedCount = 0;
 	for (const AssetEntry& entry : manifest.entries)
 	{
 		if (entry.status == AssetStatus::Resolved && !entry.portableRelativePath.isEmpty())
 		{
-			++portableCount;
+			++inProjectCount;
 		}
 		else if (entry.status == AssetStatus::Embedded)
 		{
@@ -343,49 +356,58 @@ void ProjectPortabilityDialog::populateSummary(const AssetManifest& manifest)
 	const int opaqueCount = manifest.opaquePluginCount();
 
 	theme::SemanticState state = theme::SemanticState::Active;
-	QString badgeText;
+	QString statusText;
 	if (unsafeCount > 0)
 	{
 		state = theme::SemanticState::Error;
-		badgeText = tr("%1  UNSAFE PATHS").arg(theme::semanticStateCue(state));
+		statusText = (unsafeCount == 1)
+			? tr("▲ 1 unsafe path")
+			: tr("▲ %1 unsafe paths").arg(unsafeCount);
 	}
 	else if (missingCount > 0)
 	{
 		state = theme::SemanticState::Warning;
-		badgeText = tr("%1  MISSING ASSETS").arg(theme::semanticStateCue(state));
-	}
-	else if (externalCount > 0)
-	{
-		state = theme::SemanticState::Warning;
-		badgeText = tr("%1  NEEDS COLLECTION").arg(theme::semanticStateCue(state));
+		statusText = (missingCount == 1)
+			? tr("◆ 1 missing asset")
+			: tr("◆ %1 missing assets").arg(missingCount);
 	}
 	else
 	{
 		state = theme::SemanticState::Active;
-		badgeText = tr("%1  PORTABLE").arg(theme::semanticStateCue(state));
+		statusText = tr("● Ready to package");
 	}
 
 	const QColor accent = theme::semanticColor(state);
-	m_statusBadgeLabel->setText(badgeText);
-	m_statusBadgeLabel->setStyleSheet(QStringLiteral("color: %1;").arg(theme::cssColor(accent)));
-	m_summaryBanner->setStyleSheet(QStringLiteral(
-		"QWidget#portabilitySummaryBanner { background-color: %1; border: 1px solid %2; border-left: 3px solid %3; border-radius: 4px; }")
-		.arg(theme::cssColor(theme::chassisBg()))
-		.arg(theme::cssColor(theme::hairline()))
-		.arg(theme::cssColor(accent)));
+	m_statusLabel->setText(statusText);
+	m_statusLabel->setStyleSheet(QStringLiteral("color: %1;").arg(theme::cssColor(accent)));
+	m_summaryBar->setStyleSheet(QStringLiteral(
+		"QWidget#portabilitySummaryBar { background-color: %1; border: 1px solid %2; border-left: 3px solid %3; border-radius: 4px; }")
+		.arg(theme::cssColor(theme::chassisBg()),
+			theme::cssColor(theme::hairline()),
+			theme::cssColor(accent)));
 
-	m_countsLabel->setText(tr(
-		"Portable: %1  |  External: %2  |  Missing: %3  |  Unsafe: %4  |  Embedded: %5  |  Plugin-Managed: %6")
-		.arg(portableCount)
-		.arg(externalCount)
-		.arg(missingCount)
-		.arg(unsafeCount)
-		.arg(embeddedCount)
-		.arg(opaqueCount));
-
-	m_pathLabel->setText(manifest.projectFilePath.isEmpty()
-		? tr("Project: Unsaved project (save or collect into a portable folder)")
-		: tr("Project: %1").arg(manifest.projectFilePath));
+	QStringList parts;
+	if (externalCount > 0)
+	{
+		parts.append(tr("%1 external").arg(externalCount));
+	}
+	if (embeddedCount > 0)
+	{
+		parts.append(tr("%1 embedded").arg(embeddedCount));
+	}
+	if (inProjectCount > 0)
+	{
+		parts.append(tr("%1 in project").arg(inProjectCount));
+	}
+	if (opaqueCount > 0)
+	{
+		parts.append(tr("%1 plugin-managed").arg(opaqueCount));
+	}
+	if (parts.isEmpty())
+	{
+		parts.append(tr("No external assets"));
+	}
+	m_countsLabel->setText(parts.join(QStringLiteral(" · ")));
 }
 
 void ProjectPortabilityDialog::populateTable(const AssetManifest& manifest)
@@ -416,8 +438,8 @@ void ProjectPortabilityDialog::populateTable(const AssetManifest& manifest)
 		assetItem->setToolTip(entry.resolvedAbsolutePath.isEmpty() ? entry.rawReference : entry.resolvedAbsolutePath);
 		m_table->setItem(row, ColAsset, assetItem);
 
-		auto* kindItem = new QTableWidgetItem(kindDisplayLabel(entry.category));
-		m_table->setItem(row, ColKind, kindItem);
+		auto* typeItem = new QTableWidgetItem(kindDisplayLabel(entry.category));
+		m_table->setItem(row, ColType, typeItem);
 
 		auto* statusItem = new QTableWidgetItem(statusDisplayLabel(entry));
 		QColor statusColor = theme::textPrimary();
@@ -425,7 +447,7 @@ void ProjectPortabilityDialog::populateTable(const AssetManifest& manifest)
 		{
 		case AssetStatus::Resolved:
 			statusColor = entry.portableRelativePath.isEmpty()
-				? theme::semanticColor(theme::SemanticState::Warning)
+				? theme::textSecondary()
 				: theme::semanticColor(theme::SemanticState::Active);
 			break;
 		case AssetStatus::Embedded:
@@ -442,6 +464,7 @@ void ProjectPortabilityDialog::populateTable(const AssetManifest& manifest)
 			break;
 		}
 		statusItem->setForeground(statusColor);
+		statusItem->setToolTip(entry.detail.isEmpty() ? entry.xmlPath : entry.detail);
 		QFont boldFont = statusItem->font();
 		boldFont.setBold(true);
 		statusItem->setFont(boldFont);
@@ -451,10 +474,6 @@ void ProjectPortabilityDialog::populateTable(const AssetManifest& manifest)
 		sizeItem->setFont(monoFont);
 		sizeItem->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
 		m_table->setItem(row, ColSize, sizeItem);
-
-		auto* detailItem = new QTableWidgetItem(entry.detail);
-		detailItem->setToolTip(entry.xmlPath);
-		m_table->setItem(row, ColDetails, detailItem);
 	}
 }
 
@@ -495,7 +514,7 @@ QString ProjectPortabilityDialog::statusDisplayLabel(const AssetEntry& entry)
 	switch (entry.status)
 	{
 	case AssetStatus::Resolved:
-		return entry.portableRelativePath.isEmpty() ? tr("External") : tr("Portable");
+		return entry.portableRelativePath.isEmpty() ? tr("Library") : tr("In Project");
 	case AssetStatus::Missing:
 		return tr("Missing");
 	case AssetStatus::UnsafePath:

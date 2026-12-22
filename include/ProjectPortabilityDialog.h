@@ -1,6 +1,6 @@
 /*
  * ProjectPortabilityDialog.h - dialog for inspecting project assets and
- *                              collecting them into a portable folder
+ *                              exporting a single-file portable package (.mxmp)
  *
  * Copyright (c) 2026 MXM contributors
  *
@@ -30,6 +30,7 @@
 
 #include "ProjectAssetService.h"
 
+class QCheckBox;
 class QLabel;
 class QPushButton;
 class QTableWidget;
@@ -47,7 +48,7 @@ public:
 
 private:
 	void refreshManifest();
-	void collectIntoPortableFolder();
+	void exportPortablePackage();
 	void populateSummary(const AssetManifest& manifest);
 	void populateTable(const AssetManifest& manifest);
 
@@ -55,13 +56,13 @@ private:
 	static QString kindDisplayLabel(AssetCategory category);
 	static QString statusDisplayLabel(const AssetEntry& entry);
 
-	QWidget* m_summaryBanner = nullptr;
-	QLabel* m_statusBadgeLabel = nullptr;
+	QWidget* m_summaryBar = nullptr;
+	QLabel* m_statusLabel = nullptr;
 	QLabel* m_countsLabel = nullptr;
-	QLabel* m_pathLabel = nullptr;
 	QTableWidget* m_table = nullptr;
+	QCheckBox* m_includeHistoryCheck = nullptr;
 	QPushButton* m_refreshButton = nullptr;
-	QPushButton* m_collectButton = nullptr;
+	QPushButton* m_exportButton = nullptr;
 	QPushButton* m_closeButton = nullptr;
 	AssetManifest m_currentManifest;
 };

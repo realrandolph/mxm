@@ -129,6 +129,7 @@ SET(MXM_SRCS
 	gui/widgets/Oscilloscope.cpp
 	gui/widgets/PeakIndicator.cpp
 	gui/widgets/PixmapButton.cpp
+	gui/widgets/ProjectContextToolbarWidget.cpp
 	gui/widgets/SimpleTextFloat.cpp
 	gui/widgets/SurroundPannerWidget.cpp
 	gui/widgets/TabBar.cpp

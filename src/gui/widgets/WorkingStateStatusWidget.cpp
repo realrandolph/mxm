@@ -57,7 +57,7 @@ BadgeDescriptor describeDurability(DurabilityState state)
 			theme::semanticColor(theme::SemanticState::Warning) };
 	case DurabilityState::Error:
 	case DurabilityState::Conflict:
-		return { QStringLiteral("▲"), WorkingStateStatusWidget::tr("Issue"),
+		return { QStringLiteral("▲"), WorkingStateStatusWidget::tr("Save Issue"),
 			theme::semanticColor(theme::SemanticState::Error) };
 	case DurabilityState::Idle:
 	case DurabilityState::Closed:
@@ -114,7 +114,7 @@ void WorkingStateStatusWidget::applyPresentation(const WorkingStateStatus& statu
 	m_lastStatus = status;
 	const BadgeDescriptor badge = describeDurability(status.durability);
 	const QString pubLabel = status.differsFromSaved
-		? tr("Unpublished Changes")
+		? tr("Unsaved changes")
 		: tr("Saved");
 
 	const QString displayText = QStringLiteral("%1 %2 · %3")
@@ -174,7 +174,7 @@ void WorkingStateStatusWidget::showNetChangesDialog()
 	auto* statusLabel = new QLabel(
 		tr("Durability: %1 %2  |  Project file: %3")
 			.arg(badge.symbol, badge.label,
-				m_lastStatus.differsFromSaved ? tr("Unpublished Changes") : tr("Saved")),
+				m_lastStatus.differsFromSaved ? tr("Unsaved changes") : tr("Saved")),
 		&dialog);
 	statusLabel->setWordWrap(true);
 	statusLabel->setFont(theme::tabularMonoFont(theme::FontSizeBody, true));
@@ -197,7 +197,7 @@ void WorkingStateStatusWidget::showNetChangesDialog()
 		const NetChangeSummary summary = m_workingState->computeNetChanges();
 		if (!summary.differsFromSaved)
 		{
-			list->addItem(tr("No unpublished changes. Your working state matches the last saved project."));
+			list->addItem(tr("No unsaved changes. Your working state matches the last saved project."));
 		}
 		else
 		{

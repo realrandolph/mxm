@@ -25,6 +25,8 @@
 #ifndef MXM_GUI_MAIN_WINDOW_H
 #define MXM_GUI_MAIN_WINDOW_H
 
+#include <memory>
+
 #include <QBasicTimer>
 #include <QTimer>
 #include <QList>
@@ -41,6 +43,7 @@ class QLabel;
 namespace mxm
 {
 
+class ProjectHistoryService;
 class ProjectWorkingState;
 
 namespace gui
@@ -48,6 +51,7 @@ namespace gui
 
 class PluginView;
 class PluginBrowser;
+class ProjectContextToolbarWidget;
 class SideBar;
 class SubWindow;
 class ToolButton;
@@ -219,6 +223,11 @@ private:
 	bool guiSaveProjectAs( const QString & filename );
 	void syncWorkingStateForProject(const QString& projectFilePath);
 	void updateWorkingStateFromDiskBaseline(const QString& projectFilePath);
+	QByteArray snapshotCurrentSongXml(QString* errorOut = nullptr) const;
+	bool loadProjectXmlPreservingPath(const QByteArray& xmlBytes, const QString& canonicalPath, QString* errorOut = nullptr);
+	void refreshProjectContextToolbar(bool snapshotLiveSong = false);
+	void onVariationSwitchRequested(const QString& variationName);
+	void onNewVariationRequested();
 
 	class MovableQMdiArea : public QMdiArea
 	{
@@ -264,6 +273,7 @@ private:
 
 	QBasicTimer m_updateTimer;
 	QTimer m_autoSaveTimer;
+	QTimer m_contextRefreshTimer;
 
 	friend class GuiApplication;
 
@@ -272,7 +282,10 @@ private:
 	ToolButton * m_metronomeToggle;
 	QAction* m_stopRecordingAction = nullptr;
 	ProjectWorkingState* m_workingState = nullptr;
+	std::unique_ptr<ProjectHistoryService> m_historyService;
+	ProjectContextToolbarWidget* m_projectContextToolbar = nullptr;
 	WorkingStateStatusWidget* m_workingStateWidget = nullptr;
+	bool m_suppressHistoryRecordSave = false;
 
 	SessionState m_session;
 	
