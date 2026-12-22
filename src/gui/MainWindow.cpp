@@ -68,6 +68,7 @@
 #include "PatternEditor.h"
 #include "PianoRoll.h"
 #include "PianoView.h"
+#include "ProjectPortabilityDialog.h"
 #include "PluginBrowser.h"
 #include "PluginFactory.h"
 #include "PluginView.h"
@@ -366,6 +367,15 @@ void MainWindow::finalize()
 		keySequence(Qt::CTRL, Qt::SHIFT, Qt::Key_E));
 	addAction(project_menu, "midi_file", tr("Export &MIDI..."), &MainWindow::onExportProjectMidi,
 		keySequence(Qt::CTRL, Qt::Key_M));
+	project_menu->addSeparator();
+	QAction* portabilityAction = addAction(
+		project_menu,
+		"project_save",
+		tr("Project &Portability && Collect Assets..."),
+		&MainWindow::onProjectPortability);
+	portabilityAction->setToolTip(tr("Inspect project asset portability and collect external files into a portable folder."));
+	portabilityAction->setStatusTip(tr("Inspect project asset portability and collect external files into a portable folder."));
+	portabilityAction->setProperty("accessibleName", tr("Project Portability and Collect Assets"));
 	project_menu->addSeparator();
 	project_menu->addAction(embed::getIconPixmap("exit"), tr("&Quit"),
 		qApp, SLOT(closeAllWindows()))->setShortcut(keySequence(Qt::CTRL, Qt::Key_Q));
@@ -1705,6 +1715,12 @@ void MainWindow::onExportProject()
 void MainWindow::onExportProjectTracks()
 {
 	exportProject(true);
+}
+
+void MainWindow::onProjectPortability()
+{
+	ProjectPortabilityDialog dialog(this);
+	dialog.exec();
 }
 
 void MainWindow::onImportProject()

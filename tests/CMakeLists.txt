@@ -24,6 +24,7 @@ set(MXM_TESTS
 	src/core/PluginCatalogTest.cpp
 	src/core/PluginGroupingTest.cpp
 	src/core/PluginParameterSyncTest.cpp
+	src/core/ProjectAssetServiceTest.cpp
 	src/core/ProjectSchemaTest.cpp
 	src/core/ProjectVersionTest.cpp
 	src/core/RecordingSessionTest.cpp

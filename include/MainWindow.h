@@ -279,6 +279,7 @@ private slots:
 	void onExportProject();
 	void onExportProjectTracks();
 	void onImportProject();
+	void onProjectPortability();
 	void updateRecordingStatus();
 
 signals:
