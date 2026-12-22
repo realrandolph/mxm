@@ -1146,6 +1146,7 @@ void Song::createNewProject()
 
 	setModified(false);
 	m_loadOnLaunch = false;
+	emit projectLoaded();
 }
 
 

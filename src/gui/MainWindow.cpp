@@ -1879,7 +1879,7 @@ void MainWindow::syncWorkingStateForProject(const QString& projectFilePath)
 	m_historyService = std::make_unique<ProjectHistoryService>();
 
 	QString err;
-	if (projectFilePath.isEmpty())
+	if (projectFilePath.isEmpty() || projectFilePath.endsWith(QStringLiteral(".mpt"), Qt::CaseInsensitive))
 	{
 		const QString storePath = ProjectWorkingState::createEphemeralStorePath();
 		if (!m_workingState->open(storePath, QString(), &err))
