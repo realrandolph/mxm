@@ -59,6 +59,21 @@ public:
 		MidiClip
 	} ;
 
+	// Map with DOM elements that access resources (for making bundles)
+	using ResourcesMap = std::map<QString, std::vector<QString>>;
+
+	//! @brief Authoritative current .mmp/.mmpz file format version
+	static unsigned int currentFileVersion();
+
+	//! @brief Authoritative map of DOM elements and attributes referencing bundleable resources
+	static const ResourcesMap& elementsWithResources();
+
+	//! @brief Converts a DataFile::Type enum value to its XML string name
+	static QString typeToString(Type type);
+
+	//! @brief Returns all defined DataFile::Type values in declaration order
+	static std::vector<Type> allTypes();
+
 	DataFile( const QString& fileName );
 	DataFile( const QByteArray& data );
 	DataFile( Type type );
@@ -165,8 +180,6 @@ private:
 	// List of ProjectVersions for the legacyFileVersion method
 	static const std::vector<ProjectVersion> UPGRADE_VERSIONS;
 
-	// Map with DOM elements that access resources (for making bundles)
-	using ResourcesMap = std::map<QString, std::vector<QString>>;
 	static const ResourcesMap ELEMENTS_WITH_RESOURCES;
 
 	void upgrade();

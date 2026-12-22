@@ -52,6 +52,7 @@
 #include "TextFloat.h"
 #include "Track.h"
 #include "PathUtil.h"
+#include "ProjectFormatVersion.h"
 #include "UpgradeExtendedNoteRange.h"
 
 #include "mxmversion.h"
@@ -65,8 +66,17 @@ static void findIds(const QDomElement& elem, QList<jo_id_t>& idList);
 
 // QMap with the DOM elements that access file resources
 const DataFile::ResourcesMap DataFile::ELEMENTS_WITH_RESOURCES = {
-{ "sampleclip", {"src"} },
-{ "audiofileprocessor", {"src"} },
+	{ "sampleclip", {"src"} },
+	{ "audiofileprocessor", {"src"} },
+	{ "slicert", {"src"} },
+	{ "sf2player", {"src"} },
+	{ "gigplayer", {"src"} },
+	{ "patman", {"src"} },
+	{ "tripleoscillator", {"userwavefile0", "userwavefile1", "userwavefile2"} },
+	{ "elvol", {"userwavefile"} },
+	{ "elcut", {"userwavefile"} },
+	{ "elres", {"userwavefile"} },
+	{ "lfocontroller", {"userwavefile"} },
 };
 
 // Vector with all the upgrade methods
@@ -119,6 +129,46 @@ namespace
 		TypeDescStruct{ DataFile::Type::EffectSettings, "effectsettings" },
 		TypeDescStruct{ DataFile::Type::MidiClip, "midiclip" }
 	};
+}
+
+
+
+
+unsigned int DataFile::currentFileVersion()
+{
+	const auto version = static_cast<unsigned int>(UPGRADE_METHODS.size());
+	Q_ASSERT(version == ProjectFormat::CURRENT_FILE_VERSION);
+	return version;
+}
+
+
+
+
+const DataFile::ResourcesMap& DataFile::elementsWithResources()
+{
+	return ELEMENTS_WITH_RESOURCES;
+}
+
+
+
+
+QString DataFile::typeToString(Type type)
+{
+	return typeName(type);
+}
+
+
+
+
+std::vector<DataFile::Type> DataFile::allTypes()
+{
+	std::vector<Type> result;
+	result.reserve(s_types.size());
+	for (const auto& entry : s_types)
+	{
+		result.push_back(entry.m_type);
+	}
+	return result;
 }
 
 
@@ -466,8 +516,8 @@ bool DataFile::copyResources(const QString& resourcesDir)
 			// Search for attributes that point to resources
 			while (res != it->second.end())
 			{
-				// If the element has that attribute
-				if (el.hasAttribute(*res))
+				// If the element has a non-empty resource attribute
+				if (el.hasAttribute(*res) && !el.attribute(*res).isEmpty())
 				{
 					// Get absolute path to resource
 					bool error;

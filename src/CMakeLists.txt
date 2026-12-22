@@ -217,3 +217,28 @@ IF(NOT WIN32 AND NOT MXM_BUILD_APPLE)
 ENDIF()
 
 INSTALL(TARGETS mxm RUNTIME DESTINATION "${BIN_DIR}")
+
+# Lightweight build-time generator for the authoritative .mmp project schema.
+add_executable(mxm-schema-gen
+	tools/mxm_schema_gen.cpp
+	core/ProjectSchema.cpp
+)
+target_include_directories(mxm-schema-gen PRIVATE
+	"${CMAKE_CURRENT_BINARY_DIR}"
+	"${CMAKE_SOURCE_DIR}/include"
+)
+target_compile_definitions(mxm-schema-gen PRIVATE MXM_STATIC_DEFINE)
+target_compile_features(mxm-schema-gen PRIVATE cxx_std_20)
+target_link_libraries(mxm-schema-gen PRIVATE Qt6::Core Qt6::Xml)
+
+set(MXM_GENERATED_SCHEMA "${CMAKE_BINARY_DIR}/data/schema/mxm-project-schema.json")
+add_custom_command(
+	OUTPUT "${MXM_GENERATED_SCHEMA}"
+	COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_BINARY_DIR}/data/schema"
+	COMMAND mxm-schema-gen --output "${MXM_GENERATED_SCHEMA}"
+	DEPENDS mxm-schema-gen
+	COMMENT "Generating MXM project schema JSON"
+	VERBATIM
+)
+add_custom_target(mxm-project-schema ALL DEPENDS "${MXM_GENERATED_SCHEMA}")
+install(FILES "${MXM_GENERATED_SCHEMA}" DESTINATION "${MXM_DATA_DIR}/schema")

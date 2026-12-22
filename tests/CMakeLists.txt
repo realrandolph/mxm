@@ -24,6 +24,7 @@ set(MXM_TESTS
 	src/core/PluginCatalogTest.cpp
 	src/core/PluginGroupingTest.cpp
 	src/core/PluginParameterSyncTest.cpp
+	src/core/ProjectSchemaTest.cpp
 	src/core/ProjectVersionTest.cpp
 	src/core/RecordingSessionTest.cpp
 	src/core/RelativePathsTest.cpp
@@ -97,6 +98,10 @@ endforeach()
 
 target_sources(StereoDelayTest PRIVATE ${CMAKE_SOURCE_DIR}/plugins/Delay/StereoDelay.cpp)
 target_include_directories(StereoDelayTest PRIVATE ${CMAKE_SOURCE_DIR}/plugins/Delay)
+
+target_compile_definitions(ProjectSchemaTest PRIVATE
+	MXM_GENERATED_SCHEMA_PATH="${CMAKE_BINARY_DIR}/data/schema/mxm-project-schema.json")
+add_dependencies(ProjectSchemaTest mxm-project-schema)
 
 if(MXM_HAVE_OGGVORBIS)
 	target_compile_definitions(SampleDecoderChannelTest PRIVATE
