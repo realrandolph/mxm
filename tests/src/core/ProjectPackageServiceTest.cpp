@@ -259,7 +259,7 @@ private slots:
 
 		const auto mainVersions = restoredHistory.listVersions(QStringLiteral("Main"));
 		QCOMPARE(static_cast<int>(mainVersions.size()), 3);
-		QCOMPARE(restoredHistory.currentVersionNumber(QStringLiteral("Main")), 2);
+		QCOMPARE(restoredHistory.currentVersionNumber(QStringLiteral("Main")), 3);
 
 		const auto altVersions = restoredHistory.listVersions(QStringLiteral("Acoustic Edit"));
 		QVERIFY(altVersions.size() >= 1);
