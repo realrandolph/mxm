@@ -87,7 +87,11 @@ struct NetChangeSummary
 	int tracksRemoved = 0;
 	int tracksModified = 0;
 	int clipsChanged = 0;
+	int clipsAdded = 0;
+	int clipsRemoved = 0;
 	int mixerChanges = 0;
+	int mixerAdded = 0;
+	int mixerRemoved = 0;
 	bool tempoOrTimeSigChanged = false;
 	bool opaquePluginChanges = false;
 	QStringList highlights;
@@ -208,6 +212,9 @@ public:
 
 	QStringList listBranches() const;
 	NetChangeSummary computeNetChanges() const;
+	static NetChangeSummary computeNetChangesBetween(const QByteArray& baselineXml,
+		const QByteArray& workingXml,
+		const QString& opaqueSummary = {});
 
 	bool revertToSaved(QByteArray* restoredSavedXmlOut, QString* errorOut = nullptr);
 
@@ -221,6 +228,7 @@ public:
 
 signals:
 	void statusChanged(const mxm::WorkingStateStatus& status);
+	void netChangesReady(const mxm::NetChangeSummary& summary);
 
 private:
 	struct PendingOp
@@ -246,7 +254,11 @@ private:
 	};
 
 	void workerLoop(QString dbPath, QString connectionName);
-	bool applyOperationLocked(void* dbHandle, const PendingOp& op, QString* errorOut);
+	bool applyOperationLocked(void* dbHandle,
+		const PendingOp& op,
+		const QString& baselineSha,
+		QString* errorOut,
+		bool* computedDirtyOut = nullptr);
 	void emitStatusSnapshot();
 	void releaseProcessLock();
 	QString readMetaValue(const QString& key) const;
@@ -284,5 +296,6 @@ private:
 } // namespace mxm
 
 Q_DECLARE_METATYPE(mxm::WorkingStateStatus)
+Q_DECLARE_METATYPE(mxm::NetChangeSummary)
 
 #endif // MXM_PROJECT_WORKING_STATE_H

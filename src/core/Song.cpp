@@ -1380,19 +1380,10 @@ void Song::loadProject( const QString & fileName )
 }
 
 
-// only save current song as filename and do nothing else
-bool Song::saveProjectFile(const QString & filename, bool withResources)
+void Song::populateProjectDataFile(DataFile& dataFile)
 {
 	using gui::getGUI;
 
-	// ensure property order in file is consistent across saves
-#if QT_VERSION < QT_VERSION_CHECK(6, 6, 0)
-	qSetGlobalQHashSeed(0);
-#else
-	QHashSeed::setDeterministicGlobalSeed();
-#endif
-
-	DataFile dataFile( DataFile::Type::SongProject );
 	m_savingProject = true;
 
 	m_tempoModel.saveSettings( dataFile, dataFile.head(), "bpm" );
@@ -1418,6 +1409,21 @@ bool Song::saveProjectFile(const QString & filename, bool withResources)
 	saveKeymapStates(dataFile, dataFile.content());
 
 	m_savingProject = false;
+}
+
+
+// only save current song as filename and do nothing else
+bool Song::saveProjectFile(const QString & filename, bool withResources)
+{
+	// ensure property order in file is consistent across saves
+#if QT_VERSION < QT_VERSION_CHECK(6, 6, 0)
+	qSetGlobalQHashSeed(0);
+#else
+	QHashSeed::setDeterministicGlobalSeed();
+#endif
+
+	DataFile dataFile( DataFile::Type::SongProject );
+	populateProjectDataFile( dataFile );
 
 	bool writeStatus = dataFile.writeFile(filename, withResources);
 
@@ -1429,6 +1435,35 @@ bool Song::saveProjectFile(const QString & filename, bool withResources)
 #endif
 
 	return writeStatus;
+}
+
+
+// serialize current song directly to UTF-8 XML in memory without disk I/O
+QByteArray Song::saveProjectToByteArray()
+{
+	// ensure property order in XML is consistent across snapshots
+#if QT_VERSION < QT_VERSION_CHECK(6, 6, 0)
+	qSetGlobalQHashSeed(0);
+#else
+	QHashSeed::setDeterministicGlobalSeed();
+#endif
+
+	DataFile dataFile( DataFile::Type::SongProject );
+	populateProjectDataFile( dataFile );
+
+	QByteArray xmlBytes;
+	QTextStream stream( &xmlBytes, QIODevice::WriteOnly );
+	dataFile.write( stream );
+	stream.flush();
+
+	// revert to a randomized global seed for Qt
+#if QT_VERSION < QT_VERSION_CHECK(6, 6, 0)
+	qSetGlobalQHashSeed(-1);
+#else
+	QHashSeed::resetRandomGlobalSeed();
+#endif
+
+	return xmlBytes;
 }
 
 

@@ -25,6 +25,7 @@
 #ifndef MXM_GUI_MAIN_WINDOW_H
 #define MXM_GUI_MAIN_WINDOW_H
 
+#include <array>
 #include <memory>
 
 #include <QBasicTimer>
@@ -34,6 +35,7 @@
 #include <QMdiArea>
 
 #include "ConfigManager.h"
+#include "ProjectWorkingState.h"
 
 class QAction;
 class QDomElement;
@@ -44,8 +46,6 @@ namespace mxm
 {
 
 class ProjectHistoryService;
-class ProjectWorkingState;
-struct RecoverableWorkingState;
 
 namespace gui
 {
@@ -226,6 +226,8 @@ private:
 	QByteArray snapshotCurrentSongXml(QString* errorOut = nullptr) const;
 	bool loadProjectXmlPreservingPath(const QByteArray& xmlBytes, const QString& canonicalPath, QString* errorOut = nullptr);
 	void refreshProjectContextToolbar(bool snapshotLiveSong = false);
+	void refreshHistoryMetadataCache();
+	void updateWindowToolButtons();
 	void onRemixSwitchRequested(const QString& remixName);
 	void onNewRemixRequested();
 
@@ -280,11 +282,17 @@ private:
 	QMenu * m_viewMenu;
 
 	ToolButton * m_metronomeToggle;
+	std::array<ToolButton*, 7> m_windowToolButtons{};
 	QAction* m_stopRecordingAction = nullptr;
 	ProjectWorkingState* m_workingState = nullptr;
 	std::unique_ptr<ProjectHistoryService> m_historyService;
 	ProjectContextToolbarWidget* m_projectContextToolbar = nullptr;
 	bool m_suppressProjectLoadedSync = false;
+	bool m_cachedHasHistory = false;
+	QString m_cachedActiveRemix;
+	QStringList m_cachedRemixNames;
+	int m_cachedVersionNumber = 0;
+	NetChangeSummary m_cachedNetChanges;
 
 	SessionState m_session;
 	

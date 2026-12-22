@@ -508,6 +508,23 @@ std::map<QString, QString> extractMixerChannelMap(const QDomDocument& doc)
 	return channels;
 }
 
+QString formatDeltaTag(int add, int del)
+{
+	if (add > 0 && del > 0)
+	{
+		return QStringLiteral("(+%1 -%2)").arg(add).arg(del);
+	}
+	if (add > 0)
+	{
+		return QStringLiteral("(+%1)").arg(add);
+	}
+	if (del > 0)
+	{
+		return QStringLiteral("(-%1)").arg(del);
+	}
+	return {};
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -611,6 +628,7 @@ ProjectWorkingState::ProjectWorkingState(QObject* parent)
 	: QObject(parent)
 {
 	qRegisterMetaType<mxm::WorkingStateStatus>();
+	qRegisterMetaType<mxm::NetChangeSummary>("mxm::NetChangeSummary");
 }
 
 ProjectWorkingState::~ProjectWorkingState()
@@ -1098,9 +1116,8 @@ quint64 ProjectWorkingState::enqueueStateUpdate(const QByteArray& projectXml,
 
 		seq = ++m_latestQueuedSeq;
 		const QString branch = m_activeBranch;
-		const QString incomingSha = computeCanonicalSha256(projectXml);
-		const bool differs = m_savedBaselineSha256.isEmpty() ? true : (incomingSha != m_savedBaselineSha256);
 
+		// Do NOT run canonical XML parsing/hashing on the calling GUI thread.
 		// Coalesce an older queued full-state update for the same branch so burst edits stay bounded.
 		bool coalesced = false;
 		if (m_queue.size() >= MAX_PENDING_OPS || !m_queue.empty())
@@ -1114,7 +1131,7 @@ quint64 ProjectWorkingState::enqueueStateUpdate(const QByteArray& projectXml,
 					it->assetManifestJson = assetManifestJson;
 					it->opaqueSummary = opaqueSummary;
 					it->timestampMs = currentTimeMs();
-					it->dirtySinceSave = differs;
+					it->dirtySinceSave = true;
 					coalesced = true;
 					break;
 				}
@@ -1131,13 +1148,16 @@ quint64 ProjectWorkingState::enqueueStateUpdate(const QByteArray& projectXml,
 			op.assetManifestJson = assetManifestJson;
 			op.opaqueSummary = opaqueSummary;
 			op.timestampMs = currentTimeMs();
-			op.dirtySinceSave = differs;
+			op.dirtySinceSave = true;
 			m_queue.push_back(std::move(op));
 		}
 
 		m_latestWorkingXml = projectXml;
 		m_latestOpaqueSummary = opaqueSummary;
-		m_differsFromSaved = differs;
+		if (m_savedBaselineSha256.isEmpty())
+		{
+			m_differsFromSaved = true;
+		}
 		m_durability = m_queue.size() > LAGGING_QUEUE_THRESHOLD
 			? DurabilityState::Lagging
 			: DurabilityState::Pending;
@@ -1625,7 +1645,6 @@ QStringList ProjectWorkingState::listBranches() const
 
 NetChangeSummary ProjectWorkingState::computeNetChanges() const
 {
-	NetChangeSummary summary;
 	QByteArray baselineXml;
 	QByteArray workingXml;
 	QString opaqueSummary;
@@ -1635,6 +1654,14 @@ NetChangeSummary ProjectWorkingState::computeNetChanges() const
 		workingXml = m_latestWorkingXml;
 		opaqueSummary = m_latestOpaqueSummary;
 	}
+	return computeNetChangesBetween(baselineXml, workingXml, opaqueSummary);
+}
+
+NetChangeSummary ProjectWorkingState::computeNetChangesBetween(const QByteArray& baselineXml,
+	const QByteArray& workingXml,
+	const QString& opaqueSummary)
+{
+	NetChangeSummary summary;
 
 	if (workingXml.isEmpty() && baselineXml.isEmpty())
 	{
@@ -1664,7 +1691,7 @@ NetChangeSummary ProjectWorkingState::computeNetChanges() const
 			summary.differsFromSaved = true;
 			summary.additions = 1;
 			summary.deletions = 1;
-			summary.highlights.push_back(tr("Project content differs from the last saved file."));
+			summary.highlights.push_back(tr("Project content differs from the last saved file (+1 -1)."));
 		}
 		return summary;
 	}
@@ -1706,7 +1733,7 @@ NetChangeSummary ProjectWorkingState::computeNetChanges() const
 	{
 		summary.additions += 1;
 		summary.deletions += 1;
-		summary.highlights.push_back(tr("Tempo or time signature changed."));
+		summary.highlights.push_back(tr("Tempo or time signature changed (+1 -1)."));
 	}
 
 	// Track comparison.
@@ -1738,15 +1765,15 @@ NetChangeSummary ProjectWorkingState::computeNetChanges() const
 	}
 	if (summary.tracksAdded > 0)
 	{
-		summary.highlights.push_back(tr("%1 track(s) added.").arg(summary.tracksAdded));
+		summary.highlights.push_back(tr("%1 track(s) added (+%1).").arg(summary.tracksAdded));
 	}
 	if (summary.tracksRemoved > 0)
 	{
-		summary.highlights.push_back(tr("%1 track(s) removed.").arg(summary.tracksRemoved));
+		summary.highlights.push_back(tr("%1 track(s) removed (-%1).").arg(summary.tracksRemoved));
 	}
 	if (summary.tracksModified > 0)
 	{
-		summary.highlights.push_back(tr("%1 track(s) modified.").arg(summary.tracksModified));
+		summary.highlights.push_back(tr("%1 track(s) modified (+%1 -%1).").arg(summary.tracksModified));
 	}
 
 	// Clip count comparison.
@@ -1764,17 +1791,20 @@ NetChangeSummary ProjectWorkingState::computeNetChanges() const
 		if (diff > 0)
 		{
 			summary.additions += diff;
+			summary.clipsAdded += diff;
 			summary.clipsChanged += diff;
 		}
 		else if (diff < 0)
 		{
 			summary.deletions += (-diff);
+			summary.clipsRemoved += (-diff);
 			summary.clipsChanged += (-diff);
 		}
 	}
-	if (summary.clipsChanged > 0)
+	if (summary.clipsAdded > 0 || summary.clipsRemoved > 0)
 	{
-		summary.highlights.push_back(tr("%1 clip count change(s).").arg(summary.clipsChanged));
+		summary.highlights.push_back(tr("Clips changed %1.")
+			.arg(formatDeltaTag(summary.clipsAdded, summary.clipsRemoved)));
 	}
 
 	// Note-level comparison (multiset diff of <note> elements so adding two
@@ -1806,7 +1836,8 @@ NetChangeSummary ProjectWorkingState::computeNetChanges() const
 	summary.deletions += notesRemoved;
 	if (notesAdded > 0 || notesRemoved > 0)
 	{
-		summary.highlights.push_back(tr("Notes changed (+%1 -%2).").arg(notesAdded).arg(notesRemoved));
+		summary.highlights.push_back(tr("Notes changed %1.")
+			.arg(formatDeltaTag(notesAdded, notesRemoved)));
 	}
 
 	// Mixer comparison.
@@ -1818,11 +1849,14 @@ NetChangeSummary ProjectWorkingState::computeNetChanges() const
 		if (it == baseChannels.end())
 		{
 			++summary.mixerChanges;
+			++summary.mixerAdded;
 			summary.additions += 1;
 		}
 		else if (it->second != xml)
 		{
 			++summary.mixerChanges;
+			++summary.mixerAdded;
+			++summary.mixerRemoved;
 			summary.additions += 1;
 			summary.deletions += 1;
 		}
@@ -1833,6 +1867,7 @@ NetChangeSummary ProjectWorkingState::computeNetChanges() const
 		if (workChannels.find(num) == workChannels.end())
 		{
 			++summary.mixerChanges;
+			++summary.mixerRemoved;
 			summary.deletions += 1;
 		}
 	}
@@ -1843,13 +1878,16 @@ NetChangeSummary ProjectWorkingState::computeNetChanges() const
 		if (elementCanonicalXml(baseMixer) != elementCanonicalXml(workMixer))
 		{
 			summary.mixerChanges = 1;
+			summary.mixerAdded = 1;
+			summary.mixerRemoved = 1;
 			summary.additions += 1;
 			summary.deletions += 1;
 		}
 	}
-	if (summary.mixerChanges > 0)
+	if (summary.mixerAdded > 0 || summary.mixerRemoved > 0)
 	{
-		summary.highlights.push_back(tr("Mixer routing or levels changed."));
+		summary.highlights.push_back(tr("Mixer routing or levels changed %1.")
+			.arg(formatDeltaTag(summary.mixerAdded, summary.mixerRemoved)));
 	}
 
 	// Opaque plugin state comparison.
@@ -1861,8 +1899,8 @@ NetChangeSummary ProjectWorkingState::computeNetChanges() const
 		summary.additions += 1;
 		summary.deletions += 1;
 		summary.highlights.push_back(opaqueSummary.isEmpty()
-			? tr("Internal plugin state changed (individual parameters cannot be summarized).")
-			: opaqueSummary);
+			? tr("Internal plugin state changed (+1 -1).")
+			: tr("Internal plugin state changed (+1 -1): %1").arg(opaqueSummary));
 	}
 
 	if (summary.additions == 0 && summary.deletions == 0)
@@ -1873,7 +1911,9 @@ NetChangeSummary ProjectWorkingState::computeNetChanges() const
 
 	if (summary.highlights.isEmpty())
 	{
-		summary.highlights.push_back(tr("Project metadata or settings changed."));
+		summary.highlights.push_back(tr("Project metadata or settings changed (+%1 -%2).")
+			.arg(summary.additions)
+			.arg(summary.deletions));
 	}
 	return summary;
 }
@@ -2073,6 +2113,7 @@ void ProjectWorkingState::workerLoop(QString dbPath, QString connectionName)
 			while (true)
 			{
 				PendingOp op;
+				QString baselineSha;
 				{
 					std::unique_lock<std::mutex> lock(m_mutex);
 					m_cv.wait(lock, [&]() { return m_stopRequested || !m_queue.empty(); });
@@ -2086,19 +2127,40 @@ void ProjectWorkingState::workerLoop(QString dbPath, QString connectionName)
 					}
 					op = std::move(m_queue.front());
 					m_queue.pop_front();
+					baselineSha = m_savedBaselineSha256;
 				}
 
 				QString opErr;
-				const bool ok = applyOperationLocked(&db, op, &opErr);
+				bool computedDirty = op.dirtySinceSave;
+				const bool ok = applyOperationLocked(&db, op, baselineSha, &opErr, &computedDirty);
+				bool emitDiff = false;
+				QByteArray diffBaseXml;
+				QByteArray diffWorkXml;
+				QString diffOpaqueSummary;
 				{
 					std::lock_guard<std::mutex> lock(m_mutex);
 					if (ok)
 					{
 						m_latestCommittedSeq = qMax(m_latestCommittedSeq, op.seq);
 						m_lastCommittedAtMs = currentTimeMs();
+						if (op.kind == PendingOp::Kind::StateUpdate
+							|| op.kind == PendingOp::Kind::RevertToSaved
+							|| op.kind == PendingOp::Kind::SetBaseline)
+						{
+							m_differsFromSaved = computedDirty;
+						}
 						if (m_queue.empty())
 						{
 							m_durability = DurabilityState::Committed;
+							if (op.kind == PendingOp::Kind::StateUpdate
+								|| op.kind == PendingOp::Kind::SetBaseline
+								|| op.kind == PendingOp::Kind::RevertToSaved)
+							{
+								emitDiff = true;
+								diffBaseXml = m_savedBaselineXml;
+								diffWorkXml = m_latestWorkingXml;
+								diffOpaqueSummary = m_latestOpaqueSummary;
+							}
 						}
 						else if (m_queue.size() > LAGGING_QUEUE_THRESHOLD)
 						{
@@ -2118,6 +2180,13 @@ void ProjectWorkingState::workerLoop(QString dbPath, QString connectionName)
 				}
 				m_cv.notify_all();
 				emitStatusSnapshot();
+				if (emitDiff)
+				{
+					std::this_thread::yield();
+					const NetChangeSummary summary = computeNetChangesBetween(
+						diffBaseXml, diffWorkXml, diffOpaqueSummary);
+					emit netChangesReady(summary);
+				}
 			}
 			db.close();
 		}
@@ -2125,7 +2194,11 @@ void ProjectWorkingState::workerLoop(QString dbPath, QString connectionName)
 	QSqlDatabase::removeDatabase(connectionName);
 }
 
-bool ProjectWorkingState::applyOperationLocked(void* dbHandle, const PendingOp& op, QString* errorOut)
+bool ProjectWorkingState::applyOperationLocked(void* dbHandle,
+	const PendingOp& op,
+	const QString& baselineSha,
+	QString* errorOut,
+	bool* computedDirtyOut)
 {
 	auto* db = static_cast<QSqlDatabase*>(dbHandle);
 	if (!db || !db->isOpen())
@@ -2143,9 +2216,19 @@ bool ProjectWorkingState::applyOperationLocked(void* dbHandle, const PendingOp& 
 
 	bool ok = true;
 	QString err;
+	bool dirty = op.dirtySinceSave;
 
 	if (op.kind == PendingOp::Kind::StateUpdate || op.kind == PendingOp::Kind::RevertToSaved)
 	{
+		const QString canonicalSha = computeCanonicalSha256(op.payloadXml);
+		if (op.kind == PendingOp::Kind::StateUpdate)
+		{
+			dirty = baselineSha.isEmpty() ? true : (canonicalSha != baselineSha);
+		}
+		else
+		{
+			dirty = false;
+		}
 		QSqlQuery q(*db);
 		q.prepare(QStringLiteral(
 			"INSERT INTO branch_state "
@@ -2165,10 +2248,10 @@ bool ProjectWorkingState::applyOperationLocked(void* dbHandle, const PendingOp& 
 		q.bindValue(QStringLiteral(":seq"), op.seq);
 		q.bindValue(QStringLiteral(":ver"), ProjectSchema::formatVersion());
 		q.bindValue(QStringLiteral(":xml"), op.payloadXml);
-		q.bindValue(QStringLiteral(":sha"), computeCanonicalSha256(op.payloadXml));
+		q.bindValue(QStringLiteral(":sha"), canonicalSha);
 		q.bindValue(QStringLiteral(":manifest"), op.assetManifestJson);
 		q.bindValue(QStringLiteral(":opaque"), op.opaqueSummary);
-		q.bindValue(QStringLiteral(":dirty"), op.dirtySinceSave ? 1 : 0);
+		q.bindValue(QStringLiteral(":dirty"), dirty ? 1 : 0);
 		q.bindValue(QStringLiteral(":ts"), op.timestampMs > 0 ? op.timestampMs : now);
 		if (!q.exec())
 		{
@@ -2226,6 +2309,10 @@ bool ProjectWorkingState::applyOperationLocked(void* dbHandle, const PendingOp& 
 		db->rollback();
 	}
 
+	if (ok && computedDirtyOut)
+	{
+		*computedDirtyOut = dirty;
+	}
 	if (!ok && errorOut)
 	{
 		*errorOut = tr("Could not persist working state: %1").arg(err);

@@ -34,6 +34,7 @@
 #include <QDateTime>
 #include <QFile>
 #include <QFileDialog>
+#include <QGraphicsOpacityEffect>
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QKeyEvent>
@@ -183,6 +184,19 @@ MainWindow::MainWindow() :
 	m_session( SessionState::Normal )
 {
 	setAttribute( Qt::WA_DeleteOnClose );
+	connect(m_workingState, &ProjectWorkingState::netChangesReady, this,
+		[this](const NetChangeSummary& summary) {
+			m_cachedNetChanges = summary;
+			if (m_projectContextToolbar)
+			{
+				m_projectContextToolbar->updateContext(
+					m_cachedHasHistory,
+					m_cachedActiveRemix,
+					m_cachedRemixNames,
+					m_cachedVersionNumber,
+					m_cachedNetChanges);
+			}
+		}, Qt::QueuedConnection);
 	connect(Engine::audioEngine(), &AudioEngine::audioDeviceChanged, this,
 		[this](bool input, const QString& previousDevice, const QString& currentDevice, bool available) {
 			const auto direction = input ? tr("input") : tr("output");
@@ -244,6 +258,9 @@ MainWindow::MainWindow() :
 		confMgr->userPresetsDir(), confMgr->factoryPresetsDir(), LibraryCategory::Presets));
 
 	m_workspace = new MovableQMdiArea(splitter);
+	connect(m_workspace, &QMdiArea::subWindowActivated, this, [this](QMdiSubWindow*) {
+		updateWindowToolButtons();
+	});
 
 	// Load background
 	emit initProgress(tr("Loading background picture"));
@@ -321,6 +338,7 @@ MainWindow::MainWindow() :
 	});
 	connect(Engine::getSong(), &Song::recordingStateChanged, this, &MainWindow::updateRecordingStatus);
 	connect(this, &MainWindow::periodicUpdate, this, &MainWindow::updateRecordingStatus);
+	connect(this, &MainWindow::periodicUpdate, this, &MainWindow::updateWindowToolButtons);
 
 	m_stopRecordingAction = new QAction(tr("Stop recording"), this);
 	m_stopRecordingAction->setObjectName(QStringLiteral("stopRecordingAction"));
@@ -491,11 +509,20 @@ void MainWindow::finalize()
 
 	// window-toolbar
 	toolbarCol = 1;
+	std::size_t winBtnIdx = 0;
 	for (const auto& tool : kWindowTools)
 	{
 		const QString label = QCoreApplication::translate(kMainWindowContext, tool.toolbarLabel);
 		auto* button = makeTool(tool.icon, label + QString(" (Ctrl+%1)").arg(toolbarCol), tool.slot);
 		button->setShortcut(keySequence(Qt::CTRL, tool.key));
+		button->setCheckable(true);
+		auto* opacity = new QGraphicsOpacityEffect(button);
+		opacity->setOpacity(0.5);
+		button->setGraphicsEffect(opacity);
+		if (winBtnIdx < m_windowToolButtons.size())
+		{
+			m_windowToolButtons[winBtnIdx++] = button;
+		}
 		m_toolBarLayout->addWidget(button, 1, toolbarCol++);
 	}
 	m_projectContextToolbar = new ProjectContextToolbarWidget(m_toolBar);
@@ -558,6 +585,7 @@ void MainWindow::finalize()
 	}
 
 	syncWorkingStateForProject(Engine::getSong()->projectFileName());
+	updateWindowToolButtons();
 }
 
 
@@ -656,7 +684,18 @@ void MainWindow::applyDefaultWorkspaceLayout(bool revealDefaults)
 	if (!songWin || !mixerWin) { return; }
 
 	QMdiSubWindow* previousActive = m_workspace->activeSubWindow();
-	const bool activeWasHidden = !previousActive || previousActive->isHidden();
+
+	QList<QMdiSubWindow*> otherVisibleWindows;
+	if (revealDefaults)
+	{
+		for (QMdiSubWindow* subWin : m_workspace->subWindowList(QMdiArea::StackingOrder))
+		{
+			if (subWin && subWin != songWin && subWin != mixerWin && subWin->isVisible())
+			{
+				otherVisibleWindows.append(subWin);
+			}
+		}
+	}
 
 	m_applyingDefaultLayout = true;
 
@@ -691,15 +730,39 @@ void MainWindow::applyDefaultWorkspaceLayout(bool revealDefaults)
 	placeSubWindow(songWin, QRect(0, 0, w, topH));
 	placeSubWindow(mixerWin, QRect(0, topH, w, h - topH));
 
-	// Preserve the user's active editor and z-order. Only explicit layout reset
-	// reveals and focuses the default editors when nothing visible was active.
-	if (revealDefaults && (activeWasHidden || !previousActive || !previousActive->isVisible()))
+	if (revealDefaults)
 	{
-		if (songWin->isVisible()) { m_workspace->setActiveSubWindow(songWin); }
-		else if (mixerWin->isVisible()) { m_workspace->setActiveSubWindow(mixerWin); }
+		// Keep other already-open subwindows on top of the default editors in
+		// their original stacking order so Layout reset never buries them.
+		for (QMdiSubWindow* otherWin : otherVisibleWindows)
+		{
+			if (otherWin && otherWin->isVisible())
+			{
+				otherWin->raise();
+			}
+		}
+
+		if (!otherVisibleWindows.isEmpty())
+		{
+			if (previousActive && previousActive->isVisible()
+				&& previousActive != songWin && previousActive != mixerWin)
+			{
+				m_workspace->setActiveSubWindow(previousActive);
+			}
+			else
+			{
+				m_workspace->setActiveSubWindow(otherVisibleWindows.last());
+			}
+		}
+		else if (!previousActive || !previousActive->isVisible())
+		{
+			if (songWin->isVisible()) { m_workspace->setActiveSubWindow(songWin); }
+			else if (mixerWin->isVisible()) { m_workspace->setActiveSubWindow(mixerWin); }
+		}
 	}
 
 	m_applyingDefaultLayout = false;
+	updateWindowToolButtons();
 }
 
 void MainWindow::resetDefaultWorkspaceLayout()
@@ -1126,6 +1189,42 @@ void MainWindow::toggleWindow( QWidget *window, bool forceShow )
 	{
 		parent->hide();
 		refocus();
+	}
+	updateWindowToolButtons();
+}
+
+void MainWindow::updateWindowToolButtons()
+{
+	auto* gui = getGUI();
+	if (!gui) { return; }
+
+	const std::array<QWidget*, 7> widgets = {
+		gui->songEditor(),
+		gui->patternEditor(),
+		gui->pianoRoll(),
+		gui->automationEditor(),
+		gui->mixerView(),
+		gui->getControllerRackView(),
+		gui->getProjectNotes()
+	};
+
+	for (std::size_t i = 0; i < m_windowToolButtons.size(); ++i)
+	{
+		ToolButton* button = m_windowToolButtons[i];
+		QWidget* w = widgets[i];
+		if (!button) { continue; }
+
+		const auto* subWin = subWindowFor(w);
+		const bool isOpen = subWin ? (subWin->isVisible() && !subWin->isMinimized())
+			: (w && w->isVisible());
+		if (button->isChecked() != isOpen)
+		{
+			button->setChecked(isOpen);
+			if (auto* opacity = qobject_cast<QGraphicsOpacityEffect*>(button->graphicsEffect()))
+			{
+				opacity->setOpacity(isOpen ? 1.0 : 0.5);
+			}
+		}
 	}
 }
 
@@ -1810,6 +1909,7 @@ void MainWindow::handleSaveResult(QString const & filename, bool songSavedSucces
 					savedXml,
 					info.absoluteFilePath(),
 					info.exists() ? info.lastModified().toMSecsSinceEpoch() : 0);
+				m_cachedNetChanges = NetChangeSummary{};
 
 				if (m_historyService && !savedXml.isEmpty())
 				{
@@ -1825,6 +1925,7 @@ void MainWindow::handleSaveResult(QString const & filename, bool songSavedSucces
 		}
 
 		resetWindowTitle();
+		refreshHistoryMetadataCache();
 		refreshProjectContextToolbar(false);
 	}
 	else
@@ -1866,6 +1967,7 @@ void MainWindow::onProjectHistory()
 {
 	ProjectHistoryDialog dialog(m_workingState, m_historyService.get(), this);
 	connect(&dialog, &ProjectHistoryDialog::historyChanged, this, [this] {
+		refreshHistoryMetadataCache();
 		refreshProjectContextToolbar(false);
 	});
 	m_suppressProjectLoadedSync = true;
@@ -1873,6 +1975,7 @@ void MainWindow::onProjectHistory()
 	m_suppressProjectLoadedSync = false;
 	if (dialog.hasChanged())
 	{
+		refreshHistoryMetadataCache();
 		refreshProjectContextToolbar(false);
 	}
 }
@@ -1899,6 +2002,8 @@ void MainWindow::syncWorkingStateForProject(const QString& projectFilePath)
 		if (!m_workingState->open(storePath, QString(), &err))
 		{
 			statusBar()->showMessage(err, 8000);
+			m_cachedNetChanges = NetChangeSummary{};
+			refreshHistoryMetadataCache();
 			refreshProjectContextToolbar(false);
 			return;
 		}
@@ -1909,6 +2014,8 @@ void MainWindow::syncWorkingStateForProject(const QString& projectFilePath)
 		}
 		const QByteArray snapshotXml = snapshotCurrentSongXml();
 		m_workingState->resetToBaseline(snapshotXml, QString(), 0);
+		m_cachedNetChanges = NetChangeSummary{};
+		refreshHistoryMetadataCache();
 		refreshProjectContextToolbar(false);
 		return;
 	}
@@ -1917,6 +2024,8 @@ void MainWindow::syncWorkingStateForProject(const QString& projectFilePath)
 	if (!m_workingState->open(storePath, projectFilePath, &err))
 	{
 		statusBar()->showMessage(err, 8000);
+		m_cachedNetChanges = NetChangeSummary{};
+		refreshHistoryMetadataCache();
 		refreshProjectContextToolbar(false);
 		return;
 	}
@@ -1953,6 +2062,7 @@ void MainWindow::syncWorkingStateForProject(const QString& projectFilePath)
 		QString loadErr;
 		loadProjectXmlPreservingPath(existingSnap->stateXml, projectFilePath, &loadErr);
 		m_historyService->ensureInitialized(projectFilePath, baselineXml, m_workingState);
+		refreshHistoryMetadataCache();
 		refreshProjectContextToolbar(false);
 		return;
 	}
@@ -1961,8 +2071,10 @@ void MainWindow::syncWorkingStateForProject(const QString& projectFilePath)
 		baselineXml,
 		info.absoluteFilePath(),
 		info.exists() ? info.lastModified().toMSecsSinceEpoch() : 0);
+	m_cachedNetChanges = NetChangeSummary{};
 
 	m_historyService->ensureInitialized(projectFilePath, baselineXml, m_workingState);
+	refreshHistoryMetadataCache();
 	refreshProjectContextToolbar(false);
 }
 
@@ -1998,6 +2110,7 @@ bool MainWindow::resumeWorkingState(const RecoverableWorkingState& state)
 	}
 
 	resetWindowTitle();
+	refreshHistoryMetadataCache();
 	refreshProjectContextToolbar(false);
 	statusBar()->showMessage(tr("Resumed your last working state."), 5000);
 	return true;
@@ -2012,29 +2125,12 @@ QByteArray MainWindow::snapshotCurrentSongXml(QString* errorOut) const
 		return {};
 	}
 
-	QTemporaryFile tmp(QDir::tempPath() + QStringLiteral("/mxm-ctx-XXXXXX.mmp"));
-	tmp.setAutoRemove(true);
-	if (!tmp.open())
+	const QByteArray xml = song->saveProjectToByteArray();
+	if (xml.isEmpty() && errorOut)
 	{
-		if (errorOut) { *errorOut = tr("Could not create a temporary project snapshot."); }
-		return {};
+		*errorOut = tr("Could not capture the current project state.");
 	}
-	const QString tmpPath = tmp.fileName();
-	tmp.close();
-
-	if (!song->saveProjectFile(tmpPath, false))
-	{
-		if (errorOut) { *errorOut = tr("Could not capture the current project state."); }
-		return {};
-	}
-
-	QFile file(tmpPath);
-	if (!file.open(QIODevice::ReadOnly))
-	{
-		if (errorOut) { *errorOut = tr("Could not read the temporary project snapshot."); }
-		return {};
-	}
-	return file.readAll();
+	return xml;
 }
 
 bool MainWindow::loadProjectXmlPreservingPath(const QByteArray& xmlBytes,
@@ -2073,6 +2169,29 @@ bool MainWindow::loadProjectXmlPreservingPath(const QByteArray& xmlBytes,
 	return true;
 }
 
+void MainWindow::refreshHistoryMetadataCache()
+{
+	Song* song = Engine::getSong();
+	const QString projectPath = song ? song->projectFileName() : QString();
+	const bool hasHistory = !projectPath.isEmpty() && m_historyService && m_historyService->isInitialized();
+	m_cachedHasHistory = hasHistory;
+	if (!hasHistory)
+	{
+		m_cachedActiveRemix = tr("Main");
+		m_cachedRemixNames = { tr("Main") };
+		m_cachedVersionNumber = 0;
+		return;
+	}
+
+	m_cachedActiveRemix = m_historyService->currentVariationName();
+	m_cachedRemixNames.clear();
+	for (const ProjectVariation& remix : m_historyService->listVariations(m_workingState))
+	{
+		m_cachedRemixNames.append(remix.name);
+	}
+	m_cachedVersionNumber = std::max(1, m_historyService->currentVersionNumber());
+}
+
 void MainWindow::refreshProjectContextToolbar(bool snapshotLiveSong)
 {
 	if (!m_projectContextToolbar)
@@ -2080,39 +2199,21 @@ void MainWindow::refreshProjectContextToolbar(bool snapshotLiveSong)
 		return;
 	}
 
-	Song* song = Engine::getSong();
-	const QString projectPath = song ? song->projectFileName() : QString();
-	const bool hasProject = !projectPath.isEmpty() && m_historyService && m_historyService->isInitialized();
-
 	if (snapshotLiveSong && m_workingState && m_workingState->isOpen())
 	{
 		const QByteArray liveXml = snapshotCurrentSongXml();
 		if (!liveXml.isEmpty())
 		{
-			const quint64 seq = m_workingState->enqueueStateUpdate(liveXml);
-			m_workingState->waitForSequence(seq, 2000);
+			m_workingState->enqueueStateUpdate(liveXml);
 		}
 	}
 
-	const NetChangeSummary netChanges = (m_workingState && m_workingState->isOpen())
-		? m_workingState->computeNetChanges()
-		: NetChangeSummary{};
-
-	if (!hasProject)
-	{
-		m_projectContextToolbar->updateContext(false, tr("Main"), { tr("Main") }, 0, netChanges);
-		return;
-	}
-
-	const QString activeRemix = m_historyService->currentVariationName();
-	QStringList remixNames;
-	for (const ProjectVariation& remix : m_historyService->listVariations(m_workingState))
-	{
-		remixNames.append(remix.name);
-	}
-	const int versionNumber = std::max(1, m_historyService->currentVersionNumber());
-
-	m_projectContextToolbar->updateContext(true, activeRemix, remixNames, versionNumber, netChanges);
+	m_projectContextToolbar->updateContext(
+		m_cachedHasHistory,
+		m_cachedActiveRemix,
+		m_cachedRemixNames,
+		m_cachedVersionNumber,
+		m_cachedNetChanges);
 }
 
 void MainWindow::onRemixSwitchRequested(const QString& remixName)
@@ -2155,6 +2256,7 @@ void MainWindow::onRemixSwitchRequested(const QString& remixName)
 	}
 
 	resetWindowTitle();
+	refreshHistoryMetadataCache();
 	refreshProjectContextToolbar(false);
 	statusBar()->showMessage(res.userMessage, 4000);
 }
@@ -2216,6 +2318,7 @@ void MainWindow::onNewRemixRequested()
 		return;
 	}
 
+	refreshHistoryMetadataCache();
 	refreshProjectContextToolbar(false);
 	statusBar()->showMessage(res.userMessage, 4000);
 }

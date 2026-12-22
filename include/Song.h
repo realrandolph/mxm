@@ -49,6 +49,7 @@ namespace mxm
 {
 
 class AutomationTrack;
+class DataFile;
 class Keymap;
 class MidiClip;
 class Scale;
@@ -253,6 +254,7 @@ public:
 	bool guiSaveProject();
 	bool guiSaveProjectAs(const QString & filename);
 	bool saveProjectFile(const QString & filename, bool withResources = false);
+	QByteArray saveProjectToByteArray();
 
 	const QString & projectFileName() const
 	{
@@ -476,6 +478,8 @@ private:
 	Metronome m_metronome;
 	RecordingSession m_recording{this};
 	std::atomic<f_cnt_t> m_recordingSkipFrames{0};
+
+	void populateProjectDataFile(DataFile& dataFile);
 
 	friend class Engine;
 	friend class gui::SongEditor;

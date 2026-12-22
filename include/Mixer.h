@@ -139,6 +139,8 @@ public:
 	 * the master layout also reallocates the engine's master render buffers.
 	 */
 	void setChannelLayout(const AudioChannelLayout& layout);
+	//! Records a lightweight undo checkpoint for this channel's layout without serializing FX plugins.
+	void checkpointLayout();
 
 	//! @returns the peak of a logical channel during the last processed period.
 	auto peak(ch_cnt_t channel) const -> float
@@ -164,10 +166,23 @@ public:
 	void processed();
 
 private:
+	class LayoutJournal : public JournallingObject
+	{
+	public:
+		explicit LayoutJournal(MixerChannel* channel) : m_channel(channel) {}
+		void saveSettings(QDomDocument& doc, QDomElement& parent) override;
+		void loadSettings(const QDomElement& elem) override;
+		QString nodeName() const override { return QStringLiteral("channellayout"); }
+
+	private:
+		MixerChannel* m_channel;
+	};
+
 	void doProcessing() override;
 	void onProcessingFinished() override;
 	int m_channelIndex;
 	std::optional<QColor> m_color;
+	LayoutJournal m_layoutJournal;
 };
 
 class MixerRoute : public QObject
@@ -288,6 +303,8 @@ public:
 
 	void saveSettings( QDomDocument & _doc, QDomElement & _parent ) override;
 	void loadSettings( const QDomElement & _this ) override;
+	//! Records a lightweight undo checkpoint for HRTF monitoring without serializing FX plugins.
+	void checkpointHrtf();
 
 	QString nodeName() const override
 	{
@@ -502,7 +519,16 @@ private:
 
 	void updateRouteNames();
 
+	class HrtfJournal : public JournallingObject
+	{
+	public:
+		void saveSettings(QDomDocument& doc, QDomElement& parent) override;
+		void loadSettings(const QDomElement& elem) override;
+		QString nodeName() const override { return QStringLiteral("mixerhrtf"); }
+	};
+
 	int m_lastSoloed;
+	HrtfJournal m_hrtfJournal;
 
 	// Published latency snapshot (updated under AudioEngine::requestChangesGuard).
 	std::atomic<bool> m_latencyDirty{false};

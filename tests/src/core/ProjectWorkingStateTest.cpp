@@ -24,6 +24,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -466,6 +467,82 @@ private slots:
 		QCOMPARE(diff.additions, 2);
 		QCOMPARE(diff.deletions, 0);
 		QCOMPARE(diff.tracksModified, 0);
+		QVERIFY(diff.highlights.join(QLatin1Char(' ')).contains(QStringLiteral("(+2)")));
+
+		ws.close();
+	}
+
+	void asyncNetChangesSignalAndItemizedDeltaTags()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+
+		const QByteArray baselineXml =
+			"<?xml version=\"1.0\"?>\n"
+			"<lmms-project version=\"31\" type=\"song\" creator=\"MXM\">\n"
+			"  <head bpm=\"120\" timesig_numerator=\"4\" timesig_denominator=\"4\" mastervol=\"100\" masterpitch=\"0\"/>\n"
+			"  <song>\n"
+			"    <trackcontainer type=\"song\">\n"
+			"      <track type=\"0\" name=\"Kick\">\n"
+			"        <instrumenttrack/>\n"
+			"        <midiclip pos=\"0\" len=\"192\"/>\n"
+			"      </track>\n"
+			"    </trackcontainer>\n"
+			"    <mixer hrtf=\"0\">\n"
+			"      <mixerchannel num=\"0\" name=\"Master\" volume=\"1\" channel_layout=\"stereo\"/>\n"
+			"    </mixer>\n"
+			"  </song>\n"
+			"</lmms-project>\n";
+
+		const QByteArray updatedXml =
+			"<?xml version=\"1.0\"?>\n"
+			"<lmms-project version=\"31\" type=\"song\" creator=\"MXM\">\n"
+			"  <head bpm=\"128\" timesig_numerator=\"4\" timesig_denominator=\"4\" mastervol=\"100\" masterpitch=\"0\"/>\n"
+			"  <song>\n"
+			"    <trackcontainer type=\"song\">\n"
+			"      <track type=\"0\" name=\"Kick\">\n"
+			"        <instrumenttrack/>\n"
+			"        <midiclip pos=\"0\" len=\"192\">\n"
+			"          <note pos=\"0\" len=\"12\" key=\"57\" vol=\"100\" pan=\"0\"/>\n"
+			"          <note pos=\"24\" len=\"12\" key=\"57\" vol=\"100\" pan=\"0\"/>\n"
+			"        </midiclip>\n"
+			"      </track>\n"
+			"    </trackcontainer>\n"
+			"    <mixer hrtf=\"1\">\n"
+			"      <mixerchannel num=\"0\" name=\"Master\" volume=\"1\" channel_layout=\"5.1\"/>\n"
+			"    </mixer>\n"
+			"  </song>\n"
+			"</lmms-project>\n";
+
+		mxm::ProjectWorkingState ws;
+		const QString storePath = mxm::ProjectWorkingState::createEphemeralStorePath(tmp.path());
+		QVERIFY(ws.open(storePath));
+		QVERIFY(ws.resetToBaseline(baselineXml, QString(), 0));
+		QVERIFY(ws.flush());
+		QCoreApplication::processEvents();
+
+		QSignalSpy spy(&ws, &mxm::ProjectWorkingState::netChangesReady);
+		QVERIFY(spy.isValid());
+		const quint64 seq = ws.enqueueStateUpdate(updatedXml);
+		QVERIFY(seq > 0);
+		QVERIFY(ws.waitForSequence(seq, 5000));
+		QVERIFY(spy.count() >= 1 || spy.wait(5000));
+
+		const auto summary = spy.last().at(0).value<mxm::NetChangeSummary>();
+		QVERIFY(summary.differsFromSaved);
+		QVERIFY(summary.tempoOrTimeSigChanged);
+		QCOMPARE(summary.mixerAdded, 1);
+		QCOMPARE(summary.mixerRemoved, 1);
+		QVERIFY(!summary.highlights.isEmpty());
+		const QString joined = summary.highlights.join(QLatin1Char('\n'));
+		QVERIFY2(joined.contains(QStringLiteral("(+1 -1)")), qPrintable(joined));
+		QVERIFY2(joined.contains(QStringLiteral("(+2)")), qPrintable(joined));
+
+		for (const QString& line : summary.highlights)
+		{
+			QVERIFY2(line.contains(QStringLiteral("(+")) || line.contains(QStringLiteral("(-")),
+				qPrintable(line));
+		}
 
 		ws.close();
 	}

@@ -199,7 +199,8 @@ MixerChannel::MixerChannel( int idx, Model * _parent ) :
 	m_lock(),
 	m_queued( false ),
 	m_dependenciesMet(0),
-	m_channelIndex(idx)
+	m_channelIndex(idx),
+	m_layoutJournal(this)
 {
 	populateChannelLayoutModel(m_channelLayoutModel, m_layoutChoices, m_channelLayout);
 
@@ -250,6 +251,53 @@ void MixerChannel::setChannelLayout(const AudioChannelLayout& layout)
 }
 
 
+
+
+void MixerChannel::checkpointLayout()
+{
+	m_layoutJournal.addJournalCheckPoint();
+}
+
+
+void MixerChannel::LayoutJournal::saveSettings(QDomDocument& /*doc*/, QDomElement& parent)
+{
+	parent.setAttribute(QStringLiteral("num"), m_channel->index());
+	parent.setAttribute(QStringLiteral("layout"), m_channel->channelLayout().toString());
+}
+
+
+void MixerChannel::LayoutJournal::loadSettings(const QDomElement& elem)
+{
+	if (elem.hasAttribute(QStringLiteral("layout")))
+	{
+		m_channel->setChannelLayout(AudioChannelLayout::fromString(
+			elem.attribute(QStringLiteral("layout")), DEFAULT_CHANNELS));
+	}
+}
+
+
+void Mixer::checkpointHrtf()
+{
+	m_hrtfJournal.addJournalCheckPoint();
+}
+
+
+void Mixer::HrtfJournal::saveSettings(QDomDocument& /*doc*/, QDomElement& parent)
+{
+	if (auto* engine = Engine::audioEngine())
+	{
+		parent.setAttribute(QStringLiteral("enabled"), engine->hrtfEnabled() ? 1 : 0);
+	}
+}
+
+
+void Mixer::HrtfJournal::loadSettings(const QDomElement& elem)
+{
+	if (elem.hasAttribute(QStringLiteral("enabled")) && Engine::audioEngine())
+	{
+		Engine::audioEngine()->setHrtfEnabled(elem.attribute(QStringLiteral("enabled")).toInt() != 0);
+	}
+}
 
 
 MixerChannel::~MixerChannel()
