@@ -1352,8 +1352,8 @@ NetChangeSummary ProjectWorkingState::computeNetChanges() const
 
 	QDomDocument baseDoc;
 	QDomDocument workDoc;
-	const bool baseValid = baseDoc.setContent(baselineXml);
-	const bool workValid = workDoc.setContent(workingXml);
+	const bool baseValid = static_cast<bool>(baseDoc.setContent(baselineXml));
+	const bool workValid = static_cast<bool>(workDoc.setContent(workingXml));
 
 	if (!baseValid || !workValid)
 	{
