@@ -96,7 +96,15 @@ elseif(TARGET git2)
 else()
 	message(FATAL_ERROR "libgit2 FetchContent did not define an expected library target")
 endif()
-target_include_directories(mxm_libgit2 SYSTEM BEFORE INTERFACE
+target_include_directories(mxm_libgit2 SYSTEM INTERFACE
 	"${libgit2_SOURCE_DIR}/include"
-	"${libgit2_SOURCE_DIR}/deps/zlib"
 )
+
+find_package(ZLIB QUIET)
+if(TARGET ZLIB::ZLIB)
+	target_link_libraries(mxm_libgit2 INTERFACE ZLIB::ZLIB)
+else()
+	target_include_directories(mxm_libgit2 SYSTEM BEFORE INTERFACE
+		"${libgit2_SOURCE_DIR}/deps/zlib"
+	)
+endif()

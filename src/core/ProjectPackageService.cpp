@@ -30,9 +30,6 @@
 #include <cstring>
 #include <vector>
 
-#ifdef ZLIB_DLL
-#undef ZLIB_DLL
-#endif
 #include <zlib.h>
 
 #include <QCoreApplication>
