@@ -47,6 +47,9 @@ struct ProjectVersionEntry
 {
 	QString internalId;
 	int sequenceNumber = 0;
+	int versionNumber = 1;
+	bool isVersionBump = false;
+	QString versionTitle;
 	QString label;
 	QString description;
 	QString variationName;
@@ -63,6 +66,8 @@ struct ProjectVariation
 	QString internalBranchName;
 	bool isCurrent = false;
 	bool hasUnpublishedWorkingChanges = false;
+	int currentVersionNumber = 1;
+	int saveCount = 0;
 	int versionCount = 0;
 	qint64 lastUpdatedMs = 0;
 };
@@ -114,14 +119,25 @@ public:
 		ProjectWorkingState* workingState = nullptr,
 		QString* userErrorOut = nullptr);
 
+	bool ensureInitialized(const QString& projectFilePath,
+		const QByteArray& initialProjectXml,
+		ProjectWorkingState* workingState = nullptr,
+		QString* userErrorOut = nullptr);
+
 	bool openHistory(const QString& projectFilePath, QString* userErrorOut = nullptr);
 
 	bool isInitialized() const;
 	QString historyRepositoryPath() const;
 	QString currentVariationName() const;
 	QString currentInternalBranchName() const;
+	int currentVersionNumber(const QString& variationName = {}) const;
 	//! Developer-only diagnostic message for logs/tests. Never display in UI.
 	QString lastDeveloperDiagnostic() const;
+
+	HistoryOperationResult recordSave(const QByteArray& savedProjectXml,
+		ProjectWorkingState& workingState,
+		const QString& projectDir = {},
+		const QString& note = {});
 
 	HistoryOperationResult createVersion(const QString& label,
 		const QString& description,
@@ -167,6 +183,9 @@ private:
 		const QString& variationName,
 		qint64 timestampMs,
 		bool isAutoCheckpoint,
+		int versionNumber,
+		bool isVersionBump,
+		const QString& versionTitle,
 		QString* userErrorOut) const;
 	bool commitSnapshot(const QString& message, QString* commitIdOut, QString* userErrorOut) const;
 	bool verifyCommitExists(const QString& versionId) const;

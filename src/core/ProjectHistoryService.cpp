@@ -368,7 +368,10 @@ QByteArray buildVersionMetaJson(const QString& label,
 	const QString& description,
 	const QString& variationName,
 	qint64 timestampMs,
-	bool isAutoCheckpoint)
+	bool isAutoCheckpoint,
+	int versionNumber,
+	bool isVersionBump,
+	const QString& versionTitle)
 {
 	QJsonObject obj;
 	obj.insert(QStringLiteral("label"), label);
@@ -376,6 +379,9 @@ QByteArray buildVersionMetaJson(const QString& label,
 	obj.insert(QStringLiteral("variationName"), variationName);
 	obj.insert(QStringLiteral("createdAtMs"), timestampMs);
 	obj.insert(QStringLiteral("isAutoCheckpoint"), isAutoCheckpoint);
+	obj.insert(QStringLiteral("versionNumber"), versionNumber >= 1 ? versionNumber : 1);
+	obj.insert(QStringLiteral("isVersionBump"), isVersionBump);
+	obj.insert(QStringLiteral("versionTitle"), versionTitle);
 	return QJsonDocument(obj).toJson(QJsonDocument::Indented);
 }
 
@@ -386,6 +392,9 @@ struct ParsedVersionMeta
 	QString variationName;
 	qint64 createdAtMs = 0;
 	bool isAutoCheckpoint = false;
+	int versionNumber = 1;
+	bool isVersionBump = false;
+	QString versionTitle;
 	bool valid = false;
 };
 
@@ -403,6 +412,10 @@ ParsedVersionMeta parseVersionMetaJson(const QByteArray& json)
 	meta.variationName = obj.value(QStringLiteral("variationName")).toString();
 	meta.createdAtMs = obj.value(QStringLiteral("createdAtMs")).toVariant().toLongLong();
 	meta.isAutoCheckpoint = obj.value(QStringLiteral("isAutoCheckpoint")).toBool();
+	const int parsedVersion = obj.value(QStringLiteral("versionNumber")).toInt(1);
+	meta.versionNumber = parsedVersion >= 1 ? parsedVersion : 1;
+	meta.isVersionBump = obj.value(QStringLiteral("isVersionBump")).toBool(false);
+	meta.versionTitle = obj.value(QStringLiteral("versionTitle")).toString();
 	meta.valid = true;
 	return meta;
 }
@@ -731,6 +744,9 @@ bool ProjectHistoryService::writeSnapshotFiles(const QByteArray& canonicalXml,
 	const QString& variationName,
 	qint64 timestampMs,
 	bool isAutoCheckpoint,
+	int versionNumber,
+	bool isVersionBump,
+	const QString& versionTitle,
 	QString* userErrorOut) const
 {
 	if (!ensureGitIgnoreFile(userErrorOut))
@@ -758,7 +774,15 @@ bool ProjectHistoryService::writeSnapshotFiles(const QByteArray& canonicalXml,
 		}
 		return false;
 	}
-	const QByteArray metaJson = buildVersionMetaJson(label, description, variationName, timestampMs, isAutoCheckpoint);
+	const QByteArray metaJson = buildVersionMetaJson(
+		label,
+		description,
+		variationName,
+		timestampMs,
+		isAutoCheckpoint,
+		versionNumber,
+		isVersionBump,
+		versionTitle);
 	if (!writeFileAtomically(dir.filePath(QString::fromLatin1(kVersionMetaFileName)), metaJson, &err))
 	{
 		m_lastDeveloperDiagnostic = QStringLiteral("Failed to write version metadata: %1").arg(err);
@@ -1327,6 +1351,9 @@ bool ProjectHistoryService::initializeHistory(const QString& projectFilePath,
 		QString::fromLatin1(kDefaultMainVariationName),
 		nowMs,
 		false,
+		1,
+		true,
+		QStringLiteral("Version 1"),
 		userErrorOut))
 	{
 		return false;
@@ -1342,6 +1369,29 @@ bool ProjectHistoryService::initializeHistory(const QString& projectFilePath,
 	m_initialized = true;
 	captureKnownRepositoryState();
 	return true;
+}
+
+bool ProjectHistoryService::ensureInitialized(const QString& projectFilePath,
+	const QByteArray& initialProjectXml,
+	ProjectWorkingState* workingState,
+	QString* userErrorOut)
+{
+	if (projectFilePath.isEmpty())
+	{
+		if (userErrorOut)
+		{
+			*userErrorOut = QStringLiteral("Please save the project to a file before enabling Project History.");
+		}
+		return false;
+	}
+
+	const QFileInfo info(projectFilePath);
+	const QString repoPath = repositoryPathForProject(info.absoluteFilePath());
+	if (QFileInfo::exists(QDir(repoPath).filePath(QStringLiteral(".git"))))
+	{
+		return openHistory(projectFilePath, userErrorOut);
+	}
+	return initializeHistory(projectFilePath, initialProjectXml, workingState, userErrorOut);
 }
 
 bool ProjectHistoryService::openHistory(const QString& projectFilePath, QString* userErrorOut)
@@ -1414,9 +1464,128 @@ QString ProjectHistoryService::currentInternalBranchName() const
 	return readCurrentBranch();
 }
 
+int ProjectHistoryService::currentVersionNumber(const QString& variationName) const
+{
+	if (!m_initialized)
+	{
+		return 1;
+	}
+	const auto versions = listVersions(variationName);
+	int maxVersion = 1;
+	for (const ProjectVersionEntry& entry : versions)
+	{
+		if (entry.versionNumber > maxVersion)
+		{
+			maxVersion = entry.versionNumber;
+		}
+	}
+	return maxVersion;
+}
+
 QString ProjectHistoryService::lastDeveloperDiagnostic() const
 {
 	return m_lastDeveloperDiagnostic;
+}
+
+HistoryOperationResult ProjectHistoryService::recordSave(const QByteArray& savedProjectXml,
+	ProjectWorkingState& workingState,
+	const QString& projectDir,
+	const QString& note)
+{
+	HistoryOperationResult result;
+	if (!m_initialized)
+	{
+		result.userErrorMessage = QStringLiteral("Project History has not been enabled for this project yet.");
+		return result;
+	}
+
+	if (workingState.isOpen())
+	{
+		workingState.flush();
+	}
+
+	const QString currentBranch = readCurrentBranch();
+	const QString branchForRead = currentBranch.isEmpty() ? QString::fromLatin1(kMainBranch) : currentBranch;
+	const QByteArray rawXml = savedProjectXml.isEmpty()
+		? readWorkingXml(workingState, branchForRead)
+		: savedProjectXml;
+	if (rawXml.isEmpty())
+	{
+		result.userErrorMessage = QStringLiteral("Could not read the saved project state for Project History.");
+		return result;
+	}
+
+	const QString resolvedProjectDir = projectDir.isEmpty()
+		? QFileInfo(m_projectFilePath).absolutePath()
+		: projectDir;
+
+	QDomDocument doc;
+	const QByteArray canonicalXml = canonicalizeProjectXmlBytes(rawXml, &doc);
+	AssetManifest manifest;
+	if (!doc.isNull())
+	{
+		manifest = ProjectAssetService::discoverAssets(doc, resolvedProjectDir);
+	}
+	manifest.projectFilePath = m_projectFilePath;
+
+	const QString varName = variationDisplayNameForBranch(branchForRead);
+	const auto existing = listVersions(varName);
+	int verNum = 1;
+	QString verTitle = QStringLiteral("Version 1");
+	for (const ProjectVersionEntry& entry : existing)
+	{
+		if (entry.versionNumber > verNum)
+		{
+			verNum = entry.versionNumber;
+			verTitle = entry.versionTitle;
+		}
+		else if (entry.versionNumber == verNum && !entry.versionTitle.isEmpty() && verTitle == QStringLiteral("Version 1"))
+		{
+			verTitle = entry.versionTitle;
+		}
+	}
+	if (verTitle.isEmpty())
+	{
+		verTitle = QStringLiteral("Version %1").arg(verNum);
+	}
+
+	const QString safeLabel = note.trimmed().isEmpty() ? QStringLiteral("Saved") : note.trimmed();
+	const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+
+	QString err;
+	if (!writeSnapshotFiles(canonicalXml,
+		manifest,
+		safeLabel,
+		QString(),
+		varName,
+		nowMs,
+		false,
+		verNum,
+		false,
+		verTitle,
+		&err))
+	{
+		result.userErrorMessage = err;
+		return result;
+	}
+
+	QString commitId;
+	if (!commitSnapshot(safeLabel, &commitId, &err))
+	{
+		result.userErrorMessage = err;
+		return result;
+	}
+
+	captureKnownRepositoryState();
+
+	result.success = true;
+	result.versionId = commitId;
+	result.variationName = varName;
+	result.missingAssets = findMissingAssets(manifest, resolvedProjectDir);
+	result.userMessage = sanitizeUserMessage(
+		QStringLiteral("Saved snapshot in version %1 (%2).").arg(verNum).arg(varName),
+		QStringLiteral("Saved snapshot to Project History."));
+	return result;
 }
 
 HistoryOperationResult ProjectHistoryService::createVersion(const QString& label,
@@ -1463,6 +1632,38 @@ HistoryOperationResult ProjectHistoryService::createVersion(const QString& label
 		? (isAutoCheckpoint ? QStringLiteral("Automatic checkpoint") : QStringLiteral("Saved version"))
 		: label.trimmed();
 	const QString varName = variationDisplayNameForBranch(branchForRead);
+
+	const auto existing = listVersions(varName);
+	int currentVer = 1;
+	QString currentTitle = QStringLiteral("Version 1");
+	for (const ProjectVersionEntry& entry : existing)
+	{
+		if (entry.versionNumber > currentVer)
+		{
+			currentVer = entry.versionNumber;
+			currentTitle = entry.versionTitle;
+		}
+		else if (entry.versionNumber == currentVer && !entry.versionTitle.isEmpty() && currentTitle == QStringLiteral("Version 1"))
+		{
+			currentTitle = entry.versionTitle;
+		}
+	}
+
+	int versionNumber = currentVer;
+	bool isVersionBump = false;
+	QString versionTitle = currentTitle.isEmpty()
+		? QStringLiteral("Version %1").arg(currentVer)
+		: currentTitle;
+
+	if (!isAutoCheckpoint)
+	{
+		versionNumber = currentVer + 1;
+		isVersionBump = true;
+		versionTitle = label.trimmed().isEmpty()
+			? QStringLiteral("Version %1").arg(versionNumber)
+			: label.trimmed();
+	}
+
 	const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
 
 	QString err;
@@ -1473,6 +1674,9 @@ HistoryOperationResult ProjectHistoryService::createVersion(const QString& label
 		varName,
 		nowMs,
 		isAutoCheckpoint,
+		versionNumber,
+		isVersionBump,
+		versionTitle,
 		&err))
 	{
 		result.userErrorMessage = err;
@@ -1596,7 +1800,18 @@ std::vector<ProjectVersionEntry> ProjectHistoryService::listVersions(const QStri
 					entry.createdAtMs = meta.createdAtMs;
 				}
 				entry.isAutomaticCheckpoint = meta.isAutoCheckpoint;
+				entry.versionNumber = meta.versionNumber >= 1 ? meta.versionNumber : 1;
+				entry.isVersionBump = meta.isVersionBump;
+				entry.versionTitle = meta.versionTitle;
 			}
+		}
+		if (entry.versionNumber < 1)
+		{
+			entry.versionNumber = 1;
+		}
+		if (entry.versionTitle.isEmpty())
+		{
+			entry.versionTitle = QStringLiteral("Version %1").arg(entry.versionNumber);
 		}
 
 		const auto manifestBytes = readBlobFromCommit(repo.get(), commit.get(), kAssetManifestFileName);
@@ -1787,12 +2002,29 @@ std::vector<ProjectVariation> ProjectHistoryService::listVariations(const Projec
 				if (git_revwalk_push_ref(walk.get(), refName.constData()) == 0)
 				{
 					int count = 0;
+					int maxVer = 1;
 					git_oid oid{};
 					while (git_revwalk_next(&oid, walk.get()) == 0)
 					{
 						++count;
+						git_commit* rawCommit = nullptr;
+						if (git_commit_lookup(&rawCommit, repo.get(), &oid) == 0)
+						{
+							GitCommitPtr commit(rawCommit);
+							const auto metaBytes = readBlobFromCommit(repo.get(), commit.get(), kVersionMetaFileName);
+							if (metaBytes.has_value())
+							{
+								const ParsedVersionMeta meta = parseVersionMetaJson(*metaBytes);
+								if (meta.valid && meta.versionNumber > maxVer)
+								{
+									maxVer = meta.versionNumber;
+								}
+							}
+						}
 					}
+					var.saveCount = count;
 					var.versionCount = count;
+					var.currentVersionNumber = maxVer;
 				}
 			}
 

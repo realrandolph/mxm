@@ -26,6 +26,7 @@ set(MXM_TESTS
 	src/core/PluginParameterSyncTest.cpp
 	src/core/ProjectAssetServiceTest.cpp
 	src/core/ProjectHistoryServiceTest.cpp
+	src/core/ProjectPackageServiceTest.cpp
 	src/core/ProjectSchemaTest.cpp
 	src/core/ProjectVersionTest.cpp
 	src/core/ProjectWorkingStateTest.cpp

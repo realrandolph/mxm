@@ -71,6 +71,7 @@ set(MXM_SRCS
 	core/ProjectAssetService.cpp
 	core/ProjectHistoryService.cpp
 	core/ProjectJournal.cpp
+	core/ProjectPackageService.cpp
 	core/ProjectRenderer.cpp
 	core/ProjectSchema.cpp
 	core/ProjectVersion.cpp
