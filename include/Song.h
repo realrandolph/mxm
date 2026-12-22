@@ -494,6 +494,7 @@ signals:
 	void stopped();
 	void recordingStateChanged();
 	void modified();
+	void projectChanged();
 	void projectFileNameChanged();
 	void scaleListChanged(int index);
 	void keymapListChanged(int index);

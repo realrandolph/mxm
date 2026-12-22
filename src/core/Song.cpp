@@ -482,10 +482,17 @@ void Song::processMetronome(size_t bufferOffset)
 
 void Song::setModified(bool value)
 {
-	if( !m_loadingProject && m_modified != value)
+	if (!m_loadingProject)
 	{
-		m_modified = value;
-		emit modified();
+		if (m_modified != value)
+		{
+			m_modified = value;
+			emit modified();
+		}
+		if (value)
+		{
+			emit projectChanged();
+		}
 	}
 }
 

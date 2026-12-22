@@ -451,6 +451,22 @@ void stripTransientElementsAndAttrs(QDomElement& elem, bool isRoot)
 		elem.removeAttribute(QStringLiteral("creatorplatformtype"));
 	}
 
+	const QString selfTag = elem.tagName();
+	if (selfTag == QStringLiteral("mixer")
+		|| selfTag == QStringLiteral("trackcontainer")
+		|| selfTag == QStringLiteral("patternstore")
+		|| selfTag == QStringLiteral("projectnotes")
+		|| selfTag == QStringLiteral("timeline"))
+	{
+		elem.removeAttribute(QStringLiteral("visible"));
+		elem.removeAttribute(QStringLiteral("x"));
+		elem.removeAttribute(QStringLiteral("y"));
+		elem.removeAttribute(QStringLiteral("width"));
+		elem.removeAttribute(QStringLiteral("height"));
+		elem.removeAttribute(QStringLiteral("maximized"));
+		elem.removeAttribute(QStringLiteral("minimized"));
+	}
+
 	QDomNode child = elem.firstChild();
 	while (!child.isNull())
 	{

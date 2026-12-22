@@ -306,6 +306,12 @@ MainWindow::MainWindow() :
 			m_contextRefreshTimer.start();
 		}
 	});
+	connect(Engine::getSong(), &Song::projectChanged, this, [this] {
+		if (QThread::currentThread() == thread())
+		{
+			m_contextRefreshTimer.start();
+		}
+	});
 	connect(Engine::getSong(), &Song::projectFileNameChanged, this, &MainWindow::resetWindowTitle);
 	connect(Engine::getSong(), &Song::projectLoaded, this, [this] {
 		if (!m_suppressProjectLoadedSync && QThread::currentThread() == thread())
