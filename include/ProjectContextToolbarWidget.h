@@ -1,6 +1,6 @@
 /*
  * ProjectContextToolbarWidget.h - compact top-toolbar widget showing active
- *                                 variation, version number, and unsaved drift
+ *                                 project remix, version number, and +/- changes
  *
  * Copyright (c) 2026 MXM contributors
  *
@@ -33,13 +33,14 @@
 #include "mxm_export.h"
 
 class QComboBox;
+class QLabel;
 class QPushButton;
 
 namespace mxm::gui
 {
 
-//! Compact Neo-Machina toolbar group displaying the active project variation
-//! and current version / unsaved-divergence indicator.
+//! Compact Neo-Machina toolbar group displaying the active project remix
+//! and current version / +/- unsaved change counters.
 class MXM_EXPORT ProjectContextToolbarWidget : public QWidget
 {
 	Q_OBJECT
@@ -49,23 +50,26 @@ public:
 	~ProjectContextToolbarWidget() override = default;
 
 	void updateContext(bool hasProject,
-		const QString& activeVariation,
-		const QStringList& variations,
+		const QString& activeRemix,
+		const QStringList& remixes,
 		int currentVersionNumber,
 		const NetChangeSummary& netChanges);
 
 signals:
-	void variationSwitchRequested(const QString& variationName);
-	void newVariationRequested();
+	void remixSwitchRequested(const QString& remixName);
+	void newRemixRequested();
 	void historyRequested();
 
 private:
-	void onVariationComboActivated(int index);
-	void restoreActiveVariationSelection();
+	void onRemixComboActivated(int index);
+	void restoreActiveRemixSelection();
 
-	QComboBox* m_variationCombo = nullptr;
+	QComboBox* m_remixCombo = nullptr;
 	QPushButton* m_versionButton = nullptr;
-	QString m_activeVariation;
+	QLabel* m_versionLabel = nullptr;
+	QLabel* m_additionsLabel = nullptr;
+	QLabel* m_deletionsLabel = nullptr;
+	QString m_activeRemix;
 	bool m_hasProject = false;
 };
 

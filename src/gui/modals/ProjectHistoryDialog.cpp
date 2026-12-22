@@ -1,5 +1,5 @@
 /*
- * ProjectHistoryDialog.cpp - producer-friendly Project History and Variations dialog
+ * ProjectHistoryDialog.cpp - producer-friendly Project History and Remixes dialog
  *
  * Copyright (c) 2026 MXM contributors
  *
@@ -24,10 +24,9 @@
 #include "ProjectHistoryDialog.h"
 
 #include <algorithm>
-#include <functional>
-#include <map>
 
 #include <QAbstractItemView>
+#include <QAction>
 #include <QComboBox>
 #include <QDateTime>
 #include <QDialogButtonBox>
@@ -39,6 +38,7 @@
 #include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
@@ -60,13 +60,13 @@ namespace mxm::gui
 namespace
 {
 
-enum TreeCol
+enum SaveCol
 {
 	ColVersion = 0,
+	ColName,
 	ColNotes,
-	ColDateTime,
-	ColAssets,
-	ColTreeCount
+	ColSaved,
+	ColSaveCount
 };
 
 enum DiffCol
@@ -132,24 +132,19 @@ QString formatTimestamp(qint64 ms)
 	return QDateTime::fromMSecsSinceEpoch(ms).toLocalTime().toString(QStringLiteral("yyyy-MM-dd HH:mm"));
 }
 
-QString formatAssetCount(int assetCount, int missingCount)
+QString displayNameForEntry(const ProjectVersionEntry& entry)
 {
-	if (missingCount > 0)
+	const QString trimmed = entry.label.trimmed();
+	if (trimmed.isEmpty() || trimmed.compare(QStringLiteral("Saved"), Qt::CaseInsensitive) == 0)
 	{
-		return ProjectHistoryDialog::tr("%1 (%2 missing)").arg(assetCount).arg(missingCount);
+		return {};
 	}
-	return QString::number(assetCount);
-}
-
-bool isDefaultVersionTitle(int versionNumber, const QString& title)
-{
-	const QString trimmed = title.trimmed();
-	if (trimmed.isEmpty())
+	const QString defaultTitle = QStringLiteral("Version %1").arg(std::max(1, entry.versionNumber));
+	if (trimmed.compare(defaultTitle, Qt::CaseInsensitive) == 0)
 	{
-		return true;
+		return {};
 	}
-	const QString defaultTitle = QStringLiteral("Version %1").arg(versionNumber);
-	return trimmed.compare(defaultTitle, Qt::CaseInsensitive) == 0;
+	return trimmed;
 }
 
 } // namespace
@@ -161,43 +156,43 @@ ProjectHistoryDialog::ProjectHistoryDialog(ProjectWorkingState* workingState,
 	, m_workingState(workingState)
 	, m_externalHistoryService(historyService)
 {
-	setWindowTitle(tr("Project History & Variations"));
-	setAccessibleName(tr("Project History and Variations Dialog"));
-	setMinimumSize(780, 480);
-	resize(900, 580);
+	setWindowTitle(tr("Project History & Remixes"));
+	setAccessibleName(tr("Project History and Remixes Dialog"));
+	setMinimumSize(760, 460);
+	resize(880, 560);
 
 	auto* rootLayout = new QVBoxLayout(this);
 	rootLayout->setContentsMargins(theme::SpaceLG, theme::SpaceLG, theme::SpaceLG, theme::SpaceLG);
 	rootLayout->setSpacing(theme::SpaceMD);
 
-	// Minimal header row: Variation dropdown + New Variation + v<N> badge
+	// Header bar: Remix dropdown + New Remix... + v<N> readout
 	m_headerBar = new QWidget(this);
-	m_headerBar->setAccessibleName(tr("Project variation and version header"));
+	m_headerBar->setAccessibleName(tr("Project remix and version header"));
 	auto* headerLayout = new QHBoxLayout(m_headerBar);
 	headerLayout->setContentsMargins(0, 0, 0, 0);
 	headerLayout->setSpacing(theme::SpaceSM);
 
-	auto* varLegend = new QLabel(tr("Variation"), this);
-	varLegend->setFont(theme::microLegendFont(font(), theme::FontSizeMicro, true));
-	varLegend->setStyleSheet(QStringLiteral("color: %1;").arg(theme::cssColor(theme::textSecondary())));
-	headerLayout->addWidget(varLegend);
+	auto* remixLegend = new QLabel(tr("Remix:"), this);
+	remixLegend->setFont(theme::microLegendFont(font(), theme::FontSizeMicro, true));
+	remixLegend->setStyleSheet(QStringLiteral("color: %1;").arg(theme::cssColor(theme::textSecondary())));
+	headerLayout->addWidget(remixLegend);
 
-	m_variationCombo = new QComboBox(this);
-	m_variationCombo->setMinimumWidth(200);
-	m_variationCombo->setToolTip(tr(
-		"Switch between saved variations of this project without losing unsaved changes."));
-	m_variationCombo->setAccessibleName(tr("Variation selector"));
-	connect(m_variationCombo, QOverload<int>::of(&QComboBox::activated),
-		this, &ProjectHistoryDialog::onVariationComboActivated);
-	headerLayout->addWidget(m_variationCombo);
+	m_remixCombo = new QComboBox(this);
+	m_remixCombo->setMinimumWidth(200);
+	m_remixCombo->setToolTip(tr(
+		"Switch between saved remixes of this project without losing unsaved changes."));
+	m_remixCombo->setAccessibleName(tr("Remix selector"));
+	connect(m_remixCombo, QOverload<int>::of(&QComboBox::activated),
+		this, &ProjectHistoryDialog::onRemixComboActivated);
+	headerLayout->addWidget(m_remixCombo);
 
-	m_newVariationButton = new QPushButton(tr("New Variation"), this);
-	m_newVariationButton->setToolTip(tr(
-		"Create an alternate creative direction from the current state without losing unsaved changes."));
-	m_newVariationButton->setAccessibleName(tr("New Variation"));
-	connect(m_newVariationButton, &QPushButton::clicked,
-		this, &ProjectHistoryDialog::onNewVariationClicked);
-	headerLayout->addWidget(m_newVariationButton);
+	m_newRemixButton = new QPushButton(tr("New Remix..."), this);
+	m_newRemixButton->setToolTip(tr(
+		"Create a new remix from the current state without losing unsaved changes."));
+	m_newRemixButton->setAccessibleName(tr("New Remix"));
+	connect(m_newRemixButton, &QPushButton::clicked,
+		this, &ProjectHistoryDialog::onNewRemixClicked);
+	headerLayout->addWidget(m_newRemixButton);
 
 	headerLayout->addStretch(1);
 
@@ -220,37 +215,47 @@ ProjectHistoryDialog::ProjectHistoryDialog(ProjectWorkingState* workingState,
 	m_noticeLabel->setVisible(false);
 	rootLayout->addWidget(m_noticeLabel);
 
-	// Collapsible version-grouped history tree
-	m_versionsTree = new QTreeWidget(this);
-	m_versionsTree->setColumnCount(ColTreeCount);
-	m_versionsTree->setHeaderLabels({
-		tr("Version / Save"),
+	// Clean flat save list for the selected Remix (newest first)
+	m_savesList = new QTreeWidget(this);
+	m_savesList->setColumnCount(ColSaveCount);
+	m_savesList->setHeaderLabels({
+		tr("Version"),
+		tr("Name"),
 		tr("Notes"),
-		tr("Date / Time"),
-		tr("Assets")
+		tr("Saved")
 	});
-	m_versionsTree->setAccessibleName(tr("Project History versions tree"));
-	m_versionsTree->setToolTip(tr(
-		"Expand any version group to inspect individual saves. Select a version or save to compare or restore."));
-	m_versionsTree->setSelectionBehavior(QAbstractItemView::SelectRows);
-	m_versionsTree->setSelectionMode(QAbstractItemView::SingleSelection);
-	m_versionsTree->setEditTriggers(QAbstractItemView::NoEditTriggers);
-	m_versionsTree->setUniformRowHeights(true);
-	m_versionsTree->setRootIsDecorated(true);
-	m_versionsTree->setAnimated(true);
+	m_savesList->setAccessibleName(tr("Saved versions list"));
+	m_savesList->setToolTip(tr(
+		"Saved versions for the selected remix. Double-click to edit name and notes, or right-click for more actions."));
+	m_savesList->setSelectionBehavior(QAbstractItemView::SelectRows);
+	m_savesList->setSelectionMode(QAbstractItemView::SingleSelection);
+	m_savesList->setEditTriggers(QAbstractItemView::NoEditTriggers);
+	m_savesList->setUniformRowHeights(true);
+	m_savesList->setRootIsDecorated(false);
+	m_savesList->setItemsExpandable(false);
+	m_savesList->setAlternatingRowColors(true);
+	m_savesList->setContextMenuPolicy(Qt::CustomContextMenu);
 
-	auto* treeHeader = m_versionsTree->header();
-	treeHeader->setStretchLastSection(false);
-	treeHeader->setSectionResizeMode(ColVersion, QHeaderView::ResizeToContents);
-	treeHeader->setSectionResizeMode(ColNotes, QHeaderView::Stretch);
-	treeHeader->setSectionResizeMode(ColDateTime, QHeaderView::ResizeToContents);
-	treeHeader->setSectionResizeMode(ColAssets, QHeaderView::ResizeToContents);
+	auto* listHeader = m_savesList->header();
+	listHeader->setStretchLastSection(false);
+	listHeader->setSectionResizeMode(ColVersion, QHeaderView::ResizeToContents);
+	listHeader->setSectionResizeMode(ColName, QHeaderView::Interactive);
+	listHeader->setSectionResizeMode(ColNotes, QHeaderView::Stretch);
+	listHeader->setSectionResizeMode(ColSaved, QHeaderView::ResizeToContents);
+	m_savesList->setColumnWidth(ColName, 180);
 
-	connect(m_versionsTree, &QTreeWidget::itemSelectionChanged, this, [this]()
+	connect(m_savesList, &QTreeWidget::itemSelectionChanged, this, [this]()
 	{
 		updateButtonStates();
 	});
-	rootLayout->addWidget(m_versionsTree, 2);
+	connect(m_savesList, &QTreeWidget::itemDoubleClicked, this, [this]()
+	{
+		onEditMetadataClicked();
+	});
+	connect(m_savesList, &QTreeWidget::customContextMenuRequested,
+		this, &ProjectHistoryDialog::onListContextMenuRequested);
+
+	rootLayout->addWidget(m_savesList, 2);
 
 	// Concise musical comparison panel (shown only when comparing)
 	m_comparePanel = new QWidget(this);
@@ -284,19 +289,19 @@ ProjectHistoryDialog::ProjectHistoryDialog(ProjectWorkingState* workingState,
 	m_comparePanel->setVisible(false);
 	rootLayout->addWidget(m_comparePanel, 1);
 
-	// Clean action bar
+	// Clean bottom action bar
 	auto* actionsLayout = new QHBoxLayout();
 	actionsLayout->setSpacing(theme::SpaceSM);
 
-	m_saveVersionButton = new QPushButton(tr("Save as New Version..."), this);
-	m_saveVersionButton->setToolTip(tr("Save current state and bump to the next version number."));
-	m_saveVersionButton->setAccessibleName(tr("Save as New Version"));
-	connect(m_saveVersionButton, &QPushButton::clicked,
-		this, &ProjectHistoryDialog::onSaveVersionClicked);
-	actionsLayout->addWidget(m_saveVersionButton);
+	m_editMetadataButton = new QPushButton(tr("Edit Name & Notes..."), this);
+	m_editMetadataButton->setToolTip(tr("Add or update an optional name and notes for the selected save."));
+	m_editMetadataButton->setAccessibleName(tr("Edit Name and Notes"));
+	connect(m_editMetadataButton, &QPushButton::clicked,
+		this, &ProjectHistoryDialog::onEditMetadataClicked);
+	actionsLayout->addWidget(m_editMetadataButton);
 
 	m_compareButton = new QPushButton(tr("Compare with Current"), this);
-	m_compareButton->setToolTip(tr("Show musical differences between the selected entry and your current project."));
+	m_compareButton->setToolTip(tr("Show musical differences between the selected save and your current project."));
 	m_compareButton->setAccessibleName(tr("Compare with Current"));
 	connect(m_compareButton, &QPushButton::clicked,
 		this, &ProjectHistoryDialog::onCompareWithCurrentClicked);
@@ -304,8 +309,8 @@ ProjectHistoryDialog::ProjectHistoryDialog(ProjectWorkingState* workingState,
 
 	m_restoreButton = new QPushButton(tr("Restore"), this);
 	m_restoreButton->setToolTip(tr(
-		"Restore the selected entry into your working project. A safety checkpoint is saved first and your project file is not overwritten until you Save."));
-	m_restoreButton->setAccessibleName(tr("Restore selected entry"));
+		"Restore the selected save into your working project. A safety checkpoint is saved first and your project file is not overwritten until you Save."));
+	m_restoreButton->setAccessibleName(tr("Restore selected save"));
 	connect(m_restoreButton, &QPushButton::clicked,
 		this, &ProjectHistoryDialog::onRestoreSelectedClicked);
 	actionsLayout->addWidget(m_restoreButton);
@@ -313,7 +318,7 @@ ProjectHistoryDialog::ProjectHistoryDialog(ProjectWorkingState* workingState,
 	actionsLayout->addStretch(1);
 
 	m_closeButton = new QPushButton(tr("Close"), this);
-	m_closeButton->setToolTip(tr("Close Project History & Variations."));
+	m_closeButton->setToolTip(tr("Close Project History & Remixes."));
 	m_closeButton->setAccessibleName(tr("Close"));
 	connect(m_closeButton, &QPushButton::clicked, this, &QDialog::accept);
 	actionsLayout->addWidget(m_closeButton);
@@ -345,7 +350,7 @@ void ProjectHistoryDialog::ensureHistoryReady()
 	const QString projectPath = currentProjectPath();
 	if (projectPath.isEmpty())
 	{
-		showNotice(tr("Save this project to a file to begin tracking versions and variations."), false);
+		showNotice(tr("Save this project to a file to begin tracking versions and remixes."), false);
 		return;
 	}
 
@@ -390,7 +395,7 @@ void ProjectHistoryDialog::refreshAll()
 {
 	const bool ready = historyService().isInitialized();
 	m_headerBar->setEnabled(ready);
-	m_versionsTree->setEnabled(ready);
+	m_savesList->setEnabled(ready);
 
 	if (ready)
 	{
@@ -400,54 +405,49 @@ void ProjectHistoryDialog::refreshAll()
 	}
 	else
 	{
-		m_versionBadgeLabel->setText(tr("Unsaved"));
+		m_versionBadgeLabel->setText(tr("New"));
 		m_versionBadgeLabel->setToolTip(tr("Save this project to start version numbering."));
 	}
 
-	populateVariations();
-	populateVersionTree();
+	populateRemixes();
+	populateSaveList();
 	updateButtonStates();
 }
 
-void ProjectHistoryDialog::populateVariations()
+void ProjectHistoryDialog::populateRemixes()
 {
-	m_variationCombo->blockSignals(true);
-	m_variationCombo->clear();
-	m_variations.clear();
+	m_remixCombo->blockSignals(true);
+	m_remixCombo->clear();
+	m_remixes.clear();
 
 	if (!historyService().isInitialized())
 	{
-		m_variationCombo->addItem(tr("Main"));
-		m_variationCombo->blockSignals(false);
+		m_remixCombo->addItem(tr("Main"));
+		m_remixCombo->blockSignals(false);
 		return;
 	}
 
-	m_variations = historyService().listVariations(m_workingState);
+	m_remixes = historyService().listVariations(m_workingState);
 	int currentIndex = 0;
-	for (std::size_t i = 0; i < m_variations.size(); ++i)
+	for (std::size_t i = 0; i < m_remixes.size(); ++i)
 	{
-		const ProjectVariation& var = m_variations[i];
-		QString display = var.name;
-		if (var.hasUnpublishedWorkingChanges && var.isCurrent)
-		{
-			display += QStringLiteral(" •");
-		}
-		if (var.isCurrent)
+		const ProjectVariation& remix = m_remixes[i];
+		if (remix.isCurrent)
 		{
 			currentIndex = static_cast<int>(i);
 		}
-		m_variationCombo->addItem(display, var.name);
+		m_remixCombo->addItem(remix.name, remix.name);
 	}
-	if (m_variationCombo->count() > 0)
+	if (m_remixCombo->count() > 0)
 	{
-		m_variationCombo->setCurrentIndex(currentIndex);
+		m_remixCombo->setCurrentIndex(currentIndex);
 	}
-	m_variationCombo->blockSignals(false);
+	m_remixCombo->blockSignals(false);
 }
 
-void ProjectHistoryDialog::populateVersionTree()
+void ProjectHistoryDialog::populateSaveList()
 {
-	m_versionsTree->clear();
+	m_savesList->clear();
 	m_versions.clear();
 	if (!historyService().isInitialized())
 	{
@@ -460,142 +460,48 @@ void ProjectHistoryDialog::populateVersionTree()
 		return;
 	}
 
-	// Group entries by versionNumber, newest version first.
-	std::map<int, std::vector<ProjectVersionEntry>, std::greater<int>> groups;
-	for (const ProjectVersionEntry& entry : m_versions)
-	{
-		const int versionNum = entry.versionNumber > 0 ? entry.versionNumber : 1;
-		groups[versionNum].push_back(entry);
-	}
+	std::sort(m_versions.begin(), m_versions.end(),
+		[](const ProjectVersionEntry& a, const ProjectVersionEntry& b)
+		{
+			if (a.versionNumber != b.versionNumber)
+			{
+				return a.versionNumber > b.versionNumber;
+			}
+			if (a.createdAtMs != b.createdAtMs)
+			{
+				return a.createdAtMs > b.createdAtMs;
+			}
+			return a.sequenceNumber > b.sequenceNumber;
+		});
 
 	const QFont monoFont = theme::tabularMonoFont(theme::FontSizeCaption);
 	const QColor selectionColor = theme::semanticColor(theme::SemanticState::Selection);
-	const QColor warningColor = theme::semanticColor(theme::SemanticState::Warning);
 
-	bool isFirstGroup = true;
-	for (auto& [versionNum, entries] : groups)
+	for (const ProjectVersionEntry& entry : m_versions)
 	{
-		std::sort(entries.begin(), entries.end(),
-			[](const ProjectVersionEntry& a, const ProjectVersionEntry& b)
-			{
-				if (a.createdAtMs != b.createdAtMs)
-				{
-					return a.createdAtMs > b.createdAtMs;
-				}
-				return a.sequenceNumber > b.sequenceNumber;
-			});
-
-		QString groupTitle;
-		bool groupContainsCurrent = false;
-		for (const ProjectVersionEntry& entry : entries)
+		const int versionNum = std::max(1, entry.versionNumber);
+		QString versionText = tr("v%1").arg(versionNum);
+		if (entry.isCurrent)
 		{
-			if (entry.isCurrent)
-			{
-				groupContainsCurrent = true;
-			}
-			if (entry.isVersionBump && !isDefaultVersionTitle(versionNum, entry.versionTitle))
-			{
-				groupTitle = entry.versionTitle.trimmed();
-			}
-		}
-		if (groupTitle.isEmpty())
-		{
-			for (const ProjectVersionEntry& entry : entries)
-			{
-				if (!isDefaultVersionTitle(versionNum, entry.versionTitle))
-				{
-					groupTitle = entry.versionTitle.trimmed();
-					break;
-				}
-			}
+			versionText = QStringLiteral("▸ %1").arg(versionText);
 		}
 
-		const ProjectVersionEntry& latest = entries.front();
-		const QString groupLabel = groupTitle.isEmpty()
-			? tr("Version %1").arg(versionNum)
-			: tr("Version %1 — %2").arg(versionNum).arg(groupTitle);
-		const int saveCount = static_cast<int>(entries.size());
-		const QString countText = (saveCount == 1)
-			? tr("1 save")
-			: tr("%1 saves").arg(saveCount);
+		auto* item = new QTreeWidgetItem(m_savesList);
+		item->setText(ColVersion, versionText);
+		item->setText(ColName, displayNameForEntry(entry));
+		item->setText(ColNotes, entry.description.trimmed());
+		item->setText(ColSaved, formatTimestamp(entry.createdAtMs));
+		item->setData(ColVersion, Qt::UserRole, entry.internalId);
 
-		auto* groupItem = new QTreeWidgetItem(m_versionsTree);
-		groupItem->setText(ColVersion, groupLabel);
-		groupItem->setText(ColNotes, countText);
-		groupItem->setText(ColDateTime, formatTimestamp(latest.createdAtMs));
-		groupItem->setText(ColAssets, formatAssetCount(latest.assetCount, latest.missingAssetCount));
-		groupItem->setData(ColVersion, Qt::UserRole, latest.internalId);
+		QFont verFont = monoFont;
+		verFont.setBold(entry.isCurrent);
+		item->setFont(ColVersion, verFont);
+		item->setFont(ColSaved, monoFont);
 
-		QFont groupFont = groupItem->font(ColVersion);
-		groupFont.setBold(true);
-		groupItem->setFont(ColVersion, groupFont);
-		groupItem->setFont(ColDateTime, monoFont);
-		groupItem->setFont(ColAssets, monoFont);
-		groupItem->setForeground(ColNotes, theme::textSecondary());
-
-		if (isFirstGroup || groupContainsCurrent)
+		if (entry.isCurrent)
 		{
-			groupItem->setForeground(ColVersion, selectionColor);
+			item->setForeground(ColVersion, selectionColor);
 		}
-		if (latest.missingAssetCount > 0)
-		{
-			groupItem->setForeground(ColAssets, warningColor);
-		}
-
-		for (const ProjectVersionEntry& entry : entries)
-		{
-			QString kindLabel;
-			if (entry.isVersionBump)
-			{
-				kindLabel = tr("New Version");
-			}
-			else if (entry.isAutomaticCheckpoint)
-			{
-				kindLabel = tr("Auto-checkpoint");
-			}
-			else
-			{
-				kindLabel = tr("Save");
-			}
-
-			const QString trimmedLabel = entry.label.trimmed();
-			const bool hasCustomLabel = !trimmedLabel.isEmpty()
-				&& trimmedLabel.compare(QStringLiteral("Saved"), Qt::CaseInsensitive) != 0
-				&& !(entry.isVersionBump && isDefaultVersionTitle(versionNum, trimmedLabel));
-
-			QString childText = hasCustomLabel
-				? tr("%1 — %2").arg(kindLabel, trimmedLabel)
-				: kindLabel;
-			if (entry.isCurrent)
-			{
-				childText = QStringLiteral("▸ %1").arg(childText);
-			}
-
-			auto* childItem = new QTreeWidgetItem(groupItem);
-			childItem->setText(ColVersion, childText);
-			childItem->setText(ColNotes, entry.description);
-			childItem->setText(ColDateTime, formatTimestamp(entry.createdAtMs));
-			childItem->setText(ColAssets, formatAssetCount(entry.assetCount, entry.missingAssetCount));
-			childItem->setData(ColVersion, Qt::UserRole, entry.internalId);
-			childItem->setFont(ColDateTime, monoFont);
-			childItem->setFont(ColAssets, monoFont);
-
-			if (entry.isCurrent)
-			{
-				QFont childFont = childItem->font(ColVersion);
-				childFont.setBold(true);
-				childItem->setFont(ColVersion, childFont);
-				childItem->setForeground(ColVersion, selectionColor);
-			}
-			if (entry.missingAssetCount > 0)
-			{
-				childItem->setForeground(ColAssets, warningColor);
-			}
-		}
-
-		// Expand only the topmost (current) version group by default.
-		groupItem->setExpanded(isFirstGroup);
-		isFirstGroup = false;
 	}
 }
 
@@ -604,89 +510,31 @@ void ProjectHistoryDialog::updateButtonStates()
 	const bool ready = historyService().isInitialized();
 	const bool hasSelection = !selectedVersionId().isEmpty();
 
-	m_saveVersionButton->setEnabled(ready);
-	m_newVariationButton->setEnabled(ready);
+	m_newRemixButton->setEnabled(ready);
+	m_editMetadataButton->setEnabled(ready && hasSelection);
 	m_compareButton->setEnabled(ready && hasSelection);
 	m_restoreButton->setEnabled(ready && hasSelection);
 }
 
 QString ProjectHistoryDialog::selectedVersionId() const
 {
-	const QTreeWidgetItem* item = m_versionsTree->currentItem();
+	const QTreeWidgetItem* item = m_savesList->currentItem();
 	return item ? item->data(ColVersion, Qt::UserRole).toString() : QString();
 }
 
-void ProjectHistoryDialog::onSaveVersionClicked()
+const ProjectVersionEntry* ProjectHistoryDialog::findVersionEntry(const QString& versionId) const
 {
-	if (!historyService().isInitialized() || !m_workingState)
+	for (const ProjectVersionEntry& entry : m_versions)
 	{
-		return;
+		if (entry.internalId == versionId)
+		{
+			return &entry;
+		}
 	}
-
-	const int nextVersion = std::max(1, historyService().currentVersionNumber()) + 1;
-
-	QDialog prompt(this);
-	prompt.setWindowTitle(tr("Save as New Version"));
-	prompt.setAccessibleName(tr("Save as New Version Dialog"));
-	prompt.setMinimumWidth(420);
-
-	auto* layout = new QVBoxLayout(&prompt);
-	layout->setSpacing(theme::SpaceSM);
-
-	auto* labelTitle = new QLabel(tr("Version name (optional):"), &prompt);
-	auto* labelEdit = new QLineEdit(&prompt);
-	labelEdit->setText(tr("Version %1").arg(nextVersion));
-	labelEdit->selectAll();
-	labelEdit->setAccessibleName(tr("Version name"));
-	layout->addWidget(labelTitle);
-	layout->addWidget(labelEdit);
-
-	auto* descTitle = new QLabel(tr("Notes (optional):"), &prompt);
-	auto* descEdit = new QPlainTextEdit(&prompt);
-	descEdit->setPlaceholderText(tr("What changed in this version?"));
-	descEdit->setAccessibleName(tr("Version notes"));
-	descEdit->setMaximumHeight(90);
-	layout->addWidget(descTitle);
-	layout->addWidget(descEdit);
-
-	auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &prompt);
-	connect(buttons, &QDialogButtonBox::accepted, &prompt, &QDialog::accept);
-	connect(buttons, &QDialogButtonBox::rejected, &prompt, &QDialog::reject);
-	layout->addWidget(buttons);
-
-	if (prompt.exec() != QDialog::Accepted)
-	{
-		return;
-	}
-
-	QString snapErr;
-	const QByteArray currentXml = readCurrentSongXmlBytes(&snapErr);
-	if (!currentXml.isEmpty() && m_workingState->isOpen())
-	{
-		const quint64 seq = m_workingState->enqueueStateUpdate(currentXml);
-		m_workingState->waitForSequence(seq);
-	}
-
-	const QString projectDir = QFileInfo(currentProjectPath()).absolutePath();
-	const HistoryOperationResult res = historyService().createVersion(
-		labelEdit->text().trimmed(),
-		descEdit->toPlainText().trimmed(),
-		*m_workingState,
-		projectDir,
-		false);
-
-	if (!res.success)
-	{
-		showNotice(res.userErrorMessage, true);
-		return;
-	}
-
-	showNotice(res.userMessage, false);
-	markChanged();
-	refreshAll();
+	return nullptr;
 }
 
-void ProjectHistoryDialog::onNewVariationClicked()
+void ProjectHistoryDialog::onNewRemixClicked()
 {
 	if (!historyService().isInitialized() || !m_workingState)
 	{
@@ -696,8 +544,8 @@ void ProjectHistoryDialog::onNewVariationClicked()
 	bool ok = false;
 	const QString name = QInputDialog::getText(
 		this,
-		tr("New Variation"),
-		tr("Variation name (e.g. Acoustic Mix, Radio Edit):"),
+		tr("New Remix"),
+		tr("Remix name (e.g. Acoustic Mix, Radio Edit):"),
 		QLineEdit::Normal,
 		QString(),
 		&ok);
@@ -729,13 +577,13 @@ void ProjectHistoryDialog::onNewVariationClicked()
 	refreshAll();
 }
 
-void ProjectHistoryDialog::onVariationComboActivated(int index)
+void ProjectHistoryDialog::onRemixComboActivated(int index)
 {
 	if (!historyService().isInitialized() || !m_workingState || index < 0)
 	{
 		return;
 	}
-	const QString targetName = m_variationCombo->itemData(index, Qt::UserRole).toString();
+	const QString targetName = m_remixCombo->itemData(index, Qt::UserRole).toString();
 	if (targetName.isEmpty()
 		|| targetName.compare(historyService().currentVariationName(), Qt::CaseInsensitive) == 0)
 	{
@@ -758,7 +606,7 @@ void ProjectHistoryDialog::onVariationComboActivated(int index)
 	if (!res.success)
 	{
 		showNotice(res.userErrorMessage, true);
-		populateVariations();
+		populateRemixes();
 		return;
 	}
 
@@ -768,12 +616,79 @@ void ProjectHistoryDialog::onVariationComboActivated(int index)
 		if (!loadRestoredXmlIntoSong(res.restoredProjectXml, canonicalPath, &loadErr))
 		{
 			showNotice(loadErr, true);
-			populateVariations();
+			populateRemixes();
 			return;
 		}
 	}
 
 	showNotice(res.userMessage, false);
+	markChanged();
+	refreshAll();
+}
+
+void ProjectHistoryDialog::onEditMetadataClicked()
+{
+	if (!historyService().isInitialized())
+	{
+		return;
+	}
+	const QString versionId = selectedVersionId();
+	if (versionId.isEmpty())
+	{
+		return;
+	}
+
+	const ProjectVersionEntry* entry = findVersionEntry(versionId);
+	const QString initialName = entry ? displayNameForEntry(*entry) : QString();
+	const QString initialNotes = entry ? entry->description.trimmed() : QString();
+
+	QDialog prompt(this);
+	prompt.setWindowTitle(tr("Edit Name & Notes"));
+	prompt.setAccessibleName(tr("Edit Save Name and Notes Dialog"));
+	prompt.setMinimumWidth(420);
+
+	auto* layout = new QVBoxLayout(&prompt);
+	layout->setSpacing(theme::SpaceSM);
+
+	auto* nameTitle = new QLabel(tr("Name (optional):"), &prompt);
+	auto* nameEdit = new QLineEdit(&prompt);
+	nameEdit->setText(initialName);
+	nameEdit->setPlaceholderText(tr("e.g. Chorus Drums Locked"));
+	nameEdit->setAccessibleName(tr("Save name"));
+	layout->addWidget(nameTitle);
+	layout->addWidget(nameEdit);
+
+	auto* notesTitle = new QLabel(tr("Notes (optional):"), &prompt);
+	auto* notesEdit = new QPlainTextEdit(&prompt);
+	notesEdit->setPlainText(initialNotes);
+	notesEdit->setPlaceholderText(tr("What changed in this save?"));
+	notesEdit->setAccessibleName(tr("Save notes"));
+	notesEdit->setMaximumHeight(96);
+	layout->addWidget(notesTitle);
+	layout->addWidget(notesEdit);
+
+	auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &prompt);
+	connect(buttons, &QDialogButtonBox::accepted, &prompt, &QDialog::accept);
+	connect(buttons, &QDialogButtonBox::rejected, &prompt, &QDialog::reject);
+	layout->addWidget(buttons);
+
+	if (prompt.exec() != QDialog::Accepted)
+	{
+		return;
+	}
+
+	QString err;
+	if (!historyService().updateVersionMetadata(
+		versionId,
+		nameEdit->text().trimmed(),
+		notesEdit->toPlainText().trimmed(),
+		&err))
+	{
+		showNotice(err.isEmpty() ? tr("Could not update save name and notes.") : err, true);
+		return;
+	}
+
+	showNotice(tr("Updated save details."), false);
 	markChanged();
 	refreshAll();
 }
@@ -831,10 +746,10 @@ void ProjectHistoryDialog::onRestoreSelectedClicked()
 
 	const auto answer = QMessageBox::question(
 		this,
-		tr("Restore Entry?"),
+		tr("Restore This Version?"),
 		tr("A safety checkpoint of your current work will be saved first.\n\n"
 		   "Your main project file will not be overwritten until you Save.\n\n"
-		   "Restore the selected entry?"),
+		   "Restore the selected version?"),
 		QMessageBox::Yes | QMessageBox::Cancel,
 		QMessageBox::Cancel);
 	if (answer != QMessageBox::Yes)
@@ -877,7 +792,7 @@ void ProjectHistoryDialog::onRestoreSelectedClicked()
 		QMessageBox::warning(
 			this,
 			tr("Missing Files"),
-			tr("This entry references %1 file(s) that could not be found:\n\n%2")
+			tr("This version references %1 file(s) that could not be found:\n\n%2")
 				.arg(res.missingAssets.size())
 				.arg(res.missingAssets.join(QLatin1Char('\n'))));
 	}
@@ -885,6 +800,105 @@ void ProjectHistoryDialog::onRestoreSelectedClicked()
 	showNotice(res.userMessage, false);
 	markChanged();
 	refreshAll();
+}
+
+void ProjectHistoryDialog::onCreateRemixFromSelectedClicked()
+{
+	if (!historyService().isInitialized() || !m_workingState)
+	{
+		return;
+	}
+	const QString versionId = selectedVersionId();
+	if (versionId.isEmpty())
+	{
+		return;
+	}
+
+	bool ok = false;
+	const QString remixName = QInputDialog::getText(
+		this,
+		tr("Create New Remix from This Save"),
+		tr("New remix name (e.g. Acoustic Mix, Radio Edit):"),
+		QLineEdit::Normal,
+		QString(),
+		&ok);
+	if (!ok || remixName.trimmed().isEmpty())
+	{
+		return;
+	}
+
+	const QString canonicalPath = currentProjectPath();
+	QString snapErr;
+	const QByteArray currentXml = readCurrentSongXmlBytes(&snapErr);
+	if (!currentXml.isEmpty() && m_workingState->isOpen())
+	{
+		const quint64 seq = m_workingState->enqueueStateUpdate(currentXml);
+		m_workingState->waitForSequence(seq);
+	}
+
+	const HistoryOperationResult res = historyService().createRemixFromVersion(
+		versionId,
+		remixName.trimmed(),
+		*m_workingState,
+		QFileInfo(canonicalPath).absolutePath());
+	if (!res.success)
+	{
+		showNotice(res.userErrorMessage, true);
+		return;
+	}
+
+	if (!res.restoredProjectXml.isEmpty())
+	{
+		QString loadErr;
+		if (!loadRestoredXmlIntoSong(res.restoredProjectXml, canonicalPath, &loadErr))
+		{
+			showNotice(loadErr, true);
+			return;
+		}
+	}
+
+	showNotice(res.userMessage, false);
+	markChanged();
+	refreshAll();
+}
+
+void ProjectHistoryDialog::onListContextMenuRequested(const QPoint& pos)
+{
+	if (!historyService().isInitialized())
+	{
+		return;
+	}
+	QTreeWidgetItem* item = m_savesList->itemAt(pos);
+	if (!item)
+	{
+		return;
+	}
+	m_savesList->setCurrentItem(item);
+
+	QMenu menu(this);
+	QAction* restoreAction = menu.addAction(tr("Restore This Version"));
+	QAction* compareAction = menu.addAction(tr("Compare with Current"));
+	QAction* editAction = menu.addAction(tr("Edit Name & Notes..."));
+	menu.addSeparator();
+	QAction* newRemixAction = menu.addAction(tr("Create New Remix from This Save..."));
+
+	QAction* chosen = menu.exec(m_savesList->viewport()->mapToGlobal(pos));
+	if (chosen == restoreAction)
+	{
+		onRestoreSelectedClicked();
+	}
+	else if (chosen == compareAction)
+	{
+		onCompareWithCurrentClicked();
+	}
+	else if (chosen == editAction)
+	{
+		onEditMetadataClicked();
+	}
+	else if (chosen == newRemixAction)
+	{
+		onCreateRemixFromSelectedClicked();
+	}
 }
 
 bool ProjectHistoryDialog::loadRestoredXmlIntoSong(const QByteArray& xmlBytes,
@@ -907,7 +921,7 @@ bool ProjectHistoryDialog::loadRestoredXmlIntoSong(const QByteArray& xmlBytes,
 	{
 		if (errorOut)
 		{
-			*errorOut = tr("Could not prepare the restored project for loading.");
+			*errorOut = tr("Could not prepare the restored version for loading.");
 		}
 		return false;
 	}
@@ -915,7 +929,7 @@ bool ProjectHistoryDialog::loadRestoredXmlIntoSong(const QByteArray& xmlBytes,
 	{
 		if (errorOut)
 		{
-			*errorOut = tr("Could not write the restored project to a temporary file.");
+			*errorOut = tr("Could not write the restored version to a temporary file.");
 		}
 		return false;
 	}

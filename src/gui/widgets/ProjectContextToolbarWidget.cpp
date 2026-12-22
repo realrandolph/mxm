@@ -1,6 +1,6 @@
 /*
  * ProjectContextToolbarWidget.cpp - compact top-toolbar widget showing active
- *                                   variation, version number, and unsaved drift
+ *                                   project remix, version number, and +/- changes
  *
  * Copyright (c) 2026 MXM contributors
  *
@@ -28,6 +28,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
+#include <QSizePolicy>
 #include <QVBoxLayout>
 
 #include "UiTheme.h"
@@ -38,17 +39,20 @@ namespace mxm::gui
 namespace
 {
 
-constexpr int kIsNewVariationRole = Qt::UserRole + 1;
+constexpr int kIsNewRemixRole = Qt::UserRole + 1;
 
-int computeDivergenceCount(const NetChangeSummary& netChanges)
+QString formatChangeCounts(int additions, int deletions)
 {
-	return netChanges.tracksAdded
-		+ netChanges.tracksRemoved
-		+ netChanges.tracksModified
-		+ netChanges.clipsChanged
-		+ netChanges.mixerChanges
-		+ (netChanges.tempoOrTimeSigChanged ? 1 : 0)
-		+ (netChanges.opaquePluginChanges ? 1 : 0);
+	QStringList parts;
+	if (additions > 0)
+	{
+		parts.append(QStringLiteral("+%1").arg(additions));
+	}
+	if (deletions > 0)
+	{
+		parts.append(QStringLiteral("-%1").arg(deletions));
+	}
+	return parts.join(QLatin1Char(' '));
 }
 
 } // namespace
@@ -63,7 +67,7 @@ ProjectContextToolbarWidget::ProjectContextToolbarWidget(QWidget* parent)
 	rootLayout->setContentsMargins(theme::SpaceSM, 2, theme::SpaceSM, 2);
 	rootLayout->setSpacing(2);
 
-	auto* legend = new QLabel(tr("Project"), this);
+	auto* legend = new QLabel(tr("Project Remixes"), this);
 	legend->setFont(theme::microLegendFont(font(), theme::FontSizeMicro, true));
 	legend->setStyleSheet(QStringLiteral("color: %1;").arg(theme::cssColor(theme::textSecondary())));
 	rootLayout->addWidget(legend);
@@ -72,26 +76,77 @@ ProjectContextToolbarWidget::ProjectContextToolbarWidget(QWidget* parent)
 	rowLayout->setContentsMargins(0, 0, 0, 0);
 	rowLayout->setSpacing(theme::SpaceSM);
 
-	m_variationCombo = new QComboBox(this);
-	m_variationCombo->setObjectName(QStringLiteral("projectVariationCombo"));
-	m_variationCombo->setMinimumWidth(118);
-	m_variationCombo->setMaximumWidth(180);
-	m_variationCombo->setFixedHeight(theme::ControlHeightCompact + 2);
-	m_variationCombo->setToolTip(tr(
-		"Active project variation. Switch variations without losing unsaved changes, or create a new variation."));
-	m_variationCombo->setAccessibleName(tr("Active Project Variation"));
-	connect(m_variationCombo, QOverload<int>::of(&QComboBox::activated),
-		this, &ProjectContextToolbarWidget::onVariationComboActivated);
-	rowLayout->addWidget(m_variationCombo);
+	m_remixCombo = new QComboBox(this);
+	m_remixCombo->setObjectName(QStringLiteral("projectRemixCombo"));
+	m_remixCombo->setMinimumWidth(118);
+	m_remixCombo->setMaximumWidth(180);
+	m_remixCombo->setFixedHeight(theme::ControlHeightCompact + 2);
+	m_remixCombo->setEnabled(true);
+	m_remixCombo->setToolTip(tr(
+		"Select active project remix. Switching remixes preserves unsaved changes automatically."));
+	m_remixCombo->setAccessibleName(tr("Project Remixes"));
+	connect(m_remixCombo, QOverload<int>::of(&QComboBox::activated),
+		this, &ProjectContextToolbarWidget::onRemixComboActivated);
+	rowLayout->addWidget(m_remixCombo);
 
 	m_versionButton = new QPushButton(this);
 	m_versionButton->setObjectName(QStringLiteral("projectVersionButton"));
 	m_versionButton->setCursor(Qt::PointingHandCursor);
 	m_versionButton->setFocusPolicy(Qt::TabFocus);
-	m_versionButton->setFont(theme::tabularMonoFont(theme::FontSizeCaption, true));
 	m_versionButton->setFixedHeight(theme::ControlHeightCompact + 2);
-	m_versionButton->setMinimumWidth(78);
+	m_versionButton->setMinimumWidth(52);
+	m_versionButton->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
 	m_versionButton->setAccessibleName(tr("Project Version and History"));
+	m_versionButton->setStyleSheet(QStringLiteral(
+		"QPushButton#projectVersionButton {"
+		"  background: %1;"
+		"  border: 1px solid %2;"
+		"  border-radius: 3px;"
+		"  padding: 0px;"
+		"}"
+		"QPushButton#projectVersionButton:hover {"
+		"  background: %3;"
+		"  border-color: %4;"
+		"}"
+		"QPushButton#projectVersionButton:focus {"
+		"  border-color: %5;"
+		"}")
+		.arg(theme::cssColor(theme::recessedBg()),
+			theme::cssColor(theme::hairline()),
+			theme::cssColor(theme::surfaceBg()),
+			theme::cssColor(theme::hairlineBright()),
+			theme::cssColor(theme::semanticColor(theme::SemanticState::Focus))));
+
+	auto* buttonLayout = new QHBoxLayout(m_versionButton);
+	buttonLayout->setContentsMargins(8, 1, 8, 1);
+	buttonLayout->setSpacing(5);
+	buttonLayout->setSizeConstraint(QLayout::SetMinimumSize);
+
+	const QFont monoFont = theme::tabularMonoFont(theme::FontSizeCaption, true);
+
+	m_versionLabel = new QLabel(m_versionButton);
+	m_versionLabel->setFont(monoFont);
+	m_versionLabel->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+	m_versionLabel->setStyleSheet(QStringLiteral("color: %1; background: transparent; border: none;")
+		.arg(theme::cssColor(theme::textPrimary())));
+	buttonLayout->addWidget(m_versionLabel);
+
+	m_additionsLabel = new QLabel(m_versionButton);
+	m_additionsLabel->setFont(monoFont);
+	m_additionsLabel->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+	m_additionsLabel->setStyleSheet(QStringLiteral("color: %1; background: transparent; border: none;")
+		.arg(theme::cssColor(theme::semanticColor(theme::SemanticState::Active))));
+	m_additionsLabel->setVisible(false);
+	buttonLayout->addWidget(m_additionsLabel);
+
+	m_deletionsLabel = new QLabel(m_versionButton);
+	m_deletionsLabel->setFont(monoFont);
+	m_deletionsLabel->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+	m_deletionsLabel->setStyleSheet(QStringLiteral("color: %1; background: transparent; border: none;")
+		.arg(theme::cssColor(theme::semanticColor(theme::SemanticState::Error))));
+	m_deletionsLabel->setVisible(false);
+	buttonLayout->addWidget(m_deletionsLabel);
+
 	connect(m_versionButton, &QPushButton::clicked,
 		this, &ProjectContextToolbarWidget::historyRequested);
 	rowLayout->addWidget(m_versionButton);
@@ -102,172 +157,188 @@ ProjectContextToolbarWidget::ProjectContextToolbarWidget(QWidget* parent)
 }
 
 void ProjectContextToolbarWidget::updateContext(bool hasProject,
-	const QString& activeVariation,
-	const QStringList& variations,
+	const QString& activeRemix,
+	const QStringList& remixes,
 	int currentVersionNumber,
 	const NetChangeSummary& netChanges)
 {
 	m_hasProject = hasProject;
-	m_activeVariation = activeVariation.trimmed().isEmpty()
+	m_activeRemix = activeRemix.trimmed().isEmpty()
 		? tr("Main")
-		: activeVariation.trimmed();
+		: activeRemix.trimmed();
 
-	m_variationCombo->blockSignals(true);
-	m_variationCombo->clear();
+	m_remixCombo->blockSignals(true);
+	m_remixCombo->clear();
 
-	if (!hasProject)
+	QStringList entries = remixes;
+	if (entries.isEmpty())
 	{
-		m_variationCombo->addItem(tr("Main"), QStringLiteral("Main"));
-		m_variationCombo->setEnabled(false);
+		entries.append(m_activeRemix);
 	}
-	else
+	int activeIndex = 0;
+	for (int i = 0; i < entries.size(); ++i)
 	{
-		QStringList entries = variations;
-		if (entries.isEmpty())
+		const QString& name = entries[i];
+		m_remixCombo->addItem(name, name);
+		m_remixCombo->setItemData(i, false, kIsNewRemixRole);
+		if (name.compare(m_activeRemix, Qt::CaseInsensitive) == 0)
 		{
-			entries.append(m_activeVariation);
+			activeIndex = i;
 		}
-		int activeIndex = 0;
-		for (int i = 0; i < entries.size(); ++i)
-		{
-			const QString& name = entries[i];
-			m_variationCombo->addItem(name, name);
-			m_variationCombo->setItemData(i, false, kIsNewVariationRole);
-			if (name.compare(m_activeVariation, Qt::CaseInsensitive) == 0)
-			{
-				activeIndex = i;
-			}
-		}
-		m_variationCombo->insertSeparator(m_variationCombo->count());
-		const int newIdx = m_variationCombo->count();
-		m_variationCombo->addItem(tr("New Variation..."));
-		m_variationCombo->setItemData(newIdx, true, kIsNewVariationRole);
-		m_variationCombo->setCurrentIndex(activeIndex);
-		m_variationCombo->setEnabled(true);
 	}
-	m_variationCombo->blockSignals(false);
+	m_remixCombo->insertSeparator(m_remixCombo->count());
+	const int newIdx = m_remixCombo->count();
+	m_remixCombo->addItem(tr("New Remix..."));
+	m_remixCombo->setItemData(newIdx, true, kIsNewRemixRole);
+	m_remixCombo->setCurrentIndex(activeIndex);
+	m_remixCombo->setEnabled(true);
+	m_remixCombo->blockSignals(false);
 
-	QColor accent = theme::textSecondary();
-	QColor textColor = theme::textSecondary();
-	QColor borderColor = theme::hairline();
-	QString buttonText;
+	const int additions = netChanges.additions > 0 ? netChanges.additions : 0;
+	const int deletions = netChanges.deletions > 0 ? netChanges.deletions : 0;
+	const bool hasCounters = (additions > 0 || deletions > 0);
+	const QString countsText = formatChangeCounts(additions, deletions);
+
+	QString versionText;
 	QString tooltip;
 
-	if (!hasProject)
+	if (!hasProject || currentVersionNumber <= 0)
 	{
-		buttonText = tr("Unsaved");
-		tooltip = tr("Unsaved project. Save to track versions and variations.\nClick to open Project History & Variations.");
-	}
-	else
-	{
-		const int versionNum = currentVersionNumber > 0 ? currentVersionNumber : 1;
-		const int diffCount = computeDivergenceCount(netChanges);
-		const bool diverged = netChanges.differsFromSaved || diffCount > 0;
+		versionText = tr("New");
+		m_versionLabel->setStyleSheet(QStringLiteral("color: %1; background: transparent; border: none;")
+			.arg(theme::cssColor(theme::textSecondary())));
 
-		if (diverged)
+		QStringList lines;
+		if (hasCounters)
 		{
-			accent = theme::semanticColor(theme::SemanticState::Warning);
-			textColor = theme::textPrimary();
-			borderColor = theme::withAlpha(accent, 185);
-			buttonText = diffCount > 0
-				? tr("◆ v%1 · +%2").arg(versionNum).arg(diffCount)
-				: tr("◆ v%1 · Modified").arg(versionNum);
-
-			QStringList lines;
-			if (diffCount > 0)
-			{
-				lines.append(diffCount == 1
-					? tr("Version %1 · 1 unsaved change:").arg(versionNum)
-					: tr("Version %1 · %2 unsaved changes:").arg(versionNum).arg(diffCount));
-			}
-			else
-			{
-				lines.append(tr("Version %1 · Unsaved changes:").arg(versionNum));
-			}
+			lines.append(tr("New project (%1 unsaved changes)").arg(countsText));
 			for (const QString& highlight : netChanges.highlights)
 			{
 				lines.append(QStringLiteral("• %1").arg(highlight));
 			}
-			lines.append(tr("Click to open Project History & Variations."));
-			tooltip = lines.join(QLatin1Char('\n'));
+		}
+		else if (netChanges.differsFromSaved)
+		{
+			lines.append(tr("New project (unsaved changes)"));
+			for (const QString& highlight : netChanges.highlights)
+			{
+				lines.append(QStringLiteral("• %1").arg(highlight));
+			}
 		}
 		else
 		{
-			accent = theme::semanticColor(theme::SemanticState::Active);
-			textColor = theme::textPrimary();
-			borderColor = theme::hairline();
-			buttonText = tr("● v%1").arg(versionNum);
-			tooltip = tr("Version %1 · Matches saved project.\nClick to open Project History & Variations.")
-				.arg(versionNum);
+			lines.append(tr("New project — save to start version history."));
 		}
+		lines.append(tr("Click to open Project History & Remixes."));
+		tooltip = lines.join(QLatin1Char('\n'));
+	}
+	else
+	{
+		const int versionNum = currentVersionNumber;
+		versionText = tr("v%1").arg(versionNum);
+		m_versionLabel->setStyleSheet(QStringLiteral("color: %1; background: transparent; border: none;")
+			.arg(theme::cssColor(theme::textPrimary())));
+
+		QStringList lines;
+		if (hasCounters)
+		{
+			lines.append(tr("Version %1 (%2 unsaved changes)").arg(versionNum).arg(countsText));
+			for (const QString& highlight : netChanges.highlights)
+			{
+				lines.append(QStringLiteral("• %1").arg(highlight));
+			}
+		}
+		else if (netChanges.differsFromSaved)
+		{
+			lines.append(tr("Version %1 (unsaved changes)").arg(versionNum));
+			for (const QString& highlight : netChanges.highlights)
+			{
+				lines.append(QStringLiteral("• %1").arg(highlight));
+			}
+		}
+		else
+		{
+			lines.append(tr("Version %1 — all changes saved.").arg(versionNum));
+		}
+		lines.append(tr("Click to open Project History & Remixes."));
+		tooltip = lines.join(QLatin1Char('\n'));
 	}
 
-	m_versionButton->setText(buttonText);
+	m_versionLabel->setText(versionText);
+
+	if (additions > 0)
+	{
+		m_additionsLabel->setText(QStringLiteral("+%1").arg(additions));
+		m_additionsLabel->setVisible(true);
+	}
+	else
+	{
+		m_additionsLabel->clear();
+		m_additionsLabel->setVisible(false);
+	}
+
+	if (deletions > 0)
+	{
+		m_deletionsLabel->setText(QStringLiteral("-%1").arg(deletions));
+		m_deletionsLabel->setVisible(true);
+	}
+	else
+	{
+		m_deletionsLabel->clear();
+		m_deletionsLabel->setVisible(false);
+	}
+
 	m_versionButton->setToolTip(tooltip);
 	m_versionButton->setAccessibleDescription(tooltip);
-	m_versionButton->setStyleSheet(QStringLiteral(
-		"QPushButton#projectVersionButton {"
-		"  color: %1;"
-		"  background: %2;"
-		"  border: 1px solid %3;"
-		"  border-radius: 3px;"
-		"  padding: 1px 8px;"
-		"}"
-		"QPushButton#projectVersionButton:hover {"
-		"  background: %4;"
-		"  border-color: %5;"
-		"}"
-		"QPushButton#projectVersionButton:focus {"
-		"  border-color: %6;"
-		"}")
-		.arg(theme::cssColor(textColor),
-			theme::cssColor(theme::recessedBg()),
-			theme::cssColor(borderColor),
-			theme::cssColor(theme::surfaceBg()),
-			theme::cssColor(accent),
-			theme::cssColor(theme::semanticColor(theme::SemanticState::Focus))));
+	m_versionButton->updateGeometry();
+	if (m_versionButton->layout())
+	{
+		m_versionButton->layout()->activate();
+	}
+	m_versionButton->adjustSize();
+	updateGeometry();
 }
 
-void ProjectContextToolbarWidget::onVariationComboActivated(int index)
+void ProjectContextToolbarWidget::onRemixComboActivated(int index)
 {
-	if (!m_hasProject || index < 0)
+	if (index < 0)
 	{
 		return;
 	}
 
-	if (m_variationCombo->itemData(index, kIsNewVariationRole).toBool())
+	if (m_remixCombo->itemData(index, kIsNewRemixRole).toBool())
 	{
-		restoreActiveVariationSelection();
-		emit newVariationRequested();
+		restoreActiveRemixSelection();
+		emit newRemixRequested();
 		return;
 	}
 
-	const QString chosen = m_variationCombo->itemData(index, Qt::UserRole).toString();
-	if (chosen.isEmpty() || chosen.compare(m_activeVariation, Qt::CaseInsensitive) == 0)
+	const QString chosen = m_remixCombo->itemData(index, Qt::UserRole).toString();
+	if (chosen.isEmpty() || chosen.compare(m_activeRemix, Qt::CaseInsensitive) == 0)
 	{
 		return;
 	}
 
-	emit variationSwitchRequested(chosen);
+	emit remixSwitchRequested(chosen);
 }
 
-void ProjectContextToolbarWidget::restoreActiveVariationSelection()
+void ProjectContextToolbarWidget::restoreActiveRemixSelection()
 {
-	m_variationCombo->blockSignals(true);
-	for (int i = 0; i < m_variationCombo->count(); ++i)
+	m_remixCombo->blockSignals(true);
+	for (int i = 0; i < m_remixCombo->count(); ++i)
 	{
-		if (m_variationCombo->itemData(i, kIsNewVariationRole).toBool())
+		if (m_remixCombo->itemData(i, kIsNewRemixRole).toBool())
 		{
 			continue;
 		}
-		if (m_variationCombo->itemData(i, Qt::UserRole).toString()
-			.compare(m_activeVariation, Qt::CaseInsensitive) == 0)
+		if (m_remixCombo->itemData(i, Qt::UserRole).toString()
+			.compare(m_activeRemix, Qt::CaseInsensitive) == 0)
 		{
-			m_variationCombo->setCurrentIndex(i);
+			m_remixCombo->setCurrentIndex(i);
 			break;
 		}
 	}
-	m_variationCombo->blockSignals(false);
+	m_remixCombo->blockSignals(false);
 }
 
 } // namespace mxm::gui

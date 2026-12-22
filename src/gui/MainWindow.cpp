@@ -99,7 +99,6 @@
 #include "ToolPlugin.h"
 #include "UiTheme.h"
 #include "VersionedSaveDialog.h"
-#include "WorkingStateStatusWidget.h"
 
 #include "mxmversion.h"
 
@@ -308,6 +307,12 @@ MainWindow::MainWindow() :
 		}
 	});
 	connect(Engine::getSong(), &Song::projectFileNameChanged, this, &MainWindow::resetWindowTitle);
+	connect(Engine::getSong(), &Song::projectLoaded, this, [this] {
+		if (!m_suppressProjectLoadedSync && QThread::currentThread() == thread())
+		{
+			syncWorkingStateForProject(Engine::getSong()->projectFileName());
+		}
+	});
 	connect(Engine::getSong(), &Song::recordingStateChanged, this, &MainWindow::updateRecordingStatus);
 	connect(this, &MainWindow::periodicUpdate, this, &MainWindow::updateRecordingStatus);
 
@@ -382,23 +387,14 @@ void MainWindow::finalize()
 	addAction(project_menu, "project_save", tr("&Save"), &MainWindow::saveProject, QKeySequence::Save);
 	addAction(project_menu, "project_save", tr("Save &As..."), &MainWindow::saveProjectAs,
 		keySequence(Qt::CTRL, Qt::SHIFT, Qt::Key_S));
-	QAction* saveNewVersionAction = addAction(
-		project_menu,
-		"project_save",
-		tr("Save as New &Version"),
-		&MainWindow::saveProjectAsNewVersion,
-		keySequence(Qt::CTRL, Qt::ALT, Qt::Key_S));
-	saveNewVersionAction->setToolTip(tr("Save the project and start a new numbered version in Project History."));
-	saveNewVersionAction->setStatusTip(tr("Save the project and start a new numbered version in Project History."));
-	saveNewVersionAction->setProperty("accessibleName", tr("Save as New Version"));
 	QAction* historyAction = addAction(
 		project_menu,
 		"restore",
-		tr("Project &History && Variations..."),
+		tr("Project &History && Remixes..."),
 		&MainWindow::onProjectHistory);
-	historyAction->setToolTip(tr("Browse version-grouped history, switch variations, compare changes, or restore an earlier state."));
-	historyAction->setStatusTip(tr("Browse version-grouped history, switch variations, compare changes, or restore an earlier state."));
-	historyAction->setProperty("accessibleName", tr("Project History and Variations"));
+	historyAction->setToolTip(tr("Browse saved versions, switch remixes, compare changes, or restore an earlier state."));
+	historyAction->setStatusTip(tr("Browse saved versions, switch remixes, compare changes, or restore an earlier state."));
+	historyAction->setProperty("accessibleName", tr("Project History and Remixes"));
 	QAction* revertAction = addAction(
 		project_menu,
 		"restore",
@@ -499,10 +495,10 @@ void MainWindow::finalize()
 	m_projectContextToolbar = new ProjectContextToolbarWidget(m_toolBar);
 	connect(m_projectContextToolbar, &ProjectContextToolbarWidget::historyRequested,
 		this, &MainWindow::onProjectHistory);
-	connect(m_projectContextToolbar, &ProjectContextToolbarWidget::variationSwitchRequested,
-		this, &MainWindow::onVariationSwitchRequested);
-	connect(m_projectContextToolbar, &ProjectContextToolbarWidget::newVariationRequested,
-		this, &MainWindow::onNewVariationRequested);
+	connect(m_projectContextToolbar, &ProjectContextToolbarWidget::remixSwitchRequested,
+		this, &MainWindow::onRemixSwitchRequested);
+	connect(m_projectContextToolbar, &ProjectContextToolbarWidget::newRemixRequested,
+		this, &MainWindow::onNewRemixRequested);
 	addWidgetToToolBar(m_projectContextToolbar, -1);
 	m_toolBarLayout->setColumnStretch(100, 1);
 
@@ -555,8 +551,6 @@ void MainWindow::finalize()
 		connect( subWindow, SIGNAL(windowStateChanged(Qt::WindowStates,Qt::WindowStates)), this, SLOT(resetWindowTitle()));
 	}
 
-	m_workingStateWidget = new WorkingStateStatusWidget(m_workingState, this);
-	statusBar()->addPermanentWidget(m_workingStateWidget);
 	syncWorkingStateForProject(Engine::getSong()->projectFileName());
 }
 
@@ -897,6 +891,12 @@ void MainWindow::createNewProject()
 {
 	if( mayChangeProject(true) )
 	{
+		m_contextRefreshTimer.stop();
+		if (m_workingState)
+		{
+			m_workingState->close();
+		}
+		m_historyService = std::make_unique<ProjectHistoryService>();
 		Engine::getSong()->createNewProject();
 		resetDefaultWorkspaceLayout();
 		syncWorkingStateForProject({});
@@ -960,7 +960,6 @@ void MainWindow::openProject()
 			song->stop();
 			setCursor( Qt::WaitCursor );
 			song->loadProject(projectToOpen);
-			syncWorkingStateForProject(projectToOpen);
 			setCursor( Qt::ArrowCursor );
 		}
 	}
@@ -1040,84 +1039,6 @@ bool MainWindow::saveProjectAs()
 		}
 	}
 	return false;
-}
-
-
-
-
-bool MainWindow::saveProjectAsNewVersion()
-{
-	Song* song = Engine::getSong();
-	if (!song)
-	{
-		return false;
-	}
-
-	const QString fileName = song->projectFileName();
-	if (fileName.isEmpty())
-	{
-		return saveProjectAs();
-	}
-
-	if (m_historyService && !m_historyService->isInitialized())
-	{
-		const QByteArray currentXml = snapshotCurrentSongXml();
-		m_historyService->ensureInitialized(fileName, currentXml, m_workingState);
-	}
-
-	const int nextVersion = (m_historyService ? std::max(1, m_historyService->currentVersionNumber()) : 1) + 1;
-	bool ok = false;
-	const QString versionName = QInputDialog::getText(
-		this,
-		tr("Save as New Version"),
-		tr("Version name (optional):"),
-		QLineEdit::Normal,
-		tr("Version %1").arg(nextVersion),
-		&ok);
-	if (!ok)
-	{
-		return false;
-	}
-
-	m_suppressHistoryRecordSave = true;
-	const bool saved = guiSaveProject();
-	m_suppressHistoryRecordSave = false;
-	if (!saved)
-	{
-		return false;
-	}
-
-	if (getSession() == SessionState::Recover)
-	{
-		sessionCleanup();
-	}
-
-	if (m_historyService && m_workingState && m_workingState->isOpen())
-	{
-		const QString projectDir = QFileInfo(fileName).absolutePath();
-		const HistoryOperationResult res = m_historyService->createVersion(
-			versionName.trimmed(),
-			QString(),
-			*m_workingState,
-			projectDir,
-			false);
-		if (!res.success)
-		{
-			statusBar()->showMessage(res.userErrorMessage, 8000);
-		}
-		else
-		{
-			const int bumpedVersion = std::max(1, m_historyService->currentVersionNumber());
-			TextFloat::displayMessage(
-				tr("Version saved"),
-				tr("Saved as Version %1").arg(bumpedVersion),
-				embed::getIconPixmap("project_save", 24, 24),
-				2200);
-		}
-	}
-
-	refreshProjectContextToolbar(false);
-	return true;
 }
 
 
@@ -1836,32 +1757,56 @@ void MainWindow::handleSaveResult(QString const & filename, bool songSavedSucces
 {
 	if (songSavedSuccessfully)
 	{
+		m_contextRefreshTimer.stop();
 		TextFloat::displayMessage( tr( "Project saved" ), tr( "The project %1 is now saved.").arg( filename ),
 				embed::getIconPixmap( "project_save", 24, 24 ), 2000 );
 		ConfigManager::inst()->addRecentlyOpenedProject(filename);
-		updateWorkingStateFromDiskBaseline(filename);
 
-		if (m_historyService && m_workingState && m_workingState->isOpen() && !filename.isEmpty())
+		if (m_workingState && !filename.isEmpty())
 		{
-			QByteArray savedXml;
-			QFile file(filename);
-			if (file.open(QIODevice::ReadOnly))
+			const QFileInfo info(filename);
+			QByteArray savedXml = snapshotCurrentSongXml();
+			if (savedXml.isEmpty())
 			{
-				savedXml = file.readAll();
-				file.close();
-				if (filename.endsWith(QStringLiteral(".mmpz"), Qt::CaseInsensitive))
+				QFile file(filename);
+				if (file.open(QIODevice::ReadOnly))
 				{
-					const QByteArray decompressed = qUncompress(savedXml);
-					if (!decompressed.isEmpty()) { savedXml = decompressed; }
+					savedXml = file.readAll();
+					file.close();
+					if (filename.endsWith(QStringLiteral(".mmpz"), Qt::CaseInsensitive))
+					{
+						const QByteArray decompressed = qUncompress(savedXml);
+						if (!decompressed.isEmpty()) { savedXml = decompressed; }
+					}
 				}
 			}
 
-			if (!savedXml.isEmpty())
+			if (!m_workingState->isOpen() || m_workingState->canonicalProjectPath() != info.absoluteFilePath())
 			{
-				m_historyService->ensureInitialized(filename, savedXml, m_workingState);
-				if (!m_suppressHistoryRecordSave)
+				QString openErr;
+				const QString storePath = ProjectWorkingState::storePathForProject(filename);
+				if (!m_workingState->open(storePath, filename, &openErr))
 				{
-					m_historyService->recordSave(savedXml, *m_workingState, QFileInfo(filename).absolutePath());
+					statusBar()->showMessage(openErr, 8000);
+				}
+			}
+
+			if (m_workingState->isOpen())
+			{
+				m_workingState->resetToBaseline(
+					savedXml,
+					info.absoluteFilePath(),
+					info.exists() ? info.lastModified().toMSecsSinceEpoch() : 0);
+
+				if (m_historyService && !savedXml.isEmpty())
+				{
+					m_historyService->ensureInitialized(filename, savedXml, m_workingState);
+					const HistoryOperationResult saveRes = m_historyService->recordSave(
+						savedXml, *m_workingState, info.absolutePath());
+					if (!saveRes.success && !saveRes.userErrorMessage.isEmpty())
+					{
+						statusBar()->showMessage(saveRes.userErrorMessage, 8000);
+					}
 				}
 			}
 		}
@@ -1910,7 +1855,9 @@ void MainWindow::onProjectHistory()
 	connect(&dialog, &ProjectHistoryDialog::historyChanged, this, [this] {
 		refreshProjectContextToolbar(false);
 	});
+	m_suppressProjectLoadedSync = true;
 	dialog.exec();
+	m_suppressProjectLoadedSync = false;
 	if (dialog.hasChanged())
 	{
 		refreshProjectContextToolbar(false);
@@ -1925,39 +1872,59 @@ void MainWindow::onProjectPortability()
 
 void MainWindow::syncWorkingStateForProject(const QString& projectFilePath)
 {
+	m_contextRefreshTimer.stop();
 	if (!m_workingState) { return; }
-	const QString storePath = ProjectWorkingState::storePathForProject(projectFilePath);
+
+	m_workingState->close();
+	m_historyService = std::make_unique<ProjectHistoryService>();
+
 	QString err;
+	if (projectFilePath.isEmpty())
+	{
+		const QString storePath = ProjectWorkingState::createEphemeralStorePath();
+		if (!m_workingState->open(storePath, QString(), &err))
+		{
+			statusBar()->showMessage(err, 8000);
+			refreshProjectContextToolbar(false);
+			return;
+		}
+		const QByteArray snapshotXml = snapshotCurrentSongXml();
+		m_workingState->resetToBaseline(snapshotXml, QString(), 0);
+		refreshProjectContextToolbar(false);
+		return;
+	}
+
+	const QString storePath = ProjectWorkingState::storePathForProject(projectFilePath);
 	if (!m_workingState->open(storePath, projectFilePath, &err))
 	{
 		statusBar()->showMessage(err, 8000);
 		refreshProjectContextToolbar(false);
 		return;
 	}
-	if (!projectFilePath.isEmpty())
+
+	QByteArray baselineXml = snapshotCurrentSongXml();
+	if (baselineXml.isEmpty())
 	{
-		updateWorkingStateFromDiskBaseline(projectFilePath);
-		if (m_historyService)
+		QFile file(projectFilePath);
+		if (file.open(QIODevice::ReadOnly))
 		{
-			QByteArray baselineXml;
-			QFile file(projectFilePath);
-			if (file.open(QIODevice::ReadOnly))
+			baselineXml = file.readAll();
+			file.close();
+			if (projectFilePath.endsWith(QStringLiteral(".mmpz"), Qt::CaseInsensitive))
 			{
-				baselineXml = file.readAll();
-				file.close();
-				if (projectFilePath.endsWith(QStringLiteral(".mmpz"), Qt::CaseInsensitive))
-				{
-					const QByteArray decompressed = qUncompress(baselineXml);
-					if (!decompressed.isEmpty()) { baselineXml = decompressed; }
-				}
+				const QByteArray decompressed = qUncompress(baselineXml);
+				if (!decompressed.isEmpty()) { baselineXml = decompressed; }
 			}
-			m_historyService->ensureInitialized(projectFilePath, baselineXml, m_workingState);
 		}
 	}
-	else
-	{
-		m_historyService = std::make_unique<ProjectHistoryService>();
-	}
+
+	const QFileInfo info(projectFilePath);
+	m_workingState->resetToBaseline(
+		baselineXml,
+		info.absoluteFilePath(),
+		info.exists() ? info.lastModified().toMSecsSinceEpoch() : 0);
+
+	m_historyService->ensureInitialized(projectFilePath, baselineXml, m_workingState);
 	refreshProjectContextToolbar(false);
 }
 
@@ -2006,22 +1973,24 @@ bool MainWindow::loadProjectXmlPreservingPath(const QByteArray& xmlBytes,
 		return false;
 	}
 
-	QTemporaryFile tmp(QDir::tempPath() + QStringLiteral("/mxm-variation-XXXXXX.mmp"));
+	QTemporaryFile tmp(QDir::tempPath() + QStringLiteral("/mxm-remix-XXXXXX.mmp"));
 	tmp.setAutoRemove(true);
 	if (!tmp.open())
 	{
-		if (errorOut) { *errorOut = tr("Could not prepare the variation for loading."); }
+		if (errorOut) { *errorOut = tr("Could not prepare the remix for loading."); }
 		return false;
 	}
 	if (tmp.write(xmlBytes) != xmlBytes.size())
 	{
-		if (errorOut) { *errorOut = tr("Could not write the variation to a temporary file."); }
+		if (errorOut) { *errorOut = tr("Could not write the remix to a temporary file."); }
 		return false;
 	}
 	const QString tmpPath = tmp.fileName();
 	tmp.close();
 
+	m_suppressProjectLoadedSync = true;
 	song->loadProject(tmpPath);
+	m_suppressProjectLoadedSync = false;
 	if (!canonicalPath.isEmpty())
 	{
 		song->setProjectFileName(canonicalPath);
@@ -2040,7 +2009,7 @@ void MainWindow::refreshProjectContextToolbar(bool snapshotLiveSong)
 	const QString projectPath = song ? song->projectFileName() : QString();
 	const bool hasProject = !projectPath.isEmpty() && m_historyService && m_historyService->isInitialized();
 
-	if (snapshotLiveSong && m_workingState && m_workingState->isOpen() && hasProject)
+	if (snapshotLiveSong && m_workingState && m_workingState->isOpen())
 	{
 		const QByteArray liveXml = snapshotCurrentSongXml();
 		if (!liveXml.isEmpty())
@@ -2050,31 +2019,33 @@ void MainWindow::refreshProjectContextToolbar(bool snapshotLiveSong)
 		}
 	}
 
-	if (!hasProject)
-	{
-		m_projectContextToolbar->updateContext(false, {}, {}, 0, NetChangeSummary{});
-		return;
-	}
-
-	const QString activeVariation = m_historyService->currentVariationName();
-	QStringList variationNames;
-	for (const ProjectVariation& var : m_historyService->listVariations(m_workingState))
-	{
-		variationNames.append(var.name);
-	}
-	const int versionNumber = std::max(1, m_historyService->currentVersionNumber());
 	const NetChangeSummary netChanges = (m_workingState && m_workingState->isOpen())
 		? m_workingState->computeNetChanges()
 		: NetChangeSummary{};
 
-	m_projectContextToolbar->updateContext(true, activeVariation, variationNames, versionNumber, netChanges);
+	if (!hasProject)
+	{
+		m_projectContextToolbar->updateContext(false, tr("Main"), { tr("Main") }, 0, netChanges);
+		return;
+	}
+
+	const QString activeRemix = m_historyService->currentVariationName();
+	QStringList remixNames;
+	for (const ProjectVariation& remix : m_historyService->listVariations(m_workingState))
+	{
+		remixNames.append(remix.name);
+	}
+	const int versionNumber = std::max(1, m_historyService->currentVersionNumber());
+
+	m_projectContextToolbar->updateContext(true, activeRemix, remixNames, versionNumber, netChanges);
 }
 
-void MainWindow::onVariationSwitchRequested(const QString& variationName)
+void MainWindow::onRemixSwitchRequested(const QString& remixName)
 {
 	Song* song = Engine::getSong();
 	if (!song || !m_historyService || !m_historyService->isInitialized() || !m_workingState)
 	{
+		refreshProjectContextToolbar(false);
 		return;
 	}
 
@@ -2087,7 +2058,7 @@ void MainWindow::onVariationSwitchRequested(const QString& variationName)
 	}
 
 	const HistoryOperationResult res = m_historyService->switchVariation(
-		variationName,
+		remixName,
 		*m_workingState,
 		QFileInfo(canonicalPath).absolutePath());
 	if (!res.success)
@@ -2113,10 +2084,29 @@ void MainWindow::onVariationSwitchRequested(const QString& variationName)
 	statusBar()->showMessage(res.userMessage, 4000);
 }
 
-void MainWindow::onNewVariationRequested()
+void MainWindow::onNewRemixRequested()
 {
 	Song* song = Engine::getSong();
-	if (!song || !m_historyService || !m_historyService->isInitialized() || !m_workingState)
+	if (!song)
+	{
+		return;
+	}
+
+	if (song->projectFileName().isEmpty())
+	{
+		const auto answer = QMessageBox::question(
+			this,
+			tr("New Remix"),
+			tr("Save your project first before creating a remix."),
+			QMessageBox::Save | QMessageBox::Cancel,
+			QMessageBox::Save);
+		if (answer != QMessageBox::Save || !saveProjectAs())
+		{
+			return;
+		}
+	}
+
+	if (!m_historyService || !m_historyService->isInitialized() || !m_workingState)
 	{
 		return;
 	}
@@ -2124,8 +2114,8 @@ void MainWindow::onNewVariationRequested()
 	bool ok = false;
 	const QString name = QInputDialog::getText(
 		this,
-		tr("New Variation"),
-		tr("Variation name (e.g. Acoustic Mix, Radio Edit):"),
+		tr("New Remix"),
+		tr("Remix name (e.g. Acoustic Mix, Radio Edit):"),
 		QLineEdit::Normal,
 		QString(),
 		&ok);
@@ -2201,19 +2191,12 @@ void MainWindow::onRevertToSavedProject()
 		return;
 	}
 
-	if (m_workingState && m_workingState->isOpen())
-	{
-		QString revertErr;
-		if (!m_workingState->revertToSaved(nullptr, &revertErr))
-		{
-			statusBar()->showMessage(revertErr, 8000);
-		}
-	}
-
+	m_contextRefreshTimer.stop();
 	song->stop();
 	setCursor(Qt::WaitCursor);
 	song->loadProject(projectPath);
-	updateWorkingStateFromDiskBaseline(projectPath);
+	song->setModified(false);
+	m_contextRefreshTimer.stop();
 	setCursor(Qt::ArrowCursor);
 	resetWindowTitle();
 	refreshProjectContextToolbar(false);

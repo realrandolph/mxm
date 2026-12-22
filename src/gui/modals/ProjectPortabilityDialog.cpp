@@ -159,11 +159,11 @@ ProjectPortabilityDialog::ProjectPortabilityDialog(QWidget* parent)
 	auto* footerLayout = new QHBoxLayout();
 	footerLayout->setSpacing(theme::SpaceSM);
 
-	m_includeHistoryCheck = new QCheckBox(tr("Include project history & variations"), this);
+	m_includeHistoryCheck = new QCheckBox(tr("Include project history & remixes"), this);
 	m_includeHistoryCheck->setChecked(true);
 	m_includeHistoryCheck->setToolTip(tr(
-		"Bundle all saved versions and variations inside the .mxmp package so history transfers to another workstation."));
-	m_includeHistoryCheck->setAccessibleName(tr("Include project history and variations"));
+		"Bundle all saved versions and remixes inside the .mxmp package so history transfers to another workstation."));
+	m_includeHistoryCheck->setAccessibleName(tr("Include project history and remixes"));
 	footerLayout->addWidget(m_includeHistoryCheck);
 
 	footerLayout->addStretch(1);

@@ -1,5 +1,5 @@
 /*
- * ProjectHistoryDialog.h - producer-friendly Project History and Variations dialog
+ * ProjectHistoryDialog.h - producer-friendly Project History and Remixes dialog
  *
  * Copyright (c) 2026 MXM contributors
  *
@@ -27,6 +27,7 @@
 #include <vector>
 
 #include <QDialog>
+#include <QPoint>
 #include <QString>
 
 #include "ProjectHistoryService.h"
@@ -66,43 +67,46 @@ private:
 
 	void ensureHistoryReady();
 	void refreshAll();
-	void populateVariations();
-	void populateVersionTree();
+	void populateRemixes();
+	void populateSaveList();
 	void updateButtonStates();
 	void showNotice(const QString& message, bool isError = false);
 	void markChanged();
 
-	void onSaveVersionClicked();
-	void onNewVariationClicked();
-	void onVariationComboActivated(int index);
+	void onNewRemixClicked();
+	void onRemixComboActivated(int index);
+	void onEditMetadataClicked();
 	void onCompareWithCurrentClicked();
 	void onRestoreSelectedClicked();
+	void onCreateRemixFromSelectedClicked();
+	void onListContextMenuRequested(const QPoint& pos);
 
 	QString selectedVersionId() const;
+	const ProjectVersionEntry* findVersionEntry(const QString& versionId) const;
 	QString currentProjectPath() const;
 	bool loadRestoredXmlIntoSong(const QByteArray& xmlBytes, const QString& canonicalProjectPath, QString* errorOut);
 
 	ProjectWorkingState* m_workingState = nullptr;
 	ProjectHistoryService* m_externalHistoryService = nullptr;
 	ProjectHistoryService m_ownedHistoryService;
-	std::vector<ProjectVariation> m_variations;
+	std::vector<ProjectVariation> m_remixes;
 	std::vector<ProjectVersionEntry> m_versions;
 	bool m_hasChanged = false;
 
 	QLabel* m_noticeLabel = nullptr;
 
 	QWidget* m_headerBar = nullptr;
-	QComboBox* m_variationCombo = nullptr;
-	QPushButton* m_newVariationButton = nullptr;
+	QComboBox* m_remixCombo = nullptr;
+	QPushButton* m_newRemixButton = nullptr;
 	QLabel* m_versionBadgeLabel = nullptr;
 
-	QTreeWidget* m_versionsTree = nullptr;
+	QTreeWidget* m_savesList = nullptr;
 
 	QWidget* m_comparePanel = nullptr;
 	QLabel* m_compareSummaryLabel = nullptr;
 	QTableWidget* m_compareTable = nullptr;
 
-	QPushButton* m_saveVersionButton = nullptr;
+	QPushButton* m_editMetadataButton = nullptr;
 	QPushButton* m_compareButton = nullptr;
 	QPushButton* m_restoreButton = nullptr;
 	QPushButton* m_closeButton = nullptr;

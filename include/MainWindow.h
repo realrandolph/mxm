@@ -55,7 +55,6 @@ class ProjectContextToolbarWidget;
 class SideBar;
 class SubWindow;
 class ToolButton;
-class WorkingStateStatusWidget;
 
 
 class MainWindow : public QMainWindow
@@ -174,7 +173,6 @@ public slots:
 	void openProject();
 	bool saveProject();
 	bool saveProjectAs();
-	bool saveProjectAsNewVersion();
 	void saveProjectAsDefaultTemplate();
 	void showSettingsDialog();
 	void aboutMXM();
@@ -226,8 +224,8 @@ private:
 	QByteArray snapshotCurrentSongXml(QString* errorOut = nullptr) const;
 	bool loadProjectXmlPreservingPath(const QByteArray& xmlBytes, const QString& canonicalPath, QString* errorOut = nullptr);
 	void refreshProjectContextToolbar(bool snapshotLiveSong = false);
-	void onVariationSwitchRequested(const QString& variationName);
-	void onNewVariationRequested();
+	void onRemixSwitchRequested(const QString& remixName);
+	void onNewRemixRequested();
 
 	class MovableQMdiArea : public QMdiArea
 	{
@@ -284,8 +282,7 @@ private:
 	ProjectWorkingState* m_workingState = nullptr;
 	std::unique_ptr<ProjectHistoryService> m_historyService;
 	ProjectContextToolbarWidget* m_projectContextToolbar = nullptr;
-	WorkingStateStatusWidget* m_workingStateWidget = nullptr;
-	bool m_suppressHistoryRecordSave = false;
+	bool m_suppressProjectLoadedSync = false;
 
 	SessionState m_session;
 	
