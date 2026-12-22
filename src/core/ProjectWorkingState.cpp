@@ -640,12 +640,6 @@ QString ProjectWorkingState::createEphemeralStorePath(const QString& storeDir)
 	return QDir(baseDir).filePath(QStringLiteral("unsaved-%1.sqlite").arg(id));
 }
 
-QString ProjectWorkingState::storeFilePath() const
-{
-	std::lock_guard<std::mutex> lock(m_mutex);
-	return m_storePath;
-}
-
 void ProjectWorkingState::removeStoreFiles(const QString& storeFilePath)
 {
 	if (storeFilePath.isEmpty())
@@ -703,7 +697,7 @@ std::optional<RecoverableWorkingState> ProjectWorkingState::findLatestRecoverabl
 						const qint64 myPid = QCoreApplication::applicationPid();
 						const QString myHost = QSysInfo::machineHostName();
 						const bool fresh = (nowMs - heartbeat) < kLockHeartbeatStaleMs;
-						if (lockHost == myHost && lockPid != myPid && isProcessAlive(lockPid))
+						if (lockHost == myHost && lockPid != myPid && isProcessAliveOnThisHost(lockPid, lockHost))
 						{
 							lockedByOther = true;
 						}

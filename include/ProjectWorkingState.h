@@ -176,8 +176,6 @@ public:
 	void close();
 	bool isOpen() const;
 	QString storeFilePath() const;
-
-	QString storeFilePath() const;
 	QString canonicalProjectPath() const;
 	QString activeBranch() const;
 
