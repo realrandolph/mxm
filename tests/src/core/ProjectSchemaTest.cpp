@@ -154,35 +154,35 @@ private slots:
 
 	void validateOpaquePluginSubtrees()
 	{
-		const QByteArray xml = R"(<?xml version="1.0"?>
-<lmms-project version="31" type="song" creator="MXM">
-  <head bpm="120" timesig_numerator="4" timesig_denominator="4"/>
-  <song>
-    <trackcontainer type="song">
-      <track type="0" name="PluginTrack" muted="0" solo="0">
-        <instrumenttrack vol="100" pan="0" pan_z="25" lfe="10" channel_layout="7.1.2">
-          <instrument name="vst3instrument">
-            <vst3instrument unknown_attr="abc">
-              <state encoding="base64" custom="1">AQIDBA==</state>
-              <arbitraryNestedElement foo="bar"/>
-            </vst3instrument>
-          </instrument>
-          <fxchain enabled="1" numofeffects="1">
-            <effect name="lv2effect" on="1" wet="1">
-              <lv2controls>
-                <lv2state uri="http://example.org/plugin" weirdAttr="xyz"/>
-              </lv2controls>
-            </effect>
-          </fxchain>
-        </instrumenttrack>
-      </track>
-    </trackcontainer>
-    <mixer>
-      <mixerchannel num="0" name="Master" volume="1" muted="0" soloed="0" channel_layout="stereo"/>
-    </mixer>
-  </song>
-</lmms-project>
-)";
+		const QByteArray xml =
+			"<?xml version=\"1.0\"?>\n"
+			"<lmms-project version=\"31\" type=\"song\" creator=\"MXM\">\n"
+			"  <head bpm=\"120\" timesig_numerator=\"4\" timesig_denominator=\"4\"/>\n"
+			"  <song>\n"
+			"    <trackcontainer type=\"song\">\n"
+			"      <track type=\"0\" name=\"PluginTrack\" muted=\"0\" solo=\"0\">\n"
+			"        <instrumenttrack vol=\"100\" pan=\"0\" pan_z=\"25\" lfe=\"10\" channel_layout=\"7.1.2\">\n"
+			"          <instrument name=\"vst3instrument\">\n"
+			"            <vst3instrument unknown_attr=\"abc\">\n"
+			"              <state encoding=\"base64\" custom=\"1\">AQIDBA==</state>\n"
+			"              <arbitraryNestedElement foo=\"bar\"/>\n"
+			"            </vst3instrument>\n"
+			"          </instrument>\n"
+			"          <fxchain enabled=\"1\" numofeffects=\"1\">\n"
+			"            <effect name=\"lv2effect\" on=\"1\" wet=\"1\">\n"
+			"              <lv2controls>\n"
+			"                <lv2state uri=\"http://example.org/plugin\" weirdAttr=\"xyz\"/>\n"
+			"              </lv2controls>\n"
+			"            </effect>\n"
+			"          </fxchain>\n"
+			"        </instrumenttrack>\n"
+			"      </track>\n"
+			"    </trackcontainer>\n"
+			"    <mixer>\n"
+			"      <mixerchannel num=\"0\" name=\"Master\" volume=\"1\" muted=\"0\" soloed=\"0\" channel_layout=\"stereo\"/>\n"
+			"    </mixer>\n"
+			"  </song>\n"
+			"</lmms-project>\n";
 		QDomDocument doc;
 		QVERIFY(doc.setContent(xml));
 
@@ -213,7 +213,7 @@ private slots:
 		// Missing <head> -> missing_required_child
 		{
 			QDomDocument doc;
-			QVERIFY(doc.setContent(QByteArray(R"(<lmms-project version="31" type="song"><song/></lmms-project>)")));
+			QVERIFY(doc.setContent(QByteArray("<lmms-project version=\"31\" type=\"song\"><song/></lmms-project>")));
 			const auto res = ProjectSchema::validate(doc);
 			QVERIFY(!res.valid());
 			bool found = false;
@@ -227,12 +227,11 @@ private slots:
 		// Invalid bpm float -> invalid_float
 		{
 			QDomDocument doc;
-			QVERIFY(doc.setContent(QByteArray(R"(
-				<lmms-project version="31" type="song">
-					<head bpm="notanumber"/>
-					<song/>
-				</lmms-project>
-			)")));
+			QVERIFY(doc.setContent(QByteArray(
+				"<lmms-project version=\"31\" type=\"song\">"
+				"<head bpm=\"notanumber\"/>"
+				"<song/>"
+				"</lmms-project>")));
 			const auto res = ProjectSchema::validate(doc);
 			QVERIFY(!res.valid());
 			bool found = false;
@@ -246,16 +245,11 @@ private slots:
 		// Invalid track type enum -> invalid_enum
 		{
 			QDomDocument doc;
-			QVERIFY(doc.setContent(QByteArray(R"(
-				<lmms-project version="31" type="song">
-					<head bpm="120"/>
-					<song>
-						<trackcontainer type="song">
-							<track type="999" name="Bad"/>
-						</trackcontainer>
-					</song>
-				</lmms-project>
-			)")));
+			QVERIFY(doc.setContent(QByteArray(
+				"<lmms-project version=\"31\" type=\"song\">"
+				"<head bpm=\"120\"/>"
+				"<song><trackcontainer type=\"song\"><track type=\"999\" name=\"Bad\"/></trackcontainer></song>"
+				"</lmms-project>")));
 			const auto res = ProjectSchema::validate(doc);
 			QVERIFY(!res.valid());
 			bool found = false;
@@ -270,30 +264,21 @@ private slots:
 	void canonicalizeXmlIsDeterministic()
 	{
 		QDomDocument docA;
-		QVERIFY(docA.setContent(QByteArray(R"(
-			<lmms-project type="song" version="31">
-				<head timesig_denominator="4" bpm="128" timesig_numerator="4"/>
-				<song>
-					<trackcontainer type="song">
-						<track name="Lead" type="0">
-							<metadataNode metadata="1" foo="bar"/>
-						</track>
-					</trackcontainer>
-				</song>
-			</lmms-project>
-		)")));
+		QVERIFY(docA.setContent(QByteArray(
+			"<lmms-project type=\"song\" version=\"31\">"
+			"<head timesig_denominator=\"4\" bpm=\"128\" timesig_numerator=\"4\"/>"
+			"<song><trackcontainer type=\"song\"><track name=\"Lead\" type=\"0\">"
+			"<metadataNode metadata=\"1\" foo=\"bar\"/>"
+			"</track></trackcontainer></song>"
+			"</lmms-project>")));
 
 		QDomDocument docB;
-		QVERIFY(docB.setContent(QByteArray(R"(
-			<lmms-project version="31" type="song">
-				<head bpm="128" timesig_numerator="4" timesig_denominator="4"/>
-				<song>
-					<trackcontainer type="song">
-						<track type="0" name="Lead"/>
-					</trackcontainer>
-				</song>
-			</lmms-project>
-		)")));
+		QVERIFY(docB.setContent(QByteArray(
+			"<lmms-project version=\"31\" type=\"song\">"
+			"<head bpm=\"128\" timesig_numerator=\"4\" timesig_denominator=\"4\"/>"
+			"<song><trackcontainer type=\"song\"><track type=\"0\" name=\"Lead\"/>"
+			"</trackcontainer></song>"
+			"</lmms-project>")));
 
 		const QString canonA = ProjectSchema::canonicalizeXml(docA);
 		const QString canonB = ProjectSchema::canonicalizeXml(docB);
