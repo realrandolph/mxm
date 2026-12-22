@@ -47,7 +47,10 @@ foreach(_mxm_lg2_var BUILD_SHARED_LIBS BUILD_TESTS BUILD_CLI BUILD_EXAMPLES BUIL
 	endif()
 endforeach()
 
+set(_mxm_lg2_prev_warn_deprecated "${CMAKE_WARN_DEPRECATED}")
+set(CMAKE_WARN_DEPRECATED OFF)
 set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
+set(CMAKE_POLICY_VERSION_MINIMUM 3.10)
 set(BUILD_SHARED_LIBS OFF)
 set(BUILD_TESTS OFF)
 set(BUILD_CLI OFF)
@@ -76,6 +79,8 @@ else()
 	)
 endif()
 FetchContent_MakeAvailable(libgit2)
+
+set(CMAKE_WARN_DEPRECATED "${_mxm_lg2_prev_warn_deprecated}")
 
 foreach(_mxm_lg2_var BUILD_SHARED_LIBS BUILD_TESTS BUILD_CLI BUILD_EXAMPLES BUILD_FUZZERS)
 	if(_mxm_lg2_had_${_mxm_lg2_var})
