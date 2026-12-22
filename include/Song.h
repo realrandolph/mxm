@@ -259,6 +259,8 @@ public:
 		return m_fileName;
 	}
 
+	void setProjectFileName(QString const & projectFileName);
+
 	bool isLoadingProject() const
 	{
 		return m_loadingProject;
@@ -413,8 +415,6 @@ private:
 	void trackRecordingStopped(bool stopTransport);
 
 	void setModified(bool value);
-
-	void setProjectFileName(QString const & projectFileName);
 
 	AutomationTrack * m_globalAutomationTrack;
 
