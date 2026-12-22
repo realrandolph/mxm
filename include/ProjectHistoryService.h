@@ -145,6 +145,11 @@ public:
 		const QString& projectDir = {},
 		bool isAutoCheckpoint = false);
 
+	bool updateVersionMetadata(const QString& versionId,
+		const QString& name,
+		const QString& description,
+		QString* userErrorOut = nullptr);
+
 	std::vector<ProjectVersionEntry> listVersions(const QString& variationName = {}) const;
 
 	std::optional<QByteArray> inspectVersionXml(const QString& versionId,
@@ -159,6 +164,11 @@ public:
 	std::vector<ProjectVariation> listVariations(const ProjectWorkingState* workingState = nullptr) const;
 
 	HistoryOperationResult createVariation(const QString& variationName,
+		ProjectWorkingState& workingState,
+		const QString& projectDir = {});
+
+	HistoryOperationResult createRemixFromVersion(const QString& versionId,
+		const QString& remixName,
 		ProjectWorkingState& workingState,
 		const QString& projectDir = {});
 

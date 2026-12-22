@@ -463,65 +463,80 @@ private slots:
 		QCOMPARE(static_cast<int>(reopened.listVersions().size()), 1);
 		QCOMPARE(reopened.currentVersionNumber(), 1);
 
-		// Two normal saves stay grouped under v1.
+		// 1. Every recordSave() automatically bumps versionNumber (v1 -> v2 -> v3) on the current remix.
 		const QByteArray save1Xml = makeProjectXml(122, QStringLiteral("Drums"), 2);
 		const auto s1 = history.recordSave(save1Xml, ws, tmp.path(), QStringLiteral("Tweaked kick"));
 		QVERIFY2(s1.success, qPrintable(s1.userErrorMessage));
-		QCOMPARE(history.currentVersionNumber(), 1);
+		QCOMPARE(history.currentVersionNumber(), 2);
 
 		const QByteArray save2Xml = makeProjectXml(124, QStringLiteral("Drums"), 2);
 		const auto s2 = history.recordSave(save2Xml, ws, tmp.path());
 		QVERIFY2(s2.success, qPrintable(s2.userErrorMessage));
-		QCOMPARE(history.currentVersionNumber(), 1);
+		QCOMPARE(history.currentVersionNumber(), 3);
 
-		// Explicit "Save as New Version" bumps to v2.
-		QVERIFY(ws.waitForSequence(ws.enqueueStateUpdate(makeProjectXml(128, QStringLiteral("Bass"), 3))));
-		const auto v2 = history.createVersion(
-			QStringLiteral("Chorus Lift"),
-			QStringLiteral("Full chorus arrangement"),
-			ws,
-			tmp.path());
-		QVERIFY2(v2.success, qPrintable(v2.userErrorMessage));
-		QCOMPARE(history.currentVersionNumber(), 2);
+		auto versions = history.listVersions();
+		QCOMPARE(static_cast<int>(versions.size()), 3);
 
-		// Another normal save stays inside v2 and inherits its title.
-		const QByteArray save3Xml = makeProjectXml(128, QStringLiteral("Bass"), 4);
-		const auto s3 = history.recordSave(save3Xml, ws, tmp.path(), QStringLiteral("Balanced bass"));
-		QVERIFY2(s3.success, qPrintable(s3.userErrorMessage));
-		QCOMPARE(history.currentVersionNumber(), 2);
-
-		const auto versions = history.listVersions();
-		QCOMPARE(static_cast<int>(versions.size()), 5);
-
-		// Newest first: s3 (v2 save), v2 (bump), s2 (v1 save), s1 (v1 save), initial (v1 bump).
-		QCOMPARE(versions[0].versionNumber, 2);
-		QVERIFY(!versions[0].isVersionBump);
-		QCOMPARE(versions[0].versionTitle, QStringLiteral("Chorus Lift"));
-		QCOMPARE(versions[0].label, QStringLiteral("Balanced bass"));
+		// Newest first: s2 (v3, empty label), s1 (v2, "Tweaked kick"), initial (v1).
+		QCOMPARE(versions[0].versionNumber, 3);
+		QVERIFY(versions[0].isVersionBump);
+		QCOMPARE(versions[0].label, QString());
 
 		QCOMPARE(versions[1].versionNumber, 2);
 		QVERIFY(versions[1].isVersionBump);
-		QCOMPARE(versions[1].versionTitle, QStringLiteral("Chorus Lift"));
+		QCOMPARE(versions[1].label, QStringLiteral("Tweaked kick"));
 
 		QCOMPARE(versions[2].versionNumber, 1);
-		QVERIFY(!versions[2].isVersionBump);
-		QCOMPARE(versions[2].versionTitle, QStringLiteral("Version 1"));
-		QCOMPARE(versions[2].label, QStringLiteral("Saved"));
+		QVERIFY(versions[2].isVersionBump);
 
-		QCOMPARE(versions[3].versionNumber, 1);
-		QVERIFY(!versions[3].isVersionBump);
-		QCOMPARE(versions[3].versionTitle, QStringLiteral("Version 1"));
-		QCOMPARE(versions[3].label, QStringLiteral("Tweaked kick"));
+		const QString v1Id = versions[2].internalId;
 
-		QCOMPARE(versions[4].versionNumber, 1);
-		QVERIFY(versions[4].isVersionBump);
-		QCOMPARE(versions[4].versionTitle, QStringLiteral("Version 1"));
+		// 2. Editable Name & Notes persist across openHistory().
+		QVERIFY2(history.updateVersionMetadata(
+			s1.versionId,
+			QStringLiteral("Punchy Kick Pass"),
+			QStringLiteral("Boosted 60Hz and tightened decay"),
+			&err), qPrintable(err));
+
+		mxm::ProjectHistoryService reopenedMeta;
+		QVERIFY2(reopenedMeta.openHistory(projectPath, &err), qPrintable(err));
+		const auto metaVersions = reopenedMeta.listVersions();
+		QCOMPARE(metaVersions[1].label, QStringLiteral("Punchy Kick Pass"));
+		QCOMPARE(metaVersions[1].description, QStringLiteral("Boosted 60Hz and tightened decay"));
+
+		// 3. Creating a new remix has its own independent version counter (v1 -> v2).
+		const auto remixA = history.createVariation(QStringLiteral("Remix A"), ws, tmp.path());
+		QVERIFY2(remixA.success, qPrintable(remixA.userErrorMessage));
+		QCOMPARE(history.currentVersionNumber(), 1);
+		QCOMPARE(history.currentVersionNumber(QStringLiteral("Main")), 3);
+
+		const QByteArray remixASave = makeProjectXml(128, QStringLiteral("Remix A Bass"), 3);
+		const auto rAS1 = history.recordSave(remixASave, ws, tmp.path(), QStringLiteral("Bass groove"));
+		QVERIFY2(rAS1.success, qPrintable(rAS1.userErrorMessage));
+		QCOMPARE(history.currentVersionNumber(), 2);
+		QCOMPARE(history.currentVersionNumber(QStringLiteral("Main")), 3);
+
+		// Make unsaved working-state edits on Remix A before branching from an older save.
+		const QByteArray unsavedRemixA = makeProjectXml(150, QStringLiteral("Unsaved Remix A Draft"), 4);
+		QVERIFY(ws.waitForSequence(ws.enqueueStateUpdate(unsavedRemixA)));
+
+		// 4. createRemixFromVersion() creates a new remix from Main's v1, returns v1 XML,
+		//    starts at v1, and preserves Remix A's unsaved working state!
+		const auto remixB = history.createRemixFromVersion(v1Id, QStringLiteral("Remix B"), ws, tmp.path());
+		QVERIFY2(remixB.success, qPrintable(remixB.userErrorMessage));
+		QCOMPARE(history.currentVersionNumber(), 1);
+		QVERIFY(remixB.restoredProjectXml.contains("Drums"));
+		QVERIFY(!remixB.restoredProjectXml.contains("Unsaved Remix A Draft"));
+		QVERIFY2(!mxm::ProjectHistoryService::containsForbiddenVcsTerms(remixB.userMessage),
+			qPrintable(remixB.userMessage));
+
+		// Outgoing Remix A's unsaved working state must be preserved.
+		const auto remixASnap = ws.readBranchSnapshot(QStringLiteral("variation/remix-a"));
+		QVERIFY(remixASnap.has_value());
+		QVERIFY(remixASnap->stateXml.contains("Unsaved Remix A Draft"));
 
 		const auto vars = history.listVariations(&ws);
-		QCOMPARE(static_cast<int>(vars.size()), 1);
-		QCOMPARE(vars[0].currentVersionNumber, 2);
-		QCOMPARE(vars[0].saveCount, 5);
-		QCOMPARE(vars[0].versionCount, 5);
+		QCOMPARE(static_cast<int>(vars.size()), 3);
 	}
 };
 

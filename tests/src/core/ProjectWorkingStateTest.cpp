@@ -226,6 +226,8 @@ private slots:
 		QVERIFY(summary.tempoOrTimeSigChanged);
 		QVERIFY(summary.tracksAdded >= 1);
 		QVERIFY(summary.tracksRemoved >= 1);
+		QVERIFY(summary.additions >= 1);
+		QVERIFY(summary.deletions >= 1);
 		QVERIFY(summary.opaquePluginChanges);
 
 		// Reverting content back to baseline reports no net changes.
@@ -233,6 +235,32 @@ private slots:
 		QVERIFY(ws.flush());
 		const auto undoneSummary = ws.computeNetChanges();
 		QVERIFY(!undoneSummary.differsFromSaved);
+		QCOMPARE(undoneSummary.additions, 0);
+		QCOMPARE(undoneSummary.deletions, 0);
+
+		// Transient GUI layout elements and root creator* attributes produce zero phantom diffs.
+		QString transientStr = QString::fromUtf8(baseXml);
+		transientStr.replace(QStringLiteral("creatorversion=\"1.0\""), QStringLiteral("creatorversion=\"2.5\""));
+		transientStr.replace(
+			QStringLiteral("    <mixer/>\n"),
+			QStringLiteral(
+				"    <mixer/>\n"
+				"    <ControllerRackView visible=\"1\" x=\"10\" y=\"20\"/>\n"
+				"    <pianoroll visible=\"1\" width=\"800\" height=\"600\"/>\n"
+				"    <automationeditor visible=\"0\"/>\n"));
+		ws.enqueueStateUpdate(transientStr.toUtf8());
+		QVERIFY(ws.flush());
+		const auto guiOnlySummary = ws.computeNetChanges();
+		QVERIFY(!guiOnlySummary.differsFromSaved);
+		QCOMPARE(guiOnlySummary.additions, 0);
+		QCOMPARE(guiOnlySummary.deletions, 0);
+
+		// Ephemeral store paths for brand-new unsaved projects are unique.
+		const QString eph1 = mxm::ProjectWorkingState::createEphemeralStorePath(tmp.path());
+		const QString eph2 = mxm::ProjectWorkingState::createEphemeralStorePath(tmp.path());
+		QVERIFY(!eph1.isEmpty());
+		QVERIFY(!eph2.isEmpty());
+		QVERIFY(eph1 != eph2);
 
 		ws.close();
 	}
@@ -311,6 +339,20 @@ private slots:
 		QVERIFY(ws.revertToSaved(&revertedXml));
 		QCOMPARE(revertedXml, savedXml);
 		QCOMPARE(ws.status().differsFromSaved, false);
+		const auto afterRevert = ws.computeNetChanges();
+		QVERIFY(!afterRevert.differsFromSaved);
+		QCOMPARE(afterRevert.additions, 0);
+		QCOMPARE(afterRevert.deletions, 0);
+
+		// resetToBaseline clears pending edits and guarantees zero phantom diff immediately.
+		const QByteArray newBaseXml = makeProjectXml(115, QStringLiteral("Fresh"));
+		ws.enqueueStateUpdate(dirtyXml);
+		QVERIFY(ws.resetToBaseline(newBaseXml, projectPath, 2000));
+		QCOMPARE(ws.status().differsFromSaved, false);
+		const auto afterReset = ws.computeNetChanges();
+		QVERIFY(!afterReset.differsFromSaved);
+		QCOMPARE(afterReset.additions, 0);
+		QCOMPARE(afterReset.deletions, 0);
 
 		// Import legacy recover.mmp without deleting it.
 		QString err;

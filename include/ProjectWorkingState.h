@@ -81,6 +81,8 @@ struct BranchSnapshot
 struct NetChangeSummary
 {
 	bool differsFromSaved = false;
+	int additions = 0;
+	int deletions = 0;
 	int tracksAdded = 0;
 	int tracksRemoved = 0;
 	int tracksModified = 0;
@@ -153,6 +155,7 @@ public:
 
 	static QString defaultStoreDirectory();
 	static QString storePathForProject(const QString& canonicalProjectPath, const QString& storeDir = {});
+	static QString createEphemeralStorePath(const QString& storeDir = {});
 
 	bool open(const QString& storeFilePath,
 		const QString& canonicalProjectPath = {},
@@ -176,6 +179,10 @@ public:
 	std::optional<BranchSnapshot> readBranchSnapshot(const QString& branchName = {}) const;
 
 	bool setSavedBaseline(const QByteArray& canonicalProjectXml,
+		const QString& canonicalFilePath,
+		qint64 fileMtimeMs = 0);
+
+	bool resetToBaseline(const QByteArray& baselineXml,
 		const QString& canonicalFilePath,
 		qint64 fileMtimeMs = 0);
 

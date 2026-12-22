@@ -41,6 +41,7 @@
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QSysInfo>
+#include <QUuid>
 #include <QVariant>
 
 #include "ConfigManager.h"
@@ -378,6 +379,56 @@ QStringList extractOpaquePluginFingerprints(const QDomDocument& doc)
 	return out;
 }
 
+void stripTransientElementsAndAttrs(QDomElement& elem, bool isRoot)
+{
+	if (isRoot)
+	{
+		elem.removeAttribute(QStringLiteral("creatorversion"));
+		elem.removeAttribute(QStringLiteral("creatorplatform"));
+		elem.removeAttribute(QStringLiteral("creatorplatformtype"));
+	}
+
+	QDomNode child = elem.firstChild();
+	while (!child.isNull())
+	{
+		QDomNode next = child.nextSibling();
+		if (child.isElement())
+		{
+			QDomElement childEl = child.toElement();
+			const QString tag = childEl.tagName();
+			if (tag == QStringLiteral("ControllerRackView")
+				|| tag == QStringLiteral("pianoroll")
+				|| tag == QStringLiteral("automationeditor")
+				|| childEl.attribute(QStringLiteral("metadata")) == QStringLiteral("1"))
+			{
+				elem.removeChild(child);
+			}
+			else
+			{
+				stripTransientElementsAndAttrs(childEl, false);
+			}
+		}
+		child = next;
+	}
+}
+
+std::map<QString, QString> extractMixerChannelMap(const QDomDocument& doc)
+{
+	std::map<QString, QString> channels;
+	const QDomNodeList nodes = doc.elementsByTagName(QStringLiteral("mixerchannel"));
+	for (int i = 0; i < nodes.count(); ++i)
+	{
+		const QDomElement el = nodes.at(i).toElement();
+		if (el.isNull())
+		{
+			continue;
+		}
+		const QString key = el.attribute(QStringLiteral("num"), QString::number(i));
+		channels.emplace(key, elementCanonicalXml(el));
+	}
+	return channels;
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -501,6 +552,13 @@ QString ProjectWorkingState::storePathForProject(const QString& canonicalProject
 		: normalizeStoreKey(canonicalProjectPath);
 	const QString hash = sha256Hex(key.toUtf8()).left(24);
 	return QDir(baseDir).filePath(QStringLiteral("project-%1.sqlite").arg(hash));
+}
+
+QString ProjectWorkingState::createEphemeralStorePath(const QString& storeDir)
+{
+	const QString baseDir = storeDir.isEmpty() ? defaultStoreDirectory() : storeDir;
+	const QString id = QUuid::createUuid().toString(QUuid::Id128);
+	return QDir(baseDir).filePath(QStringLiteral("unsaved-%1.sqlite").arg(id));
 }
 
 bool ProjectWorkingState::open(const QString& storeFilePath,
@@ -1039,6 +1097,62 @@ bool ProjectWorkingState::setSavedBaseline(const QByteArray& canonicalProjectXml
 	return waitForSequence(seq);
 }
 
+bool ProjectWorkingState::resetToBaseline(const QByteArray& baselineXml,
+	const QString& canonicalFilePath,
+	qint64 fileMtimeMs)
+{
+	if (!flush())
+	{
+		return false;
+	}
+
+	quint64 seq = 0;
+	const QString sha = computeCanonicalSha256(baselineXml);
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		if (!m_open)
+		{
+			return false;
+		}
+		m_savedBaselineXml = baselineXml;
+		m_savedBaselineSha256 = sha;
+		m_savedBaselinePath = canonicalFilePath;
+		m_savedBaselineMtimeMs = fileMtimeMs;
+		if (!canonicalFilePath.isEmpty())
+		{
+			m_canonicalProjectPath = canonicalFilePath;
+		}
+		m_latestWorkingXml = baselineXml;
+		m_latestOpaqueSummary.clear();
+		m_differsFromSaved = false;
+
+		PendingOp baseOp;
+		baseOp.kind = PendingOp::Kind::SetBaseline;
+		baseOp.seq = ++m_latestQueuedSeq;
+		baseOp.branchName = m_activeBranch;
+		baseOp.payloadXml = baselineXml;
+		baseOp.filePath = canonicalFilePath;
+		baseOp.timestampMs = fileMtimeMs;
+		baseOp.dirtySinceSave = false;
+		m_queue.push_back(std::move(baseOp));
+
+		PendingOp stateOp;
+		stateOp.kind = PendingOp::Kind::RevertToSaved;
+		seq = ++m_latestQueuedSeq;
+		stateOp.seq = seq;
+		stateOp.branchName = m_activeBranch;
+		stateOp.payloadXml = baselineXml;
+		stateOp.timestampMs = currentTimeMs();
+		stateOp.dirtySinceSave = false;
+		m_queue.push_back(std::move(stateOp));
+
+		m_durability = DurabilityState::Pending;
+	}
+	m_cv.notify_one();
+	emitStatusSnapshot();
+	return waitForSequence(seq);
+}
+
 SavePublicationResult ProjectWorkingState::publishToCanonicalFile(const QString& targetFilePath,
 	bool withResources,
 	bool forceOverwriteExternal)
@@ -1360,24 +1474,33 @@ NetChangeSummary ProjectWorkingState::computeNetChanges() const
 		if (baselineXml != workingXml)
 		{
 			summary.differsFromSaved = true;
+			summary.additions = 1;
+			summary.deletions = 1;
 			summary.highlights.push_back(tr("Project content differs from the last saved file."));
 		}
 		return summary;
 	}
+
+	QDomElement baseRoot = baseDoc.documentElement();
+	QDomElement workRoot = workDoc.documentElement();
+	stripTransientElementsAndAttrs(baseRoot, true);
+	stripTransientElementsAndAttrs(workRoot, true);
 
 	const QString baseCanon = ProjectSchema::canonicalizeXml(baseDoc);
 	const QString workCanon = ProjectSchema::canonicalizeXml(workDoc);
 	if (baseCanon == workCanon)
 	{
 		summary.differsFromSaved = false;
+		summary.additions = 0;
+		summary.deletions = 0;
 		return summary;
 	}
 
 	summary.differsFromSaved = true;
 
 	// Head tempo / time signature comparison.
-	const QDomElement baseHead = baseDoc.documentElement().firstChildElement(QStringLiteral("head"));
-	const QDomElement workHead = workDoc.documentElement().firstChildElement(QStringLiteral("head"));
+	const QDomElement baseHead = baseRoot.firstChildElement(QStringLiteral("head"));
+	const QDomElement workHead = workRoot.firstChildElement(QStringLiteral("head"));
 	const QStringList headAttrs = {
 		QStringLiteral("bpm"),
 		QStringLiteral("timesig_numerator"),
@@ -1393,6 +1516,8 @@ NetChangeSummary ProjectWorkingState::computeNetChanges() const
 	}
 	if (summary.tempoOrTimeSigChanged)
 	{
+		summary.additions += 1;
+		summary.deletions += 1;
 		summary.highlights.push_back(tr("Tempo or time signature changed."));
 	}
 
@@ -1405,10 +1530,13 @@ NetChangeSummary ProjectWorkingState::computeNetChanges() const
 		if (it == baseTracks.end())
 		{
 			++summary.tracksAdded;
+			summary.additions += 1;
 		}
 		else if (it->second != xml)
 		{
 			++summary.tracksModified;
+			summary.additions += 1;
+			summary.deletions += 1;
 		}
 	}
 	for (const auto& [key, xml] : baseTracks)
@@ -1417,6 +1545,7 @@ NetChangeSummary ProjectWorkingState::computeNetChanges() const
 		if (workTracks.find(key) == workTracks.end())
 		{
 			++summary.tracksRemoved;
+			summary.deletions += 1;
 		}
 	}
 	if (summary.tracksAdded > 0)
@@ -1443,8 +1572,17 @@ NetChangeSummary ProjectWorkingState::computeNetChanges() const
 	const auto workClips = extractElementCounts(workDoc, clipTags);
 	for (const QString& tag : clipTags)
 	{
-		const int diff = std::abs(workClips.at(tag) - baseClips.at(tag));
-		summary.clipsChanged += diff;
+		const int diff = workClips.at(tag) - baseClips.at(tag);
+		if (diff > 0)
+		{
+			summary.additions += diff;
+			summary.clipsChanged += diff;
+		}
+		else if (diff < 0)
+		{
+			summary.deletions += (-diff);
+			summary.clipsChanged += (-diff);
+		}
 	}
 	if (summary.clipsChanged > 0)
 	{
@@ -1452,11 +1590,45 @@ NetChangeSummary ProjectWorkingState::computeNetChanges() const
 	}
 
 	// Mixer comparison.
-	const QDomElement baseMixer = baseDoc.elementsByTagName(QStringLiteral("mixer")).at(0).toElement();
-	const QDomElement workMixer = workDoc.elementsByTagName(QStringLiteral("mixer")).at(0).toElement();
-	if (elementCanonicalXml(baseMixer) != elementCanonicalXml(workMixer))
+	const auto baseChannels = extractMixerChannelMap(baseDoc);
+	const auto workChannels = extractMixerChannelMap(workDoc);
+	for (const auto& [num, xml] : workChannels)
 	{
-		summary.mixerChanges = 1;
+		const auto it = baseChannels.find(num);
+		if (it == baseChannels.end())
+		{
+			++summary.mixerChanges;
+			summary.additions += 1;
+		}
+		else if (it->second != xml)
+		{
+			++summary.mixerChanges;
+			summary.additions += 1;
+			summary.deletions += 1;
+		}
+	}
+	for (const auto& [num, xml] : baseChannels)
+	{
+		Q_UNUSED(xml);
+		if (workChannels.find(num) == workChannels.end())
+		{
+			++summary.mixerChanges;
+			summary.deletions += 1;
+		}
+	}
+	if (summary.mixerChanges == 0)
+	{
+		const QDomElement baseMixer = baseDoc.elementsByTagName(QStringLiteral("mixer")).at(0).toElement();
+		const QDomElement workMixer = workDoc.elementsByTagName(QStringLiteral("mixer")).at(0).toElement();
+		if (elementCanonicalXml(baseMixer) != elementCanonicalXml(workMixer))
+		{
+			summary.mixerChanges = 1;
+			summary.additions += 1;
+			summary.deletions += 1;
+		}
+	}
+	if (summary.mixerChanges > 0)
+	{
 		summary.highlights.push_back(tr("Mixer routing or levels changed."));
 	}
 
@@ -1466,9 +1638,17 @@ NetChangeSummary ProjectWorkingState::computeNetChanges() const
 	if (baseOpaque != workOpaque || !opaqueSummary.isEmpty())
 	{
 		summary.opaquePluginChanges = true;
+		summary.additions += 1;
+		summary.deletions += 1;
 		summary.highlights.push_back(opaqueSummary.isEmpty()
 			? tr("Internal plugin state changed (individual parameters cannot be summarized).")
 			: opaqueSummary);
+	}
+
+	if (summary.additions == 0 && summary.deletions == 0)
+	{
+		summary.additions = 1;
+		summary.deletions = 1;
 	}
 
 	if (summary.highlights.isEmpty())
@@ -1496,6 +1676,7 @@ bool ProjectWorkingState::revertToSaved(QByteArray* restoredSavedXmlOut, QString
 			return false;
 		}
 		baseline = m_savedBaselineXml;
+		m_savedBaselineSha256 = computeCanonicalSha256(baseline);
 		branch = m_activeBranch;
 		seq = ++m_latestQueuedSeq;
 

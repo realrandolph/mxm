@@ -468,7 +468,7 @@ QString friendlyVariationFromBranch(const QString& branchName)
 	{
 		name[0] = name[0].toUpper();
 	}
-	return name.isEmpty() ? QStringLiteral("Variation") : name;
+	return name.isEmpty() ? QStringLiteral("Remix") : name;
 }
 
 QString buildTrackKey(const QDomElement& trackElem, int fallbackIndex)
@@ -683,7 +683,7 @@ QString ProjectHistoryService::translateBackendError(const QString& operationCon
 
 	if (lower.contains(QStringLiteral("already exists")))
 	{
-		return QStringLiteral("A variation or version with that name already exists. Please choose a different name.");
+		return QStringLiteral("A remix or version with that name already exists. Please choose a different name.");
 	}
 	if (lower.contains(QStringLiteral("permission denied")) || lower.contains(QStringLiteral("read-only")))
 	{
@@ -706,9 +706,9 @@ QString ProjectHistoryService::translateBackendError(const QString& operationCon
 	{
 		return QStringLiteral("The local history engine could not be started on this system.");
 	}
-	if (ctx.contains(QStringLiteral("variation")))
+	if (ctx.contains(QStringLiteral("remix")) || ctx.contains(QStringLiteral("variation")))
 	{
-		return QStringLiteral("Could not update project variations. Your current work has not been overwritten.");
+		return QStringLiteral("Could not update project remixes. Your current work has not been overwritten.");
 	}
 	if (ctx.contains(QStringLiteral("restore")))
 	{
@@ -1470,16 +1470,45 @@ int ProjectHistoryService::currentVersionNumber(const QString& variationName) co
 	{
 		return 1;
 	}
-	const auto versions = listVersions(variationName);
-	int maxVersion = 1;
-	for (const ProjectVersionEntry& entry : versions)
+
+	QString targetBranch;
+	if (!variationName.trimmed().isEmpty())
 	{
-		if (entry.versionNumber > maxVersion)
+		targetBranch = resolveBranchForVariationName(variationName);
+		if (!branchExists(targetBranch))
 		{
-			maxVersion = entry.versionNumber;
+			return 1;
 		}
 	}
-	return maxVersion;
+	else
+	{
+		targetBranch = readCurrentBranch();
+		if (targetBranch.isEmpty())
+		{
+			targetBranch = QString::fromLatin1(kMainBranch);
+		}
+	}
+
+	GitRepoPtr repo = openRepo(m_repoPath);
+	if (!repo)
+	{
+		return 1;
+	}
+	GitCommitPtr tip = lookupBranchTipCommit(repo.get(), targetBranch);
+	if (!tip)
+	{
+		return 1;
+	}
+	const auto metaBytes = readBlobFromCommit(repo.get(), tip.get(), kVersionMetaFileName);
+	if (metaBytes.has_value())
+	{
+		const ParsedVersionMeta meta = parseVersionMetaJson(*metaBytes);
+		if (meta.valid && meta.versionNumber >= 1)
+		{
+			return meta.versionNumber;
+		}
+	}
+	return 1;
 }
 
 QString ProjectHistoryService::lastDeveloperDiagnostic() const
@@ -1529,27 +1558,14 @@ HistoryOperationResult ProjectHistoryService::recordSave(const QByteArray& saved
 	manifest.projectFilePath = m_projectFilePath;
 
 	const QString varName = variationDisplayNameForBranch(branchForRead);
-	const auto existing = listVersions(varName);
-	int verNum = 1;
-	QString verTitle = QStringLiteral("Version 1");
-	for (const ProjectVersionEntry& entry : existing)
-	{
-		if (entry.versionNumber > verNum)
-		{
-			verNum = entry.versionNumber;
-			verTitle = entry.versionTitle;
-		}
-		else if (entry.versionNumber == verNum && !entry.versionTitle.isEmpty() && verTitle == QStringLiteral("Version 1"))
-		{
-			verTitle = entry.versionTitle;
-		}
-	}
-	if (verTitle.isEmpty())
-	{
-		verTitle = QStringLiteral("Version %1").arg(verNum);
-	}
-
-	const QString safeLabel = note.trimmed().isEmpty() ? QStringLiteral("Saved") : note.trimmed();
+	const int verNum = currentVersionNumber(branchForRead) + 1;
+	const QString safeLabel = note.trimmed();
+	const QString verTitle = safeLabel.isEmpty()
+		? QStringLiteral("Version %1").arg(verNum)
+		: safeLabel;
+	const QString commitMsg = safeLabel.isEmpty()
+		? QStringLiteral("v%1").arg(verNum)
+		: safeLabel;
 	const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
 
 	QString err;
@@ -1561,7 +1577,7 @@ HistoryOperationResult ProjectHistoryService::recordSave(const QByteArray& saved
 		nowMs,
 		false,
 		verNum,
-		false,
+		true,
 		verTitle,
 		&err))
 	{
@@ -1570,7 +1586,7 @@ HistoryOperationResult ProjectHistoryService::recordSave(const QByteArray& saved
 	}
 
 	QString commitId;
-	if (!commitSnapshot(safeLabel, &commitId, &err))
+	if (!commitSnapshot(commitMsg, &commitId, &err))
 	{
 		result.userErrorMessage = err;
 		return result;
@@ -1583,7 +1599,7 @@ HistoryOperationResult ProjectHistoryService::recordSave(const QByteArray& saved
 	result.variationName = varName;
 	result.missingAssets = findMissingAssets(manifest, resolvedProjectDir);
 	result.userMessage = sanitizeUserMessage(
-		QStringLiteral("Saved snapshot in version %1 (%2).").arg(verNum).arg(varName),
+		QStringLiteral("Saved v%1 in remix \"%2\".").arg(verNum).arg(varName),
 		QStringLiteral("Saved snapshot to Project History."));
 	return result;
 }
@@ -1633,20 +1649,12 @@ HistoryOperationResult ProjectHistoryService::createVersion(const QString& label
 		: label.trimmed();
 	const QString varName = variationDisplayNameForBranch(branchForRead);
 
-	const auto existing = listVersions(varName);
-	int currentVer = 1;
-	QString currentTitle = QStringLiteral("Version 1");
-	for (const ProjectVersionEntry& entry : existing)
+	const int currentVer = currentVersionNumber(branchForRead);
+	QString currentTitle = QStringLiteral("Version %1").arg(currentVer);
+	const auto existing = listVersions(branchForRead);
+	if (!existing.empty() && !existing[0].versionTitle.isEmpty())
 	{
-		if (entry.versionNumber > currentVer)
-		{
-			currentVer = entry.versionNumber;
-			currentTitle = entry.versionTitle;
-		}
-		else if (entry.versionNumber == currentVer && !entry.versionTitle.isEmpty() && currentTitle == QStringLiteral("Version 1"))
-		{
-			currentTitle = entry.versionTitle;
-		}
+		currentTitle = existing[0].versionTitle;
 	}
 
 	int versionNumber = currentVer;
@@ -1697,9 +1705,78 @@ HistoryOperationResult ProjectHistoryService::createVersion(const QString& label
 	result.variationName = varName;
 	result.missingAssets = findMissingAssets(manifest, resolvedProjectDir);
 	result.userMessage = sanitizeUserMessage(
-		QStringLiteral("Saved version \"%1\" in variation \"%2\".").arg(safeLabel, varName),
+		QStringLiteral("Saved version \"%1\" in remix \"%2\".").arg(safeLabel, varName),
 		QStringLiteral("Saved new version to Project History."));
 	return result;
+}
+
+bool ProjectHistoryService::updateVersionMetadata(const QString& versionId,
+	const QString& name,
+	const QString& description,
+	QString* userErrorOut)
+{
+	if (!m_initialized)
+	{
+		if (userErrorOut)
+		{
+			*userErrorOut = QStringLiteral("Project History has not been enabled for this project yet.");
+		}
+		return false;
+	}
+
+	QString diag;
+	GitRepoPtr repo = openRepo(m_repoPath, &diag);
+	if (!repo)
+	{
+		m_lastDeveloperDiagnostic = diag;
+		if (userErrorOut)
+		{
+			*userErrorOut = translateBackendError(QStringLiteral("update version"), diag);
+		}
+		return false;
+	}
+
+	GitCommitPtr commit = lookupCommit(repo.get(), versionId);
+	if (!commit)
+	{
+		if (userErrorOut)
+		{
+			*userErrorOut = QStringLiteral("The selected version could not be found in Project History.");
+		}
+		return false;
+	}
+
+	const git_oid* oid = git_commit_id(commit.get());
+	const QString fullId = oid ? oidToHex(*oid) : versionId.trimmed();
+
+	GitConfigPtr cfg = openLocalConfig(repo.get(), &diag);
+	if (!cfg)
+	{
+		m_lastDeveloperDiagnostic = diag;
+		if (userErrorOut)
+		{
+			*userErrorOut = translateBackendError(QStringLiteral("update version"), diag);
+		}
+		return false;
+	}
+
+	const QByteArray nameKey = QStringLiteral("mxm.save.%1.name").arg(fullId).toUtf8();
+	const QByteArray nameVal = name.trimmed().toUtf8();
+	const QByteArray descKey = QStringLiteral("mxm.save.%1.desc").arg(fullId).toUtf8();
+	const QByteArray descVal = description.trimmed().toUtf8();
+
+	if (git_config_set_string(cfg.get(), nameKey.constData(), nameVal.constData()) != 0
+		|| git_config_set_string(cfg.get(), descKey.constData(), descVal.constData()) != 0)
+	{
+		diag = lastGitErrorMessage();
+		m_lastDeveloperDiagnostic = diag;
+		if (userErrorOut)
+		{
+			*userErrorOut = translateBackendError(QStringLiteral("update version"), diag);
+		}
+		return false;
+	}
+	return true;
 }
 
 std::vector<ProjectVersionEntry> ProjectHistoryService::listVersions(const QString& variationName) const
@@ -1762,6 +1839,8 @@ std::vector<ProjectVersionEntry> ProjectHistoryService::listVersions(const QStri
 	const int totalCount = static_cast<int>(oids.size());
 	entries.reserve(oids.size());
 
+	GitConfigPtr localCfg = openLocalConfig(repo.get());
+
 	for (int i = 0; i < totalCount; ++i)
 	{
 		git_commit* rawCommit = nullptr;
@@ -1786,10 +1865,7 @@ std::vector<ProjectVersionEntry> ProjectHistoryService::listVersions(const QStri
 			const ParsedVersionMeta meta = parseVersionMetaJson(*metaBytes);
 			if (meta.valid)
 			{
-				if (!meta.label.isEmpty())
-				{
-					entry.label = meta.label;
-				}
+				entry.label = meta.label;
 				entry.description = meta.description;
 				if (!meta.variationName.isEmpty())
 				{
@@ -1805,6 +1881,24 @@ std::vector<ProjectVersionEntry> ProjectHistoryService::listVersions(const QStri
 				entry.versionTitle = meta.versionTitle;
 			}
 		}
+
+		if (localCfg)
+		{
+			const QByteArray nameKey = QStringLiteral("mxm.save.%1.name").arg(entry.internalId).toUtf8();
+			GitBufGuard nameBuf;
+			if (git_config_get_string_buf(&nameBuf.buf, localCfg.get(), nameKey.constData()) == 0 && nameBuf.buf.ptr)
+			{
+				entry.label = QString::fromUtf8(nameBuf.buf.ptr, static_cast<qsizetype>(nameBuf.buf.size)).trimmed();
+			}
+
+			const QByteArray descKey = QStringLiteral("mxm.save.%1.desc").arg(entry.internalId).toUtf8();
+			GitBufGuard descBuf;
+			if (git_config_get_string_buf(&descBuf.buf, localCfg.get(), descKey.constData()) == 0 && descBuf.buf.ptr)
+			{
+				entry.description = QString::fromUtf8(descBuf.buf.ptr, static_cast<qsizetype>(descBuf.buf.size)).trimmed();
+			}
+		}
+
 		if (entry.versionNumber < 1)
 		{
 			entry.versionNumber = 1;
@@ -1998,33 +2092,39 @@ std::vector<ProjectVariation> ProjectHistoryService::listVariations(const Projec
 			if (git_revwalk_new(&rawWalk, repo.get()) == 0)
 			{
 				GitRevwalkPtr walk(rawWalk);
+				git_revwalk_sorting(walk.get(), GIT_SORT_TIME | GIT_SORT_TOPOLOGICAL);
 				const QByteArray refName = QStringLiteral("refs/heads/%1").arg(branch).toUtf8();
 				if (git_revwalk_push_ref(walk.get(), refName.constData()) == 0)
 				{
 					int count = 0;
-					int maxVer = 1;
+					int tipVersion = 1;
+					bool gotTipVersion = false;
 					git_oid oid{};
 					while (git_revwalk_next(&oid, walk.get()) == 0)
 					{
 						++count;
-						git_commit* rawCommit = nullptr;
-						if (git_commit_lookup(&rawCommit, repo.get(), &oid) == 0)
+						if (!gotTipVersion)
 						{
-							GitCommitPtr commit(rawCommit);
-							const auto metaBytes = readBlobFromCommit(repo.get(), commit.get(), kVersionMetaFileName);
-							if (metaBytes.has_value())
+							git_commit* rawCommit = nullptr;
+							if (git_commit_lookup(&rawCommit, repo.get(), &oid) == 0)
 							{
-								const ParsedVersionMeta meta = parseVersionMetaJson(*metaBytes);
-								if (meta.valid && meta.versionNumber > maxVer)
+								GitCommitPtr commit(rawCommit);
+								const auto metaBytes = readBlobFromCommit(repo.get(), commit.get(), kVersionMetaFileName);
+								if (metaBytes.has_value())
 								{
-									maxVer = meta.versionNumber;
+									const ParsedVersionMeta meta = parseVersionMetaJson(*metaBytes);
+									if (meta.valid && meta.versionNumber >= 1)
+									{
+										tipVersion = meta.versionNumber;
+									}
 								}
 							}
+							gotTipVersion = true;
 						}
 					}
 					var.saveCount = count;
 					var.versionCount = count;
-					var.currentVersionNumber = maxVer;
+					var.currentVersionNumber = tipVersion;
 				}
 			}
 
@@ -2058,7 +2158,6 @@ HistoryOperationResult ProjectHistoryService::createVariation(const QString& var
 	ProjectWorkingState& workingState,
 	const QString& projectDir)
 {
-	Q_UNUSED(projectDir);
 	HistoryOperationResult result;
 	if (!m_initialized)
 	{
@@ -2069,14 +2168,14 @@ HistoryOperationResult ProjectHistoryService::createVariation(const QString& var
 	const QString trimmed = variationName.trimmed();
 	if (trimmed.isEmpty())
 	{
-		result.userErrorMessage = QStringLiteral("Please enter a name for the new variation.");
+		result.userErrorMessage = QStringLiteral("Please enter a name for the new remix.");
 		return result;
 	}
 
 	const QString newBranch = sanitizeBranchName(trimmed);
 	if (branchExists(newBranch))
 	{
-		result.userErrorMessage = QStringLiteral("A variation with this name already exists. Please choose a different name.");
+		result.userErrorMessage = QStringLiteral("A remix with this name already exists. Please choose a different name.");
 		return result;
 	}
 
@@ -2086,14 +2185,16 @@ HistoryOperationResult ProjectHistoryService::createVariation(const QString& var
 	}
 
 	const QString oldBranch = readCurrentBranch();
-	const QByteArray seedXml = readWorkingXml(workingState, oldBranch.isEmpty() ? QString::fromLatin1(kMainBranch) : oldBranch);
+	const QString oldBranchSafe = oldBranch.isEmpty() ? QString::fromLatin1(kMainBranch) : oldBranch;
+	const QString oldDisplayName = variationDisplayNameForBranch(oldBranchSafe);
+	const QByteArray seedXml = readWorkingXml(workingState, oldBranchSafe);
 
 	QString diag;
 	GitRepoPtr repo = openRepo(m_repoPath, &diag);
 	if (!repo)
 	{
 		m_lastDeveloperDiagnostic = diag;
-		result.userErrorMessage = translateBackendError(QStringLiteral("create variation"), diag);
+		result.userErrorMessage = translateBackendError(QStringLiteral("create remix"), diag);
 		return result;
 	}
 
@@ -2102,7 +2203,7 @@ HistoryOperationResult ProjectHistoryService::createVariation(const QString& var
 	{
 		diag = lastGitErrorMessage();
 		m_lastDeveloperDiagnostic = diag;
-		result.userErrorMessage = translateBackendError(QStringLiteral("create variation"), diag);
+		result.userErrorMessage = translateBackendError(QStringLiteral("create remix"), diag);
 		return result;
 	}
 
@@ -2112,7 +2213,7 @@ HistoryOperationResult ProjectHistoryService::createVariation(const QString& var
 	{
 		diag = lastGitErrorMessage();
 		m_lastDeveloperDiagnostic = diag;
-		result.userErrorMessage = translateBackendError(QStringLiteral("create variation"), diag);
+		result.userErrorMessage = translateBackendError(QStringLiteral("create remix"), diag);
 		return result;
 	}
 	GitRefPtr newRef(rawNewRef);
@@ -2133,11 +2234,50 @@ HistoryOperationResult ProjectHistoryService::createVariation(const QString& var
 		}
 		git_branch_delete(newRef.get());
 		m_lastDeveloperDiagnostic = diag;
-		result.userErrorMessage = translateBackendError(QStringLiteral("create variation"), diag);
+		result.userErrorMessage = translateBackendError(QStringLiteral("create remix"), diag);
 		return result;
 	}
 
 	saveVariationDisplayName(newBranch, trimmed);
+
+	const QString resolvedProjectDir = projectDir.isEmpty()
+		? QFileInfo(m_projectFilePath).absolutePath()
+		: projectDir;
+	QDomDocument seedDoc;
+	const QByteArray canonicalSeedXml = canonicalizeProjectXmlBytes(seedXml, &seedDoc);
+	AssetManifest seedManifest;
+	if (!seedDoc.isNull())
+	{
+		seedManifest = ProjectAssetService::discoverAssets(seedDoc, resolvedProjectDir);
+	}
+	seedManifest.projectFilePath = m_projectFilePath;
+
+	QString snapErr;
+	QString initialCommitId;
+	const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+	if (!writeSnapshotFiles(canonicalSeedXml,
+			seedManifest,
+			QString(),
+			QStringLiteral("Created from %1").arg(oldDisplayName),
+			trimmed,
+			nowMs,
+			false,
+			1,
+			true,
+			QStringLiteral("Version 1"),
+			&snapErr)
+		|| !commitSnapshot(QStringLiteral("v1"), &initialCommitId, &snapErr))
+	{
+		if (!oldBranch.isEmpty())
+		{
+			const QByteArray oldRefFull = QStringLiteral("refs/heads/%1").arg(oldBranch).toUtf8();
+			git_repository_set_head(repo.get(), oldRefFull.constData());
+			checkoutHeadForce(repo.get(), nullptr);
+		}
+		git_branch_delete(newRef.get());
+		result.userErrorMessage = snapErr;
+		return result;
+	}
 
 	QByteArray restoredXml;
 	if (workingState.isOpen())
@@ -2154,7 +2294,7 @@ HistoryOperationResult ProjectHistoryService::createVariation(const QString& var
 			}
 			git_branch_delete(newRef.get());
 			m_lastDeveloperDiagnostic = QStringLiteral("WorkingState switch failed: %1").arg(wsErr);
-			result.userErrorMessage = translateBackendError(QStringLiteral("create variation"), wsErr);
+			result.userErrorMessage = translateBackendError(QStringLiteral("create remix"), wsErr);
 			return result;
 		}
 	}
@@ -2166,11 +2306,199 @@ HistoryOperationResult ProjectHistoryService::createVariation(const QString& var
 	captureKnownRepositoryState();
 
 	result.success = true;
+	result.versionId = initialCommitId;
 	result.variationName = trimmed;
 	result.restoredProjectXml = restoredXml;
 	result.userMessage = sanitizeUserMessage(
-		QStringLiteral("Created and switched to variation \"%1\".").arg(trimmed),
-		QStringLiteral("Created and switched to the new variation."));
+		QStringLiteral("Created remix \"%1\".").arg(trimmed),
+		QStringLiteral("Created and switched to the new remix."));
+	return result;
+}
+
+HistoryOperationResult ProjectHistoryService::createRemixFromVersion(const QString& versionId,
+	const QString& remixName,
+	ProjectWorkingState& workingState,
+	const QString& projectDir)
+{
+	HistoryOperationResult result;
+	if (!m_initialized)
+	{
+		result.userErrorMessage = QStringLiteral("Project History has not been enabled for this project yet.");
+		return result;
+	}
+	if (!verifyCommitExists(versionId))
+	{
+		result.userErrorMessage = QStringLiteral("The selected version could not be found in Project History.");
+		return result;
+	}
+
+	const QString trimmed = remixName.trimmed();
+	if (trimmed.isEmpty())
+	{
+		result.userErrorMessage = QStringLiteral("Please enter a name for the new remix.");
+		return result;
+	}
+
+	const QString newBranch = sanitizeBranchName(trimmed);
+	if (branchExists(newBranch))
+	{
+		result.userErrorMessage = QStringLiteral("A remix with this name already exists. Please choose a different name.");
+		return result;
+	}
+
+	if (workingState.isOpen())
+	{
+		workingState.flush();
+	}
+
+	QString err;
+	const auto versionXmlOpt = inspectVersionXml(versionId, &err);
+	if (!versionXmlOpt.has_value())
+	{
+		result.userErrorMessage = err;
+		return result;
+	}
+	const QByteArray versionXml = *versionXmlOpt;
+
+	const QString oldBranch = readCurrentBranch();
+	QString diag;
+	GitRepoPtr repo = openRepo(m_repoPath, &diag);
+	if (!repo)
+	{
+		m_lastDeveloperDiagnostic = diag;
+		result.userErrorMessage = translateBackendError(QStringLiteral("create remix"), diag);
+		return result;
+	}
+
+	GitCommitPtr baseCommit = lookupCommit(repo.get(), versionId);
+	if (!baseCommit)
+	{
+		result.userErrorMessage = QStringLiteral("The selected version could not be found in Project History.");
+		return result;
+	}
+
+	QString sourceDesc = QStringLiteral("saved version");
+	if (const auto metaBytes = readBlobFromCommit(repo.get(), baseCommit.get(), kVersionMetaFileName))
+	{
+		const ParsedVersionMeta meta = parseVersionMetaJson(*metaBytes);
+		if (meta.valid)
+		{
+			if (!meta.label.isEmpty())
+			{
+				sourceDesc = QStringLiteral("v%1 (%2)").arg(meta.versionNumber).arg(meta.label);
+			}
+			else
+			{
+				sourceDesc = QStringLiteral("v%1").arg(meta.versionNumber);
+			}
+		}
+	}
+
+	const QByteArray newBranchUtf8 = newBranch.toUtf8();
+	git_reference* rawNewRef = nullptr;
+	if (git_branch_create(&rawNewRef, repo.get(), newBranchUtf8.constData(), baseCommit.get(), 0) != 0)
+	{
+		diag = lastGitErrorMessage();
+		m_lastDeveloperDiagnostic = diag;
+		result.userErrorMessage = translateBackendError(QStringLiteral("create remix"), diag);
+		return result;
+	}
+	GitRefPtr newRef(rawNewRef);
+
+	const QByteArray newRefFull = QStringLiteral("refs/heads/%1").arg(newBranch).toUtf8();
+	if (git_repository_set_head(repo.get(), newRefFull.constData()) != 0
+		|| !checkoutHeadForce(repo.get(), &diag))
+	{
+		if (diag.isEmpty())
+		{
+			diag = lastGitErrorMessage();
+		}
+		if (!oldBranch.isEmpty())
+		{
+			const QByteArray oldRefFull = QStringLiteral("refs/heads/%1").arg(oldBranch).toUtf8();
+			git_repository_set_head(repo.get(), oldRefFull.constData());
+			checkoutHeadForce(repo.get(), nullptr);
+		}
+		git_branch_delete(newRef.get());
+		m_lastDeveloperDiagnostic = diag;
+		result.userErrorMessage = translateBackendError(QStringLiteral("create remix"), diag);
+		return result;
+	}
+
+	saveVariationDisplayName(newBranch, trimmed);
+
+	const QString resolvedProjectDir = projectDir.isEmpty()
+		? QFileInfo(m_projectFilePath).absolutePath()
+		: projectDir;
+	QDomDocument doc;
+	const QByteArray canonicalXml = canonicalizeProjectXmlBytes(versionXml, &doc);
+	AssetManifest manifest;
+	if (!doc.isNull())
+	{
+		manifest = ProjectAssetService::discoverAssets(doc, resolvedProjectDir);
+	}
+	manifest.projectFilePath = m_projectFilePath;
+
+	QString snapErr;
+	QString initialCommitId;
+	const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+	if (!writeSnapshotFiles(canonicalXml,
+			manifest,
+			QString(),
+			QStringLiteral("Created from %1").arg(sourceDesc),
+			trimmed,
+			nowMs,
+			false,
+			1,
+			true,
+			QStringLiteral("Version 1"),
+			&snapErr)
+		|| !commitSnapshot(QStringLiteral("v1"), &initialCommitId, &snapErr))
+	{
+		if (!oldBranch.isEmpty())
+		{
+			const QByteArray oldRefFull = QStringLiteral("refs/heads/%1").arg(oldBranch).toUtf8();
+			git_repository_set_head(repo.get(), oldRefFull.constData());
+			checkoutHeadForce(repo.get(), nullptr);
+		}
+		git_branch_delete(newRef.get());
+		result.userErrorMessage = snapErr;
+		return result;
+	}
+
+	QByteArray restoredXml;
+	if (workingState.isOpen())
+	{
+		QString wsErr;
+		if (!workingState.switchBranchState(newBranch, versionXml, &restoredXml, &wsErr))
+		{
+			if (!oldBranch.isEmpty())
+			{
+				const QByteArray oldRefFull = QStringLiteral("refs/heads/%1").arg(oldBranch).toUtf8();
+				git_repository_set_head(repo.get(), oldRefFull.constData());
+				checkoutHeadForce(repo.get(), nullptr);
+			}
+			git_branch_delete(newRef.get());
+			m_lastDeveloperDiagnostic = QStringLiteral("WorkingState switch failed: %1").arg(wsErr);
+			result.userErrorMessage = translateBackendError(QStringLiteral("create remix"), wsErr);
+			return result;
+		}
+	}
+	else
+	{
+		restoredXml = versionXml;
+	}
+
+	captureKnownRepositoryState();
+
+	result.success = true;
+	result.versionId = initialCommitId;
+	result.variationName = trimmed;
+	result.restoredProjectXml = restoredXml;
+	result.missingAssets = findMissingAssets(manifest, resolvedProjectDir);
+	result.userMessage = sanitizeUserMessage(
+		QStringLiteral("Created remix \"%1\" from %2.").arg(trimmed, sourceDesc),
+		QStringLiteral("Created remix from the selected version."));
 	return result;
 }
 
@@ -2189,7 +2517,7 @@ HistoryOperationResult ProjectHistoryService::switchVariation(const QString& var
 	const QString targetBranch = resolveBranchForVariationName(variationName);
 	if (!branchExists(targetBranch))
 	{
-		result.userErrorMessage = QStringLiteral("The selected variation could not be found.");
+		result.userErrorMessage = QStringLiteral("The selected remix could not be found.");
 		return result;
 	}
 
@@ -2201,8 +2529,8 @@ HistoryOperationResult ProjectHistoryService::switchVariation(const QString& var
 		result.variationName = displayName;
 		result.restoredProjectXml = readWorkingXml(workingState, targetBranch);
 		result.userMessage = sanitizeUserMessage(
-			QStringLiteral("Already on variation \"%1\".").arg(displayName),
-			QStringLiteral("Already on the selected variation."));
+			QStringLiteral("Already on remix \"%1\".").arg(displayName),
+			QStringLiteral("Already on the selected remix."));
 		return result;
 	}
 
@@ -2229,7 +2557,7 @@ HistoryOperationResult ProjectHistoryService::switchVariation(const QString& var
 		if (!workingState.switchBranchState(targetBranch, fallbackXml, &restoredXml, &wsErr))
 		{
 			m_lastDeveloperDiagnostic = QStringLiteral("WorkingState switch failed: %1").arg(wsErr);
-			result.userErrorMessage = translateBackendError(QStringLiteral("switch variation"), wsErr);
+			result.userErrorMessage = translateBackendError(QStringLiteral("switch remix"), wsErr);
 			return result;
 		}
 	}
@@ -2255,7 +2583,7 @@ HistoryOperationResult ProjectHistoryService::switchVariation(const QString& var
 			workingState.switchBranchState(oldBranch, {}, &rollbackXml, nullptr);
 		}
 		m_lastDeveloperDiagnostic = diag;
-		result.userErrorMessage = translateBackendError(QStringLiteral("switch variation"), diag);
+		result.userErrorMessage = translateBackendError(QStringLiteral("switch remix"), diag);
 		return result;
 	}
 
@@ -2265,8 +2593,8 @@ HistoryOperationResult ProjectHistoryService::switchVariation(const QString& var
 	result.variationName = displayName;
 	result.restoredProjectXml = restoredXml;
 	result.userMessage = sanitizeUserMessage(
-		QStringLiteral("Switched to variation \"%1\".").arg(displayName),
-		QStringLiteral("Switched to the selected variation."));
+		QStringLiteral("Switched to remix \"%1\".").arg(displayName),
+		QStringLiteral("Switched to the selected remix."));
 	return result;
 }
 
