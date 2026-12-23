@@ -2546,8 +2546,7 @@ void MainWindow::updateWorkingStateFromDiskBaseline(const QString& projectFilePa
 	ws->setSavedBaseline(
 		data,
 		info.absoluteFilePath(),
-		info.exists() ? info.lastModified().toMSecsSinceEpoch() : 0,
-		false);
+		info.exists() ? info.lastModified().toMSecsSinceEpoch() : 0);
 }
 
 void MainWindow::onRevertToSavedProject()

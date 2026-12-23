@@ -1,0 +1,460 @@
+/*
+ * ProjectSessionControllerTest.cpp - unit tests for ProjectSessionController
+ *                                    and session lifecycle helpers
+ *
+ * Copyright (c) 2026 MXM contributors
+ *
+ * This file is part of MXM (Musica ex Machina), a fork of LMMS - https://lmms.io
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public
+ * License along with this program (see COPYING); if not, write to the
+ * Free Software Foundation, Inc., 51 Franklin Street, Fifth Floor,
+ * Boston, MA 02110-1301 USA.
+ */
+
+#include <atomic>
+
+#include <QCoreApplication>
+#include <QFile>
+#include <QFileInfo>
+#include <QSignalSpy>
+#include <QTemporaryDir>
+#include <QTest>
+
+#include "Engine.h"
+#include "ConfigManager.h"
+#include "ProjectHistoryService.h"
+#include "ProjectSessionController.h"
+#include "ProjectWorkingState.h"
+#include "Song.h"
+
+namespace
+{
+
+QByteArray makeProjectXml(int bpm, const QString& trackName, bool includeOrgChildren = false)
+{
+	QString xml = QStringLiteral(
+		"<?xml version=\"1.0\"?>\n"
+		"<lmms-project version=\"31\" type=\"song\" creator=\"MXM\" creatorversion=\"1.0\">\n"
+		"  <head bpm=\"%1\" timesig_numerator=\"4\" timesig_denominator=\"4\" mastervol=\"100\" masterpitch=\"0\"/>\n"
+		"  <song>\n"
+		"    <trackcontainer type=\"song\">\n")
+		.arg(bpm);
+
+	if (includeOrgChildren)
+	{
+		xml += QStringLiteral(
+			"      <folders/>\n"
+			"      <groups/>\n");
+	}
+
+	xml += QStringLiteral(
+		"      <track type=\"0\" name=\"%1\">\n"
+		"        <instrumenttrack/>\n"
+		"        <midiclip pos=\"0\" len=\"192\"/>\n"
+		"      </track>\n"
+		"    </trackcontainer>\n"
+		"    <mixer/>\n"
+		"  </song>\n"
+		"</lmms-project>\n")
+		.arg(trackName);
+
+	return xml.toUtf8();
+}
+
+void writeRawFile(const QString& path, const QByteArray& content)
+{
+	QFile f(path);
+	QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+	QCOMPARE(f.write(content), static_cast<qint64>(content.size()));
+	f.close();
+}
+
+struct ScopedStoreCleanup
+{
+	QString path;
+	~ScopedStoreCleanup()
+	{
+		if (!path.isEmpty())
+		{
+			mxm::ProjectWorkingState::removeStoreFiles(path);
+		}
+	}
+};
+
+} // namespace
+
+class ProjectSessionControllerTest : public QObject
+{
+	Q_OBJECT
+
+	QTemporaryDir m_testWorkingDir;
+	QString m_prevWorkingDir;
+
+private slots:
+	void initTestCase()
+	{
+		QVERIFY(qobject_cast<QCoreApplication*>(QCoreApplication::instance()) != nullptr);
+		QVERIFY(m_testWorkingDir.isValid());
+		mxm::Engine::init(true);
+		m_prevWorkingDir = mxm::ConfigManager::inst()->workingDir();
+		mxm::ConfigManager::inst()->setWorkingDir(m_testWorkingDir.path());
+	}
+
+	void cleanupTestCase()
+	{
+		if (!m_prevWorkingDir.isEmpty())
+		{
+			mxm::ConfigManager::inst()->setWorkingDir(m_prevWorkingDir);
+		}
+		mxm::Engine::destroy();
+	}
+
+	void prepareCleanCanonicalFileUsesSingleReadAndStoreOpen()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+
+		const QString projectPath = tmp.filePath(QStringLiteral("clean.mmp"));
+		const QByteArray xml = makeProjectXml(120, QStringLiteral("Kick"));
+		writeRawFile(projectPath, xml);
+
+		const QString storePath = mxm::ProjectWorkingState::storePathForProject(projectPath);
+		ScopedStoreCleanup cleanup{storePath};
+
+		mxm::ProjectOpenRequest req;
+		req.generationId = 1;
+		req.sourceKind = mxm::ProjectSourceKind::CanonicalFile;
+		req.requestedPath = projectPath;
+		req.canonicalProjectPath = projectPath;
+		req.allowRecovery = true;
+
+		mxm::ProjectWorkingState ws;
+		mxm::ProjectHistoryService history;
+		QString err;
+		const mxm::PreparedProject prepared =
+			mxm::ProjectSessionController::prepareProjectSync(req, &ws, &history, {}, &err);
+		ws.close();
+
+		QVERIFY2(err.isEmpty(), qPrintable(err));
+		QVERIFY(!prepared.payloadXml.isEmpty());
+		QCOMPARE(prepared.isDirty, false);
+		QCOMPARE(prepared.sourceKind, mxm::ProjectSourceKind::CanonicalFile);
+		QCOMPARE(prepared.telemetry.canonicalReads, 1);
+		QCOMPARE(prepared.telemetry.storeOpens, 1);
+		QCOMPARE(prepared.telemetry.snapshotReassemblies, 0);
+	}
+
+	void prepareDirtyWorkingStateResumesWithoutDoubleRead()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+
+		const QString projectPath = tmp.filePath(QStringLiteral("dirty.mmp"));
+		const QByteArray diskXml = makeProjectXml(120, QStringLiteral("SavedTrack"));
+		const QByteArray dirtyXml = makeProjectXml(142, QStringLiteral("DirtyUnsavedTrack"));
+		writeRawFile(projectPath, diskXml);
+
+		const QString storePath = mxm::ProjectWorkingState::storePathForProject(projectPath);
+		ScopedStoreCleanup cleanup{storePath};
+		const qint64 mtimeMs = QFileInfo(projectPath).lastModified().toMSecsSinceEpoch();
+
+		{
+			mxm::ProjectWorkingState seed;
+			QString err;
+			QVERIFY2(seed.open(storePath, projectPath, &err), qPrintable(err));
+			bool differs = false;
+			QVERIFY2(seed.applyAtomicBaselineAndState(
+				diskXml, projectPath, mtimeMs, dirtyXml, {}, {}, &differs, &err),
+				qPrintable(err));
+			QVERIFY(differs);
+			seed.close();
+		}
+
+		// Recovery enabled: resumes dirty working state with single read and single store open.
+		{
+			mxm::ProjectOpenRequest req;
+			req.generationId = 2;
+			req.sourceKind = mxm::ProjectSourceKind::CanonicalFile;
+			req.requestedPath = projectPath;
+			req.canonicalProjectPath = projectPath;
+			req.allowRecovery = true;
+
+			mxm::ProjectWorkingState ws;
+			mxm::ProjectHistoryService history;
+			QString err;
+			const mxm::PreparedProject prepared =
+				mxm::ProjectSessionController::prepareProjectSync(req, &ws, &history, {}, &err);
+			ws.close();
+
+			QVERIFY2(err.isEmpty(), qPrintable(err));
+			QCOMPARE(prepared.sourceKind, mxm::ProjectSourceKind::WorkingState);
+			QCOMPARE(prepared.isDirty, true);
+			QCOMPARE(prepared.telemetry.canonicalReads, 1);
+			QCOMPARE(prepared.telemetry.storeOpens, 1);
+			QVERIFY(prepared.payloadXml.contains("DirtyUnsavedTrack"));
+		}
+
+		// Recovery disabled (discard/clean open): selects canonical file with isDirty == false.
+		{
+			mxm::ProjectOpenRequest req;
+			req.generationId = 3;
+			req.sourceKind = mxm::ProjectSourceKind::CanonicalFile;
+			req.requestedPath = projectPath;
+			req.canonicalProjectPath = projectPath;
+			req.allowRecovery = false;
+
+			mxm::ProjectWorkingState ws;
+			mxm::ProjectHistoryService history;
+			QString err;
+			const mxm::PreparedProject prepared =
+				mxm::ProjectSessionController::prepareProjectSync(req, &ws, &history, {}, &err);
+			ws.close();
+
+			QVERIFY2(err.isEmpty(), qPrintable(err));
+			QCOMPARE(prepared.sourceKind, mxm::ProjectSourceKind::CanonicalFile);
+			QCOMPARE(prepared.isDirty, false);
+			QVERIFY(prepared.payloadXml.contains("SavedTrack"));
+			QVERIFY(!prepared.payloadXml.contains("DirtyUnsavedTrack"));
+		}
+	}
+
+	void prepareNewAndTemplateTreatTemplateAsUnsaved()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+
+		// New project.
+		{
+			mxm::ProjectOpenRequest req;
+			req.generationId = 4;
+			req.sourceKind = mxm::ProjectSourceKind::New;
+
+			mxm::ProjectWorkingState ws;
+			QString err;
+			const mxm::PreparedProject prepared =
+				mxm::ProjectSessionController::prepareProjectSync(req, &ws, nullptr, {}, &err);
+			ws.close();
+			ScopedStoreCleanup cleanup{prepared.storePath};
+
+			QVERIFY2(err.isEmpty(), qPrintable(err));
+			QVERIFY(prepared.canonicalProjectPath.isEmpty());
+			QCOMPARE(prepared.addToRecent, false);
+			QVERIFY(prepared.payloadXml.isEmpty());
+		}
+
+		// Template project.
+		{
+			const QString templatePath = tmp.filePath(QStringLiteral("starter.mpt"));
+			const QByteArray templateXml = makeProjectXml(128, QStringLiteral("TemplatePad"));
+			writeRawFile(templatePath, templateXml);
+
+			mxm::ProjectOpenRequest req;
+			req.generationId = 5;
+			req.sourceKind = mxm::ProjectSourceKind::Template;
+			req.requestedPath = templatePath;
+
+			mxm::ProjectWorkingState ws;
+			QString err;
+			const mxm::PreparedProject prepared =
+				mxm::ProjectSessionController::prepareProjectSync(req, &ws, nullptr, {}, &err);
+			ws.close();
+			ScopedStoreCleanup cleanup{prepared.storePath};
+
+			QVERIFY2(err.isEmpty(), qPrintable(err));
+			QVERIFY(prepared.canonicalProjectPath.isEmpty());
+			QCOMPARE(prepared.addToRecent, false);
+			QVERIFY(!prepared.payloadXml.isEmpty());
+			QVERIFY(prepared.payloadXml.contains("TemplatePad"));
+		}
+	}
+
+	void prepareRejectsCorruptXmlAndCancellation()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+
+		// Missing/unreadable file returns error cleanly.
+		{
+			mxm::ProjectOpenRequest req;
+			req.generationId = 6;
+			req.sourceKind = mxm::ProjectSourceKind::CanonicalFile;
+			req.requestedPath = tmp.filePath(QStringLiteral("does-not-exist.mmp"));
+
+			QString err;
+			const mxm::PreparedProject prepared =
+				mxm::ProjectSessionController::prepareProjectSync(req, nullptr, nullptr, {}, &err);
+			QVERIFY(prepared.payloadXml.isEmpty());
+			QVERIFY(!err.isEmpty());
+		}
+
+		// Corrupt XML is rejected cleanly by Song::applyProjectPayload without throwing or hanging.
+		{
+			const QByteArray corruptXml = QByteArrayLiteral("<lmms-project><not-closed");
+			const mxm::ProjectApplyResult res = mxm::Engine::getSong()->applyProjectPayload(
+				corruptXml, {}, {}, false);
+			QCOMPARE(res.success, false);
+			QCOMPARE(res.fatalError, true);
+			QVERIFY(!res.errorMessage.isEmpty());
+		}
+
+		// Pre-set cancellation flag returns cleanly without opening stores or reading files.
+		{
+			const QString projectPath = tmp.filePath(QStringLiteral("cancel.mmp"));
+			writeRawFile(projectPath, makeProjectXml(120, QStringLiteral("CancelTrack")));
+
+			mxm::ProjectOpenRequest req;
+			req.generationId = 7;
+			req.sourceKind = mxm::ProjectSourceKind::CanonicalFile;
+			req.requestedPath = projectPath;
+			req.canonicalProjectPath = projectPath;
+
+			std::atomic<bool> cancel{true};
+			mxm::ProjectWorkingState ws;
+			QString err;
+			const mxm::PreparedProject prepared =
+				mxm::ProjectSessionController::prepareProjectSync(
+					req, &ws, nullptr, {}, &err, &cancel);
+
+			QVERIFY(prepared.payloadXml.isEmpty());
+			QVERIFY(!ws.isOpen());
+			QCOMPARE(prepared.telemetry.canonicalReads, 0);
+			QCOMPARE(prepared.telemetry.storeOpens, 0);
+		}
+	}
+
+	void staleGenerationNetChangesAreRejected()
+	{
+		mxm::ProjectSessionController controller;
+		const quint64 currentGen = controller.currentGeneration();
+		const quint64 staleGen = currentGen + 42;
+
+		QSignalSpy spy(&controller, &mxm::ProjectSessionController::netChangesReady);
+		QVERIFY(spy.isValid());
+
+		mxm::NetChangeSummary staleSummary;
+		staleSummary.differsFromSaved = true;
+		staleSummary.additions = 9;
+		controller.updateCachedNetChanges(staleGen, staleSummary);
+
+		QCOMPARE(spy.count(), 0);
+		QCOMPARE(controller.cachedNetChanges().differsFromSaved, false);
+		QCOMPARE(controller.cachedNetChanges().additions, 0);
+
+		mxm::NetChangeSummary freshSummary;
+		freshSummary.differsFromSaved = true;
+		freshSummary.additions = 3;
+		controller.updateCachedNetChanges(currentGen, freshSummary);
+
+		QCOMPARE(spy.count(), 1);
+		QCOMPARE(controller.cachedNetChanges().differsFromSaved, true);
+		QCOMPARE(controller.cachedNetChanges().additions, 3);
+	}
+
+	void atomicBaselineAndStateComputesAuthoritativeDirtyState()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+
+		const QString projectPath = tmp.filePath(QStringLiteral("atomic.mmp"));
+		const QString storePath = mxm::ProjectWorkingState::storePathForProject(projectPath, tmp.path());
+		const QByteArray baseXml = makeProjectXml(120, QStringLiteral("Base"));
+		const QByteArray editedXml = makeProjectXml(135, QStringLiteral("Edited"));
+
+		mxm::ProjectWorkingState ws;
+		QString err;
+		QVERIFY2(ws.open(storePath, projectPath, &err), qPrintable(err));
+
+		// Equal baseline and working XML -> clean.
+		bool differsClean = true;
+		QVERIFY2(ws.applyAtomicBaselineAndState(
+			baseXml, projectPath, 1000, baseXml, {}, {}, &differsClean, &err),
+			qPrintable(err));
+		QCOMPARE(differsClean, false);
+
+		const mxm::LightweightWorkingMetadata cleanMeta =
+			mxm::ProjectWorkingState::readLightweightMetadata(storePath);
+		QVERIFY(cleanMeta.exists);
+		QCOMPARE(cleanMeta.dirtySinceSave, false);
+
+		// Differing working XML -> dirty with materialized entities.
+		bool differsDirty = false;
+		QVERIFY2(ws.applyAtomicBaselineAndState(
+			baseXml, projectPath, 1000, editedXml, {}, {}, &differsDirty, &err),
+			qPrintable(err));
+		QCOMPARE(differsDirty, true);
+
+		const mxm::LightweightWorkingMetadata dirtyMeta =
+			mxm::ProjectWorkingState::readLightweightMetadata(storePath);
+		QVERIFY(dirtyMeta.exists);
+		QCOMPARE(dirtyMeta.dirtySinceSave, true);
+		QCOMPARE(dirtyMeta.hasEntities, true);
+
+		ws.close();
+	}
+
+	void lightweightHistorySummaryReadsVersionAndRemixesWithoutFullWalk()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+
+		const QString projectPath = tmp.filePath(QStringLiteral("summary.mmp"));
+		const QByteArray v1Xml = makeProjectXml(120, QStringLiteral("Drums"));
+		const QByteArray v2Xml = makeProjectXml(124, QStringLiteral("Bass"));
+		writeRawFile(projectPath, v1Xml);
+
+		mxm::ProjectWorkingState ws;
+		const QString storePath = mxm::ProjectWorkingState::storePathForProject(projectPath, tmp.path());
+		QString err;
+		QVERIFY2(ws.open(storePath, projectPath, &err), qPrintable(err));
+		QVERIFY(ws.setSavedBaseline(v1Xml, projectPath, 1000));
+
+		mxm::ProjectHistoryService history;
+		QVERIFY2(history.initializeHistory(projectPath, v1Xml, &ws, &err), qPrintable(err));
+
+		// Record a second save on Main -> version 2.
+		const auto save2 = history.recordSave(v2Xml, ws, tmp.path(), QStringLiteral("Added bass"));
+		QVERIFY2(save2.success, qPrintable(save2.userErrorMessage));
+		QCOMPARE(history.currentVersionNumber(), 2);
+
+		// Create an extra remix and verify summary reflects it.
+		const auto remix = history.createVariation(QStringLiteral("Dub Mix"), ws, tmp.path());
+		QVERIFY2(remix.success, qPrintable(remix.userErrorMessage));
+
+		// Switch back to Main so currentVersionNumber == 2.
+		const auto backToMain = history.switchVariation(QStringLiteral("Main"), ws, tmp.path());
+		QVERIFY2(backToMain.success, qPrintable(backToMain.userErrorMessage));
+
+		const mxm::LightweightHistorySummary summary = history.readLightweightSummary();
+		QCOMPARE(summary.initialized, true);
+		QCOMPARE(summary.activeRemixName, QStringLiteral("Main"));
+		QVERIFY(summary.remixNames.contains(QStringLiteral("Main")));
+		QVERIFY(summary.remixNames.contains(QStringLiteral("Dub Mix")));
+		QCOMPARE(summary.currentVersionNumber, 2);
+
+		ws.close();
+	}
+
+	void nonterminatingTrackCountScanFix()
+	{
+		const QByteArray xmlWithOrgChildren = makeProjectXml(126, QStringLiteral("Lead"), true);
+		const mxm::ProjectApplyResult res = mxm::Engine::getSong()->applyProjectPayload(
+			xmlWithOrgChildren, {}, {}, false);
+		QVERIFY2(res.success, qPrintable(res.errorMessage));
+		QCOMPARE(res.cancelled, false);
+		QCOMPARE(res.fatalError, false);
+	}
+};
+
+QTEST_GUILESS_MAIN(ProjectSessionControllerTest)
+#include "ProjectSessionControllerTest.moc"

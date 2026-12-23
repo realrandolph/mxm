@@ -747,6 +747,9 @@ PreparedProject ProjectSessionController::prepareProjectSync(
 
 	switch (effectiveKind)
 	{
+	case ProjectSourceKind::Package:
+		// Already unpacked into effectivePath and transitioned to CanonicalFile above.
+		break;
 	case ProjectSourceKind::New:
 	{
 		prepared.canonicalProjectPath.clear();
