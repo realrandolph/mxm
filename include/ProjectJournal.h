@@ -27,6 +27,7 @@
 
 #include <QHash>
 #include <QStack>
+#include <QVector>
 
 #include "MxmTypes.h"
 #include "DataFile.h"
@@ -55,6 +56,7 @@ public:
 	bool canRedo() const;
 
 	void addJournalCheckPoint( JournallingObject *jo );
+	void addJournalCheckPointBatch( const QVector<JournallingObject*>& objects );
 
 	bool isJournalling() const
 	{
@@ -102,15 +104,25 @@ public:
 private:
 	using JoIdMap = QHash<jo_id_t, JournallingObject*>;
 
-	struct CheckPoint
+	struct Entry
 	{
-		CheckPoint( jo_id_t initID = 0, const DataFile& initData = DataFile( DataFile::Type::JournalData ) ) :
+		Entry( jo_id_t initID = 0, const DataFile& initData = DataFile( DataFile::Type::JournalData ) ) :
 			joID( initID ),
 			data( initData )
 		{
 		}
 		jo_id_t joID;
 		DataFile data;
+	} ;
+
+	struct CheckPoint
+	{
+		CheckPoint() = default;
+		CheckPoint( jo_id_t initID, const DataFile& initData )
+		{
+			entries.push_back( Entry( initID, initData ) );
+		}
+		QVector<Entry> entries;
 	} ;
 	using CheckPointStack = QStack<CheckPoint>;
 

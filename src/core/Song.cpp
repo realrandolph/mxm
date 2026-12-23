@@ -1025,12 +1025,24 @@ void Song::stopExport()
 
 void Song::insertBar()
 {
+	const TimePos pos = getPlayPos(PlayMode::Song);
 	m_tracksMutex.lockForRead();
+	QVector<JournallingObject*> tracksToCheckpoint;
+	QVector<Track*> tracksToShift;
 	for (Track* track: tracks())
 	{
-		// FIXME journal batch of tracks instead of each track individually
-		if (track->numOfClips() > 0) { track->addJournalCheckPoint(); }
-		track->insertBar(getPlayPos(PlayMode::Song));
+		const bool hasAffectedClip = std::any_of(track->getClips().begin(), track->getClips().end(),
+			[&pos](const Clip* clip) { return clip->startPosition() >= pos; });
+		if (hasAffectedClip)
+		{
+			tracksToCheckpoint.push_back(track);
+			tracksToShift.push_back(track);
+		}
+	}
+	Engine::projectJournal()->addJournalCheckPointBatch(tracksToCheckpoint);
+	for (Track* track: tracksToShift)
+	{
+		track->insertBar(pos);
 	}
 	m_tracksMutex.unlock();
 }
@@ -1040,12 +1052,24 @@ void Song::insertBar()
 
 void Song::removeBar()
 {
+	const TimePos pos = getPlayPos(PlayMode::Song);
 	m_tracksMutex.lockForRead();
+	QVector<JournallingObject*> tracksToCheckpoint;
+	QVector<Track*> tracksToShift;
 	for (Track* track: tracks())
 	{
-		// FIXME journal batch of tracks instead of each track individually
-		if (track->numOfClips() > 0) { track->addJournalCheckPoint(); }
-		track->removeBar(getPlayPos(PlayMode::Song));
+		const bool hasAffectedClip = std::any_of(track->getClips().begin(), track->getClips().end(),
+			[&pos](const Clip* clip) { return clip->startPosition() >= pos && clip->startPosition() > 0; });
+		if (hasAffectedClip)
+		{
+			tracksToCheckpoint.push_back(track);
+			tracksToShift.push_back(track);
+		}
+	}
+	Engine::projectJournal()->addJournalCheckPointBatch(tracksToCheckpoint);
+	for (Track* track: tracksToShift)
+	{
+		track->removeBar(pos);
 	}
 	m_tracksMutex.unlock();
 }

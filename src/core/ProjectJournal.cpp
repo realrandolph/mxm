@@ -57,22 +57,42 @@ void ProjectJournal::undo()
 	while( !m_undoCheckPoints.isEmpty() )
 	{
 		CheckPoint c = m_undoCheckPoints.pop();
-		JournallingObject *jo = m_joIDs[c.joID];
+		CheckPoint redoPoint;
+		bool restoredAny = false;
+		bool resolveAutomation = false;
 
-		if( jo )
+		const bool prev = isJournalling();
+		setJournalling( false );
+
+		for( int i = c.entries.size() - 1; i >= 0; --i )
 		{
+			Entry& entry = c.entries[i];
+			JournallingObject *jo = m_joIDs.value( entry.joID, nullptr );
+			if( !jo )
+			{
+				continue;
+			}
+
 			DataFile curState( DataFile::Type::JournalData );
 			jo->saveState( curState, curState.content() );
-			m_redoCheckPoints.push( CheckPoint( c.joID, curState ) );
+			redoPoint.entries.push_front( Entry( entry.joID, curState ) );
 
-			bool prev = isJournalling();
-			setJournalling( false );
-			jo->restoreState( c.data.content().firstChildElement() );
-			setJournalling( prev );
+			jo->restoreState( entry.data.content().firstChildElement() );
+			restoredAny = true;
+
+			if( !entry.data.content().elementsByTagName( "automationclip" ).isEmpty() )
+			{
+				resolveAutomation = true;
+			}
+		}
+
+		setJournalling( prev );
+
+		if( restoredAny )
+		{
+			m_redoCheckPoints.push( redoPoint );
 			Engine::getSong()->setModified();
-
-			// loading AutomationClip connections correctly
-			if (!c.data.content().elementsByTagName("automationclip").isEmpty())
+			if( resolveAutomation )
 			{
 				AutomationClip::resolveAllIDs();
 			}
@@ -88,19 +108,44 @@ void ProjectJournal::redo()
 	while( !m_redoCheckPoints.isEmpty() )
 	{
 		CheckPoint c = m_redoCheckPoints.pop();
-		JournallingObject *jo = m_joIDs[c.joID];
+		CheckPoint undoPoint;
+		bool restoredAny = false;
+		bool resolveAutomation = false;
 
-		if( jo )
+		const bool prev = isJournalling();
+		setJournalling( false );
+
+		for( Entry& entry : c.entries )
 		{
+			JournallingObject *jo = m_joIDs.value( entry.joID, nullptr );
+			if( !jo )
+			{
+				continue;
+			}
+
 			DataFile curState( DataFile::Type::JournalData );
 			jo->saveState( curState, curState.content() );
-			m_undoCheckPoints.push( CheckPoint( c.joID, curState ) );
+			undoPoint.entries.push_back( Entry( entry.joID, curState ) );
 
-			bool prev = isJournalling();
-			setJournalling( false );
-			jo->restoreState( c.data.content().firstChildElement() );
-			setJournalling( prev );
+			jo->restoreState( entry.data.content().firstChildElement() );
+			restoredAny = true;
+
+			if( !entry.data.content().elementsByTagName( "automationclip" ).isEmpty() )
+			{
+				resolveAutomation = true;
+			}
+		}
+
+		setJournalling( prev );
+
+		if( restoredAny )
+		{
+			m_undoCheckPoints.push( undoPoint );
 			Engine::getSong()->setModified();
+			if( resolveAutomation )
+			{
+				AutomationClip::resolveAllIDs();
+			}
 			break;
 		}
 	}
@@ -132,6 +177,41 @@ void ProjectJournal::addJournalCheckPoint( JournallingObject *jo )
 		{
 			m_undoCheckPoints.remove( 0, m_undoCheckPoints.size() - MAX_UNDO_STATES );
 		}
+	}
+}
+
+
+
+void ProjectJournal::addJournalCheckPointBatch( const QVector<JournallingObject*>& objects )
+{
+	if( !isJournalling() || objects.isEmpty() )
+	{
+		return;
+	}
+
+	CheckPoint batch;
+	batch.entries.reserve( objects.size() );
+	for( JournallingObject* jo : objects )
+	{
+		if( !jo )
+		{
+			continue;
+		}
+		DataFile dataFile( DataFile::Type::JournalData );
+		jo->saveState( dataFile, dataFile.content() );
+		batch.entries.push_back( Entry( jo->id(), dataFile ) );
+	}
+
+	if( batch.entries.isEmpty() )
+	{
+		return;
+	}
+
+	m_redoCheckPoints.clear();
+	m_undoCheckPoints.push( batch );
+	if( m_undoCheckPoints.size() > MAX_UNDO_STATES )
+	{
+		m_undoCheckPoints.remove( 0, m_undoCheckPoints.size() - MAX_UNDO_STATES );
 	}
 }
 
