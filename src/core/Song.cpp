@@ -1424,6 +1424,9 @@ ProjectApplyResult Song::applyProjectPayload(
 		result.warnings.append(errorSummary());
 	}
 
+	// Clear the loading flag before updateLength() so song length is computed
+	// and lengthChanged() updates SongEditor's horizontal scrollbar immediately.
+	m_loadingProject = false;
 	updateLength();
 	setModified(isDirty);
 	m_loadOnLaunch = false;
