@@ -1609,11 +1609,25 @@ void MainWindow::redo()
 
 void MainWindow::closeEvent( QCloseEvent * _ce )
 {
+	static bool closing = false;
+	if (closing)
+	{
+		_ce->accept();
+		return;
+	}
+	closing = true;
+
 	m_contextRefreshTimer.stop();
 	if (m_historyDialog && m_historyDialog->isVisible())
 	{
 		m_historyDialog->hide();
 	}
+
+	// Unmap the window immediately before stopping audio and flushing working state
+	// so both File -> Quit and clicking the window close button feel instantaneous.
+	hide();
+	QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
+
 	Engine::getSong()->stop();
 
 	if (ProjectWorkingState* ws = workingState(); ws && ws->isOpen())
