@@ -1252,6 +1252,7 @@ ProjectWorkingState::ProjectWorkingState(QObject* parent)
 {
 	qRegisterMetaType<mxm::WorkingStateStatus>();
 	qRegisterMetaType<mxm::NetChangeSummary>("mxm::NetChangeSummary");
+	qRegisterMetaType<mxm::LightweightWorkingMetadata>("mxm::LightweightWorkingMetadata");
 }
 
 ProjectWorkingState::~ProjectWorkingState()
@@ -1290,6 +1291,59 @@ void ProjectWorkingState::removeStoreFiles(const QString& storeFilePath)
 	QFile::remove(storeFilePath);
 	QFile::remove(storeFilePath + QStringLiteral("-wal"));
 	QFile::remove(storeFilePath + QStringLiteral("-shm"));
+}
+
+LightweightWorkingMetadata ProjectWorkingState::readLightweightMetadata(
+	const QString& storeFilePath,
+	const QString& branchName)
+{
+	LightweightWorkingMetadata meta;
+	if (storeFilePath.isEmpty() || !QFileInfo::exists(storeFilePath))
+	{
+		return meta;
+	}
+
+	const QString conn = uniqueConnectionName("mxm_ws_lmeta");
+	{
+		QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), conn);
+		db.setDatabaseName(storeFilePath);
+		db.setConnectOptions(QStringLiteral("QSQLITE_OPEN_READONLY"));
+		if (db.open())
+		{
+			meta.exists = true;
+			meta.canonicalProjectPath = readMeta(db, QStringLiteral("canonical_project_path"));
+			meta.activeBranch = readMeta(db, QStringLiteral("active_branch"), QString::fromLatin1(kDefaultBranch));
+			if (meta.activeBranch.isEmpty())
+			{
+				meta.activeBranch = QString::fromLatin1(kDefaultBranch);
+			}
+			meta.savedBaselineMtimeMs = readMeta(db, QStringLiteral("saved_baseline_mtime_ms")).toLongLong();
+			meta.savedBaselineSha256 = readMeta(db, QStringLiteral("saved_baseline_sha256"));
+
+			const QString targetBranch = branchName.isEmpty() ? meta.activeBranch : branchName;
+			QSqlQuery stateQ(db);
+			stateQ.prepare(QStringLiteral(
+				"SELECT dirty_since_save, updated_at_ms, canonical_sha256 "
+				"FROM branch_state WHERE branch_name = :b;"));
+			stateQ.bindValue(QStringLiteral(":b"), targetBranch);
+			if (stateQ.exec() && stateQ.next())
+			{
+				meta.dirtySinceSave = stateQ.value(0).toInt() != 0;
+				meta.updatedAtMs = stateQ.value(1).toLongLong();
+				meta.workingCanonicalSha256 = stateQ.value(2).toString();
+			}
+
+			QSqlQuery entityCheck(db);
+			entityCheck.prepare(QStringLiteral(
+				"SELECT 1 FROM working_objects WHERE branch_name = :b LIMIT 1;"));
+			entityCheck.bindValue(QStringLiteral(":b"), targetBranch);
+			meta.hasEntities = entityCheck.exec() && entityCheck.next();
+
+			db.close();
+		}
+	}
+	QSqlDatabase::removeDatabase(conn);
+	return meta;
 }
 
 std::optional<RecoverableWorkingState> ProjectWorkingState::findLatestRecoverableState(const QString& storeDir)
@@ -1710,6 +1764,21 @@ void ProjectWorkingState::close()
 	emitStatusSnapshot();
 }
 
+void ProjectWorkingState::drainAndClose()
+{
+	close();
+}
+
+void ProjectWorkingState::setSessionGeneration(quint64 generationId)
+{
+	m_sessionGeneration.store(generationId, std::memory_order_release);
+}
+
+quint64 ProjectWorkingState::sessionGeneration() const
+{
+	return m_sessionGeneration.load(std::memory_order_acquire);
+}
+
 bool ProjectWorkingState::isOpen() const
 {
 	std::lock_guard<std::mutex> lock(m_mutex);
@@ -1747,6 +1816,7 @@ quint64 ProjectWorkingState::enqueueStateUpdate(const QByteArray& projectXml,
 		}
 
 		seq = ++m_latestQueuedSeq;
+		const quint64 genId = m_sessionGeneration.load(std::memory_order_acquire);
 		const QString branch = m_activeBranch;
 
 		// Do NOT run canonical XML parsing/hashing on the calling GUI thread.
@@ -1759,6 +1829,7 @@ quint64 ProjectWorkingState::enqueueStateUpdate(const QByteArray& projectXml,
 				if (it->kind == PendingOp::Kind::StateUpdate && it->branchName == branch)
 				{
 					it->seq = seq;
+					it->generationId = genId;
 					it->payloadXml = projectXml;
 					it->assetManifestJson = assetManifestJson;
 					it->opaqueSummary = opaqueSummary;
@@ -1775,6 +1846,7 @@ quint64 ProjectWorkingState::enqueueStateUpdate(const QByteArray& projectXml,
 			PendingOp op;
 			op.kind = PendingOp::Kind::StateUpdate;
 			op.seq = seq;
+			op.generationId = genId;
 			op.branchName = branch;
 			op.payloadXml = projectXml;
 			op.assetManifestJson = assetManifestJson;
@@ -1817,6 +1889,7 @@ quint64 ProjectWorkingState::enqueueEntityUpdates(const std::vector<WorkingEntit
 		}
 
 		seq = ++m_latestQueuedSeq;
+		const quint64 genId = m_sessionGeneration.load(std::memory_order_acquire);
 		const QString branch = m_activeBranch;
 		const qint64 now = currentTimeMs();
 
@@ -1828,6 +1901,7 @@ quint64 ProjectWorkingState::enqueueEntityUpdates(const std::vector<WorkingEntit
 		{
 			PendingOp& tail = m_queue.back();
 			tail.seq = seq;
+			tail.generationId = genId;
 			tail.timestampMs = now;
 			if (!opaqueSummary.isEmpty())
 			{
@@ -1873,6 +1947,7 @@ quint64 ProjectWorkingState::enqueueEntityUpdates(const std::vector<WorkingEntit
 			PendingOp op;
 			op.kind = PendingOp::Kind::EntityUpdates;
 			op.seq = seq;
+			op.generationId = genId;
 			op.branchName = branch;
 			op.entityUpdates = updates;
 			op.deletedEntityKeys = deletedKeys;
@@ -1996,11 +2071,10 @@ std::optional<BranchSnapshot> ProjectWorkingState::readBranchSnapshot(const QStr
 
 bool ProjectWorkingState::setSavedBaseline(const QByteArray& canonicalProjectXml,
 	const QString& canonicalFilePath,
-	qint64 fileMtimeMs,
-	bool waitForCompletion)
+	qint64 fileMtimeMs)
 {
 	quint64 seq = 0;
-	const QString sha = waitForCompletion ? computeCanonicalSha256(canonicalProjectXml) : QString();
+	const QString sha = computeCanonicalSha256(canonicalProjectXml);
 	{
 		std::lock_guard<std::mutex> lock(m_mutex);
 		if (!m_open)
@@ -2008,6 +2082,7 @@ bool ProjectWorkingState::setSavedBaseline(const QByteArray& canonicalProjectXml
 			return false;
 		}
 		seq = ++m_latestQueuedSeq;
+		const quint64 genId = m_sessionGeneration.load(std::memory_order_acquire);
 		m_savedBaselineXml = canonicalProjectXml;
 		m_savedBaselineSha256 = sha;
 		m_savedBaselinePath = canonicalFilePath;
@@ -2017,23 +2092,19 @@ bool ProjectWorkingState::setSavedBaseline(const QByteArray& canonicalProjectXml
 			m_canonicalProjectPath = canonicalFilePath;
 		}
 
-		// When waiting synchronously, compute diff flag immediately; otherwise
-		// let the worker thread compute SHA-256 off the GUI thread.
-		if (waitForCompletion)
+		if (m_latestWorkingXml.isEmpty())
 		{
-			if (m_latestWorkingXml.isEmpty())
-			{
-				m_differsFromSaved = false;
-			}
-			else
-			{
-				m_differsFromSaved = (computeCanonicalSha256(m_latestWorkingXml) != sha);
-			}
+			m_differsFromSaved = false;
+		}
+		else
+		{
+			m_differsFromSaved = (computeCanonicalSha256(m_latestWorkingXml) != sha);
 		}
 
 		PendingOp op;
 		op.kind = PendingOp::Kind::SetBaseline;
 		op.seq = seq;
+		op.generationId = genId;
 		op.branchName = m_activeBranch;
 		op.payloadXml = canonicalProjectXml;
 		op.filePath = canonicalFilePath;
@@ -2045,66 +2116,79 @@ bool ProjectWorkingState::setSavedBaseline(const QByteArray& canonicalProjectXml
 	}
 	m_cv.notify_one();
 	emitStatusSnapshot();
-	return waitForCompletion ? waitForSequence(seq) : true;
+	return waitForSequence(seq);
 }
 
 bool ProjectWorkingState::resetToBaseline(const QByteArray& baselineXml,
 	const QString& canonicalFilePath,
-	qint64 fileMtimeMs,
-	bool waitForCompletion)
+	qint64 fileMtimeMs)
 {
-	if (waitForCompletion && !flush())
+	if (!flush())
 	{
 		return false;
 	}
+	return applyAtomicBaselineAndState(baselineXml, canonicalFilePath, fileMtimeMs, baselineXml);
+}
 
+bool ProjectWorkingState::applyAtomicBaselineAndState(const QByteArray& baselineXml,
+	const QString& canonicalFilePath,
+	qint64 fileMtimeMs,
+	const QByteArray& workingXml,
+	const QString& precomputedBaselineSha,
+	const QString& precomputedWorkingSha,
+	bool* differsFromSavedOut,
+	QString* errorOut)
+{
 	quint64 seq = 0;
-	const QString sha = waitForCompletion ? computeCanonicalSha256(baselineXml) : QString();
 	{
 		std::lock_guard<std::mutex> lock(m_mutex);
 		if (!m_open)
 		{
+			if (errorOut)
+			{
+				*errorOut = tr("Working-state store is not open.");
+			}
 			return false;
 		}
-		m_savedBaselineXml = baselineXml;
-		m_savedBaselineSha256 = sha;
-		m_savedBaselinePath = canonicalFilePath;
-		m_savedBaselineMtimeMs = fileMtimeMs;
-		if (!canonicalFilePath.isEmpty())
-		{
-			m_canonicalProjectPath = canonicalFilePath;
-		}
-		m_latestWorkingXml = baselineXml;
-		m_latestOpaqueSummary.clear();
-		m_differsFromSaved = false;
 
-		PendingOp baseOp;
-		baseOp.kind = PendingOp::Kind::SetBaseline;
-		baseOp.seq = ++m_latestQueuedSeq;
-		baseOp.branchName = m_activeBranch;
-		baseOp.payloadXml = baselineXml;
-		baseOp.filePath = canonicalFilePath;
-		baseOp.precomputedSha256 = sha;
-		baseOp.timestampMs = fileMtimeMs;
-		baseOp.dirtySinceSave = false;
-		m_queue.push_back(std::move(baseOp));
-
-		PendingOp stateOp;
-		stateOp.kind = PendingOp::Kind::RevertToSaved;
 		seq = ++m_latestQueuedSeq;
-		stateOp.seq = seq;
-		stateOp.branchName = m_activeBranch;
-		stateOp.payloadXml = baselineXml;
-		stateOp.precomputedSha256 = sha;
-		stateOp.timestampMs = currentTimeMs();
-		stateOp.dirtySinceSave = false;
-		m_queue.push_back(std::move(stateOp));
-
+		PendingOp op;
+		op.kind = PendingOp::Kind::AtomicBaselineAndState;
+		op.seq = seq;
+		op.generationId = m_sessionGeneration.load(std::memory_order_acquire);
+		op.branchName = m_activeBranch;
+		op.payloadXml = baselineXml;
+		op.secondaryXml = workingXml;
+		op.filePath = canonicalFilePath;
+		op.precomputedSha256 = precomputedBaselineSha;
+		op.precomputedSecondarySha256 = precomputedWorkingSha;
+		op.timestampMs = fileMtimeMs;
+		op.dirtySinceSave = false;
+		m_queue.push_back(std::move(op));
 		m_durability = DurabilityState::Pending;
 	}
 	m_cv.notify_one();
 	emitStatusSnapshot();
-	return waitForCompletion ? waitForSequence(seq) : true;
+
+	const bool ok = waitForSequence(seq);
+	if (!ok)
+	{
+		if (errorOut)
+		{
+			std::lock_guard<std::mutex> lock(m_mutex);
+			*errorOut = m_lastError.isEmpty()
+				? tr("Could not persist baseline and working state atomically.")
+				: m_lastError;
+		}
+		return false;
+	}
+
+	if (differsFromSavedOut)
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		*differsFromSavedOut = m_differsFromSaved;
+	}
+	return true;
 }
 
 SavePublicationResult ProjectWorkingState::publishToCanonicalFile(const QString& targetFilePath,
@@ -2698,6 +2782,7 @@ bool ProjectWorkingState::revertToSaved(QByteArray* restoredSavedXmlOut, QString
 		PendingOp op;
 		op.kind = PendingOp::Kind::RevertToSaved;
 		op.seq = seq;
+		op.generationId = m_sessionGeneration.load(std::memory_order_acquire);
 		op.branchName = branch;
 		op.payloadXml = baseline;
 		op.timestampMs = currentTimeMs();
@@ -2747,6 +2832,7 @@ bool ProjectWorkingState::resetBranchWorkingState(const QString& branchName,
 		PendingOp op;
 		op.kind = PendingOp::Kind::RevertToSaved;
 		op.seq = seq;
+		op.generationId = m_sessionGeneration.load(std::memory_order_acquire);
 		op.branchName = branchName;
 		op.payloadXml = savedXml;
 		op.timestampMs = currentTimeMs();
@@ -2959,6 +3045,19 @@ void ProjectWorkingState::workerLoop(QString dbPath, QString connectionName)
 						{
 							m_savedBaselineSha256 = computedBaselineSha;
 						}
+						if (op.kind == PendingOp::Kind::AtomicBaselineAndState)
+						{
+							m_savedBaselineXml = op.payloadXml;
+							m_savedBaselineSha256 = computedBaselineSha;
+							m_savedBaselinePath = op.filePath;
+							m_savedBaselineMtimeMs = op.timestampMs;
+							if (!op.filePath.isEmpty())
+							{
+								m_canonicalProjectPath = op.filePath;
+							}
+							m_latestWorkingXml = op.secondaryXml;
+							m_latestOpaqueSummary.clear();
+						}
 						if (op.kind == PendingOp::Kind::EntityUpdates && !reassembledXml.isEmpty())
 						{
 							m_latestWorkingXml = reassembledXml;
@@ -2968,7 +3067,8 @@ void ProjectWorkingState::workerLoop(QString dbPath, QString connectionName)
 							&& (op.kind == PendingOp::Kind::StateUpdate
 								|| op.kind == PendingOp::Kind::EntityUpdates
 								|| op.kind == PendingOp::Kind::RevertToSaved
-								|| op.kind == PendingOp::Kind::SetBaseline))
+								|| op.kind == PendingOp::Kind::SetBaseline
+								|| op.kind == PendingOp::Kind::AtomicBaselineAndState))
 						{
 							m_differsFromSaved = computedDirty;
 						}
@@ -2979,6 +3079,7 @@ void ProjectWorkingState::workerLoop(QString dbPath, QString connectionName)
 								&& (op.kind == PendingOp::Kind::StateUpdate
 									|| op.kind == PendingOp::Kind::EntityUpdates
 									|| op.kind == PendingOp::Kind::SetBaseline
+									|| op.kind == PendingOp::Kind::AtomicBaselineAndState
 									|| op.kind == PendingOp::Kind::RevertToSaved))
 							{
 								emitDiff = true;
@@ -3017,7 +3118,7 @@ void ProjectWorkingState::workerLoop(QString dbPath, QString connectionName)
 					{
 						const NetChangeSummary summary = computeNetChangesBetween(
 							diffBaseXml, diffWorkXml, diffOpaqueSummary);
-						emit netChangesReady(summary);
+						emit netChangesReady(op.generationId, summary);
 					}
 				}
 			}
@@ -3316,6 +3417,74 @@ bool ProjectWorkingState::applyOperationLocked(void* dbHandle,
 			}
 		}
 	}
+	else if (op.kind == PendingOp::Kind::AtomicBaselineAndState)
+	{
+		const qint64 ts = now;
+		const QString baselineShaLocal = !op.precomputedSha256.isEmpty()
+			? op.precomputedSha256
+			: computeCanonicalSha256(op.payloadXml);
+		const QString workingShaLocal = !op.precomputedSecondarySha256.isEmpty()
+			? op.precomputedSecondarySha256
+			: ((op.secondaryXml == op.payloadXml)
+				? baselineShaLocal
+				: computeCanonicalSha256(op.secondaryXml));
+
+		dirty = baselineShaLocal.isEmpty()
+			? !workingShaLocal.isEmpty()
+			: (workingShaLocal != baselineShaLocal);
+
+		if (computedBaselineShaOut)
+		{
+			*computedBaselineShaOut = baselineShaLocal;
+		}
+
+		ok = writeMeta(*db, QStringLiteral("saved_baseline_xml_b64"),
+				QString::fromLatin1(op.payloadXml.toBase64()), &err)
+			&& writeMeta(*db, QStringLiteral("saved_baseline_sha256"), baselineShaLocal, &err)
+			&& writeMeta(*db, QStringLiteral("saved_baseline_mtime_ms"),
+				QString::number(op.timestampMs), &err);
+		if (ok && !op.filePath.isEmpty())
+		{
+			ok = writeMeta(*db, QStringLiteral("canonical_project_path"), op.filePath, &err);
+		}
+		if (ok && !writeBranchEntities(*db, op.branchName, op.secondaryXml, ts,
+				&wroteEntities, &err, entityCache, &nextBranchCache))
+		{
+			ok = false;
+		}
+		if (ok)
+		{
+			QSqlQuery q(*db);
+			q.prepare(QStringLiteral(
+				"INSERT INTO branch_state "
+				"(branch_name, committed_seq, format_version, state_xml, canonical_sha256, "
+				"asset_manifest_json, opaque_plugin_summary, dirty_since_save, updated_at_ms) "
+				"VALUES (:b, :seq, :ver, :xml, :sha, :manifest, :opaque, :dirty, :ts) "
+				"ON CONFLICT(branch_name) DO UPDATE SET "
+				"committed_seq = excluded.committed_seq, "
+				"format_version = excluded.format_version, "
+				"state_xml = excluded.state_xml, "
+				"canonical_sha256 = excluded.canonical_sha256, "
+				"asset_manifest_json = excluded.asset_manifest_json, "
+				"opaque_plugin_summary = excluded.opaque_plugin_summary, "
+				"dirty_since_save = excluded.dirty_since_save, "
+				"updated_at_ms = excluded.updated_at_ms;"));
+			q.bindValue(QStringLiteral(":b"), op.branchName);
+			q.bindValue(QStringLiteral(":seq"), op.seq);
+			q.bindValue(QStringLiteral(":ver"), ProjectSchema::formatVersion());
+			q.bindValue(QStringLiteral(":xml"), wroteEntities ? QByteArray("") : op.secondaryXml);
+			q.bindValue(QStringLiteral(":sha"), workingShaLocal);
+			q.bindValue(QStringLiteral(":manifest"), op.assetManifestJson);
+			q.bindValue(QStringLiteral(":opaque"), op.opaqueSummary);
+			q.bindValue(QStringLiteral(":dirty"), dirty ? 1 : 0);
+			q.bindValue(QStringLiteral(":ts"), ts);
+			if (!q.exec())
+			{
+				ok = false;
+				err = q.lastError().text();
+			}
+		}
+	}
 	else if (op.kind == PendingOp::Kind::UpdateMeta)
 	{
 		ok = writeMeta(*db, QStringLiteral("canonical_project_path"), op.filePath, &err);
@@ -3342,6 +3511,7 @@ bool ProjectWorkingState::applyOperationLocked(void* dbHandle,
 		}
 		if (ok && (op.kind == PendingOp::Kind::StateUpdate
 			|| op.kind == PendingOp::Kind::RevertToSaved
+			|| op.kind == PendingOp::Kind::AtomicBaselineAndState
 			|| isEntityOp))
 		{
 			m_activeBranchHasEntities.store(wroteEntities, std::memory_order_release);

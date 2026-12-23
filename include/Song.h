@@ -39,6 +39,7 @@
 #include "RecordingSession.h"
 #include "mxm_constants.h"
 #include "MeterModel.h"
+#include "ProjectSessionTypes.h"
 #include "Timeline.h"
 #include "TrackContainer.h"
 #include "VstSyncController.h"
@@ -262,9 +263,14 @@ public:
 	AutomatedValueMap automatedValuesAt(TimePos time, int clipNum = -1) const override;
 
 	// file management
-	void createNewProject();
-	void createNewProjectFromTemplate( const QString & templ );
-	void loadProject( const QString & filename );
+	ProjectApplyResult applyProjectPayload(
+		const QByteArray& xmlBytes,
+		const QString& canonicalProjectPath,
+		const QString& assetBaseDir,
+		bool isDirty,
+		const ProjectLoadCallbacks& callbacks = {});
+	ProjectApplyResult applyEmptyProject(
+		const ProjectLoadCallbacks& callbacks = {});
 	bool guiSaveProject();
 	bool guiSaveProjectAs(const QString & filename);
 	bool saveProjectFile(const QString & filename, bool withResources = false);
@@ -501,7 +507,6 @@ private:
 	friend class gui::ControllerRackView;
 
 signals:
-	void projectLoaded();
 	void playbackStateChanged();
 	void playbackPositionJumped();
 	void lengthChanged( int bars );

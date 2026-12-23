@@ -98,6 +98,19 @@ struct BranchSnapshot
 	qint64 updatedAtMs = 0;
 };
 
+struct LightweightWorkingMetadata
+{
+	bool exists = false;
+	QString canonicalProjectPath;
+	QString activeBranch;
+	bool dirtySinceSave = false;
+	bool hasEntities = false;
+	qint64 updatedAtMs = 0;
+	qint64 savedBaselineMtimeMs = 0;
+	QString savedBaselineSha256;
+	QString workingCanonicalSha256;
+};
+
 struct NetChangeSummary
 {
 	bool differsFromSaved = false;
@@ -193,6 +206,8 @@ public:
 	static QString storePathForProject(const QString& canonicalProjectPath, const QString& storeDir = {});
 	static QString createEphemeralStorePath(const QString& storeDir = {});
 	static std::optional<RecoverableWorkingState> findLatestRecoverableState(const QString& storeDir = {});
+	static LightweightWorkingMetadata readLightweightMetadata(const QString& storeFilePath,
+		const QString& branchName = {});
 	static void removeStoreFiles(const QString& storeFilePath);
 
 	bool open(const QString& storeFilePath,
@@ -200,10 +215,15 @@ public:
 		QString* errorOut = nullptr,
 		bool forceTakeLock = false);
 	void close();
+	//! Same behavior as close(), intended to be called from a background disposal thread.
+	void drainAndClose();
 	bool isOpen() const;
 	QString storeFilePath() const;
 	QString canonicalProjectPath() const;
 	QString activeBranch() const;
+
+	void setSessionGeneration(quint64 generationId);
+	quint64 sessionGeneration() const;
 
 	quint64 enqueueStateUpdate(const QByteArray& projectXml,
 		const QByteArray& assetManifestJson = {},
@@ -223,13 +243,20 @@ public:
 
 	bool setSavedBaseline(const QByteArray& canonicalProjectXml,
 		const QString& canonicalFilePath,
-		qint64 fileMtimeMs = 0,
-		bool waitForCompletion = true);
+		qint64 fileMtimeMs = 0);
 
 	bool resetToBaseline(const QByteArray& baselineXml,
 		const QString& canonicalFilePath,
-		qint64 fileMtimeMs = 0,
-		bool waitForCompletion = true);
+		qint64 fileMtimeMs = 0);
+
+	bool applyAtomicBaselineAndState(const QByteArray& baselineXml,
+		const QString& canonicalFilePath,
+		qint64 fileMtimeMs,
+		const QByteArray& workingXml,
+		const QString& precomputedBaselineSha = {},
+		const QString& precomputedWorkingSha = {},
+		bool* differsFromSavedOut = nullptr,
+		QString* errorOut = nullptr);
 
 	SavePublicationResult publishToCanonicalFile(const QString& targetFilePath,
 		bool withResources = false,
@@ -261,7 +288,7 @@ public:
 
 signals:
 	void statusChanged(const mxm::WorkingStateStatus& status);
-	void netChangesReady(const mxm::NetChangeSummary& summary);
+	void netChangesReady(quint64 generationId, const mxm::NetChangeSummary& summary);
 
 private:
 	struct PendingOp
@@ -271,6 +298,7 @@ private:
 			StateUpdate,
 			EntityUpdates,
 			SetBaseline,
+			AtomicBaselineAndState,
 			SwitchBranch,
 			RevertToSaved,
 			UpdateMeta
@@ -278,12 +306,15 @@ private:
 
 		Kind kind = Kind::StateUpdate;
 		quint64 seq = 0;
+		quint64 generationId = 0;
 		QString branchName;
 		QByteArray payloadXml;
+		QByteArray secondaryXml;
 		QByteArray assetManifestJson;
 		QString opaqueSummary;
 		QString filePath;
 		QString precomputedSha256;
+		QString precomputedSecondarySha256;
 		qint64 timestampMs = 0;
 		bool dirtySinceSave = true;
 		std::vector<WorkingEntityUpdate> entityUpdates;
@@ -333,11 +364,13 @@ private:
 	QString m_latestOpaqueSummary;
 	quint64 m_entityCacheEpoch = 0;
 	std::atomic<bool> m_activeBranchHasEntities{false};
+	std::atomic<quint64> m_sessionGeneration{0};
 };
 
 } // namespace mxm
 
 Q_DECLARE_METATYPE(mxm::WorkingStateStatus)
 Q_DECLARE_METATYPE(mxm::NetChangeSummary)
+Q_DECLARE_METATYPE(mxm::LightweightWorkingMetadata)
 
 #endif // MXM_PROJECT_WORKING_STATE_H

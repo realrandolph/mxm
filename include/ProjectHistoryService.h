@@ -72,6 +72,16 @@ struct ProjectVariation
 	qint64 lastUpdatedMs = 0;
 };
 
+struct LightweightHistorySummary
+{
+	bool initialized = false;
+	QString activeInternalBranch;
+	QString activeRemixName;
+	QStringList remixNames;
+	int currentVersionNumber = 0;
+	QString userErrorMessage;
+};
+
 struct SemanticDiffItem
 {
 	QString category;
@@ -131,6 +141,8 @@ public:
 	QString currentVariationName() const;
 	QString currentInternalBranchName() const;
 	int currentVersionNumber(const QString& variationName = {}) const;
+	LightweightHistorySummary readLightweightSummary() const;
+	std::optional<QByteArray> readSavedProjectXmlForCurrentBranch(QString* errorOut = nullptr) const;
 	//! Developer-only diagnostic message for logs/tests. Never display in UI.
 	QString lastDeveloperDiagnostic() const;
 

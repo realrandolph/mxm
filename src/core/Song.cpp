@@ -26,9 +26,10 @@
 #include <QTextStream>
 #include <QCoreApplication>
 #include <QDebug>
+#include <QDir>
 #include <QDomDocument>
 #include <QFile>
-#include <QMessageBox>
+#include <QFileInfo>
 #include <QThread>
 
 #include <algorithm>
@@ -79,6 +80,48 @@ struct ScopedAutomatedModelCache
 	~ScopedAutomatedModelCache() { endAutomatedModelCache(); }
 	ScopedAutomatedModelCache(const ScopedAutomatedModelCache&) = delete;
 	ScopedAutomatedModelCache& operator=(const ScopedAutomatedModelCache&) = delete;
+};
+
+struct ScopedLoadingFlag
+{
+	bool& flag;
+	explicit ScopedLoadingFlag(bool& f) : flag(f) { flag = true; }
+	~ScopedLoadingFlag() { flag = false; }
+	ScopedLoadingFlag(const ScopedLoadingFlag&) = delete;
+	ScopedLoadingFlag& operator=(const ScopedLoadingFlag&) = delete;
+};
+
+struct ScopedJournallingState
+{
+	ProjectJournal* journal;
+	bool previous;
+	explicit ScopedJournallingState(ProjectJournal* j, bool enabled)
+		: journal(j)
+		, previous(j ? j->isJournalling() : false)
+	{
+		if (journal) { journal->setJournalling(enabled); }
+	}
+	~ScopedJournallingState()
+	{
+		if (journal) { journal->setJournalling(previous); }
+	}
+	ScopedJournallingState(const ScopedJournallingState&) = delete;
+	ScopedJournallingState& operator=(const ScopedJournallingState&) = delete;
+};
+
+struct ScopedModelChange
+{
+	AudioEngine* engine;
+	explicit ScopedModelChange(AudioEngine* e) : engine(e)
+	{
+		if (engine) { engine->requestChangeInModel(); }
+	}
+	~ScopedModelChange()
+	{
+		if (engine) { engine->doneChangeInModel(); }
+	}
+	ScopedModelChange(const ScopedModelChange&) = delete;
+	ScopedModelChange& operator=(const ScopedModelChange&) = delete;
 };
 
 thread_local bool g_useCachedPluginState = false;
@@ -1132,288 +1175,263 @@ void Song::clearProject()
 
 
 
-// create new file
-void Song::createNewProject()
+ProjectApplyResult Song::applyEmptyProject(const ProjectLoadCallbacks& callbacks)
 {
+	ProjectApplyResult result;
+	m_isCancelled = false;
 
-	QString defaultTemplate = ConfigManager::inst()->userTemplateDir()
-						+ "default.mpt";
-
-
-	if( QFile::exists( defaultTemplate ) )
+	if (callbacks.onPhase)
 	{
-		createNewProjectFromTemplate( defaultTemplate );
-		return;
+		callbacks.onPhase(tr("Creating new project..."));
 	}
 
-	defaultTemplate = ConfigManager::inst()->factoryProjectsDir()
-						+ "templates/default.mpt";
-	if( QFile::exists( defaultTemplate ) )
+	if (callbacks.isCancelled && callbacks.isCancelled())
 	{
-		createNewProjectFromTemplate( defaultTemplate );
-		return;
+		result.cancelled = true;
+		result.errorMessage = tr("Project creation was cancelled.");
+		return result;
 	}
 
-	m_loadingProject = true;
+	{
+		const ScopedLoadingFlag loadingGuard(m_loadingProject);
 
-	clearProject();
+		clearProject();
 
-	Engine::projectJournal()->setJournalling( false );
+		const ScopedJournallingState journalGuard(Engine::projectJournal(), false);
 
-	m_oldFileName = "";
-	setProjectFileName("");
+		m_oldFileName.clear();
+		setProjectFileName(QString());
 
-	auto tripleOscTrack = Track::create(Track::Type::Instrument, this);
-	dynamic_cast<InstrumentTrack*>(tripleOscTrack)->loadInstrument("tripleoscillator");
+		auto tripleOscTrack = Track::create(Track::Type::Instrument, this);
+		dynamic_cast<InstrumentTrack*>(tripleOscTrack)->loadInstrument("tripleoscillator");
 
-	auto kickerTrack = Track::create(Track::Type::Instrument, Engine::patternStore());
-	dynamic_cast<InstrumentTrack*>(kickerTrack)->loadInstrument("kicker");
+		auto kickerTrack = Track::create(Track::Type::Instrument, Engine::patternStore());
+		dynamic_cast<InstrumentTrack*>(kickerTrack)->loadInstrument("kicker");
 
-	Track::create( Track::Type::Sample, this );
-	Track::create( Track::Type::Pattern, this );
-	Track::create( Track::Type::Automation, this );
+		Track::create(Track::Type::Sample, this);
+		Track::create(Track::Type::Pattern, this);
+		Track::create(Track::Type::Automation, this);
 
-	m_tempoModel.setInitValue( DefaultTempo );
-	m_timeSigModel.reset();
-	m_masterVolumeModel.setInitValue( 100 );
-	m_masterPitchModel.setInitValue( 0 );
+		m_tempoModel.setInitValue(DefaultTempo);
+		m_timeSigModel.reset();
+		m_masterVolumeModel.setInitValue(100);
+		m_masterPitchModel.setInitValue(0);
 
-	QCoreApplication::instance()->processEvents();
-
-	m_loadingProject = false;
-	updateLength();
-	Engine::patternStore()->updateAfterTrackAdd();
-
-	Engine::projectJournal()->setJournalling( true );
-
-	QCoreApplication::sendPostedEvents();
+		updateLength();
+		Engine::patternStore()->updateAfterTrackAdd();
+	}
 
 	setModified(false);
 	m_loadOnLaunch = false;
-	emit projectLoaded();
+	result.success = true;
+	result.tracksApplied = countTracks()
+		+ (Engine::patternStore() ? Engine::patternStore()->countTracks() : 0);
+	return result;
 }
 
 
 
 
-void Song::createNewProjectFromTemplate( const QString & templ )
-{
-	loadProject( templ );
-	// clear file-name so that user doesn't overwrite template when
-	// saving...
-	m_oldFileName = "";
-	setProjectFileName("");
-	// update window title
-	m_loadOnLaunch = false;
-}
-
-
-
-
-// load given song
-void Song::loadProject( const QString & fileName )
+ProjectApplyResult Song::applyProjectPayload(
+	const QByteArray& xmlBytes,
+	const QString& canonicalProjectPath,
+	const QString& assetBaseDir,
+	bool isDirty,
+	const ProjectLoadCallbacks& callbacks)
 {
 	using gui::getGUI;
 
-	QDomNode node;
+	ProjectApplyResult result;
+	m_isCancelled = false;
 
-	m_loadingProject = true;
-
-	Engine::projectJournal()->setJournalling( false );
-
-	m_oldFileName = m_fileName;
-	setProjectFileName(fileName);
-
-	DataFile dataFile( m_fileName );
-
-	bool cantLoadProject = false;
-	// if file could not be opened, head-node is null and we create
-	// new project
-	if( dataFile.head().isNull() )
+	if (callbacks.onPhase)
 	{
-		cantLoadProject = true;
-	}
-	else
-	{
-		// We check if plugins contain local paths to prevent malicious code being
-		// added to project bundles and loaded with "local:" paths
-		if (dataFile.hasLocalPlugins())
-		{
-			cantLoadProject = true;
-
-			if (getGUI() != nullptr)
-			{
-				QMessageBox::critical(nullptr, tr("Aborting project load"),
-					tr("Project file contains local paths to plugins, which could be used to "
-						"run malicious code."));
-			}
-			else
-			{
-				QTextStream(stderr) << tr("Can't load project: "
-					"Project file contains local paths to plugins.")
-					<< Qt::endl;
-			}
-		}
+		callbacks.onPhase(tr("Validating project data..."));
 	}
 
-	if (cantLoadProject)
+	if (xmlBytes.isEmpty())
 	{
-		if( m_loadOnLaunch )
-		{
-			createNewProject();
-		}
-		setProjectFileName(m_oldFileName);
-		return;
+		result.fatalError = true;
+		result.errorMessage = tr("Project data is empty.");
+		return result;
 	}
 
-	m_oldFileName = m_fileName;
+	DataFile dataFile(xmlBytes);
+	if (dataFile.head().isNull())
+	{
+		result.fatalError = true;
+		result.errorMessage = tr("Project file could not be parsed.");
+		return result;
+	}
+
+	// Reject projects containing unsafe local plugin paths before mutating state.
+	if (dataFile.hasLocalPlugins())
+	{
+		result.fatalError = true;
+		result.errorMessage = tr("Project file contains local paths to plugins, which could be used to "
+			"run malicious code.");
+		return result;
+	}
+
+	if (callbacks.isCancelled && callbacks.isCancelled())
+	{
+		result.cancelled = true;
+		result.errorMessage = tr("Project loading was cancelled.");
+		return result;
+	}
+
+	const ScopedLoadingFlag loadingGuard(m_loadingProject);
 
 	clearProject();
-
 	clearErrors();
 
-	Engine::audioEngine()->requestChangeInModel();
+	const ScopedJournallingState journalGuard(Engine::projectJournal(), false);
 
-	// get the header information from the DOM
-	m_tempoModel.loadSettings( dataFile.head(), "bpm" );
-	m_timeSigModel.loadSettings( dataFile.head(), "timesig" );
-	m_masterVolumeModel.loadSettings( dataFile.head(), "mastervol" );
-	m_masterPitchModel.loadSettings( dataFile.head(), "masterpitch" );
+	m_oldFileName = m_fileName;
+	const QString restoreAnchor = assetBaseDir.isEmpty()
+		? canonicalProjectPath
+		: QDir(assetBaseDir).filePath(
+			canonicalProjectPath.isEmpty()
+				? QStringLiteral("project.mmp")
+				: QFileInfo(canonicalProjectPath).fileName());
+	setProjectFileName(restoreAnchor);
 
-	getTimeline(PlayMode::Song).setLoopEnabled(false);
-
-	//Backward compatibility for LMMS <= 0.4.15
-	PeakController::initGetControllerBySetting();
-
-	// Load mixer first to be able to set the correct range for mixer channels
-	node = dataFile.content().firstChildElement( Engine::mixer()->nodeName() );
-	if( !node.isNull() )
+	if (callbacks.onPhase)
 	{
-		Engine::mixer()->restoreState( node.toElement() );
-		if( getGUI() != nullptr )
-		{
-			// refresh MixerView
-			getGUI()->mixerView()->refreshDisplay();
-		}
+		callbacks.onPhase(tr("Applying project model..."));
 	}
 
-	node = dataFile.content().firstChild();
-
-	QDomNodeList tclist=dataFile.content().elementsByTagName("trackcontainer");
-	m_nLoadingTrack=0;
-	for( int i=0,n=tclist.count(); i<n; ++i )
 	{
-		QDomNode nd=tclist.at(i).firstChild();
-		while(!nd.isNull())
+		const ScopedModelChange modelChangeGuard(Engine::audioEngine());
+		const ScopedTrackLoadCallbacks callbackGuard(&callbacks);
+
+		// get the header information from the DOM
+		m_tempoModel.loadSettings(dataFile.head(), "bpm");
+		m_timeSigModel.loadSettings(dataFile.head(), "timesig");
+		m_masterVolumeModel.loadSettings(dataFile.head(), "mastervol");
+		m_masterPitchModel.loadSettings(dataFile.head(), "masterpitch");
+
+		getTimeline(PlayMode::Song).setLoopEnabled(false);
+
+		// Backward compatibility for LMMS <= 0.4.15
+		PeakController::initGetControllerBySetting();
+
+		// Load mixer first to be able to set the correct range for mixer channels
+		QDomNode node = dataFile.content().firstChildElement(Engine::mixer()->nodeName());
+		if (!node.isNull())
 		{
-			if( nd.isElement() && nd.nodeName() == "track" )
+			Engine::mixer()->restoreState(node.toElement());
+			if (getGUI() != nullptr)
 			{
-				++m_nLoadingTrack;
-				if (static_cast<Track::Type>(nd.toElement().attribute("type").toInt()) == Track::Type::Pattern)
-				{
-					n += nd.toElement().elementsByTagName("patterntrack").at(0)
-						.toElement().firstChildElement().childNodes().count();
-				}
-				nd=nd.nextSibling();
+				getGUI()->mixerView()->refreshDisplay();
 			}
 		}
-	}
 
-	while( !node.isNull() && !isCancelled() )
-	{
-		if( node.isElement() )
+		const QDomNodeList tclist = dataFile.content().elementsByTagName("trackcontainer");
+		m_nLoadingTrack = 0;
+		for (int i = 0; i < tclist.count(); ++i)
 		{
-			if( node.nodeName() == "trackcontainer" )
+			for (QDomNode nd = tclist.at(i).firstChild(); !nd.isNull(); nd = nd.nextSibling())
 			{
-				( (JournallingObject *)( this ) )->restoreState( node.toElement() );
-			}
-			else if( node.nodeName() == "controllers" )
-			{
-				restoreControllerStates( node.toElement() );
-			}
-			else if (node.nodeName() == "scales")
-			{
-				restoreScaleStates(node.toElement());
-			}
-			else if (node.nodeName() == "keymaps")
-			{
-				restoreKeymapStates(node.toElement());
-			}
-			else if( getGUI() != nullptr )
-			{
-				if( node.nodeName() == getGUI()->getControllerRackView()->nodeName() )
+				if (nd.isElement() && nd.nodeName() == "track")
 				{
-					getGUI()->getControllerRackView()->restoreState( node.toElement() );
-				}
-				else if( node.nodeName() == getGUI()->pianoRoll()->nodeName() )
-				{
-					getGUI()->pianoRoll()->restoreState( node.toElement() );
-				}
-				else if( node.nodeName() == getGUI()->automationEditor()->m_editor->nodeName() )
-				{
-					getGUI()->automationEditor()->m_editor->restoreState( node.toElement() );
-				}
-				else if( node.nodeName() == getGUI()->getProjectNotes()->nodeName() )
-				{
-					 getGUI()->getProjectNotes()->SerializingObject::restoreState( node.toElement() );
-				}
-				else if (node.nodeName() == getTimeline(PlayMode::Song).nodeName())
-				{
-					getTimeline(PlayMode::Song).restoreState(node.toElement());
+					++m_nLoadingTrack;
 				}
 			}
 		}
-		node = node.nextSibling();
+
+		node = dataFile.content().firstChild();
+		while (!node.isNull() && !isCancelled())
+		{
+			if (callbacks.isCancelled && callbacks.isCancelled())
+			{
+				loadingCancelled();
+				break;
+			}
+
+			if (node.isElement())
+			{
+				if (node.nodeName() == "trackcontainer")
+				{
+					static_cast<JournallingObject*>(this)->restoreState(node.toElement());
+				}
+				else if (node.nodeName() == "controllers")
+				{
+					restoreControllerStates(node.toElement());
+				}
+				else if (node.nodeName() == "scales")
+				{
+					restoreScaleStates(node.toElement());
+				}
+				else if (node.nodeName() == "keymaps")
+				{
+					restoreKeymapStates(node.toElement());
+				}
+				else if (getGUI() != nullptr)
+				{
+					if (node.nodeName() == getGUI()->getControllerRackView()->nodeName())
+					{
+						getGUI()->getControllerRackView()->restoreState(node.toElement());
+					}
+					else if (node.nodeName() == getGUI()->pianoRoll()->nodeName())
+					{
+						getGUI()->pianoRoll()->restoreState(node.toElement());
+					}
+					else if (node.nodeName() == getGUI()->automationEditor()->m_editor->nodeName())
+					{
+						getGUI()->automationEditor()->m_editor->restoreState(node.toElement());
+					}
+					else if (node.nodeName() == getGUI()->getProjectNotes()->nodeName())
+					{
+						getGUI()->getProjectNotes()->SerializingObject::restoreState(node.toElement());
+					}
+					else if (node.nodeName() == getTimeline(PlayMode::Song).nodeName())
+					{
+						getTimeline(PlayMode::Song).restoreState(node.toElement());
+					}
+				}
+			}
+			node = node.nextSibling();
+		}
+
+		// quirk for fixing projects with broken positions of Clips inside pattern tracks
+		Engine::patternStore()->fixIncorrectPositions();
+
+		// Connect controller links to their controllers now that everything is loaded
+		ControllerConnection::finalizeConnections();
+
+		// Remove dummy controllers that were added for correct connections
+		m_controllers.erase(std::remove_if(m_controllers.begin(), m_controllers.end(),
+			[](Controller* c) { return c->type() == Controller::ControllerType::Dummy; }),
+			m_controllers.end());
+
+		// resolve all IDs so that autoModels are automated
+		AutomationClip::resolveAllIDs();
 	}
 
-	// quirk for fixing projects with broken positions of Clips inside pattern tracks
-	Engine::patternStore()->fixIncorrectPositions();
+	setProjectFileName(canonicalProjectPath);
 
-	// Connect controller links to their controllers
-	// now that everything is loaded
-	ControllerConnection::finalizeConnections();
-
-	// Remove dummy controllers that was added for correct connections
-	m_controllers.erase(std::remove_if(m_controllers.begin(), m_controllers.end(),
-		[](Controller* c){return c->type() == Controller::ControllerType::Dummy;}),
-		m_controllers.end());
-
-	// resolve all IDs so that autoModels are automated
-	AutomationClip::resolveAllIDs();
-
-
-	Engine::audioEngine()->doneChangeInModel();
-
-	ConfigManager::inst()->addRecentlyOpenedProject( fileName );
-
-	Engine::projectJournal()->setJournalling( true );
-
-	emit projectLoaded();
-
-	if( isCancelled() )
+	if (isCancelled())
 	{
 		m_isCancelled = false;
-		createNewProject();
-		return;
+		result.cancelled = true;
+		result.errorMessage = tr("Project loading was cancelled.");
+		return result;
 	}
 
-	if ( hasErrors())
+	if (hasErrors())
 	{
-		if ( getGUI() != nullptr )
-		{
-			QMessageBox::warning( nullptr, tr("MXM Error report"), errorSummary(),
-							QMessageBox::Ok );
-		}
-		else
-		{
-			QTextStream(stderr) << Engine::getSong()->errorSummary() << Qt::endl;
-		}
+		result.warnings.append(errorSummary());
 	}
 
-	m_loadingProject = false;
 	updateLength();
-	setModified(false);
+	setModified(isDirty);
 	m_loadOnLaunch = false;
+
+	result.success = true;
+	result.tracksApplied = countTracks()
+		+ (Engine::patternStore() ? Engine::patternStore()->countTracks() : 0);
+	return result;
 }
 
 

@@ -1389,7 +1389,16 @@ bool ProjectHistoryService::ensureInitialized(const QString& projectFilePath,
 	const QString repoPath = repositoryPathForProject(info.absoluteFilePath());
 	if (QFileInfo::exists(QDir(repoPath).filePath(QStringLiteral(".git"))))
 	{
-		return openHistory(projectFilePath, userErrorOut);
+		if (openHistory(projectFilePath, userErrorOut))
+		{
+			return true;
+		}
+		if (userErrorOut && (userErrorOut->isEmpty()
+			|| *userErrorOut == QStringLiteral("Project History has not been enabled for this project yet.")))
+		{
+			*userErrorOut = translateBackendError(QStringLiteral("history setup"), m_lastDeveloperDiagnostic);
+		}
+		return false;
 	}
 	return initializeHistory(projectFilePath, initialProjectXml, workingState, userErrorOut);
 }
@@ -1509,6 +1518,198 @@ int ProjectHistoryService::currentVersionNumber(const QString& variationName) co
 		}
 	}
 	return 1;
+}
+
+LightweightHistorySummary ProjectHistoryService::readLightweightSummary() const
+{
+	LightweightHistorySummary summary;
+	if (!m_initialized)
+	{
+		summary.userErrorMessage = QStringLiteral("Project History has not been enabled for this project yet.");
+		return summary;
+	}
+
+	QString diag;
+	GitRepoPtr repo = openRepo(m_repoPath, &diag);
+	if (!repo)
+	{
+		m_lastDeveloperDiagnostic = diag;
+		summary.userErrorMessage = translateBackendError(QStringLiteral("history summary"), diag);
+		return summary;
+	}
+
+	QString activeBranch;
+	{
+		git_reference* rawHead = nullptr;
+		if (git_repository_head(&rawHead, repo.get()) == 0)
+		{
+			GitRefPtr head(rawHead);
+			if (git_repository_head_detached(repo.get()) != 1)
+			{
+				const char* shorthand = git_reference_shorthand(head.get());
+				if (shorthand)
+				{
+					activeBranch = QString::fromUtf8(shorthand);
+				}
+			}
+		}
+	}
+	if (activeBranch.isEmpty())
+	{
+		activeBranch = QString::fromLatin1(kMainBranch);
+	}
+	summary.activeInternalBranch = activeBranch;
+
+	GitConfigPtr cfg = openLocalConfig(repo.get());
+	QStringList internalBranches;
+	{
+		git_branch_iterator* rawIter = nullptr;
+		if (git_branch_iterator_new(&rawIter, repo.get(), GIT_BRANCH_LOCAL) == 0)
+		{
+			GitBranchIterPtr iter(rawIter);
+			git_reference* rawRef = nullptr;
+			git_branch_t type = GIT_BRANCH_LOCAL;
+			while (git_branch_next(&rawRef, &type, iter.get()) == 0)
+			{
+				GitRefPtr ref(rawRef);
+				const char* name = nullptr;
+				if (git_branch_name(&name, ref.get()) == 0 && name)
+				{
+					internalBranches.append(QString::fromUtf8(name));
+				}
+				rawRef = nullptr;
+			}
+		}
+	}
+	internalBranches.sort();
+
+	auto readDisplayNameFromRepo = [&](const QString& branch, const ParsedVersionMeta* tipMeta) -> QString {
+		if (cfg)
+		{
+			const QByteArray keyUtf8 = QStringLiteral("mxm.variation.%1.name")
+				.arg(sanitizeConfigKeySegment(branch)).toUtf8();
+			GitBufGuard buf;
+			if (git_config_get_string_buf(&buf.buf, cfg.get(), keyUtf8.constData()) == 0 && buf.buf.ptr)
+			{
+				const QString stored = QString::fromUtf8(buf.buf.ptr, static_cast<qsizetype>(buf.buf.size)).trimmed();
+				if (!stored.isEmpty())
+				{
+					return stored;
+				}
+			}
+		}
+		if (tipMeta && tipMeta->valid && !tipMeta->variationName.isEmpty())
+		{
+			return tipMeta->variationName;
+		}
+		return friendlyVariationFromBranch(branch);
+	};
+
+	summary.currentVersionNumber = 1;
+	for (const QString& branch : internalBranches)
+	{
+		const bool isActive = (branch == activeBranch);
+		std::optional<ParsedVersionMeta> tipMeta;
+		if (isActive || !cfg)
+		{
+			GitCommitPtr tip = lookupBranchTipCommit(repo.get(), branch);
+			if (tip)
+			{
+				const auto metaBytes = readBlobFromCommit(repo.get(), tip.get(), kVersionMetaFileName);
+				if (metaBytes.has_value())
+				{
+					tipMeta = parseVersionMetaJson(*metaBytes);
+				}
+			}
+		}
+
+		const QString displayName = readDisplayNameFromRepo(branch, tipMeta ? &(*tipMeta) : nullptr);
+		summary.remixNames.append(displayName);
+		if (isActive)
+		{
+			summary.activeRemixName = displayName;
+			if (tipMeta && tipMeta->valid && tipMeta->versionNumber >= 1)
+			{
+				summary.currentVersionNumber = tipMeta->versionNumber;
+			}
+		}
+	}
+
+	if (summary.activeRemixName.isEmpty())
+	{
+		summary.activeRemixName = readDisplayNameFromRepo(activeBranch, nullptr);
+	}
+	summary.initialized = true;
+	return summary;
+}
+
+std::optional<QByteArray> ProjectHistoryService::readSavedProjectXmlForCurrentBranch(QString* errorOut) const
+{
+	if (!m_initialized)
+	{
+		if (errorOut)
+		{
+			*errorOut = QStringLiteral("Project History has not been enabled for this project yet.");
+		}
+		return std::nullopt;
+	}
+
+	QString diag;
+	GitRepoPtr repo = openRepo(m_repoPath, &diag);
+	if (!repo)
+	{
+		m_lastDeveloperDiagnostic = diag;
+		if (errorOut)
+		{
+			*errorOut = translateBackendError(QStringLiteral("load remix"), diag);
+		}
+		return std::nullopt;
+	}
+
+	QString branch;
+	{
+		git_reference* rawHead = nullptr;
+		if (git_repository_head(&rawHead, repo.get()) == 0)
+		{
+			GitRefPtr head(rawHead);
+			if (git_repository_head_detached(repo.get()) != 1)
+			{
+				const char* shorthand = git_reference_shorthand(head.get());
+				if (shorthand)
+				{
+					branch = QString::fromUtf8(shorthand);
+				}
+			}
+		}
+	}
+	if (branch.isEmpty())
+	{
+		branch = QString::fromLatin1(kMainBranch);
+	}
+
+	GitCommitPtr tip = lookupBranchTipCommit(repo.get(), branch);
+	if (!tip)
+	{
+		m_lastDeveloperDiagnostic = QStringLiteral("Could not resolve tip for branch '%1'").arg(branch);
+		if (errorOut)
+		{
+			*errorOut = QStringLiteral("Could not load saved project data for the active remix.");
+		}
+		return std::nullopt;
+	}
+
+	const auto xml = readBlobFromCommit(repo.get(), tip.get(), kProjectFileName);
+	if (!xml.has_value())
+	{
+		m_lastDeveloperDiagnostic = QStringLiteral("Missing %1 at tip of branch '%2'")
+			.arg(QLatin1String(kProjectFileName), branch);
+		if (errorOut)
+		{
+			*errorOut = QStringLiteral("Could not load saved project data for the active remix.");
+		}
+		return std::nullopt;
+	}
+	return xml;
 }
 
 QString ProjectHistoryService::lastDeveloperDiagnostic() const
