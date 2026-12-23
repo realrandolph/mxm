@@ -74,6 +74,7 @@ set(MXM_SRCS
 	core/ProjectPackageService.cpp
 	core/ProjectRenderer.cpp
 	core/ProjectSchema.cpp
+	core/ProjectSessionController.cpp
 	core/ProjectVersion.cpp
 	core/ProjectWorkingState.cpp
 	core/RemotePlugin.cpp
