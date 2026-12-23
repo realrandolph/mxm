@@ -1126,21 +1126,26 @@ std::map<QString, QString> extractMixerChannelMap(const QDomDocument& doc)
 	return channels;
 }
 
-QString formatDeltaTag(int add, int del)
+QString formatDeltaTag(int add, int mod, int del)
 {
-	if (add > 0 && del > 0)
-	{
-		return QStringLiteral("(+%1 -%2)").arg(add).arg(del);
-	}
+	QStringList parts;
 	if (add > 0)
 	{
-		return QStringLiteral("(+%1)").arg(add);
+		parts.append(QStringLiteral("+%1").arg(add));
+	}
+	if (mod > 0)
+	{
+		parts.append(QStringLiteral("~%1").arg(mod));
 	}
 	if (del > 0)
 	{
-		return QStringLiteral("(-%1)").arg(del);
+		parts.append(QStringLiteral("-%1").arg(del));
 	}
-	return {};
+	if (parts.isEmpty())
+	{
+		return {};
+	}
+	return QStringLiteral("(%1)").arg(parts.join(QLatin1Char(' ')));
 }
 
 } // namespace
@@ -2441,9 +2446,8 @@ NetChangeSummary ProjectWorkingState::computeNetChangesBetween(const QByteArray&
 		if (baselineXml != workingXml)
 		{
 			summary.differsFromSaved = true;
-			summary.additions = 1;
-			summary.deletions = 1;
-			summary.highlights.push_back(tr("Project content differs from the last saved file (+1 -1)."));
+			summary.modifications = 1;
+			summary.highlights.push_back(tr("Project content differs from the last saved file (~1)."));
 		}
 		return summary;
 	}
@@ -2459,6 +2463,7 @@ NetChangeSummary ProjectWorkingState::computeNetChangesBetween(const QByteArray&
 	{
 		summary.differsFromSaved = false;
 		summary.additions = 0;
+		summary.modifications = 0;
 		summary.deletions = 0;
 		return summary;
 	}
@@ -2483,9 +2488,8 @@ NetChangeSummary ProjectWorkingState::computeNetChangesBetween(const QByteArray&
 	}
 	if (summary.tempoOrTimeSigChanged)
 	{
-		summary.additions += 1;
-		summary.deletions += 1;
-		summary.highlights.push_back(tr("Tempo or time signature changed (+1 -1)."));
+		summary.modifications += 1;
+		summary.highlights.push_back(tr("Tempo or time signature changed (~1)."));
 	}
 
 	// Track comparison.
@@ -2502,8 +2506,7 @@ NetChangeSummary ProjectWorkingState::computeNetChangesBetween(const QByteArray&
 		else if (it->second != xml)
 		{
 			++summary.tracksModified;
-			summary.additions += 1;
-			summary.deletions += 1;
+			summary.modifications += 1;
 		}
 	}
 	for (const auto& [key, xml] : baseTracks)
@@ -2525,7 +2528,7 @@ NetChangeSummary ProjectWorkingState::computeNetChangesBetween(const QByteArray&
 	}
 	if (summary.tracksModified > 0)
 	{
-		summary.highlights.push_back(tr("%1 track(s) modified (+%1 -%1).").arg(summary.tracksModified));
+		summary.highlights.push_back(tr("%1 track(s) modified (~%1).").arg(summary.tracksModified));
 	}
 
 	// Clip count comparison.
@@ -2556,11 +2559,11 @@ NetChangeSummary ProjectWorkingState::computeNetChangesBetween(const QByteArray&
 	if (summary.clipsAdded > 0 || summary.clipsRemoved > 0)
 	{
 		summary.highlights.push_back(tr("Clips changed %1.")
-			.arg(formatDeltaTag(summary.clipsAdded, summary.clipsRemoved)));
+			.arg(formatDeltaTag(summary.clipsAdded, 0, summary.clipsRemoved)));
 	}
 
 	// Note-level comparison (multiset diff of <note> elements so adding two
-	// step notes in Pattern Editor reports +2 -0 instead of double-counting
+	// step notes in Pattern Editor reports +2 instead of double-counting
 	// enclosing tracks as modified).
 	const auto baseNotes = extractNoteCounts(baseDoc);
 	const auto workNotes = extractNoteCounts(workDoc);
@@ -2589,7 +2592,7 @@ NetChangeSummary ProjectWorkingState::computeNetChangesBetween(const QByteArray&
 	if (notesAdded > 0 || notesRemoved > 0)
 	{
 		summary.highlights.push_back(tr("Notes changed %1.")
-			.arg(formatDeltaTag(notesAdded, notesRemoved)));
+			.arg(formatDeltaTag(notesAdded, 0, notesRemoved)));
 	}
 
 	// Mixer comparison.
@@ -2607,10 +2610,8 @@ NetChangeSummary ProjectWorkingState::computeNetChangesBetween(const QByteArray&
 		else if (it->second != xml)
 		{
 			++summary.mixerChanges;
-			++summary.mixerAdded;
-			++summary.mixerRemoved;
-			summary.additions += 1;
-			summary.deletions += 1;
+			++summary.mixerModified;
+			summary.modifications += 1;
 		}
 	}
 	for (const auto& [num, xml] : baseChannels)
@@ -2629,15 +2630,13 @@ NetChangeSummary ProjectWorkingState::computeNetChangesBetween(const QByteArray&
 		&& summary.mixerChanges == 0)
 	{
 		summary.mixerChanges = 1;
-		summary.mixerAdded = 1;
-		summary.mixerRemoved = 1;
-		summary.additions += 1;
-		summary.deletions += 1;
+		summary.mixerModified = 1;
+		summary.modifications += 1;
 	}
-	if (summary.mixerAdded > 0 || summary.mixerRemoved > 0)
+	if (summary.mixerAdded > 0 || summary.mixerModified > 0 || summary.mixerRemoved > 0)
 	{
 		summary.highlights.push_back(tr("Mixer routing or levels changed %1.")
-			.arg(formatDeltaTag(summary.mixerAdded, summary.mixerRemoved)));
+			.arg(formatDeltaTag(summary.mixerAdded, summary.mixerModified, summary.mixerRemoved)));
 	}
 
 	// Opaque plugin state comparison.
@@ -2646,24 +2645,21 @@ NetChangeSummary ProjectWorkingState::computeNetChangesBetween(const QByteArray&
 	if (baseOpaque != workOpaque || !opaqueSummary.isEmpty())
 	{
 		summary.opaquePluginChanges = true;
-		summary.additions += 1;
-		summary.deletions += 1;
+		summary.modifications += 1;
 		summary.highlights.push_back(opaqueSummary.isEmpty()
-			? tr("Internal plugin state changed (+1 -1).")
-			: tr("Internal plugin state changed (+1 -1): %1").arg(opaqueSummary));
+			? tr("Internal plugin state changed (~1).")
+			: tr("Internal plugin state changed (~1): %1").arg(opaqueSummary));
 	}
 
-	if (summary.additions == 0 && summary.deletions == 0)
+	if (summary.additions == 0 && summary.modifications == 0 && summary.deletions == 0)
 	{
-		summary.additions = 1;
-		summary.deletions = 1;
+		summary.modifications = 1;
 	}
 
 	if (summary.highlights.isEmpty())
 	{
-		summary.highlights.push_back(tr("Project metadata or settings changed (+%1 -%2).")
-			.arg(summary.additions)
-			.arg(summary.deletions));
+		summary.highlights.push_back(tr("Project metadata or settings changed %1.")
+			.arg(formatDeltaTag(summary.additions, summary.modifications, summary.deletions)));
 	}
 	return summary;
 }

@@ -102,6 +102,7 @@ struct NetChangeSummary
 {
 	bool differsFromSaved = false;
 	int additions = 0;
+	int modifications = 0;
 	int deletions = 0;
 	int tracksAdded = 0;
 	int tracksRemoved = 0;
@@ -111,6 +112,7 @@ struct NetChangeSummary
 	int clipsRemoved = 0;
 	int mixerChanges = 0;
 	int mixerAdded = 0;
+	int mixerModified = 0;
 	int mixerRemoved = 0;
 	bool tempoOrTimeSigChanged = false;
 	bool opaquePluginChanges = false;

@@ -42,12 +42,16 @@ namespace
 
 constexpr int kIsNewRemixRole = Qt::UserRole + 1;
 
-QString formatChangeCounts(int additions, int deletions)
+QString formatChangeCounts(int additions, int modifications, int deletions)
 {
 	QStringList parts;
 	if (additions > 0)
 	{
 		parts.append(QStringLiteral("+%1").arg(additions));
+	}
+	if (modifications > 0)
+	{
+		parts.append(QStringLiteral("~%1").arg(modifications));
 	}
 	if (deletions > 0)
 	{
@@ -153,6 +157,16 @@ ProjectContextToolbarWidget::ProjectContextToolbarWidget(QWidget* parent)
 	m_additionsLabel->setVisible(false);
 	buttonLayout->addWidget(m_additionsLabel, 0, Qt::AlignVCenter);
 
+	m_modificationsLabel = new QLabel(m_versionButton);
+	m_modificationsLabel->setFont(monoFont);
+	m_modificationsLabel->setAlignment(Qt::AlignVCenter | Qt::AlignLeft);
+	m_modificationsLabel->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+	m_modificationsLabel->setStyleSheet(QStringLiteral(
+		"color: %1; background: transparent; border: none; padding: 0px; margin: 0px;")
+		.arg(theme::cssColor(theme::semanticColor(theme::SemanticState::Warning))));
+	m_modificationsLabel->setVisible(false);
+	buttonLayout->addWidget(m_modificationsLabel, 0, Qt::AlignVCenter);
+
 	m_deletionsLabel = new QLabel(m_versionButton);
 	m_deletionsLabel->setFont(monoFont);
 	m_deletionsLabel->setAlignment(Qt::AlignVCenter | Qt::AlignLeft);
@@ -211,9 +225,10 @@ void ProjectContextToolbarWidget::updateContext(bool hasProject,
 	m_remixCombo->blockSignals(false);
 
 	const int additions = netChanges.additions > 0 ? netChanges.additions : 0;
+	const int modifications = netChanges.modifications > 0 ? netChanges.modifications : 0;
 	const int deletions = netChanges.deletions > 0 ? netChanges.deletions : 0;
-	const bool hasCounters = (additions > 0 || deletions > 0);
-	const QString countsText = formatChangeCounts(additions, deletions);
+	const bool hasCounters = (additions > 0 || modifications > 0 || deletions > 0);
+	const QString countsText = formatChangeCounts(additions, modifications, deletions);
 
 	QString versionText;
 	QString tooltip;
@@ -291,6 +306,17 @@ void ProjectContextToolbarWidget::updateContext(bool hasProject,
 	{
 		m_additionsLabel->clear();
 		m_additionsLabel->setVisible(false);
+	}
+
+	if (modifications > 0)
+	{
+		m_modificationsLabel->setText(QStringLiteral("~%1").arg(modifications));
+		m_modificationsLabel->setVisible(true);
+	}
+	else
+	{
+		m_modificationsLabel->clear();
+		m_modificationsLabel->setVisible(false);
 	}
 
 	if (deletions > 0)

@@ -69,6 +69,7 @@ private:
 	QPushButton* m_versionButton = nullptr;
 	QLabel* m_versionLabel = nullptr;
 	QLabel* m_additionsLabel = nullptr;
+	QLabel* m_modificationsLabel = nullptr;
 	QLabel* m_deletionsLabel = nullptr;
 	QString m_activeRemix;
 	bool m_hasProject = false;

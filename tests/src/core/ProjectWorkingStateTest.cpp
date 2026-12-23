@@ -295,6 +295,7 @@ private slots:
 		QVERIFY(summary.tracksAdded >= 1);
 		QVERIFY(summary.tracksRemoved >= 1);
 		QVERIFY(summary.additions >= 1);
+		QVERIFY(summary.modifications >= 2);
 		QVERIFY(summary.deletions >= 1);
 		QVERIFY(summary.opaquePluginChanges);
 
@@ -304,6 +305,7 @@ private slots:
 		const auto undoneSummary = ws.computeNetChanges();
 		QVERIFY(!undoneSummary.differsFromSaved);
 		QCOMPARE(undoneSummary.additions, 0);
+		QCOMPARE(undoneSummary.modifications, 0);
 		QCOMPARE(undoneSummary.deletions, 0);
 
 		// Transient GUI layout elements and root creator* attributes produce zero phantom diffs.
@@ -321,6 +323,7 @@ private slots:
 		const auto guiOnlySummary = ws.computeNetChanges();
 		QVERIFY(!guiOnlySummary.differsFromSaved);
 		QCOMPARE(guiOnlySummary.additions, 0);
+		QCOMPARE(guiOnlySummary.modifications, 0);
 		QCOMPARE(guiOnlySummary.deletions, 0);
 
 		// Ephemeral store paths for brand-new unsaved projects are unique.
@@ -410,6 +413,7 @@ private slots:
 		const auto afterRevert = ws.computeNetChanges();
 		QVERIFY(!afterRevert.differsFromSaved);
 		QCOMPARE(afterRevert.additions, 0);
+		QCOMPARE(afterRevert.modifications, 0);
 		QCOMPARE(afterRevert.deletions, 0);
 
 		// resetToBaseline clears pending edits and guarantees zero phantom diff immediately.
@@ -420,6 +424,7 @@ private slots:
 		const auto afterReset = ws.computeNetChanges();
 		QVERIFY(!afterReset.differsFromSaved);
 		QCOMPARE(afterReset.additions, 0);
+		QCOMPARE(afterReset.modifications, 0);
 		QCOMPARE(afterReset.deletions, 0);
 
 		// Import legacy recover.mmp without deleting it.
@@ -600,16 +605,22 @@ private slots:
 		const auto summary = spy.last().at(0).value<mxm::NetChangeSummary>();
 		QVERIFY(summary.differsFromSaved);
 		QVERIFY(summary.tempoOrTimeSigChanged);
-		QCOMPARE(summary.mixerAdded, 1);
-		QCOMPARE(summary.mixerRemoved, 1);
+		QCOMPARE(summary.mixerAdded, 0);
+		QCOMPARE(summary.mixerModified, 1);
+		QCOMPARE(summary.mixerRemoved, 0);
+		QCOMPARE(summary.additions, 2);
+		QCOMPARE(summary.modifications, 2);
+		QCOMPARE(summary.deletions, 0);
 		QVERIFY(!summary.highlights.isEmpty());
 		const QString joined = summary.highlights.join(QLatin1Char('\n'));
-		QVERIFY2(joined.contains(QStringLiteral("(+1 -1)")), qPrintable(joined));
+		QVERIFY2(joined.contains(QStringLiteral("(~1)")), qPrintable(joined));
 		QVERIFY2(joined.contains(QStringLiteral("(+2)")), qPrintable(joined));
 
 		for (const QString& line : summary.highlights)
 		{
-			QVERIFY2(line.contains(QStringLiteral("(+")) || line.contains(QStringLiteral("(-")),
+			QVERIFY2(line.contains(QStringLiteral("(+"))
+					|| line.contains(QStringLiteral("(~"))
+					|| line.contains(QStringLiteral("(-")),
 				qPrintable(line));
 		}
 
@@ -987,7 +998,7 @@ private slots:
 			"  </song>\n"
 			"</lmms-project>\n";
 
-		// 1. Changing only an opaque <state> blob inside a <track> must report +1 -1 (NOT +2 -2).
+		// 1. Changing only an opaque <state> blob inside a <track> must report ~1 (NOT double-counted).
 		const QByteArray opaqueChangedXml =
 			"<?xml version=\"1.0\"?>\n"
 			"<lmms-project version=\"31\" type=\"song\" creator=\"MXM\">\n"
@@ -1016,10 +1027,32 @@ private slots:
 		QVERIFY(opaqueDiff.differsFromSaved);
 		QVERIFY(opaqueDiff.opaquePluginChanges);
 		QCOMPARE(opaqueDiff.tracksModified, 0);
-		QCOMPARE(opaqueDiff.additions, 1);
-		QCOMPARE(opaqueDiff.deletions, 1);
+		QCOMPARE(opaqueDiff.additions, 0);
+		QCOMPARE(opaqueDiff.modifications, 1);
+		QCOMPARE(opaqueDiff.deletions, 0);
 
-		// 2. Adding 2 notes to an existing track reports additions == 2, deletions == 0.
+		// 1b. Changing only tempo/BPM reports additions == 0, modifications == 1, deletions == 0.
+		QByteArray bpmChangedXml = baseXml;
+		bpmChangedXml.replace("bpm=\"120\"", "bpm=\"132\"");
+		const auto bpmDiff = mxm::ProjectWorkingState::computeNetChangesBetween(baseXml, bpmChangedXml);
+		QVERIFY(bpmDiff.differsFromSaved);
+		QVERIFY(bpmDiff.tempoOrTimeSigChanged);
+		QCOMPARE(bpmDiff.additions, 0);
+		QCOMPARE(bpmDiff.modifications, 1);
+		QCOMPARE(bpmDiff.deletions, 0);
+
+		// 1c. Changing only HRTF reports additions == 0, modifications == 1, deletions == 0.
+		QByteArray hrtfOnlyXml = baseXml;
+		hrtfOnlyXml.replace("hrtf=\"0\"", "hrtf=\"1\"");
+		const auto hrtfOnlyDiff = mxm::ProjectWorkingState::computeNetChangesBetween(baseXml, hrtfOnlyXml);
+		QVERIFY(hrtfOnlyDiff.differsFromSaved);
+		QCOMPARE(hrtfOnlyDiff.mixerChanges, 1);
+		QCOMPARE(hrtfOnlyDiff.mixerModified, 1);
+		QCOMPARE(hrtfOnlyDiff.additions, 0);
+		QCOMPARE(hrtfOnlyDiff.modifications, 1);
+		QCOMPARE(hrtfOnlyDiff.deletions, 0);
+
+		// 2. Adding 2 notes to an existing track reports additions == 2, modifications == 0, deletions == 0.
 		const QByteArray twoNotesAddedXml =
 			"<?xml version=\"1.0\"?>\n"
 			"<lmms-project version=\"31\" type=\"song\" creator=\"MXM\">\n"
@@ -1050,9 +1083,10 @@ private slots:
 		const auto notesDiff = mxm::ProjectWorkingState::computeNetChangesBetween(baseXml, twoNotesAddedXml);
 		QVERIFY(notesDiff.differsFromSaved);
 		QCOMPARE(notesDiff.additions, 2);
+		QCOMPARE(notesDiff.modifications, 0);
 		QCOMPARE(notesDiff.deletions, 0);
 
-		// 3. Removing 1 empty track reports additions == 0, deletions == 1.
+		// 3. Removing 1 empty track reports additions == 0, modifications == 0, deletions == 1.
 		const QByteArray trackRemovedXml =
 			"<?xml version=\"1.0\"?>\n"
 			"<lmms-project version=\"31\" type=\"song\" creator=\"MXM\">\n"
@@ -1077,6 +1111,7 @@ private slots:
 		const auto removedDiff = mxm::ProjectWorkingState::computeNetChangesBetween(baseXml, trackRemovedXml);
 		QVERIFY(removedDiff.differsFromSaved);
 		QCOMPARE(removedDiff.additions, 0);
+		QCOMPARE(removedDiff.modifications, 0);
 		QCOMPARE(removedDiff.deletions, 1);
 	}
 };

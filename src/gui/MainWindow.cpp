@@ -525,11 +525,11 @@ void MainWindow::finalize()
 	QAction* revertAction = addAction(
 		project_menu,
 		"restore",
-		tr("&Revert Unsaved Changes..."),
+		tr("&Discard Changes..."),
 		&MainWindow::onRevertToSavedProject);
 	revertAction->setToolTip(tr("Discard unsaved working changes and reload the last saved project file."));
 	revertAction->setStatusTip(tr("Discard unsaved working changes and reload the last saved project file."));
-	revertAction->setProperty("accessibleName", tr("Revert Unsaved Changes"));
+	revertAction->setProperty("accessibleName", tr("Discard Changes"));
 	QAction* portabilityAction = addAction(
 		project_menu,
 		"project_save",
@@ -2608,35 +2608,67 @@ void MainWindow::onRevertToSavedProject()
 	if (projectPath.isEmpty() || !QFileInfo::exists(projectPath))
 	{
 		QMessageBox::information(this,
-			tr("Revert Unsaved Changes"),
-			tr("This project has not been saved to a file yet, so there is no saved version to revert to."));
+			tr("Discard Changes"),
+			tr("This project has not been saved to a file yet, so there is no saved version to reload."));
 		return;
 	}
 
 	const auto answer = QMessageBox::warning(
 		this,
-		tr("Revert Unsaved Changes?"),
+		tr("Discard Changes?"),
 		tr("This will discard all unsaved working changes and reload \"%1\".\n\n"
 		   "Recorded audio files remain on disk, and saved versions in Project History are not deleted.\n\n"
-		   "Do you want to revert unsaved changes?")
+		   "Do you want to discard unsaved changes?")
 			.arg(QFileInfo(projectPath).fileName()),
-		QMessageBox::Yes | QMessageBox::Cancel,
+		QMessageBox::Discard | QMessageBox::Cancel,
 		QMessageBox::Cancel);
 
-	if (answer != QMessageBox::Yes)
+	if (answer != QMessageBox::Discard)
 	{
 		return;
+	}
+
+	QByteArray baselineXml;
+	QFile savedFile(projectPath);
+	if (savedFile.open(QIODevice::ReadOnly))
+	{
+		baselineXml = savedFile.readAll();
+		savedFile.close();
+		if (projectPath.endsWith(QStringLiteral(".mmpz"), Qt::CaseInsensitive))
+		{
+			const QByteArray decompressed = qUncompress(baselineXml);
+			if (!decompressed.isEmpty()) { baselineXml = decompressed; }
+		}
 	}
 
 	m_contextRefreshTimer.stop();
 	song->stop();
 	setCursor(Qt::WaitCursor);
+	m_suppressProjectLoadedSync = true;
 	song->loadProject(projectPath);
+	m_suppressProjectLoadedSync = false;
 	m_contextRefreshTimer.stop();
 	setCursor(Qt::ArrowCursor);
+
+	if (m_workingState && m_workingState->isOpen() && !baselineXml.isEmpty())
+	{
+		const QFileInfo info(projectPath);
+		m_workingState->resetToBaseline(
+			baselineXml,
+			info.absoluteFilePath(),
+			info.exists() ? info.lastModified().toMSecsSinceEpoch() : 0);
+		m_workingState->flush();
+	}
+
 	clearWorkingEntityDirty();
-	resetWindowTitle();
+	m_cachedNetChanges = NetChangeSummary{};
+	refreshHistoryMetadataCache();
 	refreshProjectContextToolbar(false);
+	resetWindowTitle();
+	if (m_historyDialog && m_historyDialog->isVisible())
+	{
+		m_historyDialog->refresh();
+	}
 }
 
 void MainWindow::onImportProject()
