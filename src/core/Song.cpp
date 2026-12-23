@@ -26,13 +26,16 @@
 #include <QTextStream>
 #include <QCoreApplication>
 #include <QDebug>
+#include <QDomDocument>
 #include <QFile>
 #include <QMessageBox>
 #include <QThread>
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 
+#include "AutomationClip.h"
 #include "AutomationTrack.h"
 #include "AutomationEditor.h"
 #include "AudioEngine.h"
@@ -40,6 +43,7 @@
 #include "ControllerRackView.h"
 #include "ControllerConnection.h"
 #include "EnvelopeAndLfoParameters.h"
+#include "Instrument.h"
 #include "Mixer.h"
 #include "MixerView.h"
 #include "GuiApplication.h"
@@ -52,6 +56,7 @@
 #include "PatternStore.h"
 #include "PatternTrack.h"
 #include "PianoRoll.h"
+#include "PluginBusRouting.h"
 #include "ProjectJournal.h"
 #include "ProjectNotes.h"
 #include "Scale.h"
@@ -1796,4 +1801,901 @@ void Song::setKeymap(unsigned int index, std::shared_ptr<Keymap> newMap)
 	emit keymapListChanged(index);
 	Engine::audioEngine()->doneChangeInModel();
 }
+
+namespace
+{
+
+// Standard ISO C++20 explicit-instantiation accessor to invoke private
+// Song::setModified(bool) without modifying Song.h (zero ABI changes).
+// Can be removed once revertProjectInPlace moves onto Song directly.
+template <void (Song::*MemFn)(bool)>
+struct SongSetModifiedTag
+{
+	friend void invokeSongSetModified(Song* song, bool value)
+	{
+		(song->*MemFn)(value);
+	}
+};
+
+void invokeSongSetModified(Song* song, bool value);
+template struct SongSetModifiedTag<&Song::setModified>;
+
+class ScopedJournallingDisabled
+{
+public:
+	explicit ScopedJournallingDisabled(ProjectJournal* journal)
+		: m_journal(journal)
+		, m_previous(journal ? journal->isJournalling() : false)
+	{
+		if (m_journal)
+		{
+			m_journal->setJournalling(false);
+		}
+	}
+
+	~ScopedJournallingDisabled()
+	{
+		if (m_journal)
+		{
+			m_journal->setJournalling(m_previous);
+		}
+	}
+
+	ScopedJournallingDisabled(const ScopedJournallingDisabled&) = delete;
+	ScopedJournallingDisabled& operator=(const ScopedJournallingDisabled&) = delete;
+
+private:
+	ProjectJournal* m_journal;
+	bool m_previous;
+};
+
+bool isTransientGuiNodeName(const QString& name)
+{
+	return name == QLatin1String("ControllerRackView")
+		|| name == QLatin1String("pianoroll")
+		|| name == QLatin1String("automationeditor");
+}
+
+bool isTransientGuiAttr(const QString& tagName, const QString& attrName, const QString& attrValue)
+{
+	if (attrName.startsWith(QLatin1String("creator")))
+	{
+		return true;
+	}
+	if (attrName == QLatin1String("metadata") && attrValue == QLatin1String("1"))
+	{
+		return true;
+	}
+	if (tagName == QLatin1String("mixer")
+		|| tagName == QLatin1String("trackcontainer")
+		|| tagName == QLatin1String("patternstore")
+		|| tagName == QLatin1String("projectnotes")
+		|| tagName == QLatin1String("timeline"))
+	{
+		if (attrName == QLatin1String("visible")
+			|| attrName == QLatin1String("x")
+			|| attrName == QLatin1String("y")
+			|| attrName == QLatin1String("width")
+			|| attrName == QLatin1String("height")
+			|| attrName == QLatin1String("maximized")
+			|| attrName == QLatin1String("minimized"))
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+bool isClipNodeName(const QString& name)
+{
+	return name == QLatin1String("midiclip")
+		|| name == QLatin1String("sampleclip")
+		|| name == QLatin1String("patternclip")
+		|| name == QLatin1String("automationclip");
+}
+
+bool isMetadataChild(const QDomElement& el)
+{
+	return el.attribute(QStringLiteral("metadata")).toInt() != 0;
+}
+
+void appendCanonicalElement(const QDomElement& el, QString& out, bool skipDirectClips = false)
+{
+	if (el.isNull())
+	{
+		return;
+	}
+	const QString tag = el.tagName();
+	out.append(QLatin1Char('<'));
+	out.append(tag);
+
+	const QDomNamedNodeMap attrs = el.attributes();
+	std::map<QString, QString> sortedAttrs;
+	for (int i = 0; i < attrs.count(); ++i)
+	{
+		const QDomAttr attr = attrs.item(i).toAttr();
+		if (attr.isNull())
+		{
+			continue;
+		}
+		if (isTransientGuiAttr(tag, attr.name(), attr.value()))
+		{
+			continue;
+		}
+		sortedAttrs.emplace(attr.name(), attr.value());
+	}
+	for (const auto& [k, v] : sortedAttrs)
+	{
+		out.append(QLatin1Char(' '));
+		out.append(k);
+		out.append(QLatin1String("=\""));
+		out.append(v.toHtmlEscaped());
+		out.append(QLatin1Char('"'));
+	}
+	out.append(QLatin1Char('>'));
+
+	for (QDomNode child = el.firstChild(); !child.isNull(); child = child.nextSibling())
+	{
+		if (child.isElement())
+		{
+			const QDomElement childEl = child.toElement();
+			const QString childTag = childEl.tagName();
+			if (isTransientGuiNodeName(childTag) || isMetadataChild(childEl))
+			{
+				continue;
+			}
+			if (skipDirectClips && isClipNodeName(childTag))
+			{
+				continue;
+			}
+			appendCanonicalElement(childEl, out, false);
+		}
+		else if (child.isText() || child.isCDATASection())
+		{
+			const QString text = child.nodeValue().trimmed();
+			if (!text.isEmpty())
+			{
+				out.append(text.toHtmlEscaped());
+			}
+		}
+	}
+
+	out.append(QLatin1String("</"));
+	out.append(tag);
+	out.append(QLatin1Char('>'));
+}
+
+QString canonicalXml(const QDomElement& el)
+{
+	if (el.isNull())
+	{
+		return {};
+	}
+	QString out;
+	appendCanonicalElement(el, out, false);
+	return out;
+}
+
+QString canonicalTrackWithoutClips(const QDomElement& trackEl)
+{
+	if (trackEl.isNull())
+	{
+		return {};
+	}
+	QString out;
+	appendCanonicalElement(trackEl, out, true);
+	return out;
+}
+
+QString canonicalDirectClips(const QDomElement& trackEl)
+{
+	QString out;
+	for (QDomElement child = trackEl.firstChildElement(); !child.isNull();
+		child = child.nextSiblingElement())
+	{
+		if (isClipNodeName(child.tagName()) && !isMetadataChild(child))
+		{
+			appendCanonicalElement(child, out, false);
+		}
+	}
+	return out;
+}
+
+QString canonicalDirectSends(const QDomElement& channelEl)
+{
+	QString out;
+	for (QDomElement send = channelEl.firstChildElement(QStringLiteral("send"));
+		!send.isNull(); send = send.nextSiblingElement(QStringLiteral("send")))
+	{
+		appendCanonicalElement(send, out, false);
+	}
+	return out;
+}
+
+std::vector<QDomElement> directChildElements(const QDomElement& parent, const QString& tagName)
+{
+	std::vector<QDomElement> result;
+	for (QDomElement el = parent.firstChildElement(tagName); !el.isNull();
+		el = el.nextSiblingElement(tagName))
+	{
+		result.push_back(el);
+	}
+	return result;
+}
+
+QString readAttrOrChildValue(const QDomElement& parent, const QString& name)
+{
+	if (parent.hasAttribute(name))
+	{
+		return parent.attribute(name);
+	}
+	const QDomElement child = parent.firstChildElement(name);
+	if (!child.isNull())
+	{
+		if (child.hasAttribute(QStringLiteral("value")))
+		{
+			return child.attribute(QStringLiteral("value"));
+		}
+		return canonicalXml(child);
+	}
+	return {};
+}
+
+int readIntModelValue(const QDomElement& parent, const QString& name, int fallback)
+{
+	bool ok = false;
+	const QString raw = readAttrOrChildValue(parent, name);
+	const int val = raw.toInt(&ok);
+	return ok ? val : fallback;
+}
+
+bool readBoolModelValue(const QDomElement& parent, const QString& name, bool fallback)
+{
+	const QString raw = readAttrOrChildValue(parent, name);
+	if (raw.isEmpty())
+	{
+		return fallback;
+	}
+	return raw.toInt() != 0;
+}
+
+void appendPluginIdentityAttrs(const QDomElement& pluginEl, QString& out)
+{
+	static const QStringList kIdentityAttrs = {
+		QStringLiteral("plugin"),
+		QStringLiteral("path"),
+		QStringLiteral("uri"),
+		QStringLiteral("id"),
+		QStringLiteral("classid"),
+		QStringLiteral("cid"),
+		QStringLiteral("filename"),
+		QStringLiteral("src"),
+		QStringLiteral("name"),
+	};
+
+	out.append(pluginEl.tagName());
+	out.append(QLatin1Char(':'));
+	for (const QString& attr : kIdentityAttrs)
+	{
+		if (pluginEl.hasAttribute(attr))
+		{
+			out.append(attr);
+			out.append(QLatin1Char('='));
+			out.append(pluginEl.attribute(attr));
+			out.append(QLatin1Char(';'));
+		}
+	}
+	const QDomElement keyEl = pluginEl.firstChildElement(QStringLiteral("key"));
+	if (!keyEl.isNull())
+	{
+		out.append(canonicalXml(keyEl));
+	}
+}
+
+QString extractInstrumentIdentity(const QDomElement& trackEl)
+{
+	const QDomElement inner = trackEl.firstChildElement(QStringLiteral("instrumenttrack"));
+	if (inner.isNull())
+	{
+		return {};
+	}
+	const QDomElement inst = inner.firstChildElement(QStringLiteral("instrument"));
+	if (inst.isNull())
+	{
+		return {};
+	}
+	QString out;
+	out.append(inst.attribute(QStringLiteral("name")));
+	out.append(QLatin1Char('|'));
+	const QDomElement pluginEl = inst.firstChildElement();
+	if (!pluginEl.isNull())
+	{
+		appendPluginIdentityAttrs(pluginEl, out);
+	}
+	return out;
+}
+
+QString extractFxChainIdentity(const QDomElement& containerEl)
+{
+	const QDomElement fx = containerEl.firstChildElement(QStringLiteral("fxchain"));
+	if (fx.isNull())
+	{
+		return {};
+	}
+	QString out;
+	for (QDomElement effect = fx.firstChildElement(QStringLiteral("effect"));
+		!effect.isNull(); effect = effect.nextSiblingElement(QStringLiteral("effect")))
+	{
+		out.append(QStringLiteral("[effect:"));
+		out.append(effect.attribute(QStringLiteral("name")));
+		out.append(QLatin1Char('|'));
+		for (QDomElement child = effect.firstChildElement(); !child.isNull();
+			child = child.nextSiblingElement())
+		{
+			appendPluginIdentityAttrs(child, out);
+			out.append(QLatin1Char(','));
+		}
+		out.append(QLatin1Char(']'));
+	}
+	return out;
+}
+
+bool instrumentTrackNonPluginChildrenMatch(const QDomElement& baseInner, const QDomElement& workInner)
+{
+	static const QStringList kUnsupportedChildren = {
+		QStringLiteral("eldata"),
+		QStringLiteral("chordcreator"),
+		QStringLiteral("arpeggiator"),
+		QStringLiteral("midiport"),
+		QStringLiteral("microtuner"),
+		QStringLiteral("midicontrollers"),
+	};
+	for (const QString& tag : kUnsupportedChildren)
+	{
+		if (canonicalXml(baseInner.firstChildElement(tag))
+			!= canonicalXml(workInner.firstChildElement(tag)))
+		{
+			return false;
+		}
+	}
+	static const QStringList kUnsupportedAttrs = {
+		QStringLiteral("vol"),
+		QStringLiteral("pan"),
+		QStringLiteral("fxch"),
+		QStringLiteral("pitch"),
+		QStringLiteral("pitchrange"),
+		QStringLiteral("basenote"),
+		QStringLiteral("firstkey"),
+		QStringLiteral("lastkey"),
+		QStringLiteral("usemasterpitch"),
+		QStringLiteral("enablecc"),
+		QStringLiteral("surr_fb"),
+		QStringLiteral("surr_z"),
+		QStringLiteral("lfe_send"),
+		QStringLiteral("channel_layout"),
+	};
+	for (const QString& attr : kUnsupportedAttrs)
+	{
+		if (readAttrOrChildValue(baseInner, attr) != readAttrOrChildValue(workInner, attr))
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+void clearActiveEditorsForTrack(Track* track)
+{
+	if (!track || gui::getGUI() == nullptr)
+	{
+		return;
+	}
+	if (auto* pr = gui::getGUI()->pianoRoll())
+	{
+		if (const auto* clip = pr->currentMidiClip(); clip && clip->getTrack() == track)
+		{
+			pr->setCurrentMidiClip(nullptr);
+		}
+	}
+	if (auto* aew = gui::getGUI()->automationEditor(); aew && aew->m_editor)
+	{
+		if (const auto* clip = aew->m_editor->currentClip(); clip && clip->getTrack() == track)
+		{
+			aew->setCurrentClip(nullptr);
+		}
+	}
+}
+
+void restoreBasicTrackAttributes(Track* track, const QDomElement& baseTrack, const QDomElement& workTrack)
+{
+	if (baseTrack.hasAttribute(QStringLiteral("name")) != workTrack.hasAttribute(QStringLiteral("name"))
+		|| baseTrack.attribute(QStringLiteral("name")) != workTrack.attribute(QStringLiteral("name")))
+	{
+		const QString newName = baseTrack.hasAttribute(QStringLiteral("name"))
+			? baseTrack.attribute(QStringLiteral("name"))
+			: baseTrack.firstChildElement().attribute(QStringLiteral("name"));
+		track->setName(newName);
+	}
+	if (readAttrOrChildValue(baseTrack, QStringLiteral("muted"))
+		!= readAttrOrChildValue(workTrack, QStringLiteral("muted")))
+	{
+		track->setMuted(readBoolModelValue(baseTrack, QStringLiteral("muted"), track->isMuted()));
+	}
+	if (readAttrOrChildValue(baseTrack, QStringLiteral("solo"))
+		!= readAttrOrChildValue(workTrack, QStringLiteral("solo")))
+	{
+		track->setSolo(readBoolModelValue(baseTrack, QStringLiteral("solo"), track->isSolo()));
+	}
+	if (baseTrack.attribute(QStringLiteral("mutedBeforeSolo"), QStringLiteral("0"))
+		!= workTrack.attribute(QStringLiteral("mutedBeforeSolo"), QStringLiteral("0")))
+	{
+		track->setMutedBeforeSolo(
+			baseTrack.attribute(QStringLiteral("mutedBeforeSolo"), QStringLiteral("0")).toInt() != 0);
+	}
+	if (baseTrack.hasAttribute(QStringLiteral("color")) != workTrack.hasAttribute(QStringLiteral("color"))
+		|| baseTrack.attribute(QStringLiteral("color")) != workTrack.attribute(QStringLiteral("color")))
+	{
+		if (baseTrack.hasAttribute(QStringLiteral("color")))
+		{
+			track->setColor(QColor{baseTrack.attribute(QStringLiteral("color"))});
+		}
+		else
+		{
+			track->setColor(std::nullopt);
+		}
+	}
+	if (baseTrack.attribute(QStringLiteral("trackheight")) != workTrack.attribute(QStringLiteral("trackheight")))
+	{
+		const int storedHeight = baseTrack.attribute(QStringLiteral("trackheight")).toInt();
+		if (storedHeight >= MINIMAL_TRACK_HEIGHT)
+		{
+			track->setHeight(storedHeight);
+		}
+	}
+}
+
+bool restoreChannelSendsFromDom(Mixer* mixer, int num, const QDomElement& baseCh)
+{
+	MixerChannel* ch = mixer->mixerChannel(num);
+	if (!ch)
+	{
+		return false;
+	}
+	while (!ch->m_sends.empty())
+	{
+		mixer->deleteChannelSend(ch->m_sends.front());
+	}
+	for (QDomElement send = baseCh.firstChildElement(QStringLiteral("send"));
+		!send.isNull(); send = send.nextSiblingElement(QStringLiteral("send")))
+	{
+		const int sendTo = send.attribute(QStringLiteral("channel")).toInt();
+		if (sendTo < 0 || sendTo >= mixer->numChannels())
+		{
+			continue;
+		}
+		auto mapping = loadChannelMapping(send);
+		if (!mapping)
+		{
+			mapping = AudioChannelMapping{};
+		}
+		const auto mappingError = mapping->validationError(
+			ch->channelLayout().channels(),
+			mixer->mixerChannel(sendTo)->channelLayout().channels());
+		MixerRoute* route = mixer->createChannelSend(num, sendTo, 1.0f,
+			mappingError.isEmpty() ? *mapping : AudioChannelMapping{});
+		if (!route)
+		{
+			continue;
+		}
+		if (!mappingError.isEmpty())
+		{
+			return false;
+		}
+		route->amount()->loadSettings(send, QStringLiteral("amount"));
+	}
+	return true;
+}
+
+} // namespace
+
+bool revertProjectInPlace(const QByteArray& baselineXml,
+	const QByteArray& workingXml,
+	bool* didApplyChangesOut)
+{
+	if (didApplyChangesOut)
+	{
+		*didApplyChangesOut = false;
+	}
+	if (baselineXml.isEmpty() || workingXml.isEmpty())
+	{
+		return false;
+	}
+
+	Song* song = Engine::getSong();
+	Mixer* mixer = Engine::mixer();
+	if (!song || !mixer)
+	{
+		return false;
+	}
+
+	QDomDocument baseDoc;
+	QDomDocument workDoc;
+	if (!static_cast<bool>(baseDoc.setContent(baselineXml))
+		|| !static_cast<bool>(workDoc.setContent(workingXml)))
+	{
+		return false;
+	}
+
+	const QDomElement baseRoot = baseDoc.documentElement();
+	const QDomElement workRoot = workDoc.documentElement();
+	const QDomElement baseHead = baseRoot.firstChildElement(QStringLiteral("head"));
+	const QDomElement workHead = workRoot.firstChildElement(QStringLiteral("head"));
+	const QDomElement baseSong = baseRoot.firstChildElement(QStringLiteral("song"));
+	const QDomElement workSong = workRoot.firstChildElement(QStringLiteral("song"));
+	if (baseHead.isNull() || workHead.isNull() || baseSong.isNull() || workSong.isNull())
+	{
+		return false;
+	}
+
+	// Must have exactly one <trackcontainer> under <song> in both documents.
+	const auto baseContainers = directChildElements(baseSong, QStringLiteral("trackcontainer"));
+	const auto workContainers = directChildElements(workSong, QStringLiteral("trackcontainer"));
+	if (baseContainers.size() != 1 || workContainers.size() != 1)
+	{
+		return false;
+	}
+
+	// Fall back to full load if any non-track song-level section changed.
+	static const QStringList kStrictSongSections = {
+		QStringLiteral("controllers"),
+		QStringLiteral("scales"),
+		QStringLiteral("keymaps"),
+		QStringLiteral("projectnotes"),
+		QStringLiteral("timeline"),
+	};
+	for (const QString& section : kStrictSongSections)
+	{
+		if (canonicalXml(baseSong.firstChildElement(section))
+			!= canonicalXml(workSong.firstChildElement(section)))
+		{
+			return false;
+		}
+	}
+
+	// Validate <mixer> structure.
+	const QDomElement baseMixer = baseSong.firstChildElement(QStringLiteral("mixer"));
+	const QDomElement workMixer = workSong.firstChildElement(QStringLiteral("mixer"));
+	if (baseMixer.isNull() != workMixer.isNull())
+	{
+		return false;
+	}
+
+	std::vector<QDomElement> baseChannels;
+	std::vector<QDomElement> workChannels;
+	if (!baseMixer.isNull())
+	{
+		baseChannels = directChildElements(baseMixer, QStringLiteral("mixerchannel"));
+		workChannels = directChildElements(workMixer, QStringLiteral("mixerchannel"));
+		if (baseChannels.size() != workChannels.size())
+		{
+			return false;
+		}
+		for (std::size_t i = 0; i < baseChannels.size(); ++i)
+		{
+			const int baseNum = baseChannels[i].attribute(QStringLiteral("num")).toInt();
+			const int workNum = workChannels[i].attribute(QStringLiteral("num")).toInt();
+			if (baseNum != workNum || baseNum < 0 || baseNum >= mixer->numChannels())
+			{
+				return false;
+			}
+			if (extractFxChainIdentity(baseChannels[i]) != extractFxChainIdentity(workChannels[i]))
+			{
+				return false;
+			}
+		}
+	}
+
+	// Validate <track> structure and plugin identities.
+	const auto baseTracks = directChildElements(baseContainers[0], QStringLiteral("track"));
+	const auto workTracks = directChildElements(workContainers[0], QStringLiteral("track"));
+	const auto& liveTracks = song->tracks();
+	if (baseTracks.size() != workTracks.size()
+		|| baseTracks.size() != static_cast<std::size_t>(liveTracks.size()))
+	{
+		return false;
+	}
+
+	for (std::size_t i = 0; i < baseTracks.size(); ++i)
+	{
+		const QDomElement& bt = baseTracks[i];
+		const QDomElement& wt = workTracks[i];
+		if (bt.attribute(QStringLiteral("type")) != wt.attribute(QStringLiteral("type")))
+		{
+			return false;
+		}
+		const auto type = static_cast<Track::Type>(bt.attribute(QStringLiteral("type")).toInt());
+		if (liveTracks[i]->type() != type)
+		{
+			return false;
+		}
+		if (type == Track::Type::Instrument)
+		{
+			if (extractInstrumentIdentity(bt) != extractInstrumentIdentity(wt))
+			{
+				return false;
+			}
+			const QDomElement bInner = bt.firstChildElement(QStringLiteral("instrumenttrack"));
+			const QDomElement wInner = wt.firstChildElement(QStringLiteral("instrumenttrack"));
+			if (extractFxChainIdentity(bInner) != extractFxChainIdentity(wInner))
+			{
+				return false;
+			}
+			if (canonicalXml(bInner) != canonicalXml(wInner)
+				&& !instrumentTrackNonPluginChildrenMatch(bInner, wInner))
+			{
+				return false;
+			}
+		}
+		else if (type == Track::Type::Sample)
+		{
+			const QDomElement bInner = bt.firstChildElement(QStringLiteral("sampletrack"));
+			const QDomElement wInner = wt.firstChildElement(QStringLiteral("sampletrack"));
+			if (extractFxChainIdentity(bInner) != extractFxChainIdentity(wInner))
+			{
+				return false;
+			}
+			if (canonicalXml(bInner) != canonicalXml(wInner))
+			{
+				// Only allow clip/basic-attr changes on sample tracks for now;
+				// fall back cleanly if inner sampletrack settings differ.
+				return false;
+			}
+		}
+		else if (type == Track::Type::Pattern)
+		{
+			const QDomElement bInner = bt.firstChildElement(QStringLiteral("patterntrack"));
+			const QDomElement wInner = wt.firstChildElement(QStringLiteral("patterntrack"));
+			if (canonicalXml(bInner) != canonicalXml(wInner))
+			{
+				return false;
+			}
+		}
+	}
+
+	// All safety checks passed — apply only the changed entities in-place.
+	ScopedJournallingDisabled journalGuard(Engine::projectJournal());
+	bool didApply = false;
+	bool anyMixerChanged = false;
+	bool anyMixerGraphChanged = false;
+	bool anyAutomationClipTouched = false;
+
+	// 1. <head>
+	if (readAttrOrChildValue(baseHead, QStringLiteral("bpm"))
+		!= readAttrOrChildValue(workHead, QStringLiteral("bpm")))
+	{
+		song->tempoModel().loadSettings(baseHead, QStringLiteral("bpm"));
+		didApply = true;
+	}
+	if (baseHead.attribute(QStringLiteral("timesig_numerator"))
+			!= workHead.attribute(QStringLiteral("timesig_numerator"))
+		|| baseHead.attribute(QStringLiteral("timesig_denominator"))
+			!= workHead.attribute(QStringLiteral("timesig_denominator"))
+		|| canonicalXml(baseHead.firstChildElement(QStringLiteral("timesig")))
+			!= canonicalXml(workHead.firstChildElement(QStringLiteral("timesig"))))
+	{
+		song->getTimeSigModel().loadSettings(baseHead, QStringLiteral("timesig"));
+		didApply = true;
+	}
+	if (readAttrOrChildValue(baseHead, QStringLiteral("mastervol"))
+		!= readAttrOrChildValue(workHead, QStringLiteral("mastervol")))
+	{
+		song->setMasterVolume(readIntModelValue(baseHead, QStringLiteral("mastervol"), song->masterVolume()));
+		didApply = true;
+	}
+	if (readAttrOrChildValue(baseHead, QStringLiteral("masterpitch"))
+		!= readAttrOrChildValue(workHead, QStringLiteral("masterpitch")))
+	{
+		song->setMasterPitch(readIntModelValue(baseHead, QStringLiteral("masterpitch"), song->masterPitch()));
+		didApply = true;
+	}
+
+	// 2. <mixer> hrtf attribute (outside requestChangesGuard).
+	if (!baseMixer.isNull()
+		&& baseMixer.attribute(QStringLiteral("hrtf")) != workMixer.attribute(QStringLiteral("hrtf")))
+	{
+		if (Engine::audioEngine())
+		{
+			Engine::audioEngine()->setHrtfEnabled(baseMixer.attribute(QStringLiteral("hrtf")).toInt() != 0);
+		}
+		didApply = true;
+		anyMixerChanged = true;
+	}
+
+	// 3. <mixerchannel> — layouts first, then scalars/FX/sends.
+	if (!baseMixer.isNull())
+	{
+		std::vector<std::size_t> changedChannels;
+		for (std::size_t i = 0; i < baseChannels.size(); ++i)
+		{
+			if (canonicalXml(baseChannels[i]) != canonicalXml(workChannels[i]))
+			{
+				changedChannels.push_back(i);
+			}
+		}
+
+		for (std::size_t i : changedChannels)
+		{
+			const QDomElement& bc = baseChannels[i];
+			const QDomElement& wc = workChannels[i];
+			if (bc.attribute(QStringLiteral("channel_layout"))
+				!= wc.attribute(QStringLiteral("channel_layout")))
+			{
+				const int num = bc.attribute(QStringLiteral("num")).toInt();
+				MixerChannel* ch = mixer->mixerChannel(num);
+				const auto guard = Engine::audioEngine()->requestChangesGuard();
+				ch->setChannelLayout(AudioChannelLayout::fromString(
+					bc.attribute(QStringLiteral("channel_layout")), DEFAULT_CHANNELS));
+				anyMixerChanged = true;
+				anyMixerGraphChanged = true;
+				didApply = true;
+			}
+		}
+
+		for (std::size_t i : changedChannels)
+		{
+			const QDomElement& bc = baseChannels[i];
+			const QDomElement& wc = workChannels[i];
+			const int num = bc.attribute(QStringLiteral("num")).toInt();
+			MixerChannel* ch = mixer->mixerChannel(num);
+
+			if (readAttrOrChildValue(bc, QStringLiteral("volume"))
+				!= readAttrOrChildValue(wc, QStringLiteral("volume")))
+			{
+				ch->m_volumeModel.loadSettings(bc, QStringLiteral("volume"));
+			}
+			if (readAttrOrChildValue(bc, QStringLiteral("muted"))
+				!= readAttrOrChildValue(wc, QStringLiteral("muted")))
+			{
+				ch->m_muteModel.loadSettings(bc, QStringLiteral("muted"));
+			}
+			if (readAttrOrChildValue(bc, QStringLiteral("soloed"))
+				!= readAttrOrChildValue(wc, QStringLiteral("soloed")))
+			{
+				ch->m_soloModel.loadSettings(bc, QStringLiteral("soloed"));
+			}
+			if (bc.attribute(QStringLiteral("name")) != wc.attribute(QStringLiteral("name")))
+			{
+				ch->m_name = bc.attribute(QStringLiteral("name"));
+			}
+			if (bc.hasAttribute(QStringLiteral("color")) != wc.hasAttribute(QStringLiteral("color"))
+				|| bc.attribute(QStringLiteral("color")) != wc.attribute(QStringLiteral("color")))
+			{
+				ch->setColor(bc.hasAttribute(QStringLiteral("color"))
+					? std::optional<QColor>(QColor{bc.attribute(QStringLiteral("color"))})
+					: std::nullopt);
+			}
+
+			const QDomElement baseFx = bc.firstChildElement(ch->m_fxChain.nodeName());
+			const QDomElement workFx = wc.firstChildElement(ch->m_fxChain.nodeName());
+			if (canonicalXml(baseFx) != canonicalXml(workFx))
+			{
+				const auto guard = Engine::audioEngine()->requestChangesGuard();
+				ch->m_fxChain.restoreState(baseFx);
+				anyMixerGraphChanged = true;
+			}
+
+			if (canonicalDirectSends(bc) != canonicalDirectSends(wc))
+			{
+				const auto guard = Engine::audioEngine()->requestChangesGuard();
+				restoreChannelSendsFromDom(mixer, num, bc);
+				anyMixerGraphChanged = true;
+			}
+
+			anyMixerChanged = true;
+			didApply = true;
+		}
+
+		if (anyMixerGraphChanged)
+		{
+			mixer->refreshPluginBusRoutes();
+		}
+		if (anyMixerChanged)
+		{
+			emit mixer->dataChanged();
+			if (gui::getGUI() != nullptr && gui::getGUI()->mixerView() != nullptr)
+			{
+				gui::getGUI()->mixerView()->refreshDisplay();
+			}
+		}
+	}
+
+	// 4. <track> — revert only changed tracks without reloading unchanged plugins.
+	for (std::size_t i = 0; i < baseTracks.size(); ++i)
+	{
+		const QDomElement& bt = baseTracks[i];
+		const QDomElement& wt = workTracks[i];
+		if (canonicalXml(bt) == canonicalXml(wt))
+		{
+			continue;
+		}
+
+		Track* track = liveTracks[i];
+		const bool clipsDiffer = canonicalDirectClips(bt) != canonicalDirectClips(wt);
+		const bool nonClipDiffers = canonicalTrackWithoutClips(bt) != canonicalTrackWithoutClips(wt);
+
+		if (clipsDiffer)
+		{
+			clearActiveEditorsForTrack(track);
+			{
+				const auto guard = Engine::audioEngine()->requestChangesGuard();
+				track->deleteClips();
+			}
+			for (QDomElement clipEl = bt.firstChildElement(); !clipEl.isNull();
+				clipEl = clipEl.nextSiblingElement())
+			{
+				if (!isClipNodeName(clipEl.tagName()) || isMetadataChild(clipEl))
+				{
+					continue;
+				}
+				Clip* clip = track->createClip(TimePos(0));
+				clip->restoreState(clipEl);
+				if (clipEl.tagName() == QLatin1String("automationclip"))
+				{
+					anyAutomationClipTouched = true;
+				}
+			}
+			if (track->isAutomationTrack())
+			{
+				anyAutomationClipTouched = true;
+			}
+			didApply = true;
+		}
+
+		if (nonClipDiffers)
+		{
+			restoreBasicTrackAttributes(track, bt, wt);
+			if (track->type() == Track::Type::Instrument)
+			{
+				auto* instTrack = static_cast<InstrumentTrack*>(track);
+				const QDomElement bInner = bt.firstChildElement(QStringLiteral("instrumenttrack"));
+				const QDomElement wInner = wt.firstChildElement(QStringLiteral("instrumenttrack"));
+				const QDomElement bInst = bInner.firstChildElement(QStringLiteral("instrument"));
+				const QDomElement wInst = wInner.firstChildElement(QStringLiteral("instrument"));
+				if (canonicalXml(bInst) != canonicalXml(wInst)
+					&& instTrack->instrument() != nullptr
+					&& !bInst.firstChildElement().isNull())
+				{
+					instTrack->instrument()->restoreState(bInst.firstChildElement());
+				}
+
+				const QDomElement bFx = bInner.firstChildElement(
+					instTrack->audioBusHandle()->effects()->nodeName());
+				const QDomElement wFx = wInner.firstChildElement(
+					instTrack->audioBusHandle()->effects()->nodeName());
+				if (canonicalXml(bFx) != canonicalXml(wFx))
+				{
+					const auto guard = Engine::audioEngine()->requestChangesGuard();
+					instTrack->audioBusHandle()->effects()->restoreState(bFx);
+				}
+			}
+			didApply = true;
+		}
+	}
+
+	if (anyAutomationClipTouched)
+	{
+		AutomationClip::resolveAllIDs();
+	}
+
+	Engine::projectJournal()->clearJournal();
+	song->updateLength();
+	invokeSongSetModified(song, false);
+
+	if (didApplyChangesOut)
+	{
+		*didApplyChangesOut = didApply;
+	}
+	return true;
+}
+
 } // namespace mxm

@@ -114,6 +114,9 @@ namespace mxm
 {
 
 bool serializeMixerChannelEntity(int channelIndex, QByteArray* out);
+bool revertProjectInPlace(const QByteArray& baselineXml,
+	const QByteArray& workingXml,
+	bool* didApplyChangesOut);
 
 namespace
 {
@@ -2641,12 +2644,28 @@ void MainWindow::onRevertToSavedProject()
 		}
 	}
 
+	QByteArray workingXml;
+	if (m_workingState && m_workingState->isOpen())
+	{
+		if (const auto snapshot = m_workingState->readBranchSnapshot();
+			snapshot.has_value() && !snapshot->stateXml.isEmpty())
+		{
+			workingXml = snapshot->stateXml;
+		}
+	}
+
 	m_contextRefreshTimer.stop();
 	song->stop();
 	setCursor(Qt::WaitCursor);
-	m_suppressProjectLoadedSync = true;
-	song->loadProject(projectPath);
-	m_suppressProjectLoadedSync = false;
+	bool didApplyChanges = false;
+	const bool revertedInPlace = !baselineXml.isEmpty() && !workingXml.isEmpty()
+		&& revertProjectInPlace(baselineXml, workingXml, &didApplyChanges);
+	if (!revertedInPlace)
+	{
+		m_suppressProjectLoadedSync = true;
+		song->loadProject(projectPath);
+		m_suppressProjectLoadedSync = false;
+	}
 	m_contextRefreshTimer.stop();
 	setCursor(Qt::ArrowCursor);
 
