@@ -96,8 +96,17 @@ bool AutomatableModel::isAutomated() const
 
 bool AutomatableModel::mustQuoteName(const QString& name)
 {
-	QRegularExpression reg("^[A-Za-z0-9._-]+$");
-	return !reg.match(name).hasMatch();
+	if (name.isEmpty()) { return true; }
+	for (QChar ch : name)
+	{
+		const ushort u = ch.unicode();
+		const bool ok = (u >= 'A' && u <= 'Z')
+			|| (u >= 'a' && u <= 'z')
+			|| (u >= '0' && u <= '9')
+			|| u == '.' || u == '_' || u == '-';
+		if (!ok) { return true; }
+	}
+	return false;
 }
 
 void AutomatableModel::saveSettings( QDomDocument& doc, QDomElement& element, const QString& name )

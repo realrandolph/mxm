@@ -63,8 +63,19 @@
 namespace mxm
 {
 
+void beginAutomatedModelCache();
+void endAutomatedModelCache();
+
 namespace
 {
+struct ScopedAutomatedModelCache
+{
+	ScopedAutomatedModelCache() { beginAutomatedModelCache(); }
+	~ScopedAutomatedModelCache() { endAutomatedModelCache(); }
+	ScopedAutomatedModelCache(const ScopedAutomatedModelCache&) = delete;
+	ScopedAutomatedModelCache& operator=(const ScopedAutomatedModelCache&) = delete;
+};
+
 thread_local bool g_useCachedPluginState = false;
 } // namespace
 
@@ -1405,6 +1416,7 @@ void Song::populateProjectDataFile(DataFile& dataFile)
 {
 	using gui::getGUI;
 
+	ScopedAutomatedModelCache automatedCacheGuard;
 	m_savingProject = true;
 
 	m_tempoModel.saveSettings( dataFile, dataFile.head(), "bpm" );

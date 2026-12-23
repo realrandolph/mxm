@@ -1465,26 +1465,33 @@ void MainWindow::redo()
 
 void MainWindow::closeEvent( QCloseEvent * _ce )
 {
-	if( mayChangeProject(true) )
+	m_contextRefreshTimer.stop();
+	Engine::getSong()->stop();
+
+	if (m_workingState && m_workingState->isOpen())
 	{
-		if (m_workingState && m_workingState->isOpen())
+		const QString curProjectPath = Engine::getSong()->projectFileName();
+		const bool isDirty = Engine::getSong()->isModified();
+		if (isDirty)
 		{
-			const QString curProjectPath = Engine::getSong()->projectFileName();
-			const QString oldStore = m_workingState->storeFilePath();
-			m_workingState->close();
-			if (curProjectPath.isEmpty())
+			const QByteArray liveXml = snapshotCurrentSongXml(nullptr, true);
+			if (!liveXml.isEmpty())
 			{
-				// Clean close of an unsaved project discards its ephemeral working store.
-				ProjectWorkingState::removeStoreFiles(oldStore);
+				const quint64 seq = m_workingState->enqueueStateUpdate(liveXml);
+				m_workingState->waitForSequence(seq);
 			}
 		}
-		sessionCleanup();
-		_ce->accept();
+		const QString oldStore = m_workingState->storeFilePath();
+		m_workingState->close();
+		if (curProjectPath.isEmpty() && !isDirty)
+		{
+			// Clean close of an unmodified unsaved project removes its ephemeral store.
+			ProjectWorkingState::removeStoreFiles(oldStore);
+		}
 	}
-	else
-	{
-		_ce->ignore();
-	}
+
+	sessionCleanup();
+	_ce->accept();
 }
 
 

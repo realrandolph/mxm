@@ -1067,9 +1067,17 @@ void MxmPluginBridge::loadSettings(const QDomElement& that)
 	m_loading = true;
 
 	// Restore the plugin's binary state first.
+	bool cachedRestoredState = false;
 	const QDomElement stateElement = that.firstChildElement("state");
 	if (!stateElement.isNull())
-		m_plugin->loadState(QByteArray::fromBase64(stateElement.text().toLatin1()));
+	{
+		const QString stateB64 = stateElement.text();
+		if (m_plugin->loadState(QByteArray::fromBase64(stateB64.toLatin1())))
+		{
+			m_cachedStateBase64 = stateB64;
+			cachedRestoredState = true;
+		}
+	}
 
 	// Restore the parameter models (values + automation).
 	const QDomElement models = that.firstChildElement("models");
@@ -1082,7 +1090,7 @@ void MxmPluginBridge::loadSettings(const QDomElement& that)
 	// Sync the models with the authoritative restored plugin state.
 	syncModelsFromPlugin();
 
-	m_stateCacheDirty.store(true, std::memory_order_release);
+	m_stateCacheDirty.store(!cachedRestoredState, std::memory_order_release);
 	m_loading = false;
 }
 

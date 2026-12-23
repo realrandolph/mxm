@@ -26,6 +26,8 @@
 
 #include "AutomationClip.h"
 
+#include <unordered_set>
+
 #include "AutomationNode.h"
 #include "AutomationClipView.h"
 #include "AutomationTrack.h"
@@ -46,6 +48,9 @@ const float AutomationClip::DEFAULT_MAX_VALUE = 1;
 
 namespace
 {
+
+thread_local std::unordered_set<const AutomatableModel*>* g_automatedModelCache = nullptr;
+thread_local int g_automatedModelCacheDepth = 0;
 
 bool isAutomationTrack( const Track * track )
 {
@@ -958,8 +963,45 @@ gui::ClipView * AutomationClip::createView( gui::TrackView * _tv )
 
 
 
+void beginAutomatedModelCache()
+{
+	if (g_automatedModelCacheDepth++ == 0)
+	{
+		auto* set = new std::unordered_set<const AutomatableModel*>();
+		forEachAutomationClip([set](AutomationTrack*, AutomationClip* clip)
+		{
+			if (clip->hasAutomation())
+			{
+				clip->visitTargets([set](AutomatableModel* target)
+				{
+					if (target != nullptr)
+					{
+						set->insert(target);
+					}
+				});
+			}
+			return true;
+		});
+		g_automatedModelCache = set;
+	}
+}
+
+void endAutomatedModelCache()
+{
+	if (--g_automatedModelCacheDepth <= 0)
+	{
+		g_automatedModelCacheDepth = 0;
+		delete g_automatedModelCache;
+		g_automatedModelCache = nullptr;
+	}
+}
+
 bool AutomationClip::isAutomated( const AutomatableModel * _m )
 {
+	if (g_automatedModelCache != nullptr)
+	{
+		return g_automatedModelCache->find(_m) != g_automatedModelCache->end();
+	}
 	bool automated = false;
 	forEachAutomationClip( [&automated, _m]( AutomationTrack *, AutomationClip * clip )
 	{
