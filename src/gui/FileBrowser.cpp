@@ -63,6 +63,7 @@
 #include "MultiFolderDialog.h"
 #include "PatternStore.h"
 #include "Plugin.h"
+#include "ProjectSessionController.h"
 #include "PluginFactory.h"
 #include "PresetPreviewPlayHandle.h"
 #include "Sample.h"
@@ -1147,7 +1148,18 @@ void FileBrowserTreeWidget::handleFile(FileItem * f, InstrumentTrack * it)
 		case FileItem::FileHandling::LoadAsProject:
 			if( getGUI()->mainWindow()->mayChangeProject(true) )
 			{
-				Engine::getSong()->loadProject( f->fullName() );
+				if (auto* controller = getGUI()->mainWindow()->sessionController())
+				{
+					const QString path = f->fullName();
+					if (path.endsWith(QStringLiteral(".mxmp"), Qt::CaseInsensitive))
+					{
+						controller->requestOpenPackage(path);
+					}
+					else
+					{
+						controller->requestOpenFile(path);
+					}
+				}
 			}
 			break;
 

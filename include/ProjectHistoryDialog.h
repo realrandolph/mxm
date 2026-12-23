@@ -59,6 +59,7 @@ public:
 		QWidget* parent = nullptr);
 
 	bool hasChanged() const { return m_hasChanged; }
+	void setWorkingState(ProjectWorkingState* workingState);
 	void setHistoryService(ProjectHistoryService* historyService);
 	void refresh();
 

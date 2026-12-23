@@ -57,6 +57,7 @@
 #include "Oscilloscope.h"
 #include "PianoRoll.h"
 #include "PositionLine.h"
+#include "ProjectSessionController.h"
 #include "TextFloat.h"
 #include "TimeDisplayWidget.h"
 #include "TimeLineWidget.h"
@@ -1129,7 +1130,16 @@ SongEditorWindow::SongEditorWindow(Song* song) :
 	m_snapSizeLabel->setFont(theme::tabularMonoFont(theme::FontSizeCaption));
 	snapToolBar->addWidget( m_snapSizeLabel );
 
-	connect(song, SIGNAL(projectLoaded()), this, SLOT(adjustUiAfterProjectLoad()));
+	if (getGUI() && getGUI()->mainWindow() && getGUI()->mainWindow()->sessionController())
+	{
+		connect(getGUI()->mainWindow()->sessionController(),
+			&ProjectSessionController::projectReady,
+			this,
+			[this](const ProjectTransitionResult&)
+			{
+				adjustUiAfterProjectLoad();
+			});
+	}
 	connect(this, SIGNAL(resized()), m_editor, SLOT(updatePositionLine()));
 }
 

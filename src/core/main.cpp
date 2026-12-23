@@ -74,6 +74,7 @@
 #include "MixHelpers.h"
 #include "OutputSettings.h"
 #include "ProjectRenderer.h"
+#include "ProjectSessionController.h"
 #include "ProjectWorkingState.h"
 #include "RenderManager.h"
 #include "Song.h"
@@ -732,7 +733,41 @@ int main( int argc, char * * argv )
 		destroyEngine = true;
 
 		printf( "Loading project...\n" );
-		Engine::getSong()->loadProject( fileToLoad );
+		ProjectOpenRequest req;
+		req.requestedPath = fileToLoad;
+		if (fileToLoad.endsWith(QStringLiteral(".mxmp"), Qt::CaseInsensitive))
+		{
+			req.sourceKind = ProjectSourceKind::Package;
+		}
+		else
+		{
+			req.sourceKind = ProjectSourceKind::CanonicalFile;
+			req.canonicalProjectPath = fileToLoad;
+		}
+		req.addToRecent = false;
+		req.allowRecovery = false;
+		QString prepareError;
+		const PreparedProject prepared = ProjectSessionController::prepareProjectSync(
+			req, nullptr, nullptr, {}, &prepareError, nullptr);
+		if (!prepareError.isEmpty() || prepared.payloadXml.isEmpty())
+		{
+			fprintf(stderr, "Failed to load project %s: %s\n",
+				fileToLoad.toUtf8().constData(),
+				prepareError.toUtf8().constData());
+			exit(EXIT_FAILURE);
+		}
+		const ProjectApplyResult applyResult = Engine::getSong()->applyProjectPayload(
+			prepared.payloadXml,
+			prepared.canonicalProjectPath,
+			prepared.assetResolutionBase,
+			/*isDirty=*/false);
+		if (!applyResult.success)
+		{
+			fprintf(stderr, "Failed to apply project %s: %s\n",
+				fileToLoad.toUtf8().constData(),
+				applyResult.errorMessage.toUtf8().constData());
+			exit(EXIT_FAILURE);
+		}
 		if( Engine::getSong()->isEmpty() )
 		{
 			printf("The project %s is empty, aborting!\n", fileToLoad.toUtf8().constData() );
@@ -813,11 +848,22 @@ int main( int argc, char * * argv )
 
 		auto finishStartup = [&, recoverableState]
 		{
+			auto* controller = getGUI()->mainWindow()->sessionController();
 			const QString latestQueuedFile = static_cast<MainApplication *>(QCoreApplication::instance())->queuedFile();
 			if (!latestQueuedFile.isEmpty()) { fileToLoad = latestQueuedFile; }
 			if( !fileToLoad.isEmpty() )
 			{
-				Engine::getSong()->loadProject(fileToLoad);
+				if (controller)
+				{
+					if (fileToLoad.endsWith(QStringLiteral(".mxmp"), Qt::CaseInsensitive))
+					{
+						controller->requestOpenPackage(fileToLoad);
+					}
+					else
+					{
+						controller->requestOpenFile(fileToLoad);
+					}
+				}
 			}
 			else if( !fileToImport.isEmpty() )
 			{
@@ -828,10 +874,12 @@ int main( int argc, char * * argv )
 					return false;
 				}
 			}
-			else if( recoverableState.has_value()
-				&& getGUI()->mainWindow()->resumeWorkingState(*recoverableState) )
+			else if( recoverableState.has_value() )
 			{
-				// Automatically resumed the last SQLite working state.
+				if (controller)
+				{
+					controller->requestResumeRecovery(*recoverableState);
+				}
 			}
 			else if( ConfigManager::inst()->value("app", "openlastproject").toInt() &&
 				!ConfigManager::inst()->recentlyOpenedProjects().isEmpty() )
@@ -840,18 +888,26 @@ int main( int argc, char * * argv )
 				QFileInfo recentFile(recent);
 				if (recentFile.exists() && recentFile.suffix().toLower() != "mpt")
 				{
-					Engine::getSong()->loadProject(recent);
+					if (controller)
+					{
+						if (recent.endsWith(QStringLiteral(".mxmp"), Qt::CaseInsensitive))
+						{
+							controller->requestOpenPackage(recent);
+						}
+						else
+						{
+							controller->requestOpenFile(recent);
+						}
+					}
 				}
-				else
+				else if (controller)
 				{
-					Engine::getSong()->createNewProject();
-					getGUI()->mainWindow()->resetDefaultWorkspaceLayout();
+					controller->requestNewProject();
 				}
 			}
-			else
+			else if (controller)
 			{
-				Engine::getSong()->createNewProject();
-				getGUI()->mainWindow()->resetDefaultWorkspaceLayout();
+				controller->requestNewProject();
 			}
 
 			return true;

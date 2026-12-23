@@ -602,7 +602,8 @@ private slots:
 		QVERIFY(ws.waitForSequence(seq, 5000));
 		QVERIFY(spy.count() >= 1 || spy.wait(5000));
 
-		const auto summary = spy.last().at(0).value<mxm::NetChangeSummary>();
+		const auto summary = spy.last().at(1).value<mxm::NetChangeSummary>();
+		QCOMPARE(spy.last().at(0).toULongLong(), ws.sessionGeneration());
 		QVERIFY(summary.differsFromSaved);
 		QVERIFY(summary.tempoOrTimeSigChanged);
 		QCOMPARE(summary.mixerAdded, 0);
@@ -934,7 +935,8 @@ private slots:
 		QCOMPARE(canonicalizeXml(snapAfterHrtf->stateXml), canonicalizeXml(expectedAfterHrtfXml));
 		QCOMPARE(readRawBranchStateXml(storePath, QStringLiteral("main")), QByteArray());
 
-		const auto hrtfSummary = spy.last().at(0).value<mxm::NetChangeSummary>();
+		const auto hrtfSummary = spy.last().at(1).value<mxm::NetChangeSummary>();
+		QCOMPARE(spy.last().at(0).toULongLong(), ws.sessionGeneration());
 		QVERIFY(hrtfSummary.differsFromSaved);
 		QVERIFY(hrtfSummary.mixerChanges >= 1);
 

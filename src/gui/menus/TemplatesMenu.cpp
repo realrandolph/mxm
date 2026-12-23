@@ -7,6 +7,7 @@
 #include "embed.h"
 #include "GuiApplication.h"
 #include "MainWindow.h"
+#include "ProjectSessionController.h"
 
 
 namespace mxm::gui
@@ -31,7 +32,10 @@ void TemplatesMenu::createNewProjectFromTemplate(QAction * _action)
 	if( getGUI()->mainWindow()->mayChangeProject(true) )
 	{
 		const QString& templateFilePath = _action->data().toString();
-		Engine::getSong()->createNewProjectFromTemplate(templateFilePath);
+		if (auto* controller = getGUI()->mainWindow()->sessionController())
+		{
+			controller->requestTemplateProject(templateFilePath);
+		}
 	}
 }
 

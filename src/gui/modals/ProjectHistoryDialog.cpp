@@ -45,7 +45,6 @@
 #include <QShowEvent>
 #include <QTableWidget>
 #include <QTableWidgetItem>
-#include <QTemporaryFile>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
 #include <QVBoxLayout>
@@ -282,6 +281,11 @@ ProjectHistoryDialog::ProjectHistoryDialog(ProjectWorkingState* workingState,
 
 	ensureHistoryReady();
 	refreshAll();
+}
+
+void ProjectHistoryDialog::setWorkingState(ProjectWorkingState* workingState)
+{
+	m_workingState = workingState;
 }
 
 void ProjectHistoryDialog::setHistoryService(ProjectHistoryService* historyService)
@@ -902,33 +906,25 @@ bool ProjectHistoryDialog::loadRestoredXmlIntoSong(const QByteArray& xmlBytes,
 		return false;
 	}
 
-	QTemporaryFile tmp(QDir::tempPath() + QStringLiteral("/mxm-restore-XXXXXX.mmp"));
-	tmp.setAutoRemove(true);
-	if (!tmp.open())
-	{
-		if (errorOut)
-		{
-			*errorOut = tr("Could not prepare the restored version for loading.");
-		}
-		return false;
-	}
-	if (tmp.write(xmlBytes) != xmlBytes.size())
-	{
-		if (errorOut)
-		{
-			*errorOut = tr("Could not write the restored version to a temporary file.");
-		}
-		return false;
-	}
-	const QString tmpPath = tmp.fileName();
-	tmp.close();
-
 	emit projectRestoreStarting();
-	song->loadProject(tmpPath);
+	const QString assetBaseDir = canonicalProjectPath.isEmpty()
+		? QString()
+		: QFileInfo(canonicalProjectPath).absolutePath();
+	const ProjectApplyResult applyResult = song->applyProjectPayload(
+		xmlBytes,
+		canonicalProjectPath,
+		assetBaseDir,
+		/*isDirty=*/true);
 	emit projectRestoreFinished();
-	if (!canonicalProjectPath.isEmpty())
+	if (!applyResult.success)
 	{
-		song->setProjectFileName(canonicalProjectPath);
+		if (errorOut)
+		{
+			*errorOut = applyResult.errorMessage.isEmpty()
+				? tr("Could not load the restored version.")
+				: applyResult.errorMessage;
+		}
+		return false;
 	}
 	return true;
 }

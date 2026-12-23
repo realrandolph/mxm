@@ -29,6 +29,7 @@
 #include "Engine.h"
 #include "GuiApplication.h"
 #include "MainWindow.h"
+#include "ProjectSessionController.h"
 #include "Song.h"
 
 namespace mxm::gui
@@ -76,7 +77,17 @@ bool MainApplication::event(QEvent* event)
 				if(getGUI()->mainWindow()->mayChangeProject(true))
 				{
 					qDebug() << "Loading file " << m_queuedFile;
-					Engine::getSong()->loadProject(m_queuedFile);
+					if (auto* controller = getGUI()->mainWindow()->sessionController())
+					{
+						if (m_queuedFile.endsWith(QStringLiteral(".mxmp"), Qt::CaseInsensitive))
+						{
+							controller->requestOpenPackage(m_queuedFile);
+						}
+						else
+						{
+							controller->requestOpenFile(m_queuedFile);
+						}
+					}
 				}
 			}
 			else

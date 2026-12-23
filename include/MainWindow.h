@@ -36,12 +36,15 @@
 #include <QPointer>
 
 #include "ConfigManager.h"
+#include "ProjectSessionController.h"
 #include "ProjectWorkingState.h"
 
 class QAction;
 class QDomElement;
 class QGridLayout;
 class QLabel;
+class QProgressDialog;
+class QPushButton;
 
 namespace mxm
 {
@@ -152,7 +155,6 @@ public:
 	}
 
 	void sessionCleanup();
-	bool resumeWorkingState(const RecoverableWorkingState& state);
 
 	void clearKeyModifiers();
 
@@ -163,7 +165,11 @@ public:
 	void setAllSubWindowsDetached(bool detached);
 	void applyDefaultWorkspaceLayout(bool revealDefaults = false);
 	void resetDefaultWorkspaceLayout();
-	ProjectWorkingState* workingState() const { return m_workingState; }
+	ProjectSessionController* sessionController() const { return m_sessionController; }
+	ProjectWorkingState* workingState() const
+	{
+		return m_sessionController ? m_sessionController->workingState() : nullptr;
+	}
 
 	bool eventFilter(QObject* watched, QEvent* event) override;
 
@@ -223,13 +229,20 @@ private:
 	void handleSaveResult(QString const & filename, bool songSavedSuccessfully);
 	bool guiSaveProject();
 	bool guiSaveProjectAs( const QString & filename );
-	void syncWorkingStateForProject(const QString& projectFilePath);
 	void updateWorkingStateFromDiskBaseline(const QString& projectFilePath);
 	QByteArray snapshotCurrentSongXml(QString* errorOut = nullptr, bool allowCachedPluginState = false) const;
-	bool loadProjectXmlPreservingPath(const QByteArray& xmlBytes, const QString& canonicalPath, QString* errorOut = nullptr);
+	void applySessionMetadata(const ProjectSessionMetadata& metadata);
+	void refreshMetadataFromHistoryService();
 	void refreshProjectContextToolbar(bool snapshotLiveSong = false);
 	void refreshHistoryMetadataCache();
 	void updateWindowToolButtons();
+	void ensureLoadProgressDialog();
+	void updateLoadProgressDialog(quint64 gen, ProjectLifecycleState phase, int current, int total, const QString& label, bool cancellable);
+	void finishLoadProgressUi();
+	ProjectHistoryService* historyService() const
+	{
+		return m_sessionController ? m_sessionController->historyService() : nullptr;
+	}
 	void onRemixSwitchRequested(const QString& remixName);
 	void onNewRemixRequested();
 
@@ -278,6 +291,7 @@ private:
 	QBasicTimer m_updateTimer;
 	QTimer m_autoSaveTimer;
 	QTimer m_contextRefreshTimer;
+	QTimer m_loadProgressDelayTimer;
 
 	friend class GuiApplication;
 
@@ -286,11 +300,14 @@ private:
 	ToolButton * m_metronomeToggle;
 	std::array<ToolButton*, 7> m_windowToolButtons{};
 	QAction* m_stopRecordingAction = nullptr;
-	ProjectWorkingState* m_workingState = nullptr;
-	std::unique_ptr<ProjectHistoryService> m_historyService;
+	ProjectSessionController* m_sessionController = nullptr;
 	ProjectContextToolbarWidget* m_projectContextToolbar = nullptr;
 	QPointer<ProjectHistoryDialog> m_historyDialog;
-	bool m_suppressProjectLoadedSync = false;
+	ProjectWorkingState* m_historyDialogWorkingState = nullptr;
+	QProgressDialog* m_loadProgressDialog = nullptr;
+	QPushButton* m_loadCancelButton = nullptr;
+	bool m_loadWaitCursorActive = false;
+	quint64 m_activeLoadGeneration = 0;
 	bool m_cachedHasHistory = false;
 	QString m_cachedActiveRemix;
 	QStringList m_cachedRemixNames;

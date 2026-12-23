@@ -43,6 +43,7 @@
 #include "Instrument.h"
 #include "InstrumentTrack.h"
 #include "PatternTrack.h"
+#include "ProjectSessionController.h"
 #include "Song.h"
 #include "StringPairDrag.h"
 #include "TrackView.h"
@@ -591,7 +592,17 @@ void TrackContainerView::dropEvent( QDropEvent * _de )
 	{
 		if( getGUI()->mainWindow()->mayChangeProject(true) )
 		{
-			Engine::getSong()->loadProject( value );
+			if (auto* controller = getGUI()->mainWindow()->sessionController())
+			{
+				if (value.endsWith(QStringLiteral(".mxmp"), Qt::CaseInsensitive))
+				{
+					controller->requestOpenPackage(value);
+				}
+				else
+				{
+					controller->requestOpenFile(value);
+				}
+			}
 		}
 		_de->accept();
 	}
