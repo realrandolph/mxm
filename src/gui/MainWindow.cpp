@@ -43,8 +43,12 @@
 #include <QLineEdit>
 #include <QDesktopServices>
 #include <QDir>
+#include <QDomDocument>
 #include <QDomElement>
 #include <QFileInfo>
+#include <QHashFunctions>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMdiArea>
 #include <QMenuBar>
 #include <QMessageBox>
@@ -52,6 +56,7 @@
 #include <QStatusBar>
 #include <QSplitter>
 #include <QTemporaryFile>
+#include <QTextStream>
 
 #include "AudioEngine.h"
 #include "AboutDialog.h"
@@ -81,6 +86,7 @@
 #include "ProjectHistoryService.h"
 #include "ProjectPackageService.h"
 #include "ProjectPortabilityDialog.h"
+#include "ProjectWorkingState.h"
 #include "PluginBrowser.h"
 #include "PluginFactory.h"
 #include "PluginView.h"
@@ -104,7 +110,104 @@
 #include "mxmversion.h"
 
 
-namespace mxm::gui
+namespace mxm
+{
+
+bool serializeMixerChannelEntity(int channelIndex, QByteArray* out);
+
+namespace
+{
+
+bool captureWorkingEntityUpdate(const QString& entityKey, WorkingEntityUpdate* out)
+{
+	if (!out || entityKey.isEmpty())
+	{
+		return false;
+	}
+
+	if (entityKey == QLatin1String("mixer:attrs"))
+	{
+		const AudioEngine* engine = Engine::audioEngine();
+		if (!engine)
+		{
+			return false;
+		}
+		QJsonObject obj;
+		obj.insert(QStringLiteral("hrtf"), engine->hrtfEnabled() ? QStringLiteral("1") : QStringLiteral("0"));
+		out->entityKey = entityKey;
+		out->kind = QStringLiteral("mixer_attrs");
+		out->sortOrder = -1;
+		out->payloadBlob = QJsonDocument(obj).toJson(QJsonDocument::Compact);
+		return true;
+	}
+
+	if (entityKey.startsWith(QLatin1String("mixerchannel:")))
+	{
+		bool ok = false;
+		const int channelIndex = entityKey.mid(13).toInt(&ok);
+		if (!ok || channelIndex < 0)
+		{
+			return false;
+		}
+		QByteArray payload;
+		if (!serializeMixerChannelEntity(channelIndex, &payload) || payload.isEmpty())
+		{
+			return false;
+		}
+		out->entityKey = entityKey;
+		out->kind = QStringLiteral("mixerchannel");
+		out->sortOrder = -1;
+		out->payloadBlob = std::move(payload);
+		return true;
+	}
+
+	if (entityKey.startsWith(QLatin1String("track:0:")))
+	{
+		bool ok = false;
+		const int trackIndex = entityKey.mid(8).toInt(&ok);
+		Song* song = Engine::getSong();
+		if (!ok || !song || trackIndex < 0)
+		{
+			return false;
+		}
+		const auto& tracks = song->tracks();
+		if (static_cast<std::size_t>(trackIndex) >= tracks.size())
+		{
+			return false;
+		}
+		Track* track = tracks[static_cast<std::size_t>(trackIndex)];
+		if (!track)
+		{
+			return false;
+		}
+		QDomDocument doc;
+		QDomElement root = doc.createElement(QStringLiteral("trackcontainer"));
+		doc.appendChild(root);
+		const QDomElement trackEl = track->saveState(doc, root);
+		if (trackEl.isNull())
+		{
+			return false;
+		}
+		QString xml;
+		QTextStream stream(&xml);
+		trackEl.save(stream, 0);
+		if (xml.isEmpty())
+		{
+			return false;
+		}
+		out->entityKey = entityKey;
+		out->kind = QStringLiteral("track");
+		out->sortOrder = -1;
+		out->payloadBlob = xml.toUtf8();
+		return true;
+	}
+
+	return false;
+}
+
+} // namespace
+
+namespace gui
 {
 
 namespace
@@ -1920,6 +2023,7 @@ void MainWindow::handleSaveResult(QString const & filename, bool songSavedSucces
 					savedXml,
 					info.absoluteFilePath(),
 					info.exists() ? info.lastModified().toMSecsSinceEpoch() : 0);
+				clearWorkingEntityDirty();
 				m_cachedNetChanges = NetChangeSummary{};
 
 				if (m_historyService && !savedXml.isEmpty())
@@ -2025,6 +2129,7 @@ void MainWindow::syncWorkingStateForProject(const QString& projectFilePath)
 		}
 		const QByteArray snapshotXml = snapshotCurrentSongXml();
 		m_workingState->resetToBaseline(snapshotXml, QString(), 0);
+		clearWorkingEntityDirty();
 		m_cachedNetChanges = NetChangeSummary{};
 		refreshHistoryMetadataCache();
 		refreshProjectContextToolbar(false);
@@ -2082,6 +2187,7 @@ void MainWindow::syncWorkingStateForProject(const QString& projectFilePath)
 		baselineXml,
 		info.absoluteFilePath(),
 		info.exists() ? info.lastModified().toMSecsSinceEpoch() : 0);
+	clearWorkingEntityDirty();
 	m_cachedNetChanges = NetChangeSummary{};
 
 	m_historyService->ensureInitialized(projectFilePath, baselineXml, m_workingState);
@@ -2121,6 +2227,7 @@ bool MainWindow::resumeWorkingState(const RecoverableWorkingState& state)
 	}
 
 	resetWindowTitle();
+	clearWorkingEntityDirty();
 	refreshHistoryMetadataCache();
 	refreshProjectContextToolbar(false);
 	statusBar()->showMessage(tr("Resumed your last working state."), 5000);
@@ -2212,10 +2319,52 @@ void MainWindow::refreshProjectContextToolbar(bool snapshotLiveSong)
 
 	if (snapshotLiveSong && m_workingState && m_workingState->isOpen())
 	{
-		const QByteArray liveXml = snapshotCurrentSongXml(nullptr, true);
-		if (!liveXml.isEmpty())
+		const DirtyWorkingEntities dirty = takeDirtyWorkingEntities();
+		bool enqueuedIncremental = false;
+		if (!dirty.fullSnapshotRequired
+			&& !dirty.entityKeys.isEmpty()
+			&& m_workingState->activeBranchHasEntities())
 		{
-			m_workingState->enqueueStateUpdate(liveXml);
+#if QT_VERSION < QT_VERSION_CHECK(6, 6, 0)
+			qSetGlobalQHashSeed(0);
+#else
+			QHashSeed::setDeterministicGlobalSeed();
+#endif
+			std::vector<WorkingEntityUpdate> updates;
+			updates.reserve(static_cast<std::size_t>(dirty.entityKeys.size()));
+			bool allCaptured = true;
+			{
+				ScopedCachedPluginState cacheGuard(true);
+				for (const QString& key : dirty.entityKeys)
+				{
+					WorkingEntityUpdate upd;
+					if (!captureWorkingEntityUpdate(key, &upd))
+					{
+						allCaptured = false;
+						break;
+					}
+					updates.push_back(std::move(upd));
+				}
+			}
+#if QT_VERSION < QT_VERSION_CHECK(6, 6, 0)
+			qSetGlobalQHashSeed(-1);
+#else
+			QHashSeed::resetRandomGlobalSeed();
+#endif
+			if (allCaptured && !updates.empty())
+			{
+				m_workingState->enqueueEntityUpdates(updates);
+				enqueuedIncremental = true;
+			}
+		}
+
+		if (!enqueuedIncremental)
+		{
+			const QByteArray liveXml = snapshotCurrentSongXml(nullptr, true);
+			if (!liveXml.isEmpty())
+			{
+				m_workingState->enqueueStateUpdate(liveXml);
+			}
 		}
 	}
 
@@ -2386,6 +2535,7 @@ void MainWindow::onRevertToSavedProject()
 	song->loadProject(projectPath);
 	m_contextRefreshTimer.stop();
 	setCursor(Qt::ArrowCursor);
+	clearWorkingEntityDirty();
 	resetWindowTitle();
 	refreshProjectContextToolbar(false);
 }
@@ -2510,4 +2660,6 @@ void MainWindow::MovableQMdiArea::mouseReleaseEvent(QMouseEvent* event)
 	m_isBeingMoved = false;
 }
 
-} // namespace mxm::gui
+} // namespace gui
+
+} // namespace mxm

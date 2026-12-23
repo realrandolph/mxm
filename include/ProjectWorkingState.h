@@ -30,6 +30,7 @@
 #include <mutex>
 #include <optional>
 #include <thread>
+#include <vector>
 
 #include <QByteArray>
 #include <QMetaType>
@@ -42,6 +43,25 @@
 
 namespace mxm
 {
+
+struct MXM_EXPORT WorkingEntityUpdate
+{
+	QString entityKey;      // e.g. "mixer:attrs", "mixerchannel:0", "track:0:5"
+	QString kind;           // "mixer_attrs", "mixerchannel", "track"
+	int sortOrder = -1;     // -1 preserves existing sort_order in DB
+	QByteArray payloadBlob;
+};
+
+struct DirtyWorkingEntities
+{
+	QStringList entityKeys;
+	bool fullSnapshotRequired = false;
+};
+
+MXM_EXPORT void markWorkingEntityDirty(const QString& entityKey);
+MXM_EXPORT void markWorkingStateFullDirty();
+MXM_EXPORT void clearWorkingEntityDirty();
+MXM_EXPORT DirtyWorkingEntities takeDirtyWorkingEntities();
 
 enum class DurabilityState
 {
@@ -187,6 +207,12 @@ public:
 		const QByteArray& assetManifestJson = {},
 		const QString& opaqueSummary = {});
 
+	quint64 enqueueEntityUpdates(const std::vector<WorkingEntityUpdate>& updates,
+		const QStringList& deletedKeys = {},
+		const QString& opaqueSummary = {});
+
+	bool activeBranchHasEntities() const;
+
 	bool waitForSequence(quint64 seq, int timeoutMs = 10000);
 	bool flush(int timeoutMs = 10000);
 
@@ -236,6 +262,7 @@ private:
 		enum class Kind
 		{
 			StateUpdate,
+			EntityUpdates,
 			SetBaseline,
 			SwitchBranch,
 			RevertToSaved,
@@ -251,6 +278,8 @@ private:
 		QString filePath;
 		qint64 timestampMs = 0;
 		bool dirtySinceSave = true;
+		std::vector<WorkingEntityUpdate> entityUpdates;
+		QStringList deletedEntityKeys;
 	};
 
 	void workerLoop(QString dbPath, QString connectionName);
@@ -259,7 +288,8 @@ private:
 		const QString& baselineSha,
 		void* entityCacheHandle,
 		QString* errorOut,
-		bool* computedDirtyOut = nullptr);
+		bool* computedDirtyOut = nullptr,
+		QByteArray* reassembledXmlOut = nullptr);
 	void emitStatusSnapshot();
 	void releaseProcessLock();
 	QString readMetaValue(const QString& key) const;
@@ -293,6 +323,7 @@ private:
 	QByteArray m_latestWorkingXml;
 	QString m_latestOpaqueSummary;
 	quint64 m_entityCacheEpoch = 0;
+	std::atomic<bool> m_activeBranchHasEntities{false};
 };
 
 } // namespace mxm

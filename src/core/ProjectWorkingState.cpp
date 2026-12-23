@@ -23,6 +23,7 @@
 
 #include "ProjectWorkingState.h"
 
+#include <algorithm>
 #include <chrono>
 #include <map>
 #include <utility>
@@ -54,7 +55,9 @@
 
 #include "ConfigManager.h"
 #include "DataFile.h"
+#include "Engine.h"
 #include "ProjectSchema.h"
+#include "Song.h"
 
 #ifdef Q_OS_UNIX
 #include <cerrno>
@@ -74,6 +77,16 @@ constexpr const char* kDefaultBranch = "main";
 std::atomic<quint64> g_connectionCounter{1};
 std::mutex g_activeLocksMutex;
 QSet<QString> g_activeStoreLocks;
+
+std::mutex g_dirtyEntitiesMutex;
+QSet<QString> g_dirtyEntityKeys;
+bool g_dirtyFullSnapshotRequired = false;
+
+bool shouldSkipDirtyMark()
+{
+	const Song* song = Engine::getSong();
+	return song == nullptr || song->isLoadingProject();
+}
 
 qint64 currentTimeMs()
 {
@@ -1420,6 +1433,7 @@ bool ProjectWorkingState::open(const QString& storeFilePath,
 	quint64 loadedCommittedSeq = 0;
 	bool loadedDirty = false;
 	qint64 loadedUpdatedAt = 0;
+	bool loadedHasEntities = false;
 
 	// Validate integrity (if existing), initialize schema, and acquire instance_lock.
 	{
@@ -1540,6 +1554,12 @@ bool ProjectWorkingState::open(const QString& storeFilePath,
 					loadedDirty = branchQuery.value(3).toInt() != 0;
 					loadedUpdatedAt = branchQuery.value(4).toLongLong();
 				}
+
+				QSqlQuery entityCheck(db);
+				entityCheck.prepare(QStringLiteral(
+					"SELECT 1 FROM working_objects WHERE branch_name = :b LIMIT 1;"));
+				entityCheck.bindValue(QStringLiteral(":b"), loadedBranch);
+				loadedHasEntities = entityCheck.exec() && entityCheck.next();
 			}
 
 			db.close();
@@ -1592,6 +1612,7 @@ bool ProjectWorkingState::open(const QString& storeFilePath,
 		m_holdsProcessLock = true;
 		m_queue.clear();
 	}
+	m_activeBranchHasEntities.store(loadedHasEntities, std::memory_order_release);
 
 	const QString workerConn = uniqueConnectionName("mxm_ws_worker");
 	m_worker = std::thread(&ProjectWorkingState::workerLoop, this, storeFilePath, workerConn);
@@ -1653,6 +1674,7 @@ void ProjectWorkingState::close()
 		m_queue.clear();
 		m_durability = DurabilityState::Closed;
 	}
+	m_activeBranchHasEntities.store(false, std::memory_order_release);
 	emitStatusSnapshot();
 }
 
@@ -1743,6 +1765,111 @@ quint64 ProjectWorkingState::enqueueStateUpdate(const QByteArray& projectXml,
 	m_cv.notify_one();
 	emitStatusSnapshot();
 	return seq;
+}
+
+quint64 ProjectWorkingState::enqueueEntityUpdates(const std::vector<WorkingEntityUpdate>& updates,
+	const QStringList& deletedKeys,
+	const QString& opaqueSummary)
+{
+	if (updates.empty() && deletedKeys.isEmpty())
+	{
+		return 0;
+	}
+
+	quint64 seq = 0;
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		if (!m_open)
+		{
+			return 0;
+		}
+
+		seq = ++m_latestQueuedSeq;
+		const QString branch = m_activeBranch;
+		const qint64 now = currentTimeMs();
+
+		// Coalesce into a trailing EntityUpdates op for the same branch if present.
+		// No XML parsing, DOM construction, or SHA-256 on the GUI thread.
+		if (!m_queue.empty()
+			&& m_queue.back().kind == PendingOp::Kind::EntityUpdates
+			&& m_queue.back().branchName == branch)
+		{
+			PendingOp& tail = m_queue.back();
+			tail.seq = seq;
+			tail.timestampMs = now;
+			if (!opaqueSummary.isEmpty())
+			{
+				tail.opaqueSummary = opaqueSummary;
+			}
+			for (const WorkingEntityUpdate& upd : updates)
+			{
+				tail.deletedEntityKeys.removeAll(upd.entityKey);
+				bool replaced = false;
+				for (WorkingEntityUpdate& existing : tail.entityUpdates)
+				{
+					if (existing.entityKey == upd.entityKey)
+					{
+						const int prevSort = existing.sortOrder;
+						existing = upd;
+						if (existing.sortOrder < 0 && prevSort >= 0)
+						{
+							existing.sortOrder = prevSort;
+						}
+						replaced = true;
+						break;
+					}
+				}
+				if (!replaced)
+				{
+					tail.entityUpdates.push_back(upd);
+				}
+			}
+			for (const QString& delKey : deletedKeys)
+			{
+				tail.entityUpdates.erase(
+					std::remove_if(tail.entityUpdates.begin(), tail.entityUpdates.end(),
+						[&](const WorkingEntityUpdate& u) { return u.entityKey == delKey; }),
+					tail.entityUpdates.end());
+				if (!tail.deletedEntityKeys.contains(delKey))
+				{
+					tail.deletedEntityKeys.push_back(delKey);
+				}
+			}
+		}
+		else
+		{
+			PendingOp op;
+			op.kind = PendingOp::Kind::EntityUpdates;
+			op.seq = seq;
+			op.branchName = branch;
+			op.entityUpdates = updates;
+			op.deletedEntityKeys = deletedKeys;
+			op.opaqueSummary = opaqueSummary;
+			op.timestampMs = now;
+			op.dirtySinceSave = true;
+			m_queue.push_back(std::move(op));
+		}
+
+		if (!opaqueSummary.isEmpty())
+		{
+			m_latestOpaqueSummary = opaqueSummary;
+		}
+		if (m_savedBaselineSha256.isEmpty())
+		{
+			m_differsFromSaved = true;
+		}
+		m_durability = m_queue.size() > LAGGING_QUEUE_THRESHOLD
+			? DurabilityState::Lagging
+			: DurabilityState::Pending;
+	}
+	m_cv.notify_one();
+	emitStatusSnapshot();
+	return seq;
+}
+
+bool ProjectWorkingState::activeBranchHasEntities() const
+{
+	return m_activeBranchHasEntities.load(std::memory_order_acquire);
 }
 
 bool ProjectWorkingState::waitForSequence(quint64 seq, int timeoutMs)
@@ -2084,6 +2211,7 @@ bool ProjectWorkingState::switchBranchState(const QString& targetBranch,
 	// Perform branch switch synchronously on the database after draining the worker queue.
 	QByteArray restoredXml;
 	bool restoredDirty = false;
+	bool restoredHasEntities = false;
 	qint64 updatedAt = currentTimeMs();
 	bool ok = true;
 	QString err;
@@ -2157,6 +2285,15 @@ bool ProjectWorkingState::switchBranchState(const QString& targetBranch,
 
 				if (ok)
 				{
+					QSqlQuery entityCheck(db);
+					entityCheck.prepare(QStringLiteral(
+						"SELECT 1 FROM working_objects WHERE branch_name = :b LIMIT 1;"));
+					entityCheck.bindValue(QStringLiteral(":b"), targetBranch);
+					restoredHasEntities = entityCheck.exec() && entityCheck.next();
+				}
+
+				if (ok)
+				{
 					ok = db.commit();
 					if (!ok) { err = db.lastError().text(); }
 				}
@@ -2186,6 +2323,7 @@ bool ProjectWorkingState::switchBranchState(const QString& targetBranch,
 		++m_entityCacheEpoch;
 		m_durability = DurabilityState::Committed;
 	}
+	m_activeBranchHasEntities.store(restoredHasEntities, std::memory_order_release);
 
 	if (restoredXmlOut)
 	{
@@ -2726,7 +2864,8 @@ void ProjectWorkingState::workerLoop(QString dbPath, QString connectionName)
 
 				QString opErr;
 				bool computedDirty = op.dirtySinceSave;
-				const bool ok = applyOperationLocked(&db, op, baselineSha, &entityCache, &opErr, &computedDirty);
+				QByteArray reassembledXml;
+				const bool ok = applyOperationLocked(&db, op, baselineSha, &entityCache, &opErr, &computedDirty, &reassembledXml);
 				bool emitDiff = false;
 				QByteArray diffBaseXml;
 				QByteArray diffWorkXml;
@@ -2737,7 +2876,12 @@ void ProjectWorkingState::workerLoop(QString dbPath, QString connectionName)
 					{
 						m_latestCommittedSeq = qMax(m_latestCommittedSeq, op.seq);
 						m_lastCommittedAtMs = currentTimeMs();
+						if (op.kind == PendingOp::Kind::EntityUpdates && !reassembledXml.isEmpty())
+						{
+							m_latestWorkingXml = reassembledXml;
+						}
 						if (op.kind == PendingOp::Kind::StateUpdate
+							|| op.kind == PendingOp::Kind::EntityUpdates
 							|| op.kind == PendingOp::Kind::RevertToSaved
 							|| op.kind == PendingOp::Kind::SetBaseline)
 						{
@@ -2747,6 +2891,7 @@ void ProjectWorkingState::workerLoop(QString dbPath, QString connectionName)
 						{
 							m_durability = DurabilityState::Committed;
 							if (op.kind == PendingOp::Kind::StateUpdate
+								|| op.kind == PendingOp::Kind::EntityUpdates
 								|| op.kind == PendingOp::Kind::SetBaseline
 								|| op.kind == PendingOp::Kind::RevertToSaved)
 							{
@@ -2793,7 +2938,8 @@ bool ProjectWorkingState::applyOperationLocked(void* dbHandle,
 	const QString& baselineSha,
 	void* entityCacheHandle,
 	QString* errorOut,
-	bool* computedDirtyOut)
+	bool* computedDirtyOut,
+	QByteArray* reassembledXmlOut)
 {
 	auto* db = static_cast<QSqlDatabase*>(dbHandle);
 	auto* entityCache = static_cast<BranchEntityCacheMap*>(entityCacheHandle);
@@ -2814,7 +2960,9 @@ bool ProjectWorkingState::applyOperationLocked(void* dbHandle,
 	QString err;
 	bool dirty = op.dirtySinceSave;
 	bool wroteEntities = false;
+	bool isEntityOp = false;
 	BranchEntityCache nextBranchCache;
+	QByteArray localReassembledXml;
 
 	if (op.kind == PendingOp::Kind::StateUpdate || op.kind == PendingOp::Kind::RevertToSaved)
 	{
@@ -2857,6 +3005,177 @@ bool ProjectWorkingState::applyOperationLocked(void* dbHandle,
 			q.bindValue(QStringLiteral(":sha"), canonicalSha);
 			q.bindValue(QStringLiteral(":manifest"), op.assetManifestJson);
 			q.bindValue(QStringLiteral(":opaque"), op.opaqueSummary);
+			q.bindValue(QStringLiteral(":dirty"), dirty ? 1 : 0);
+			q.bindValue(QStringLiteral(":ts"), ts);
+			if (!q.exec())
+			{
+				ok = false;
+				err = q.lastError().text();
+			}
+		}
+	}
+	else if (op.kind == PendingOp::Kind::EntityUpdates)
+	{
+		isEntityOp = true;
+		const qint64 ts = op.timestampMs > 0 ? op.timestampMs : now;
+
+		BranchEntityCache existing;
+		bool loadedFromCache = false;
+		if (entityCache)
+		{
+			const auto it = entityCache->find(op.branchName);
+			if (it != entityCache->end())
+			{
+				existing = it->second;
+				loadedFromCache = true;
+			}
+		}
+		if (!loadedFromCache)
+		{
+			QSqlQuery sel(*db);
+			sel.prepare(QStringLiteral(
+				"SELECT entity_key, sha256, sort_order FROM working_objects WHERE branch_name = :b;"));
+			sel.bindValue(QStringLiteral(":b"), op.branchName);
+			if (!sel.exec())
+			{
+				ok = false;
+				err = sel.lastError().text();
+			}
+			else
+			{
+				while (sel.next())
+				{
+					existing.emplace(
+						sel.value(0).toString(),
+						EntityCacheEntry{ sel.value(1).toString(), sel.value(2).toInt() });
+				}
+			}
+		}
+
+		if (ok)
+		{
+			nextBranchCache = existing;
+
+			QSqlQuery upsert(*db);
+			upsert.prepare(QStringLiteral(
+				"INSERT INTO working_objects "
+				"(branch_name, entity_key, kind, sort_order, payload_blob, sha256, updated_at_ms) "
+				"VALUES (:b, :k, :kind, :ord, :blob, :sha, :ts) "
+				"ON CONFLICT(branch_name, entity_key) DO UPDATE SET "
+				"kind = excluded.kind, "
+				"sort_order = excluded.sort_order, "
+				"payload_blob = excluded.payload_blob, "
+				"sha256 = excluded.sha256, "
+				"updated_at_ms = excluded.updated_at_ms;"));
+
+			for (const WorkingEntityUpdate& upd : op.entityUpdates)
+			{
+				int sortOrder = upd.sortOrder;
+				const auto existingIt = nextBranchCache.find(upd.entityKey);
+				if (sortOrder < 0)
+				{
+					if (existingIt == nextBranchCache.end())
+					{
+						ok = false;
+						err = tr("Missing sort_order for unknown working entity '%1'.").arg(upd.entityKey);
+						break;
+					}
+					sortOrder = existingIt->second.sortOrder;
+				}
+
+				const QString sha = sha256Hex(upd.payloadBlob);
+				if (existingIt != nextBranchCache.end()
+					&& existingIt->second.sha256 == sha
+					&& existingIt->second.sortOrder == sortOrder)
+				{
+					continue;
+				}
+
+				upsert.bindValue(QStringLiteral(":b"), op.branchName);
+				upsert.bindValue(QStringLiteral(":k"), upd.entityKey);
+				upsert.bindValue(QStringLiteral(":kind"), upd.kind);
+				upsert.bindValue(QStringLiteral(":ord"), sortOrder);
+				upsert.bindValue(QStringLiteral(":blob"), upd.payloadBlob);
+				upsert.bindValue(QStringLiteral(":sha"), sha);
+				upsert.bindValue(QStringLiteral(":ts"), ts);
+				if (!upsert.exec())
+				{
+					ok = false;
+					err = upsert.lastError().text();
+					break;
+				}
+
+				nextBranchCache[upd.entityKey] = EntityCacheEntry{ sha, sortOrder };
+			}
+		}
+
+		if (ok && !op.deletedEntityKeys.isEmpty())
+		{
+			QSqlQuery del(*db);
+			del.prepare(QStringLiteral(
+				"DELETE FROM working_objects WHERE branch_name = :b AND entity_key = :k;"));
+			for (const QString& delKey : op.deletedEntityKeys)
+			{
+				del.bindValue(QStringLiteral(":b"), op.branchName);
+				del.bindValue(QStringLiteral(":k"), delKey);
+				if (!del.exec())
+				{
+					ok = false;
+					err = del.lastError().text();
+					break;
+				}
+				nextBranchCache.erase(delKey);
+			}
+		}
+
+		if (ok)
+		{
+			localReassembledXml = reassembleProjectXml(*db, op.branchName, QByteArray());
+			if (localReassembledXml.isEmpty())
+			{
+				ok = false;
+				err = tr("Could not reassemble project XML after incremental entity update.");
+			}
+		}
+
+		if (ok)
+		{
+			const QString canonicalSha = computeCanonicalSha256(localReassembledXml);
+			dirty = baselineSha.isEmpty() ? true : (canonicalSha != baselineSha);
+			wroteEntities = !nextBranchCache.empty();
+
+			QSqlQuery q(*db);
+			if (!op.opaqueSummary.isEmpty())
+			{
+				q.prepare(QStringLiteral(
+					"UPDATE branch_state SET "
+					"committed_seq = :seq, "
+					"format_version = :ver, "
+					"state_xml = :xml, "
+					"canonical_sha256 = :sha, "
+					"opaque_plugin_summary = :opaque, "
+					"dirty_since_save = :dirty, "
+					"updated_at_ms = :ts "
+					"WHERE branch_name = :b;"));
+				q.bindValue(QStringLiteral(":opaque"), op.opaqueSummary);
+			}
+			else
+			{
+				q.prepare(QStringLiteral(
+					"UPDATE branch_state SET "
+					"committed_seq = :seq, "
+					"format_version = :ver, "
+					"state_xml = :xml, "
+					"canonical_sha256 = :sha, "
+					"dirty_since_save = :dirty, "
+					"updated_at_ms = :ts "
+					"WHERE branch_name = :b;"));
+			}
+			q.bindValue(QStringLiteral(":b"), op.branchName);
+			q.bindValue(QStringLiteral(":seq"), op.seq);
+			q.bindValue(QStringLiteral(":ver"), ProjectSchema::formatVersion());
+			q.bindValue(QStringLiteral(":xml"), QByteArray(""));
+			q.bindValue(QStringLiteral(":sha"), canonicalSha);
 			q.bindValue(QStringLiteral(":dirty"), dirty ? 1 : 0);
 			q.bindValue(QStringLiteral(":ts"), ts);
 			if (!q.exec())
@@ -2917,6 +3236,16 @@ bool ProjectWorkingState::applyOperationLocked(void* dbHandle,
 		else if (wroteEntities && entityCache)
 		{
 			(*entityCache)[op.branchName] = std::move(nextBranchCache);
+		}
+		if (ok && (op.kind == PendingOp::Kind::StateUpdate
+			|| op.kind == PendingOp::Kind::RevertToSaved
+			|| isEntityOp))
+		{
+			m_activeBranchHasEntities.store(wroteEntities, std::memory_order_release);
+		}
+		if (ok && reassembledXmlOut && !localReassembledXml.isEmpty())
+		{
+			*reassembledXmlOut = std::move(localReassembledXml);
 		}
 	}
 	else
@@ -2987,6 +3316,52 @@ QByteArray ProjectWorkingState::readCurrentWorkingXml() const
 {
 	std::lock_guard<std::mutex> lock(m_mutex);
 	return m_latestWorkingXml;
+}
+
+void markWorkingEntityDirty(const QString& entityKey)
+{
+	if (entityKey.isEmpty() || shouldSkipDirtyMark())
+	{
+		return;
+	}
+	std::lock_guard<std::mutex> lock(g_dirtyEntitiesMutex);
+	if (!g_dirtyFullSnapshotRequired)
+	{
+		g_dirtyEntityKeys.insert(entityKey);
+	}
+}
+
+void markWorkingStateFullDirty()
+{
+	if (shouldSkipDirtyMark())
+	{
+		return;
+	}
+	std::lock_guard<std::mutex> lock(g_dirtyEntitiesMutex);
+	g_dirtyFullSnapshotRequired = true;
+	g_dirtyEntityKeys.clear();
+}
+
+void clearWorkingEntityDirty()
+{
+	std::lock_guard<std::mutex> lock(g_dirtyEntitiesMutex);
+	g_dirtyFullSnapshotRequired = false;
+	g_dirtyEntityKeys.clear();
+}
+
+DirtyWorkingEntities takeDirtyWorkingEntities()
+{
+	DirtyWorkingEntities out;
+	std::lock_guard<std::mutex> lock(g_dirtyEntitiesMutex);
+	out.fullSnapshotRequired = g_dirtyFullSnapshotRequired;
+	if (!g_dirtyFullSnapshotRequired && !g_dirtyEntityKeys.isEmpty())
+	{
+		out.entityKeys = g_dirtyEntityKeys.values();
+		out.entityKeys.sort();
+	}
+	g_dirtyFullSnapshotRequired = false;
+	g_dirtyEntityKeys.clear();
+	return out;
 }
 
 } // namespace mxm

@@ -40,6 +40,7 @@
 #include "AudioBusHandle.h"
 #include "Hardware.h"
 #include "Mixer.h"
+#include "ProjectWorkingState.h"
 #include "Song.h"
 #include "EnvelopeAndLfoParameters.h"
 #include "NotePlayHandle.h"
@@ -889,6 +890,7 @@ void AudioEngine::setHrtfEnabled(bool enabled)
 		m_hrtfEnabled.store(enabled, std::memory_order_release);
 		prepareHrtfRendererLocked();
 	}
+	markWorkingEntityDirty(QStringLiteral("mixer:attrs"));
 	emit hrtfChanged(enabled);
 }
 

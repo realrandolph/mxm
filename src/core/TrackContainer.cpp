@@ -41,6 +41,7 @@
 #include "PatternClip.h"
 #include "PatternStore.h"
 #include "PatternTrack.h"
+#include "ProjectWorkingState.h"
 #include "Song.h"
 
 #include "GuiApplication.h"
@@ -332,6 +333,10 @@ void TrackContainer::addTrack( Track * _track )
 		m_tracks.push_back( _track );
 		m_tracksMutex.unlock();
 		_track->unlock();
+		if (this == Engine::getSong() || this == Engine::patternStore())
+		{
+			markWorkingStateFullDirty();
+		}
 		emit trackAdded( _track );
 	}
 }
@@ -358,6 +363,10 @@ void TrackContainer::removeTrack( Track * _track )
 		if( Engine::getSong() )
 		{
 			Engine::getSong()->setModified();
+		}
+		if (this == Engine::getSong() || this == Engine::patternStore())
+		{
+			markWorkingStateFullDirty();
 		}
 		emit trackRemoved();
 	}

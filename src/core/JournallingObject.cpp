@@ -22,12 +22,19 @@
  *
  */
 
+#include <QCoreApplication>
 #include <QDomElement>
+#include <QThread>
 
 #include "JournallingObject.h"
 #include "AutomatableModel.h"
+#include "Clip.h"
+#include "Model.h"
 #include "ProjectJournal.h"
+#include "ProjectWorkingState.h"
 #include "Engine.h"
+#include "Song.h"
+#include "Track.h"
 
 namespace mxm
 {
@@ -60,6 +67,75 @@ void JournallingObject::addJournalCheckPoint()
 	if( isJournalling() )
 	{
 		Engine::projectJournal()->addJournalCheckPoint( this );
+
+		const QCoreApplication* app = QCoreApplication::instance();
+		if (app && QThread::currentThread() != app->thread())
+		{
+			return;
+		}
+		Song* song = Engine::getSong();
+		if (!song || song->isLoadingProject())
+		{
+			return;
+		}
+
+		auto markOwningTrack = [song](const Track* track) {
+			if (!track)
+			{
+				return false;
+			}
+			const auto& tracks = song->tracks();
+			for (std::size_t i = 0; i < tracks.size(); ++i)
+			{
+				if (tracks[i] == track)
+				{
+					markWorkingEntityDirty(QStringLiteral("track:0:%1").arg(i));
+					return true;
+				}
+			}
+			return false;
+		};
+
+		if (const auto* clip = dynamic_cast<const Clip*>(this))
+		{
+			if (!markOwningTrack(clip->getTrack()))
+			{
+				markWorkingStateFullDirty();
+			}
+		}
+		else if (const auto* track = dynamic_cast<const Track*>(this))
+		{
+			if (!markOwningTrack(track))
+			{
+				markWorkingStateFullDirty();
+			}
+		}
+		else if (nodeName() == QLatin1String("mixerhrtf"))
+		{
+			markWorkingEntityDirty(QStringLiteral("mixer:attrs"));
+		}
+		else if (nodeName() == QLatin1String("channellayout"))
+		{
+			// MixerChannel::checkpointLayout() marks the exact mixerchannel:<idx> key.
+		}
+		else if (const auto* model = dynamic_cast<const Model*>(this))
+		{
+			const Model* cur = model;
+			bool foundTrack = false;
+			while (cur)
+			{
+				if (const auto* t = dynamic_cast<const Track*>(cur))
+				{
+					foundTrack = markOwningTrack(t);
+					break;
+				}
+				cur = cur->parentModel();
+			}
+			if (!foundTrack)
+			{
+				markWorkingStateFullDirty();
+			}
+		}
 	}
 }
 

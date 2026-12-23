@@ -793,6 +793,173 @@ private slots:
 		QCOMPARE(canonicalizeXml(legacySnap->stateXml), canonicalizeXml(initialXml));
 		legacyWs.close();
 	}
+
+	void enqueueEntityUpdatesModifiesOnlyTargetRowAndReassembles()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+
+		const QString projectPath = tmp.filePath(QStringLiteral("incremental.mmp"));
+		const QString storePath = mxm::ProjectWorkingState::storePathForProject(projectPath, tmp.path());
+
+		const QByteArray initialXml =
+			"<?xml version=\"1.0\"?>\n"
+			"<lmms-project version=\"31\" type=\"song\" creator=\"MXM\">\n"
+			"  <head bpm=\"120\" timesig_numerator=\"4\" timesig_denominator=\"4\" mastervol=\"100\" masterpitch=\"0\"/>\n"
+			"  <song>\n"
+			"    <trackcontainer type=\"song\">\n"
+			"      <track type=\"0\" name=\"Kick\">\n"
+			"        <instrumenttrack/>\n"
+			"        <midiclip pos=\"0\" len=\"192\"/>\n"
+			"      </track>\n"
+			"      <track type=\"0\" name=\"Snare\">\n"
+			"        <instrumenttrack/>\n"
+			"        <midiclip pos=\"0\" len=\"192\"/>\n"
+			"      </track>\n"
+			"    </trackcontainer>\n"
+			"    <mixer hrtf=\"0\">\n"
+			"      <mixerchannel num=\"0\" name=\"Master\" volume=\"1\" channel_layout=\"stereo\"/>\n"
+			"    </mixer>\n"
+			"  </song>\n"
+			"</lmms-project>\n";
+
+		const QByteArray expectedAfterHrtfXml =
+			"<?xml version=\"1.0\"?>\n"
+			"<lmms-project version=\"31\" type=\"song\" creator=\"MXM\">\n"
+			"  <head bpm=\"120\" timesig_numerator=\"4\" timesig_denominator=\"4\" mastervol=\"100\" masterpitch=\"0\"/>\n"
+			"  <song>\n"
+			"    <trackcontainer type=\"song\">\n"
+			"      <track type=\"0\" name=\"Kick\">\n"
+			"        <instrumenttrack/>\n"
+			"        <midiclip pos=\"0\" len=\"192\"/>\n"
+			"      </track>\n"
+			"      <track type=\"0\" name=\"Snare\">\n"
+			"        <instrumenttrack/>\n"
+			"        <midiclip pos=\"0\" len=\"192\"/>\n"
+			"      </track>\n"
+			"    </trackcontainer>\n"
+			"    <mixer hrtf=\"1\">\n"
+			"      <mixerchannel num=\"0\" name=\"Master\" volume=\"1\" channel_layout=\"stereo\"/>\n"
+			"    </mixer>\n"
+			"  </song>\n"
+			"</lmms-project>\n";
+
+		const QByteArray updatedKickPayload =
+			"<track type=\"0\" name=\"Kick\">\n"
+			"  <instrumenttrack/>\n"
+			"  <midiclip pos=\"0\" len=\"192\">\n"
+			"    <note pos=\"0\" len=\"12\" key=\"57\" vol=\"100\" pan=\"0\"/>\n"
+			"  </midiclip>\n"
+			"</track>";
+
+		const QByteArray expectedAfterKickXml =
+			"<?xml version=\"1.0\"?>\n"
+			"<lmms-project version=\"31\" type=\"song\" creator=\"MXM\">\n"
+			"  <head bpm=\"120\" timesig_numerator=\"4\" timesig_denominator=\"4\" mastervol=\"100\" masterpitch=\"0\"/>\n"
+			"  <song>\n"
+			"    <trackcontainer type=\"song\">\n"
+			"      <track type=\"0\" name=\"Kick\">\n"
+			"        <instrumenttrack/>\n"
+			"        <midiclip pos=\"0\" len=\"192\">\n"
+			"          <note pos=\"0\" len=\"12\" key=\"57\" vol=\"100\" pan=\"0\"/>\n"
+			"        </midiclip>\n"
+			"      </track>\n"
+			"      <track type=\"0\" name=\"Snare\">\n"
+			"        <instrumenttrack/>\n"
+			"        <midiclip pos=\"0\" len=\"192\"/>\n"
+			"      </track>\n"
+			"    </trackcontainer>\n"
+			"    <mixer hrtf=\"1\">\n"
+			"      <mixerchannel num=\"0\" name=\"Master\" volume=\"1\" channel_layout=\"stereo\"/>\n"
+			"    </mixer>\n"
+			"  </song>\n"
+			"</lmms-project>\n";
+
+		mxm::ProjectWorkingState ws;
+		QString err;
+		QVERIFY2(ws.open(storePath, projectPath, &err), qPrintable(err));
+		QVERIFY(ws.setSavedBaseline(initialXml, projectPath));
+		QVERIFY(ws.waitForSequence(ws.enqueueStateUpdate(initialXml)));
+		QVERIFY(ws.activeBranchHasEntities());
+		QCOMPARE(readRawBranchStateXml(storePath, QStringLiteral("main")), QByteArray());
+
+		const auto tsInitial = readEntityTimestamps(storePath, QStringLiteral("main"));
+		QVERIFY(tsInitial.count(QStringLiteral("mixer:attrs")) == 1);
+		QVERIFY(tsInitial.count(QStringLiteral("track:0:0")) == 1);
+		QVERIFY(tsInitial.count(QStringLiteral("track:0:1")) == 1);
+
+		// 1. Update ONLY mixer:attrs via enqueueEntityUpdates.
+		QThread::msleep(15);
+		QSignalSpy spy(&ws, &mxm::ProjectWorkingState::netChangesReady);
+		QVERIFY(spy.isValid());
+
+		mxm::WorkingEntityUpdate hrtfUpdate;
+		hrtfUpdate.entityKey = QStringLiteral("mixer:attrs");
+		hrtfUpdate.kind = QStringLiteral("mixer_attrs");
+		hrtfUpdate.sortOrder = -1;
+		hrtfUpdate.payloadBlob = QByteArrayLiteral("{\"hrtf\":\"1\"}");
+
+		const quint64 hrtfSeq = ws.enqueueEntityUpdates({ hrtfUpdate });
+		QVERIFY(hrtfSeq > 0);
+		QVERIFY(ws.waitForSequence(hrtfSeq, 5000));
+		QVERIFY(spy.count() >= 1 || spy.wait(5000));
+
+		const auto tsAfterHrtf = readEntityTimestamps(storePath, QStringLiteral("main"));
+		QCOMPARE(tsAfterHrtf.size(), tsInitial.size());
+		for (const auto& [key, oldTs] : tsInitial)
+		{
+			if (key == QStringLiteral("mixer:attrs"))
+			{
+				QVERIFY(tsAfterHrtf.at(key) > oldTs);
+			}
+			else
+			{
+				QCOMPARE(tsAfterHrtf.at(key), oldTs);
+			}
+		}
+
+		const auto snapAfterHrtf = ws.readBranchSnapshot();
+		QVERIFY(snapAfterHrtf.has_value());
+		QCOMPARE(canonicalizeXml(snapAfterHrtf->stateXml), canonicalizeXml(expectedAfterHrtfXml));
+		QCOMPARE(readRawBranchStateXml(storePath, QStringLiteral("main")), QByteArray());
+
+		const auto hrtfSummary = spy.last().at(0).value<mxm::NetChangeSummary>();
+		QVERIFY(hrtfSummary.differsFromSaved);
+		QVERIFY(hrtfSummary.mixerChanges >= 1);
+
+		// 2. Update ONLY track:0:0 via enqueueEntityUpdates.
+		QThread::msleep(15);
+		mxm::WorkingEntityUpdate kickUpdate;
+		kickUpdate.entityKey = QStringLiteral("track:0:0");
+		kickUpdate.kind = QStringLiteral("track");
+		kickUpdate.sortOrder = -1;
+		kickUpdate.payloadBlob = updatedKickPayload;
+
+		const quint64 kickSeq = ws.enqueueEntityUpdates({ kickUpdate });
+		QVERIFY(kickSeq > 0);
+		QVERIFY(ws.waitForSequence(kickSeq, 5000));
+
+		const auto tsAfterKick = readEntityTimestamps(storePath, QStringLiteral("main"));
+		QCOMPARE(tsAfterKick.size(), tsAfterHrtf.size());
+		for (const auto& [key, oldTs] : tsAfterHrtf)
+		{
+			if (key == QStringLiteral("track:0:0"))
+			{
+				QVERIFY(tsAfterKick.at(key) > oldTs);
+			}
+			else
+			{
+				QCOMPARE(tsAfterKick.at(key), oldTs);
+			}
+		}
+
+		const auto snapAfterKick = ws.readBranchSnapshot();
+		QVERIFY(snapAfterKick.has_value());
+		QCOMPARE(canonicalizeXml(snapAfterKick->stateXml), canonicalizeXml(expectedAfterKickXml));
+		QCOMPARE(readRawBranchStateXml(storePath, QStringLiteral("main")), QByteArray());
+
+		ws.close();
+	}
 };
 
 QTEST_GUILESS_MAIN(ProjectWorkingStateTest)
