@@ -245,6 +245,9 @@ public:
 		const QString& opaqueSummary = {});
 
 	bool revertToSaved(QByteArray* restoredSavedXmlOut, QString* errorOut = nullptr);
+	bool resetBranchWorkingState(const QString& branchName,
+		const QByteArray& savedXml,
+		QString* errorOut = nullptr);
 
 	bool reassociateProjectPath(const QString& newCanonicalPath,
 		bool isCopyOrSaveAs,

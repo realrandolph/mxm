@@ -2297,6 +2297,15 @@ HistoryOperationResult ProjectHistoryService::createVariation(const QString& var
 			result.userErrorMessage = translateBackendError(QStringLiteral("create remix"), wsErr);
 			return result;
 		}
+		// Unsaved changes from the source remix are inherited by the new remix;
+		// reset the source remix's working state back to its last saved commit.
+		if (oldBranchSafe != newBranch)
+		{
+			if (const auto oldSavedXmlOpt = readBlobFromCommit(repo.get(), headCommit.get(), kProjectFileName))
+			{
+				workingState.resetBranchWorkingState(oldBranchSafe, *oldSavedXmlOpt);
+			}
+		}
 	}
 	else
 	{

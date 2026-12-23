@@ -2715,6 +2715,53 @@ bool ProjectWorkingState::revertToSaved(QByteArray* restoredSavedXmlOut, QString
 	return true;
 }
 
+bool ProjectWorkingState::resetBranchWorkingState(const QString& branchName,
+	const QByteArray& savedXml,
+	QString* errorOut)
+{
+	if (branchName.isEmpty() || savedXml.isEmpty())
+	{
+		if (errorOut) { *errorOut = tr("Branch name and saved project state cannot be empty."); }
+		return false;
+	}
+
+	quint64 seq = 0;
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		if (!m_open)
+		{
+			if (errorOut) { *errorOut = tr("Working-state store is not open."); }
+			return false;
+		}
+		seq = ++m_latestQueuedSeq;
+
+		PendingOp op;
+		op.kind = PendingOp::Kind::RevertToSaved;
+		op.seq = seq;
+		op.branchName = branchName;
+		op.payloadXml = savedXml;
+		op.timestampMs = currentTimeMs();
+		op.dirtySinceSave = false;
+		m_queue.push_back(std::move(op));
+
+		if (branchName == m_activeBranch)
+		{
+			m_latestWorkingXml = savedXml;
+			m_latestOpaqueSummary.clear();
+			m_differsFromSaved = false;
+		}
+		m_durability = DurabilityState::Pending;
+	}
+	m_cv.notify_one();
+
+	if (!waitForSequence(seq))
+	{
+		if (errorOut) { *errorOut = tr("Failed to reset remix working state."); }
+		return false;
+	}
+	return true;
+}
+
 bool ProjectWorkingState::reassociateProjectPath(const QString& newCanonicalPath,
 	bool isCopyOrSaveAs,
 	QString* newStorePathOut,
@@ -2901,17 +2948,19 @@ void ProjectWorkingState::workerLoop(QString dbPath, QString connectionName)
 						{
 							m_latestWorkingXml = reassembledXml;
 						}
-						if (op.kind == PendingOp::Kind::StateUpdate
-							|| op.kind == PendingOp::Kind::EntityUpdates
-							|| op.kind == PendingOp::Kind::RevertToSaved
-							|| op.kind == PendingOp::Kind::SetBaseline)
+						const bool isActiveBranchOp = (op.branchName == m_activeBranch);
+						if (isActiveBranchOp
+							&& (op.kind == PendingOp::Kind::StateUpdate
+								|| op.kind == PendingOp::Kind::EntityUpdates
+								|| op.kind == PendingOp::Kind::RevertToSaved
+								|| op.kind == PendingOp::Kind::SetBaseline))
 						{
 							m_differsFromSaved = computedDirty;
 						}
 						if (m_queue.empty())
 						{
 							m_durability = DurabilityState::Committed;
-							if (!m_stopRequested
+							if (!m_stopRequested && isActiveBranchOp
 								&& (op.kind == PendingOp::Kind::StateUpdate
 									|| op.kind == PendingOp::Kind::EntityUpdates
 									|| op.kind == PendingOp::Kind::SetBaseline

@@ -236,8 +236,11 @@ private slots:
 			QCOMPARE(acousticBranch, QStringLiteral("variation/acoustic-mix"));
 			QVERIFY(ws.waitForSequence(ws.enqueueStateUpdate(acousticDraft)));
 
+			// Creating Club Edit inherits Acoustic Mix's unsaved acousticDraft,
+			// while resetting Acoustic Mix back to its pre-edit saved state.
 			const auto v2 = history.createVariation(QStringLiteral("Club Edit"), ws, tmp.path());
 			QVERIFY2(v2.success, qPrintable(v2.userErrorMessage));
+			QVERIFY(v2.restoredProjectXml.contains("Acoustic Guitar"));
 			clubBranch = history.currentInternalBranchName();
 			QCOMPARE(clubBranch, QStringLiteral("variation/club-edit"));
 			QVERIFY(ws.waitForSequence(ws.enqueueStateUpdate(clubDraft)));
@@ -245,7 +248,9 @@ private slots:
 			// Switch back and forth.
 			const auto backToAcoustic = history.switchVariation(QStringLiteral("Acoustic Mix"), ws, tmp.path());
 			QVERIFY2(backToAcoustic.success, qPrintable(backToAcoustic.userErrorMessage));
-			QVERIFY(backToAcoustic.restoredProjectXml.contains("Acoustic Guitar"));
+			QVERIFY(!backToAcoustic.restoredProjectXml.contains("Acoustic Guitar"));
+			// Make a fresh unsaved edit on Acoustic Mix to confirm switching preserves it.
+			QVERIFY(ws.waitForSequence(ws.enqueueStateUpdate(acousticDraft)));
 
 			const auto backToClub = history.switchVariation(QStringLiteral("Club Edit"), ws, tmp.path());
 			QVERIFY2(backToClub.success, qPrintable(backToClub.userErrorMessage));
