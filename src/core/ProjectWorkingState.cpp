@@ -1996,10 +1996,11 @@ std::optional<BranchSnapshot> ProjectWorkingState::readBranchSnapshot(const QStr
 
 bool ProjectWorkingState::setSavedBaseline(const QByteArray& canonicalProjectXml,
 	const QString& canonicalFilePath,
-	qint64 fileMtimeMs)
+	qint64 fileMtimeMs,
+	bool waitForCompletion)
 {
 	quint64 seq = 0;
-	const QString sha = computeCanonicalSha256(canonicalProjectXml);
+	const QString sha = waitForCompletion ? computeCanonicalSha256(canonicalProjectXml) : QString();
 	{
 		std::lock_guard<std::mutex> lock(m_mutex);
 		if (!m_open)
@@ -2016,14 +2017,18 @@ bool ProjectWorkingState::setSavedBaseline(const QByteArray& canonicalProjectXml
 			m_canonicalProjectPath = canonicalFilePath;
 		}
 
-		// Determine if current working XML still differs from the new baseline.
-		if (m_latestWorkingXml.isEmpty())
+		// When waiting synchronously, compute diff flag immediately; otherwise
+		// let the worker thread compute SHA-256 off the GUI thread.
+		if (waitForCompletion)
 		{
-			m_differsFromSaved = false;
-		}
-		else
-		{
-			m_differsFromSaved = (computeCanonicalSha256(m_latestWorkingXml) != sha);
+			if (m_latestWorkingXml.isEmpty())
+			{
+				m_differsFromSaved = false;
+			}
+			else
+			{
+				m_differsFromSaved = (computeCanonicalSha256(m_latestWorkingXml) != sha);
+			}
 		}
 
 		PendingOp op;
@@ -2032,6 +2037,7 @@ bool ProjectWorkingState::setSavedBaseline(const QByteArray& canonicalProjectXml
 		op.branchName = m_activeBranch;
 		op.payloadXml = canonicalProjectXml;
 		op.filePath = canonicalFilePath;
+		op.precomputedSha256 = sha;
 		op.timestampMs = fileMtimeMs;
 		op.dirtySinceSave = m_differsFromSaved;
 		m_queue.push_back(std::move(op));
@@ -2039,20 +2045,21 @@ bool ProjectWorkingState::setSavedBaseline(const QByteArray& canonicalProjectXml
 	}
 	m_cv.notify_one();
 	emitStatusSnapshot();
-	return waitForSequence(seq);
+	return waitForCompletion ? waitForSequence(seq) : true;
 }
 
 bool ProjectWorkingState::resetToBaseline(const QByteArray& baselineXml,
 	const QString& canonicalFilePath,
-	qint64 fileMtimeMs)
+	qint64 fileMtimeMs,
+	bool waitForCompletion)
 {
-	if (!flush())
+	if (waitForCompletion && !flush())
 	{
 		return false;
 	}
 
 	quint64 seq = 0;
-	const QString sha = computeCanonicalSha256(baselineXml);
+	const QString sha = waitForCompletion ? computeCanonicalSha256(baselineXml) : QString();
 	{
 		std::lock_guard<std::mutex> lock(m_mutex);
 		if (!m_open)
@@ -2077,6 +2084,7 @@ bool ProjectWorkingState::resetToBaseline(const QByteArray& baselineXml,
 		baseOp.branchName = m_activeBranch;
 		baseOp.payloadXml = baselineXml;
 		baseOp.filePath = canonicalFilePath;
+		baseOp.precomputedSha256 = sha;
 		baseOp.timestampMs = fileMtimeMs;
 		baseOp.dirtySinceSave = false;
 		m_queue.push_back(std::move(baseOp));
@@ -2087,6 +2095,7 @@ bool ProjectWorkingState::resetToBaseline(const QByteArray& baselineXml,
 		stateOp.seq = seq;
 		stateOp.branchName = m_activeBranch;
 		stateOp.payloadXml = baselineXml;
+		stateOp.precomputedSha256 = sha;
 		stateOp.timestampMs = currentTimeMs();
 		stateOp.dirtySinceSave = false;
 		m_queue.push_back(std::move(stateOp));
@@ -2095,7 +2104,7 @@ bool ProjectWorkingState::resetToBaseline(const QByteArray& baselineXml,
 	}
 	m_cv.notify_one();
 	emitStatusSnapshot();
-	return waitForSequence(seq);
+	return waitForCompletion ? waitForSequence(seq) : true;
 }
 
 SavePublicationResult ProjectWorkingState::publishToCanonicalFile(const QString& targetFilePath,
@@ -2933,7 +2942,9 @@ void ProjectWorkingState::workerLoop(QString dbPath, QString connectionName)
 				QString opErr;
 				bool computedDirty = op.dirtySinceSave;
 				QByteArray reassembledXml;
-				const bool ok = applyOperationLocked(&db, op, baselineSha, &entityCache, &opErr, &computedDirty, &reassembledXml);
+				QString computedBaselineSha;
+				const bool ok = applyOperationLocked(&db, op, baselineSha, &entityCache, &opErr,
+					&computedDirty, &reassembledXml, &computedBaselineSha);
 				bool emitDiff = false;
 				QByteArray diffBaseXml;
 				QByteArray diffWorkXml;
@@ -2944,6 +2955,10 @@ void ProjectWorkingState::workerLoop(QString dbPath, QString connectionName)
 					{
 						m_latestCommittedSeq = qMax(m_latestCommittedSeq, op.seq);
 						m_lastCommittedAtMs = currentTimeMs();
+						if (op.kind == PendingOp::Kind::SetBaseline && !computedBaselineSha.isEmpty())
+						{
+							m_savedBaselineSha256 = computedBaselineSha;
+						}
 						if (op.kind == PendingOp::Kind::EntityUpdates && !reassembledXml.isEmpty())
 						{
 							m_latestWorkingXml = reassembledXml;
@@ -3018,7 +3033,8 @@ bool ProjectWorkingState::applyOperationLocked(void* dbHandle,
 	void* entityCacheHandle,
 	QString* errorOut,
 	bool* computedDirtyOut,
-	QByteArray* reassembledXmlOut)
+	QByteArray* reassembledXmlOut,
+	QString* computedBaselineShaOut)
 {
 	auto* db = static_cast<QSqlDatabase*>(dbHandle);
 	auto* entityCache = static_cast<BranchEntityCacheMap*>(entityCacheHandle);
@@ -3046,7 +3062,9 @@ bool ProjectWorkingState::applyOperationLocked(void* dbHandle,
 	if (op.kind == PendingOp::Kind::StateUpdate || op.kind == PendingOp::Kind::RevertToSaved)
 	{
 		const qint64 ts = op.timestampMs > 0 ? op.timestampMs : now;
-		const QString canonicalSha = computeCanonicalSha256(op.payloadXml);
+		const QString canonicalSha = !op.precomputedSha256.isEmpty()
+			? op.precomputedSha256
+			: computeCanonicalSha256(op.payloadXml);
 		if (op.kind == PendingOp::Kind::StateUpdate)
 		{
 			dirty = baselineSha.isEmpty() ? true : (canonicalSha != baselineSha);
@@ -3266,7 +3284,13 @@ bool ProjectWorkingState::applyOperationLocked(void* dbHandle,
 	}
 	else if (op.kind == PendingOp::Kind::SetBaseline)
 	{
-		const QString sha = computeCanonicalSha256(op.payloadXml);
+		const QString sha = !op.precomputedSha256.isEmpty()
+			? op.precomputedSha256
+			: computeCanonicalSha256(op.payloadXml);
+		if (computedBaselineShaOut)
+		{
+			*computedBaselineShaOut = sha;
+		}
 		ok = writeMeta(*db, QStringLiteral("saved_baseline_xml_b64"),
 				QString::fromLatin1(op.payloadXml.toBase64()), &err)
 			&& writeMeta(*db, QStringLiteral("saved_baseline_sha256"), sha, &err)

@@ -223,11 +223,13 @@ public:
 
 	bool setSavedBaseline(const QByteArray& canonicalProjectXml,
 		const QString& canonicalFilePath,
-		qint64 fileMtimeMs = 0);
+		qint64 fileMtimeMs = 0,
+		bool waitForCompletion = true);
 
 	bool resetToBaseline(const QByteArray& baselineXml,
 		const QString& canonicalFilePath,
-		qint64 fileMtimeMs = 0);
+		qint64 fileMtimeMs = 0,
+		bool waitForCompletion = true);
 
 	SavePublicationResult publishToCanonicalFile(const QString& targetFilePath,
 		bool withResources = false,
@@ -281,6 +283,7 @@ private:
 		QByteArray assetManifestJson;
 		QString opaqueSummary;
 		QString filePath;
+		QString precomputedSha256;
 		qint64 timestampMs = 0;
 		bool dirtySinceSave = true;
 		std::vector<WorkingEntityUpdate> entityUpdates;
@@ -294,7 +297,8 @@ private:
 		void* entityCacheHandle,
 		QString* errorOut,
 		bool* computedDirtyOut = nullptr,
-		QByteArray* reassembledXmlOut = nullptr);
+		QByteArray* reassembledXmlOut = nullptr,
+		QString* computedBaselineShaOut = nullptr);
 	void emitStatusSnapshot();
 	void releaseProcessLock();
 	QString readMetaValue(const QString& key) const;

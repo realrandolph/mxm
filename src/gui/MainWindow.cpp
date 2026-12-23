@@ -1190,7 +1190,8 @@ void MainWindow::openProject()
 							m_workingState->setSavedBaseline(
 								diskBaseline,
 								info.absoluteFilePath(),
-								info.exists() ? info.lastModified().toMSecsSinceEpoch() : 0);
+								info.exists() ? info.lastModified().toMSecsSinceEpoch() : 0,
+								false);
 						}
 						QString loadErr;
 						loadedDirectDirty = loadProjectXmlPreservingPath(existingSnap->stateXml, projectToOpen, &loadErr);
@@ -2330,7 +2331,8 @@ void MainWindow::syncWorkingStateForProject(const QString& projectFilePath)
 		m_workingState->setSavedBaseline(
 			baselineXml,
 			info.absoluteFilePath(),
-			info.exists() ? info.lastModified().toMSecsSinceEpoch() : 0);
+			info.exists() ? info.lastModified().toMSecsSinceEpoch() : 0,
+			false);
 		QString loadErr;
 		loadProjectXmlPreservingPath(existingSnap->stateXml, projectFilePath, &loadErr);
 		m_historyService->ensureInitialized(projectFilePath, baselineXml, m_workingState);
@@ -2342,7 +2344,8 @@ void MainWindow::syncWorkingStateForProject(const QString& projectFilePath)
 	m_workingState->resetToBaseline(
 		baselineXml,
 		info.absoluteFilePath(),
-		info.exists() ? info.lastModified().toMSecsSinceEpoch() : 0);
+		info.exists() ? info.lastModified().toMSecsSinceEpoch() : 0,
+		false);
 	clearWorkingEntityDirty();
 	m_cachedNetChanges = NetChangeSummary{};
 
@@ -2663,7 +2666,8 @@ void MainWindow::updateWorkingStateFromDiskBaseline(const QString& projectFilePa
 	m_workingState->setSavedBaseline(
 		data,
 		info.absoluteFilePath(),
-		info.exists() ? info.lastModified().toMSecsSinceEpoch() : 0);
+		info.exists() ? info.lastModified().toMSecsSinceEpoch() : 0,
+		false);
 }
 
 void MainWindow::onRevertToSavedProject()
