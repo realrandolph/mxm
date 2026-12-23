@@ -1155,7 +1155,63 @@ void MainWindow::openProject()
 
 			song->stop();
 			setCursor( Qt::WaitCursor );
-			song->loadProject(projectToOpen);
+			bool loadedDirectDirty = false;
+			if (m_workingState && !projectToOpen.isEmpty()
+				&& !projectToOpen.endsWith(QStringLiteral(".mpt"), Qt::CaseInsensitive))
+			{
+				const QString storePath = ProjectWorkingState::storePathForProject(projectToOpen);
+				m_workingState->close();
+				m_historyService = std::make_unique<ProjectHistoryService>();
+				if (m_historyDialog)
+				{
+					m_historyDialog->setHistoryService(m_historyService.get());
+				}
+				QString wsErr;
+				if (m_workingState->open(storePath, projectToOpen, &wsErr))
+				{
+					const auto existingSnap = m_workingState->readBranchSnapshot();
+					if (existingSnap.has_value() && existingSnap->dirtySinceSave && !existingSnap->stateXml.isEmpty())
+					{
+						QByteArray diskBaseline;
+						QFile file(projectToOpen);
+						if (file.open(QIODevice::ReadOnly))
+						{
+							diskBaseline = file.readAll();
+							file.close();
+							if (projectToOpen.endsWith(QStringLiteral(".mmpz"), Qt::CaseInsensitive))
+							{
+								const QByteArray decompressed = qUncompress(diskBaseline);
+								if (!decompressed.isEmpty()) { diskBaseline = decompressed; }
+							}
+						}
+						const QFileInfo info(projectToOpen);
+						if (!diskBaseline.isEmpty())
+						{
+							m_workingState->setSavedBaseline(
+								diskBaseline,
+								info.absoluteFilePath(),
+								info.exists() ? info.lastModified().toMSecsSinceEpoch() : 0);
+						}
+						QString loadErr;
+						loadedDirectDirty = loadProjectXmlPreservingPath(existingSnap->stateXml, projectToOpen, &loadErr);
+						if (loadedDirectDirty)
+						{
+							m_historyService->ensureInitialized(projectToOpen, diskBaseline.isEmpty() ? existingSnap->stateXml : diskBaseline, m_workingState);
+							clearWorkingEntityDirty();
+							refreshHistoryMetadataCache();
+							refreshProjectContextToolbar(false);
+							if (m_historyDialog && m_historyDialog->isVisible())
+							{
+								m_historyDialog->refresh();
+							}
+						}
+					}
+				}
+			}
+			if (!loadedDirectDirty)
+			{
+				song->loadProject(projectToOpen);
+			}
 			setCursor( Qt::ArrowCursor );
 		}
 	}
@@ -2240,8 +2296,10 @@ void MainWindow::syncWorkingStateForProject(const QString& projectFilePath)
 		return;
 	}
 
-	QByteArray baselineXml = snapshotCurrentSongXml();
-	if (baselineXml.isEmpty())
+	// Read the baseline straight from the saved file instead of dumping every
+	// loaded plugin's binary state again on the GUI thread after the progress
+	// dialog has already closed.
+	QByteArray baselineXml;
 	{
 		QFile file(projectFilePath);
 		if (file.open(QIODevice::ReadOnly))
@@ -2254,6 +2312,10 @@ void MainWindow::syncWorkingStateForProject(const QString& projectFilePath)
 				if (!decompressed.isEmpty()) { baselineXml = decompressed; }
 			}
 		}
+	}
+	if (baselineXml.isEmpty())
+	{
+		baselineXml = snapshotCurrentSongXml(nullptr, true);
 	}
 
 	const QFileInfo info(projectFilePath);
@@ -2616,13 +2678,32 @@ void MainWindow::onRevertToSavedProject()
 		return;
 	}
 
+	QStringList countParts;
+	if (m_cachedNetChanges.additions > 0)
+	{
+		countParts.append(QStringLiteral("+%1").arg(m_cachedNetChanges.additions));
+	}
+	if (m_cachedNetChanges.modifications > 0)
+	{
+		countParts.append(QStringLiteral("~%1").arg(m_cachedNetChanges.modifications));
+	}
+	if (m_cachedNetChanges.deletions > 0)
+	{
+		countParts.append(QStringLiteral("-%1").arg(m_cachedNetChanges.deletions));
+	}
+	const QString remixLabel = m_cachedActiveRemix.trimmed().isEmpty()
+		? tr("Main")
+		: m_cachedActiveRemix.trimmed();
+	const QString scopeLine = countParts.isEmpty()
+		? tr("Discard all unsaved changes on remix \"%1\"?").arg(remixLabel)
+		: tr("Discard all unsaved changes on remix \"%1\" (%2)?")
+			.arg(remixLabel, countParts.join(QLatin1Char(' ')));
+
 	const auto answer = QMessageBox::warning(
 		this,
 		tr("Discard Changes?"),
-		tr("This will discard all unsaved working changes and reload \"%1\".\n\n"
-		   "Recorded audio files remain on disk, and saved versions in Project History are not deleted.\n\n"
-		   "Do you want to discard unsaved changes?")
-			.arg(QFileInfo(projectPath).fileName()),
+		tr("%1\n\n\"%2\" will stay active and reset to \"%3\". Other remixes and saved history will not be reverted.")
+			.arg(scopeLine, remixLabel, QFileInfo(projectPath).fileName()),
 		QMessageBox::Yes | QMessageBox::Cancel,
 		QMessageBox::Cancel);
 
