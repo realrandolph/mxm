@@ -2620,10 +2620,10 @@ void MainWindow::onRevertToSavedProject()
 		   "Recorded audio files remain on disk, and saved versions in Project History are not deleted.\n\n"
 		   "Do you want to discard unsaved changes?")
 			.arg(QFileInfo(projectPath).fileName()),
-		QMessageBox::Discard | QMessageBox::Cancel,
+		QMessageBox::Yes | QMessageBox::Cancel,
 		QMessageBox::Cancel);
 
-	if (answer != QMessageBox::Discard)
+	if (answer != QMessageBox::Yes)
 	{
 		return;
 	}
