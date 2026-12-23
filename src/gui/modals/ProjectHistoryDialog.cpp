@@ -31,8 +31,8 @@
 #include <QDateTime>
 #include <QDialogButtonBox>
 #include <QDir>
-#include <QFile>
 #include <QFileInfo>
+#include <QHideEvent>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QInputDialog>
@@ -42,6 +42,7 @@
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QShowEvent>
 #include <QTableWidget>
 #include <QTableWidgetItem>
 #include <QTemporaryFile>
@@ -76,52 +77,6 @@ enum DiffCol
 	ColChange,
 	ColDiffCount
 };
-
-QByteArray readCurrentSongXmlBytes(QString* errorOut)
-{
-	Song* song = Engine::getSong();
-	if (!song)
-	{
-		if (errorOut)
-		{
-			*errorOut = QStringLiteral("No active project is currently loaded.");
-		}
-		return {};
-	}
-
-	QTemporaryFile tmp(QDir::tempPath() + QStringLiteral("/mxm-history-XXXXXX.mmp"));
-	tmp.setAutoRemove(true);
-	if (!tmp.open())
-	{
-		if (errorOut)
-		{
-			*errorOut = QStringLiteral("Could not create a temporary project snapshot.");
-		}
-		return {};
-	}
-	const QString tmpPath = tmp.fileName();
-	tmp.close();
-
-	if (!song->saveProjectFile(tmpPath, false))
-	{
-		if (errorOut)
-		{
-			*errorOut = QStringLiteral("Could not capture the current project state.");
-		}
-		return {};
-	}
-
-	QFile file(tmpPath);
-	if (!file.open(QIODevice::ReadOnly))
-	{
-		if (errorOut)
-		{
-			*errorOut = QStringLiteral("Could not read the temporary project snapshot.");
-		}
-		return {};
-	}
-	return file.readAll();
-}
 
 QString formatTimestamp(qint64 ms)
 {
@@ -320,13 +275,40 @@ ProjectHistoryDialog::ProjectHistoryDialog(ProjectWorkingState* workingState,
 	m_closeButton = new QPushButton(tr("Close"), this);
 	m_closeButton->setToolTip(tr("Close Project History & Remixes."));
 	m_closeButton->setAccessibleName(tr("Close"));
-	connect(m_closeButton, &QPushButton::clicked, this, &QDialog::accept);
+	connect(m_closeButton, &QPushButton::clicked, this, &QWidget::hide);
 	actionsLayout->addWidget(m_closeButton);
 
 	rootLayout->addLayout(actionsLayout);
 
 	ensureHistoryReady();
 	refreshAll();
+}
+
+void ProjectHistoryDialog::setHistoryService(ProjectHistoryService* historyService)
+{
+	m_externalHistoryService = historyService;
+}
+
+void ProjectHistoryDialog::refresh()
+{
+	if (historyService().isInitialized())
+	{
+		showNotice(QString(), false);
+	}
+	ensureHistoryReady();
+	refreshAll();
+}
+
+void ProjectHistoryDialog::showEvent(QShowEvent* event)
+{
+	QDialog::showEvent(event);
+	emit visibilityChanged(true);
+}
+
+void ProjectHistoryDialog::hideEvent(QHideEvent* event)
+{
+	QDialog::hideEvent(event);
+	emit visibilityChanged(false);
 }
 
 ProjectHistoryService& ProjectHistoryDialog::historyService()
@@ -347,6 +329,11 @@ QString ProjectHistoryDialog::currentProjectPath() const
 
 void ProjectHistoryDialog::ensureHistoryReady()
 {
+	if (historyService().isInitialized())
+	{
+		return;
+	}
+
 	const QString projectPath = currentProjectPath();
 	if (projectPath.isEmpty())
 	{
@@ -354,8 +341,8 @@ void ProjectHistoryDialog::ensureHistoryReady()
 		return;
 	}
 
-	QString snapErr;
-	const QByteArray currentXml = readCurrentSongXmlBytes(&snapErr);
+	Song* song = Engine::getSong();
+	const QByteArray currentXml = song ? song->saveProjectToByteArray(true) : QByteArray();
 
 	QString err;
 	if (!historyService().ensureInitialized(projectPath, currentXml, m_workingState, &err))
@@ -554,8 +541,8 @@ void ProjectHistoryDialog::onNewRemixClicked()
 		return;
 	}
 
-	QString snapErr;
-	const QByteArray currentXml = readCurrentSongXmlBytes(&snapErr);
+	Song* song = Engine::getSong();
+	const QByteArray currentXml = song ? song->saveProjectToByteArray(true) : QByteArray();
 	if (!currentXml.isEmpty() && m_workingState->isOpen())
 	{
 		const quint64 seq = m_workingState->enqueueStateUpdate(currentXml);
@@ -591,8 +578,8 @@ void ProjectHistoryDialog::onRemixComboActivated(int index)
 	}
 
 	const QString canonicalPath = currentProjectPath();
-	QString snapErr;
-	const QByteArray currentXml = readCurrentSongXmlBytes(&snapErr);
+	Song* song = Engine::getSong();
+	const QByteArray currentXml = song ? song->saveProjectToByteArray(true) : QByteArray();
 	if (!currentXml.isEmpty() && m_workingState->isOpen())
 	{
 		const quint64 seq = m_workingState->enqueueStateUpdate(currentXml);
@@ -705,8 +692,8 @@ void ProjectHistoryDialog::onCompareWithCurrentClicked()
 		return;
 	}
 
-	QString snapErr;
-	const QByteArray currentXml = readCurrentSongXmlBytes(&snapErr);
+	Song* song = Engine::getSong();
+	const QByteArray currentXml = song ? song->saveProjectToByteArray(true) : QByteArray();
 	if (!currentXml.isEmpty() && m_workingState->isOpen())
 	{
 		const quint64 seq = m_workingState->enqueueStateUpdate(currentXml);
@@ -758,8 +745,8 @@ void ProjectHistoryDialog::onRestoreSelectedClicked()
 	}
 
 	const QString canonicalPath = currentProjectPath();
-	QString snapErr;
-	const QByteArray currentXml = readCurrentSongXmlBytes(&snapErr);
+	Song* song = Engine::getSong();
+	const QByteArray currentXml = song ? song->saveProjectToByteArray(true) : QByteArray();
 	if (!currentXml.isEmpty() && m_workingState->isOpen())
 	{
 		const quint64 seq = m_workingState->enqueueStateUpdate(currentXml);
@@ -828,8 +815,8 @@ void ProjectHistoryDialog::onCreateRemixFromSelectedClicked()
 	}
 
 	const QString canonicalPath = currentProjectPath();
-	QString snapErr;
-	const QByteArray currentXml = readCurrentSongXmlBytes(&snapErr);
+	Song* song = Engine::getSong();
+	const QByteArray currentXml = song ? song->saveProjectToByteArray(true) : QByteArray();
 	if (!currentXml.isEmpty() && m_workingState->isOpen())
 	{
 		const quint64 seq = m_workingState->enqueueStateUpdate(currentXml);
@@ -936,7 +923,9 @@ bool ProjectHistoryDialog::loadRestoredXmlIntoSong(const QByteArray& xmlBytes,
 	const QString tmpPath = tmp.fileName();
 	tmp.close();
 
+	emit projectRestoreStarting();
 	song->loadProject(tmpPath);
+	emit projectRestoreFinished();
 	if (!canonicalProjectPath.isEmpty())
 	{
 		song->setProjectFileName(canonicalProjectPath);

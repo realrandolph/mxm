@@ -1086,6 +1086,10 @@ void MainWindow::createNewProject()
 			m_workingState->close();
 		}
 		m_historyService = std::make_unique<ProjectHistoryService>();
+		if (m_historyDialog)
+		{
+			m_historyDialog->setHistoryService(m_historyService.get());
+		}
 		Engine::getSong()->createNewProject();
 		resetDefaultWorkspaceLayout();
 		syncWorkingStateForProject({});
@@ -1569,13 +1573,60 @@ void MainWindow::redo()
 void MainWindow::closeEvent( QCloseEvent * _ce )
 {
 	m_contextRefreshTimer.stop();
+	if (m_historyDialog && m_historyDialog->isVisible())
+	{
+		m_historyDialog->hide();
+	}
 	Engine::getSong()->stop();
 
 	if (m_workingState && m_workingState->isOpen())
 	{
 		const QString curProjectPath = Engine::getSong()->projectFileName();
 		const bool isDirty = Engine::getSong()->isModified();
-		if (isDirty)
+		const DirtyWorkingEntities dirty = takeDirtyWorkingEntities();
+		bool enqueuedIncremental = false;
+
+		if (!dirty.fullSnapshotRequired
+			&& !dirty.entityKeys.isEmpty()
+			&& m_workingState->activeBranchHasEntities())
+		{
+#if QT_VERSION < QT_VERSION_CHECK(6, 6, 0)
+			qSetGlobalQHashSeed(0);
+#else
+			QHashSeed::setDeterministicGlobalSeed();
+#endif
+			std::vector<WorkingEntityUpdate> updates;
+			updates.reserve(static_cast<std::size_t>(dirty.entityKeys.size()));
+			bool allCaptured = true;
+			{
+				ScopedCachedPluginState cacheGuard(true);
+				for (const QString& key : dirty.entityKeys)
+				{
+					WorkingEntityUpdate upd;
+					if (!captureWorkingEntityUpdate(key, &upd))
+					{
+						allCaptured = false;
+						break;
+					}
+					updates.push_back(std::move(upd));
+				}
+			}
+#if QT_VERSION < QT_VERSION_CHECK(6, 6, 0)
+			qSetGlobalQHashSeed(-1);
+#else
+			QHashSeed::resetRandomGlobalSeed();
+#endif
+			if (allCaptured && !updates.empty())
+			{
+				const quint64 seq = m_workingState->enqueueEntityUpdates(updates);
+				m_workingState->waitForSequence(seq);
+				enqueuedIncremental = true;
+			}
+		}
+
+		if (!enqueuedIncremental
+			&& (dirty.fullSnapshotRequired
+				|| (!dirty.entityKeys.isEmpty() && !m_workingState->activeBranchHasEntities())))
 		{
 			const QByteArray liveXml = snapshotCurrentSongXml(nullptr, true);
 			if (!liveXml.isEmpty())
@@ -1584,6 +1635,7 @@ void MainWindow::closeEvent( QCloseEvent * _ce )
 				m_workingState->waitForSequence(seq);
 			}
 		}
+
 		const QString oldStore = m_workingState->storeFilePath();
 		m_workingState->close();
 		if (curProjectPath.isEmpty() && !isDirty)
@@ -2042,6 +2094,10 @@ void MainWindow::handleSaveResult(QString const & filename, bool songSavedSucces
 		resetWindowTitle();
 		refreshHistoryMetadataCache();
 		refreshProjectContextToolbar(false);
+		if (m_historyDialog && m_historyDialog->isVisible())
+		{
+			m_historyDialog->refresh();
+		}
 	}
 	else
 	{
@@ -2080,18 +2136,49 @@ void MainWindow::onExportProjectTracks()
 
 void MainWindow::onProjectHistory()
 {
-	ProjectHistoryDialog dialog(m_workingState, m_historyService.get(), this);
-	connect(&dialog, &ProjectHistoryDialog::historyChanged, this, [this] {
-		refreshHistoryMetadataCache();
-		refreshProjectContextToolbar(false);
-	});
-	m_suppressProjectLoadedSync = true;
-	dialog.exec();
-	m_suppressProjectLoadedSync = false;
-	if (dialog.hasChanged())
+	if (m_historyDialog && m_historyDialog->isVisible() && !m_historyDialog->isMinimized())
 	{
-		refreshHistoryMetadataCache();
-		refreshProjectContextToolbar(false);
+		m_historyDialog->hide();
+		if (m_projectContextToolbar)
+		{
+			m_projectContextToolbar->setHistoryOpen(false);
+		}
+		return;
+	}
+
+	if (!m_historyDialog)
+	{
+		m_historyDialog = new ProjectHistoryDialog(m_workingState, m_historyService.get(), this);
+		m_historyDialog->setModal(false);
+		connect(m_historyDialog, &ProjectHistoryDialog::projectRestoreStarting, this, [this] {
+			m_suppressProjectLoadedSync = true;
+		});
+		connect(m_historyDialog, &ProjectHistoryDialog::projectRestoreFinished, this, [this] {
+			m_suppressProjectLoadedSync = false;
+		});
+		connect(m_historyDialog, &ProjectHistoryDialog::historyChanged, this, [this] {
+			refreshHistoryMetadataCache();
+			refreshProjectContextToolbar(false);
+		});
+		connect(m_historyDialog, &ProjectHistoryDialog::visibilityChanged, this, [this](bool visible) {
+			if (m_projectContextToolbar)
+			{
+				m_projectContextToolbar->setHistoryOpen(visible);
+			}
+		});
+	}
+	else
+	{
+		m_historyDialog->setHistoryService(m_historyService.get());
+		m_historyDialog->refresh();
+	}
+
+	m_historyDialog->show();
+	m_historyDialog->raise();
+	m_historyDialog->activateWindow();
+	if (m_projectContextToolbar)
+	{
+		m_projectContextToolbar->setHistoryOpen(true);
 	}
 }
 
@@ -2108,6 +2195,10 @@ void MainWindow::syncWorkingStateForProject(const QString& projectFilePath)
 
 	m_workingState->close();
 	m_historyService = std::make_unique<ProjectHistoryService>();
+	if (m_historyDialog)
+	{
+		m_historyDialog->setHistoryService(m_historyService.get());
+	}
 
 	QString err;
 	if (projectFilePath.isEmpty() || projectFilePath.endsWith(QStringLiteral(".mpt"), Qt::CaseInsensitive))
@@ -2193,6 +2284,10 @@ void MainWindow::syncWorkingStateForProject(const QString& projectFilePath)
 	m_historyService->ensureInitialized(projectFilePath, baselineXml, m_workingState);
 	refreshHistoryMetadataCache();
 	refreshProjectContextToolbar(false);
+	if (m_historyDialog && m_historyDialog->isVisible())
+	{
+		m_historyDialog->refresh();
+	}
 }
 
 bool MainWindow::resumeWorkingState(const RecoverableWorkingState& state)
@@ -2205,6 +2300,10 @@ bool MainWindow::resumeWorkingState(const RecoverableWorkingState& state)
 
 	m_workingState->close();
 	m_historyService = std::make_unique<ProjectHistoryService>();
+	if (m_historyDialog)
+	{
+		m_historyDialog->setHistoryService(m_historyService.get());
+	}
 
 	QString err;
 	if (!m_workingState->open(state.storePath, state.canonicalProjectPath, &err, /*forceTakeLock=*/true))

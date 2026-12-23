@@ -33,6 +33,7 @@
 #include <QList>
 #include <QMainWindow>
 #include <QMdiArea>
+#include <QPointer>
 
 #include "ConfigManager.h"
 #include "ProjectWorkingState.h"
@@ -53,6 +54,7 @@ namespace gui
 class PluginView;
 class PluginBrowser;
 class ProjectContextToolbarWidget;
+class ProjectHistoryDialog;
 class SideBar;
 class SubWindow;
 class ToolButton;
@@ -287,6 +289,7 @@ private:
 	ProjectWorkingState* m_workingState = nullptr;
 	std::unique_ptr<ProjectHistoryService> m_historyService;
 	ProjectContextToolbarWidget* m_projectContextToolbar = nullptr;
+	QPointer<ProjectHistoryDialog> m_historyDialog;
 	bool m_suppressProjectLoadedSync = false;
 	bool m_cachedHasHistory = false;
 	QString m_cachedActiveRemix;

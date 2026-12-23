@@ -33,8 +33,10 @@
 #include "ProjectHistoryService.h"
 
 class QComboBox;
+class QHideEvent;
 class QLabel;
 class QPushButton;
+class QShowEvent;
 class QTableWidget;
 class QTreeWidget;
 class QWidget;
@@ -57,9 +59,18 @@ public:
 		QWidget* parent = nullptr);
 
 	bool hasChanged() const { return m_hasChanged; }
+	void setHistoryService(ProjectHistoryService* historyService);
+	void refresh();
 
 signals:
 	void historyChanged();
+	void visibilityChanged(bool visible);
+	void projectRestoreStarting();
+	void projectRestoreFinished();
+
+protected:
+	void showEvent(QShowEvent* event) override;
+	void hideEvent(QHideEvent* event) override;
 
 private:
 	ProjectHistoryService& historyService();

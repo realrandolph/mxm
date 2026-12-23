@@ -28,6 +28,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QSizePolicy>
 #include <QVBoxLayout>
 
@@ -91,6 +92,7 @@ ProjectContextToolbarWidget::ProjectContextToolbarWidget(QWidget* parent)
 
 	m_versionButton = new QPushButton(this);
 	m_versionButton->setObjectName(QStringLiteral("projectVersionButton"));
+	m_versionButton->setCheckable(true);
 	m_versionButton->setCursor(Qt::PointingHandCursor);
 	m_versionButton->setFocusPolicy(Qt::TabFocus);
 	m_versionButton->setFixedHeight(theme::ControlHeightCompact + 2);
@@ -110,6 +112,14 @@ ProjectContextToolbarWidget::ProjectContextToolbarWidget(QWidget* parent)
 		"}"
 		"QPushButton#projectVersionButton:focus {"
 		"  border-color: %5;"
+		"}"
+		"QPushButton#projectVersionButton:checked {"
+		"  border: 1px solid #4df7e8;"
+		"  background: qradialgradient(cx:0.5, cy:0.5, radius:0.85, fx:0.5, fy:0.5, stop:0 rgba(46, 230, 214, 108), stop:0.65 rgba(46, 230, 214, 48), stop:1 rgba(18, 110, 115, 32));"
+		"}"
+		"QPushButton#projectVersionButton:hover:checked {"
+		"  border: 1px solid #7ffdf4;"
+		"  background: qradialgradient(cx:0.5, cy:0.5, radius:0.85, fx:0.5, fy:0.5, stop:0 rgba(78, 246, 232, 138), stop:0.65 rgba(46, 230, 214, 68), stop:1 rgba(24, 130, 135, 42));"
 		"}")
 		.arg(theme::cssColor(theme::recessedBg()),
 			theme::cssColor(theme::hairline()),
@@ -235,7 +245,7 @@ void ProjectContextToolbarWidget::updateContext(bool hasProject,
 		{
 			lines.append(tr("New project — save to start version history."));
 		}
-		lines.append(tr("Click to open Project History & Remixes."));
+		lines.append(tr("Click to show or hide Project History & Remixes."));
 		tooltip = lines.join(QLatin1Char('\n'));
 	}
 	else
@@ -266,7 +276,7 @@ void ProjectContextToolbarWidget::updateContext(bool hasProject,
 		{
 			lines.append(tr("Version %1 — all changes saved.").arg(versionNum));
 		}
-		lines.append(tr("Click to open Project History & Remixes."));
+		lines.append(tr("Click to show or hide Project History & Remixes."));
 		tooltip = lines.join(QLatin1Char('\n'));
 	}
 
@@ -303,6 +313,16 @@ void ProjectContextToolbarWidget::updateContext(bool hasProject,
 	}
 	m_versionButton->adjustSize();
 	updateGeometry();
+}
+
+void ProjectContextToolbarWidget::setHistoryOpen(bool open)
+{
+	if (!m_versionButton || m_versionButton->isChecked() == open)
+	{
+		return;
+	}
+	const QSignalBlocker blocker(m_versionButton);
+	m_versionButton->setChecked(open);
 }
 
 void ProjectContextToolbarWidget::onRemixComboActivated(int index)

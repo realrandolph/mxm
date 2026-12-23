@@ -54,6 +54,7 @@ public:
 		const QStringList& remixes,
 		int currentVersionNumber,
 		const NetChangeSummary& netChanges);
+	void setHistoryOpen(bool open);
 
 signals:
 	void remixSwitchRequested(const QString& remixName);

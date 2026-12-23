@@ -960,6 +960,125 @@ private slots:
 
 		ws.close();
 	}
+
+	void opaquePluginChangeIsNotDoubleCounted()
+	{
+		const QByteArray baseXml =
+			"<?xml version=\"1.0\"?>\n"
+			"<lmms-project version=\"31\" type=\"song\" creator=\"MXM\">\n"
+			"  <head bpm=\"120\" timesig_numerator=\"4\" timesig_denominator=\"4\" mastervol=\"100\" masterpitch=\"0\"/>\n"
+			"  <song>\n"
+			"    <trackcontainer type=\"song\">\n"
+			"      <track type=\"0\" name=\"Synth\">\n"
+			"        <instrumenttrack>\n"
+			"          <instrument name=\"vestige\">\n"
+			"            <state data=\"AAAA\"/>\n"
+			"          </instrument>\n"
+			"        </instrumenttrack>\n"
+			"        <midiclip pos=\"0\" len=\"192\"/>\n"
+			"      </track>\n"
+			"      <track type=\"0\" name=\"EmptyTrack\">\n"
+			"        <instrumenttrack/>\n"
+			"      </track>\n"
+			"    </trackcontainer>\n"
+			"    <mixer hrtf=\"0\">\n"
+			"      <mixerchannel num=\"0\" name=\"Master\" volume=\"1\" channel_layout=\"stereo\"/>\n"
+			"    </mixer>\n"
+			"  </song>\n"
+			"</lmms-project>\n";
+
+		// 1. Changing only an opaque <state> blob inside a <track> must report +1 -1 (NOT +2 -2).
+		const QByteArray opaqueChangedXml =
+			"<?xml version=\"1.0\"?>\n"
+			"<lmms-project version=\"31\" type=\"song\" creator=\"MXM\">\n"
+			"  <head bpm=\"120\" timesig_numerator=\"4\" timesig_denominator=\"4\" mastervol=\"100\" masterpitch=\"0\"/>\n"
+			"  <song>\n"
+			"    <trackcontainer type=\"song\">\n"
+			"      <track type=\"0\" name=\"Synth\">\n"
+			"        <instrumenttrack>\n"
+			"          <instrument name=\"vestige\">\n"
+			"            <state data=\"BBBB\"/>\n"
+			"          </instrument>\n"
+			"        </instrumenttrack>\n"
+			"        <midiclip pos=\"0\" len=\"192\"/>\n"
+			"      </track>\n"
+			"      <track type=\"0\" name=\"EmptyTrack\">\n"
+			"        <instrumenttrack/>\n"
+			"      </track>\n"
+			"    </trackcontainer>\n"
+			"    <mixer hrtf=\"0\">\n"
+			"      <mixerchannel num=\"0\" name=\"Master\" volume=\"1\" channel_layout=\"stereo\"/>\n"
+			"    </mixer>\n"
+			"  </song>\n"
+			"</lmms-project>\n";
+
+		const auto opaqueDiff = mxm::ProjectWorkingState::computeNetChangesBetween(baseXml, opaqueChangedXml);
+		QVERIFY(opaqueDiff.differsFromSaved);
+		QVERIFY(opaqueDiff.opaquePluginChanges);
+		QCOMPARE(opaqueDiff.tracksModified, 0);
+		QCOMPARE(opaqueDiff.additions, 1);
+		QCOMPARE(opaqueDiff.deletions, 1);
+
+		// 2. Adding 2 notes to an existing track reports additions == 2, deletions == 0.
+		const QByteArray twoNotesAddedXml =
+			"<?xml version=\"1.0\"?>\n"
+			"<lmms-project version=\"31\" type=\"song\" creator=\"MXM\">\n"
+			"  <head bpm=\"120\" timesig_numerator=\"4\" timesig_denominator=\"4\" mastervol=\"100\" masterpitch=\"0\"/>\n"
+			"  <song>\n"
+			"    <trackcontainer type=\"song\">\n"
+			"      <track type=\"0\" name=\"Synth\">\n"
+			"        <instrumenttrack>\n"
+			"          <instrument name=\"vestige\">\n"
+			"            <state data=\"AAAA\"/>\n"
+			"          </instrument>\n"
+			"        </instrumenttrack>\n"
+			"        <midiclip pos=\"0\" len=\"192\">\n"
+			"          <note pos=\"0\" len=\"12\" key=\"60\" vol=\"100\" pan=\"0\"/>\n"
+			"          <note pos=\"24\" len=\"12\" key=\"64\" vol=\"100\" pan=\"0\"/>\n"
+			"        </midiclip>\n"
+			"      </track>\n"
+			"      <track type=\"0\" name=\"EmptyTrack\">\n"
+			"        <instrumenttrack/>\n"
+			"      </track>\n"
+			"    </trackcontainer>\n"
+			"    <mixer hrtf=\"0\">\n"
+			"      <mixerchannel num=\"0\" name=\"Master\" volume=\"1\" channel_layout=\"stereo\"/>\n"
+			"    </mixer>\n"
+			"  </song>\n"
+			"</lmms-project>\n";
+
+		const auto notesDiff = mxm::ProjectWorkingState::computeNetChangesBetween(baseXml, twoNotesAddedXml);
+		QVERIFY(notesDiff.differsFromSaved);
+		QCOMPARE(notesDiff.additions, 2);
+		QCOMPARE(notesDiff.deletions, 0);
+
+		// 3. Removing 1 empty track reports additions == 0, deletions == 1.
+		const QByteArray trackRemovedXml =
+			"<?xml version=\"1.0\"?>\n"
+			"<lmms-project version=\"31\" type=\"song\" creator=\"MXM\">\n"
+			"  <head bpm=\"120\" timesig_numerator=\"4\" timesig_denominator=\"4\" mastervol=\"100\" masterpitch=\"0\"/>\n"
+			"  <song>\n"
+			"    <trackcontainer type=\"song\">\n"
+			"      <track type=\"0\" name=\"Synth\">\n"
+			"        <instrumenttrack>\n"
+			"          <instrument name=\"vestige\">\n"
+			"            <state data=\"AAAA\"/>\n"
+			"          </instrument>\n"
+			"        </instrumenttrack>\n"
+			"        <midiclip pos=\"0\" len=\"192\"/>\n"
+			"      </track>\n"
+			"    </trackcontainer>\n"
+			"    <mixer hrtf=\"0\">\n"
+			"      <mixerchannel num=\"0\" name=\"Master\" volume=\"1\" channel_layout=\"stereo\"/>\n"
+			"    </mixer>\n"
+			"  </song>\n"
+			"</lmms-project>\n";
+
+		const auto removedDiff = mxm::ProjectWorkingState::computeNetChangesBetween(baseXml, trackRemovedXml);
+		QVERIFY(removedDiff.differsFromSaved);
+		QCOMPARE(removedDiff.additions, 0);
+		QCOMPARE(removedDiff.deletions, 1);
+	}
 };
 
 QTEST_GUILESS_MAIN(ProjectWorkingStateTest)

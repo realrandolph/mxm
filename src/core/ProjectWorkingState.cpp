@@ -915,6 +915,28 @@ QString trackIdentityKey(const QDomElement& trackEl, int occurrenceIndex)
 	return QStringLiteral("%1|%2|%3").arg(type, name).arg(occurrenceIndex);
 }
 
+void stripOpaqueElements(QDomElement& el)
+{
+	QDomNode child = el.firstChild();
+	while (!child.isNull())
+	{
+		QDomNode next = child.nextSibling();
+		if (child.isElement())
+		{
+			QDomElement childEl = child.toElement();
+			if (ProjectSchema::isOpaqueExtensionElement(childEl.tagName()))
+			{
+				el.removeChild(child);
+			}
+			else
+			{
+				stripOpaqueElements(childEl);
+			}
+		}
+		child = next;
+	}
+}
+
 QString trackOwnSettingsCanonicalXml(const QDomElement& trackEl)
 {
 	if (trackEl.isNull())
@@ -958,6 +980,7 @@ QString trackOwnSettingsCanonicalXml(const QDomElement& trackEl)
 		}
 		child = next;
 	}
+	stripOpaqueElements(copy);
 	wrapper.appendChild(copy);
 	return ProjectSchema::canonicalizeXml(wrapper);
 }
@@ -1094,7 +1117,11 @@ std::map<QString, QString> extractMixerChannelMap(const QDomDocument& doc)
 			continue;
 		}
 		const QString key = el.attribute(QStringLiteral("num"), QString::number(i));
-		channels.emplace(key, elementCanonicalXml(el));
+		QDomDocument wrapper;
+		QDomElement copy = wrapper.importNode(el, true).toElement();
+		stripOpaqueElements(copy);
+		wrapper.appendChild(copy);
+		channels.emplace(key, ProjectSchema::canonicalizeXml(wrapper));
 	}
 	return channels;
 }
@@ -2596,18 +2623,16 @@ NetChangeSummary ProjectWorkingState::computeNetChangesBetween(const QByteArray&
 			summary.deletions += 1;
 		}
 	}
-	if (summary.mixerChanges == 0)
+	const QDomElement baseMixer = baseDoc.elementsByTagName(QStringLiteral("mixer")).at(0).toElement();
+	const QDomElement workMixer = workDoc.elementsByTagName(QStringLiteral("mixer")).at(0).toElement();
+	if (attributesToJsonObject(baseMixer) != attributesToJsonObject(workMixer)
+		&& summary.mixerChanges == 0)
 	{
-		const QDomElement baseMixer = baseDoc.elementsByTagName(QStringLiteral("mixer")).at(0).toElement();
-		const QDomElement workMixer = workDoc.elementsByTagName(QStringLiteral("mixer")).at(0).toElement();
-		if (elementCanonicalXml(baseMixer) != elementCanonicalXml(workMixer))
-		{
-			summary.mixerChanges = 1;
-			summary.mixerAdded = 1;
-			summary.mixerRemoved = 1;
-			summary.additions += 1;
-			summary.deletions += 1;
-		}
+		summary.mixerChanges = 1;
+		summary.mixerAdded = 1;
+		summary.mixerRemoved = 1;
+		summary.additions += 1;
+		summary.deletions += 1;
 	}
 	if (summary.mixerAdded > 0 || summary.mixerRemoved > 0)
 	{
@@ -2890,10 +2915,11 @@ void ProjectWorkingState::workerLoop(QString dbPath, QString connectionName)
 						if (m_queue.empty())
 						{
 							m_durability = DurabilityState::Committed;
-							if (op.kind == PendingOp::Kind::StateUpdate
-								|| op.kind == PendingOp::Kind::EntityUpdates
-								|| op.kind == PendingOp::Kind::SetBaseline
-								|| op.kind == PendingOp::Kind::RevertToSaved)
+							if (!m_stopRequested
+								&& (op.kind == PendingOp::Kind::StateUpdate
+									|| op.kind == PendingOp::Kind::EntityUpdates
+									|| op.kind == PendingOp::Kind::SetBaseline
+									|| op.kind == PendingOp::Kind::RevertToSaved))
 							{
 								emitDiff = true;
 								diffBaseXml = m_savedBaselineXml;
@@ -2922,9 +2948,17 @@ void ProjectWorkingState::workerLoop(QString dbPath, QString connectionName)
 				if (emitDiff)
 				{
 					std::this_thread::yield();
-					const NetChangeSummary summary = computeNetChangesBetween(
-						diffBaseXml, diffWorkXml, diffOpaqueSummary);
-					emit netChangesReady(summary);
+					bool stopRequested = false;
+					{
+						std::lock_guard<std::mutex> lock(m_mutex);
+						stopRequested = m_stopRequested;
+					}
+					if (!stopRequested)
+					{
+						const NetChangeSummary summary = computeNetChangesBetween(
+							diffBaseXml, diffWorkXml, diffOpaqueSummary);
+						emit netChangesReady(summary);
+					}
 				}
 			}
 			db.close();
