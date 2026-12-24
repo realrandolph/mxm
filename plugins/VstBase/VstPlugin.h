@@ -176,6 +176,11 @@ private:
 	int m_currentProgram;
 	int m_latencySamples = 0;
 
+	QString m_cachedChunkBase64;
+	QMap<QString, QString> m_cachedParamDump;
+	int m_cachedProgram = 0;
+	bool m_stateCacheDirty = true;
+
 	QTimer m_idleTimer;
 
 } ;

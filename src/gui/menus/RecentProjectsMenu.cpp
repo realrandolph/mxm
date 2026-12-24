@@ -9,6 +9,7 @@
 #include "embed.h"
 #include "GuiApplication.h"
 #include "MainWindow.h"
+#include "ProjectSessionController.h"
 
 namespace mxm::gui
 {
@@ -75,9 +76,17 @@ void RecentProjectsMenu::openProject(QAction * _action )
 	if (mainWindow->mayChangeProject(true))
 	{
 		const QString f = _action->text().replace("&&", "&");
-		mainWindow->setCursor( Qt::WaitCursor );
-		Engine::getSong()->loadProject( f );
-		mainWindow->setCursor( Qt::ArrowCursor );
+		if (auto* controller = mainWindow->sessionController())
+		{
+			if (f.endsWith(QStringLiteral(".mxmp"), Qt::CaseInsensitive))
+			{
+				controller->requestOpenPackage(f);
+			}
+			else
+			{
+				controller->requestOpenFile(f);
+			}
+		}
 	}
 }
 

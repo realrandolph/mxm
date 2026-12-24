@@ -268,6 +268,7 @@ void VstPlugin::loadSettings( const QDomElement & _this )
 		}
 		setParameterDump( dump );
 	}
+	m_stateCacheDirty = true;
 }
 
 
@@ -284,17 +285,40 @@ void VstPlugin::saveSettings( QDomDocument & _doc, QDomElement & _this )
 		}
 	}
 
+	if (useCachedPluginState() && !m_stateCacheDirty)
+	{
+		if (!m_cachedChunkBase64.isEmpty())
+		{
+			_this.setAttribute("chunk", m_cachedChunkBase64);
+		}
+		else
+		{
+			_this.setAttribute("numparams", m_cachedParamDump.size());
+			for (QMap<QString, QString>::const_iterator it = m_cachedParamDump.begin();
+				it != m_cachedParamDump.end(); ++it)
+			{
+				_this.setAttribute(it.key(), it.value());
+			}
+		}
+		_this.setAttribute("program", m_cachedProgram);
+		return;
+	}
+
 	// try to save all settings in a chunk
 	QByteArray chunk = saveChunk();
 	if( !chunk.isEmpty() )
 	{
-		_this.setAttribute( "chunk", QString( chunk.toBase64() ) );
+		m_cachedChunkBase64 = QString( chunk.toBase64() );
+		m_cachedParamDump.clear();
+		_this.setAttribute( "chunk", m_cachedChunkBase64 );
 	}
 	else
 	{
+		m_cachedChunkBase64.clear();
 		// plugin doesn't seem to support chunks, therefore save
 		// individual parameters
 		const QMap<QString, QString> & dump = parameterDump();
+		m_cachedParamDump = dump;
 		_this.setAttribute( "numparams", dump.size() );
 		for( QMap<QString, QString>::const_iterator it = dump.begin();
 							it != dump.end(); ++it )
@@ -303,7 +327,9 @@ void VstPlugin::saveSettings( QDomDocument & _doc, QDomElement & _this )
 		}
 	}
 
-	_this.setAttribute( "program", currentProgram() );
+	m_cachedProgram = currentProgram();
+	_this.setAttribute( "program", m_cachedProgram );
+	m_stateCacheDirty = false;
 }
 
 void VstPlugin::toggleUI()
@@ -381,6 +407,7 @@ void VstPlugin::setParameterDump( const QMap<QString, QString> & _pdump )
 	lock();
 	sendMessage( m );
 	unlock();
+	m_stateCacheDirty = true;
 }
 
 bool VstPlugin::processMessage( const message & _m )
@@ -518,6 +545,7 @@ void VstPlugin::openPreset()
 			QDir::toNativeSeparators(ofd.selectedFiles()[0]))));
 		waitForMessage(IdLoadPresetFile, true);
 		unlock();
+		m_stateCacheDirty = true;
 	}
 }
 
@@ -530,6 +558,7 @@ void VstPlugin::setProgram( int index )
 	sendMessage( message( IdVstSetProgram ).addInt( index ) );
 	waitForMessage( IdVstSetProgram, true );
 	unlock();
+	m_stateCacheDirty = true;
 }
 
 
@@ -541,6 +570,7 @@ void VstPlugin::rotateProgram( int offset )
 	sendMessage( message( IdVstRotateProgram ).addInt( offset ) );
 	waitForMessage( IdVstRotateProgram, true );
 	unlock();
+	m_stateCacheDirty = true;
 }
 
 
@@ -612,6 +642,7 @@ void VstPlugin::setParam( int i, float f )
 	sendMessage( message( IdVstSetParameter ).addInt( i ).addFloat( f ) );
 	//waitForMessage( IdVstSetParameter, true );
 	unlock();
+	m_stateCacheDirty = true;
 }
 
 
@@ -657,6 +688,7 @@ void VstPlugin::loadChunk( const QByteArray & _chunk )
 				addInt( _chunk.size() ) );
 		waitForMessage( IdLoadSettingsFromFile, true );
 		unlock();
+		m_stateCacheDirty = true;
 	}
 }
 

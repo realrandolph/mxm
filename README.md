@@ -38,6 +38,13 @@ it brings familiar creative tools together with modern routing and native surrou
   including sidechains, with automatic plugin delay compensation.
 - **Share your music:** Export stereo or multichannel audio, including WAV and
   FLAC, and import or export MIDI files.
+- **Version with Remixes:** Automatically keep a self-contained save history
+  for every project, branch creative ideas into Project Remixes with live
+  change tracking, and discard unsaved edits without leaving your active remix.
+- **Work worry-free and collaborate easily:** Continuous background working-state
+  persistence automatically resumes right where you left off across restarts or
+  crashes, and single-file `.mxmp` packages bundle your project, assets, and
+  history for easy sharing.
 
 ## Installation
 

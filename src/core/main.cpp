@@ -74,6 +74,8 @@
 #include "MixHelpers.h"
 #include "OutputSettings.h"
 #include "ProjectRenderer.h"
+#include "ProjectSessionController.h"
+#include "ProjectWorkingState.h"
 #include "RenderManager.h"
 #include "Song.h"
 
@@ -731,7 +733,41 @@ int main( int argc, char * * argv )
 		destroyEngine = true;
 
 		printf( "Loading project...\n" );
-		Engine::getSong()->loadProject( fileToLoad );
+		ProjectOpenRequest req;
+		req.requestedPath = fileToLoad;
+		if (fileToLoad.endsWith(QStringLiteral(".mxmp"), Qt::CaseInsensitive))
+		{
+			req.sourceKind = ProjectSourceKind::Package;
+		}
+		else
+		{
+			req.sourceKind = ProjectSourceKind::CanonicalFile;
+			req.canonicalProjectPath = fileToLoad;
+		}
+		req.addToRecent = false;
+		req.allowRecovery = false;
+		QString prepareError;
+		const PreparedProject prepared = ProjectSessionController::prepareProjectSync(
+			req, nullptr, nullptr, {}, &prepareError, nullptr);
+		if (!prepareError.isEmpty() || prepared.payloadXml.isEmpty())
+		{
+			fprintf(stderr, "Failed to load project %s: %s\n",
+				fileToLoad.toUtf8().constData(),
+				prepareError.toUtf8().constData());
+			exit(EXIT_FAILURE);
+		}
+		const ProjectApplyResult applyResult = Engine::getSong()->applyProjectPayload(
+			prepared.payloadXml,
+			prepared.canonicalProjectPath,
+			prepared.assetResolutionBase,
+			/*isDirty=*/false);
+		if (!applyResult.success)
+		{
+			fprintf(stderr, "Failed to apply project %s: %s\n",
+				fileToLoad.toUtf8().constData(),
+				applyResult.errorMessage.toUtf8().constData());
+			exit(EXIT_FAILURE);
+		}
 		if( Engine::getSong()->isEmpty() )
 		{
 			printf("The project %s is empty, aborting!\n", fileToLoad.toUtf8().constData() );
@@ -785,79 +821,9 @@ int main( int argc, char * * argv )
 		// srandom() calls in their init procedure
 		srand( getpid() + time( 0 ) );
 
-		// recover a file?
-		QString recoveryFile = ConfigManager::inst()->recoveryFile();
-
-		bool recoveryFilePresent = QFileInfo( recoveryFile ).exists() &&
-				QFileInfo( recoveryFile ).isFile();
-		bool autoSaveEnabled =
-			ConfigManager::inst()->value( "ui", "enableautosave" ).toInt();
-		if( recoveryFilePresent )
-		{
-			QMessageBox mb;
-			mb.setWindowTitle( MainWindow::tr( "Project recovery" ) );
-			mb.setText( QString(
-				"<html>"
-				"<p style=\"margin-left:6\">%1</p>"
-				"<table cellpadding=\"3\">"
-				"  <tr>"
-				"    <td><b>%2</b></td>"
-				"    <td>%3</td>"
-				"  </tr>"
-				"  <tr>"
-				"    <td><b>%4</b></td>"
-				"    <td>%5</td>"
-				"  </tr>"
-				"</table>"
-				"</html>" ).arg(
-				MainWindow::tr( "There is a recovery file present. "
-					"It looks like the last session did not end "
-					"properly or another instance of MXM is "
-					"already running. Do you want to recover the "
-					"project of this session?" ),
-				MainWindow::tr( "Recover" ),
-				MainWindow::tr( "Recover the file. Please don't run "
-					"multiple instances of MXM when you do this." ),
-				MainWindow::tr( "Discard" ),
-				MainWindow::tr( "Launch a default session and delete "
-					"the restored files. This is not reversible." )
-							) );
-
-			mb.setIcon( QMessageBox::Warning );
-			mb.setWindowIcon( embed::getIconPixmap( "icon_small" ) );
-			mb.setWindowFlags( Qt::WindowCloseButtonHint );
-
-			// setting all buttons to the same roles allows us
-			// to have a custom layout
-			auto discard = mb.addButton(MainWindow::tr("Discard"), QMessageBox::AcceptRole);
-			auto recover = mb.addButton(MainWindow::tr("Recover"), QMessageBox::AcceptRole);
-
-			// have a hidden exit button
-			auto exit = mb.addButton("", QMessageBox::RejectRole);
-			exit->setVisible(false);
-
-			// set icons
-			recover->setIcon( embed::getIconPixmap( "recover" ) );
-			discard->setIcon( embed::getIconPixmap( "discard" ) );
-
-			mb.setDefaultButton( recover );
-			mb.setEscapeButton( exit );
-
-			mb.exec();
-			if( mb.clickedButton() == discard )
-			{
-				getGUI()->mainWindow()->sessionCleanup();
-			}
-			else if( mb.clickedButton() == recover ) // Recover
-			{
-				fileToLoad = recoveryFile;
-				getGUI()->mainWindow()->setSession( MainWindow::SessionState::Recover );
-			}
-			else // Exit
-			{
-				return EXIT_SUCCESS;
-			}
-		}
+		// Legacy recover.mmp autosave prompts are replaced by automatic SQLite
+		// working-state resumption (ProjectWorkingState).
+		const auto recoverableState = ProjectWorkingState::findLatestRecoverableState();
 
 		// first show the Main Window and then try to load given file
 
@@ -880,19 +846,23 @@ int main( int argc, char * * argv )
 			fileToLoad = queuedFile;
 		}
 
-		auto finishStartup = [&, recoveryFile, recoveryFilePresent, autoSaveEnabled]
+		auto finishStartup = [&, recoverableState]
 		{
+			auto* controller = getGUI()->mainWindow()->sessionController();
 			const QString latestQueuedFile = static_cast<MainApplication *>(QCoreApplication::instance())->queuedFile();
 			if (!latestQueuedFile.isEmpty()) { fileToLoad = latestQueuedFile; }
 			if( !fileToLoad.isEmpty() )
 			{
-				if( fileToLoad == recoveryFile )
+				if (controller)
 				{
-					Engine::getSong()->createNewProjectFromTemplate(fileToLoad);
-				}
-				else
-				{
-					Engine::getSong()->loadProject(fileToLoad);
+					if (fileToLoad.endsWith(QStringLiteral(".mxmp"), Qt::CaseInsensitive))
+					{
+						controller->requestOpenPackage(fileToLoad);
+					}
+					else
+					{
+						controller->requestOpenFile(fileToLoad);
+					}
 				}
 			}
 			else if( !fileToImport.isEmpty() )
@@ -904,29 +874,42 @@ int main( int argc, char * * argv )
 					return false;
 				}
 			}
+			else if( recoverableState.has_value() )
+			{
+				if (controller)
+				{
+					controller->requestResumeRecovery(*recoverableState);
+				}
+			}
 			else if( ConfigManager::inst()->value("app", "openlastproject").toInt() &&
-				!ConfigManager::inst()->recentlyOpenedProjects().isEmpty() &&
-				!recoveryFilePresent )
+				!ConfigManager::inst()->recentlyOpenedProjects().isEmpty() )
 			{
 				QString recent = ConfigManager::inst()->recentlyOpenedProjects().first();
 				QFileInfo recentFile(recent);
 				if (recentFile.exists() && recentFile.suffix().toLower() != "mpt")
 				{
-					Engine::getSong()->loadProject(recent);
+					if (controller)
+					{
+						if (recent.endsWith(QStringLiteral(".mxmp"), Qt::CaseInsensitive))
+						{
+							controller->requestOpenPackage(recent);
+						}
+						else
+						{
+							controller->requestOpenFile(recent);
+						}
+					}
 				}
-				else
+				else if (controller)
 				{
-					Engine::getSong()->createNewProject();
-					getGUI()->mainWindow()->resetDefaultWorkspaceLayout();
+					controller->requestNewProject();
 				}
 			}
-			else
+			else if (controller)
 			{
-				Engine::getSong()->createNewProject();
-				getGUI()->mainWindow()->resetDefaultWorkspaceLayout();
+				controller->requestNewProject();
 			}
 
-			if (autoSaveEnabled) { getGUI()->mainWindow()->autoSaveTimerReset(); }
 			return true;
 		};
 

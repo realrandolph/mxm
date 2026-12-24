@@ -24,9 +24,7 @@
  */
 
 
-#include <QCoreApplication>
 #include <QHash>
-#include <QProgressDialog>
 #include <QDomElement>
 #include <QWriteLocker>
 
@@ -35,23 +33,22 @@
 
 #include "AudioEngine.h"
 #include "AutomationClip.h"
-#include "embed.h"
 #include "Engine.h"
 #include "TrackContainer.h"
 #include "PatternClip.h"
 #include "PatternStore.h"
 #include "PatternTrack.h"
+#include "ProjectWorkingState.h"
 #include "Song.h"
-
-#include "GuiApplication.h"
-#include "MainWindow.h"
-#include "TextFloat.h"
 
 namespace mxm
 {
 
 namespace
 {
+
+thread_local const ProjectLoadCallbacks* g_trackLoadCallbacks = nullptr;
+thread_local int g_trackLoadApplied = 0;
 
 template <typename Container>
 auto findOrganizationEntry(Container& entries, const QString& id) -> decltype(entries.data())
@@ -137,6 +134,26 @@ void loadOrganizationEntries(const QDomElement& container, const QString& entryT
 }
 
 
+ScopedTrackLoadCallbacks::ScopedTrackLoadCallbacks(const ProjectLoadCallbacks* callbacks)
+	: m_previous(g_trackLoadCallbacks)
+{
+	if (m_previous == nullptr)
+	{
+		g_trackLoadApplied = 0;
+	}
+	g_trackLoadCallbacks = callbacks;
+}
+
+ScopedTrackLoadCallbacks::~ScopedTrackLoadCallbacks()
+{
+	g_trackLoadCallbacks = m_previous;
+	if (m_previous == nullptr)
+	{
+		g_trackLoadApplied = 0;
+	}
+}
+
+
 TrackContainer::TrackContainer() :
 	Model( nullptr ),
 	JournallingObject(),
@@ -218,46 +235,21 @@ void TrackContainer::loadSettings( const QDomElement & _this )
 		}
 	}
 
-	static QProgressDialog * pd = nullptr;
-	bool was_null = ( pd == nullptr );
-	if (!journalRestore && gui::getGUI() != nullptr)
-	{
-		if( pd == nullptr )
-		{
-			pd = new QProgressDialog( tr( "Loading project..." ),
-						tr( "Cancel" ), 0,
-						Engine::getSong()->getLoadingTrackCount(),
-						gui::getGUI()->mainWindow());
-			pd->setWindowModality( Qt::ApplicationModal );
-			pd->setWindowTitle( tr( "Please wait..." ) );
-			// Avoid flashing an empty modal dialog for projects that load quickly.
-			pd->setMinimumDuration(500);
-			pd->setAutoClose(false);
-			pd->setAutoReset(false);
-			pd->setValue(0);
-		}
-	}
+	const int totalTracks = Engine::getSong() ? Engine::getSong()->getLoadingTrackCount() : 0;
 
 	QDomNode node = _this.firstChild();
 	std::size_t restoredTrackIndex = 0;
 	while( !node.isNull() )
 	{
-		if( pd != nullptr )
+		if (!journalRestore && g_trackLoadCallbacks != nullptr
+			&& g_trackLoadCallbacks->isCancelled
+			&& g_trackLoadCallbacks->isCancelled())
 		{
-			QCoreApplication::instance()->processEvents(
-						QEventLoop::AllEvents, 100 );
-			if( pd->wasCanceled() )
+			if (auto* song = Engine::getSong())
 			{
-				if (gui::getGUI() != nullptr)
-				{
-					gui::TextFloat::displayMessage( tr( "Loading cancelled" ),
-					tr( "Project loading was cancelled." ),
-					embed::getIconPixmap( "project_file", 24, 24 ),
-					2000 );
-				}
-				Engine::getSong()->loadingCancelled();
-				break;
+				song->loadingCancelled();
 			}
+			break;
 		}
 
 		if( node.isElement() &&
@@ -273,28 +265,21 @@ void TrackContainer::loadSettings( const QDomElement & _this )
 			}
 			else
 			{
-				QString trackName = node.toElement().hasAttribute( "name" ) ?
-							node.toElement().attribute( "name" ) :
-							node.firstChild().toElement().attribute( "name" );
-				if( pd != nullptr )
+				if (g_trackLoadCallbacks != nullptr && g_trackLoadCallbacks->onProgress)
 				{
-					pd->setLabelText( tr("Loading Track %1 (%2/Total %3)").arg( trackName ).
-							  arg( pd->value() + 1 ).arg( Engine::getSong()->getLoadingTrackCount() ) );
+					const QString trackName = node.toElement().hasAttribute("name")
+						? node.toElement().attribute("name")
+						: node.firstChild().toElement().attribute("name");
+					g_trackLoadCallbacks->onProgress(g_trackLoadApplied, totalTracks, trackName);
 				}
 				Track::create( node.toElement(), this );
-				if (pd) { pd->setValue(pd->value() + 1); }
+				if (g_trackLoadCallbacks != nullptr)
+				{
+					++g_trackLoadApplied;
+				}
 			}
 		}
 		node = node.nextSibling();
-	}
-
-	if( pd != nullptr )
-	{
-		if( was_null )
-		{
-			delete pd;
-			pd = nullptr;
-		}
 	}
 
 	// Restored folders/groups and collapsed states must reach the views even
@@ -332,6 +317,10 @@ void TrackContainer::addTrack( Track * _track )
 		m_tracks.push_back( _track );
 		m_tracksMutex.unlock();
 		_track->unlock();
+		if (this == Engine::getSong() || this == Engine::patternStore())
+		{
+			markWorkingStateFullDirty();
+		}
 		emit trackAdded( _track );
 	}
 }
@@ -358,6 +347,10 @@ void TrackContainer::removeTrack( Track * _track )
 		if( Engine::getSong() )
 		{
 			Engine::getSong()->setModified();
+		}
+		if (this == Engine::getSong() || this == Engine::patternStore())
+		{
+			markWorkingStateFullDirty();
 		}
 		emit trackRemoved();
 	}

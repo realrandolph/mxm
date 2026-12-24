@@ -301,6 +301,8 @@ private:
 	std::atomic<quint64> m_processGeneration{0};
 	std::atomic<uint32_t> m_latencySamples{0};
 	std::atomic<bool> m_latencyRefreshNeeded{false};
+	QString m_cachedStateBase64;
+	std::atomic<bool> m_stateCacheDirty{true};
 };
 
 } // namespace mxm

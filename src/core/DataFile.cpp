@@ -52,6 +52,7 @@
 #include "TextFloat.h"
 #include "Track.h"
 #include "PathUtil.h"
+#include "ProjectFormatVersion.h"
 #include "UpgradeExtendedNoteRange.h"
 
 #include "mxmversion.h"
@@ -65,8 +66,17 @@ static void findIds(const QDomElement& elem, QList<jo_id_t>& idList);
 
 // QMap with the DOM elements that access file resources
 const DataFile::ResourcesMap DataFile::ELEMENTS_WITH_RESOURCES = {
-{ "sampleclip", {"src"} },
-{ "audiofileprocessor", {"src"} },
+	{ "sampleclip", {"src"} },
+	{ "audiofileprocessor", {"src"} },
+	{ "slicert", {"src"} },
+	{ "sf2player", {"src"} },
+	{ "gigplayer", {"src"} },
+	{ "patman", {"src"} },
+	{ "tripleoscillator", {"userwavefile0", "userwavefile1", "userwavefile2"} },
+	{ "elvol", {"userwavefile"} },
+	{ "elcut", {"userwavefile"} },
+	{ "elres", {"userwavefile"} },
+	{ "lfocontroller", {"userwavefile"} },
 };
 
 // Vector with all the upgrade methods
@@ -119,6 +129,46 @@ namespace
 		TypeDescStruct{ DataFile::Type::EffectSettings, "effectsettings" },
 		TypeDescStruct{ DataFile::Type::MidiClip, "midiclip" }
 	};
+}
+
+
+
+
+unsigned int DataFile::currentFileVersion()
+{
+	const auto version = static_cast<unsigned int>(UPGRADE_METHODS.size());
+	Q_ASSERT(version == ProjectFormat::CURRENT_FILE_VERSION);
+	return version;
+}
+
+
+
+
+const DataFile::ResourcesMap& DataFile::elementsWithResources()
+{
+	return ELEMENTS_WITH_RESOURCES;
+}
+
+
+
+
+QString DataFile::typeToString(Type type)
+{
+	return typeName(type);
+}
+
+
+
+
+std::vector<DataFile::Type> DataFile::allTypes()
+{
+	std::vector<Type> result;
+	result.reserve(s_types.size());
+	for (const auto& entry : s_types)
+	{
+		result.push_back(entry.m_type);
+	}
+	return result;
 }
 
 
@@ -422,20 +472,51 @@ bool DataFile::writeFile(const QString& filename, bool withResources)
 		return false;
 	}
 
-	if (ConfigManager::inst()->value("app", "disablebackup").toInt())
+	const bool disableBackup = ConfigManager::inst()->value("app", "disablebackup").toInt() != 0;
+	bool movedExistingToBak = false;
+
+	if (disableBackup)
 	{
-		// remove current file
-		QFile::remove(fullName);
+		if (QFile::exists(fullName) && !QFile::remove(fullName))
+		{
+			QFile::remove(fullNameTemp);
+			showError(SongEditor::tr("Could not write file"),
+				SongEditor::tr("Could not replace existing file %1. Check permissions and disk space.").arg(fullName));
+			return false;
+		}
 	}
-	else
+	else if (QFile::exists(fullName))
 	{
-		// remove old backup file
-		QFile::remove(fullNameBak);
-		// move current file to backup file
-		QFile::rename(fullName, fullNameBak);
+		if (QFile::exists(fullNameBak) && !QFile::remove(fullNameBak))
+		{
+			QFile::remove(fullNameTemp);
+			showError(SongEditor::tr("Could not write file"),
+				SongEditor::tr("Could not remove previous backup file %1. Check permissions and disk space.").arg(fullNameBak));
+			return false;
+		}
+		if (!QFile::rename(fullName, fullNameBak))
+		{
+			QFile::remove(fullNameTemp);
+			showError(SongEditor::tr("Could not write file"),
+				SongEditor::tr("Could not move existing file %1 to backup %2.").arg(fullName, fullNameBak));
+			return false;
+		}
+		movedExistingToBak = true;
 	}
-	// move temporary file to current file
-	QFile::rename(fullNameTemp, fullName);
+
+	if (!QFile::rename(fullNameTemp, fullName))
+	{
+		if (movedExistingToBak)
+		{
+			if (!QFile::rename(fullNameBak, fullName))
+			{
+				qWarning() << "Failed to restore backup file" << fullNameBak << "to" << fullName;
+			}
+		}
+		showError(SongEditor::tr("Could not write file"),
+			SongEditor::tr("Could not finalize saved file %1. Your previous file has been preserved where possible.").arg(fullName));
+		return false;
+	}
 
 	return true;
 }
@@ -466,8 +547,8 @@ bool DataFile::copyResources(const QString& resourcesDir)
 			// Search for attributes that point to resources
 			while (res != it->second.end())
 			{
-				// If the element has that attribute
-				if (el.hasAttribute(*res))
+				// If the element has a non-empty resource attribute
+				if (el.hasAttribute(*res) && !el.attribute(*res).isEmpty())
 				{
 					// Get absolute path to resource
 					bool error;

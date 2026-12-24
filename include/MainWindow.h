@@ -25,27 +25,39 @@
 #ifndef MXM_GUI_MAIN_WINDOW_H
 #define MXM_GUI_MAIN_WINDOW_H
 
+#include <array>
+#include <memory>
+
 #include <QBasicTimer>
 #include <QTimer>
 #include <QList>
 #include <QMainWindow>
 #include <QMdiArea>
+#include <QPointer>
 
 #include "ConfigManager.h"
+#include "ProjectSessionController.h"
+#include "ProjectWorkingState.h"
 
 class QAction;
 class QDomElement;
 class QGridLayout;
 class QLabel;
+class QProgressDialog;
+class QPushButton;
 
 namespace mxm
 {
+
+class ProjectHistoryService;
 
 namespace gui
 {
 
 class PluginView;
 class PluginBrowser;
+class ProjectContextToolbarWidget;
+class ProjectHistoryDialog;
 class SideBar;
 class SubWindow;
 class ToolButton;
@@ -153,6 +165,11 @@ public:
 	void setAllSubWindowsDetached(bool detached);
 	void applyDefaultWorkspaceLayout(bool revealDefaults = false);
 	void resetDefaultWorkspaceLayout();
+	ProjectSessionController* sessionController() const { return m_sessionController; }
+	ProjectWorkingState* workingState() const
+	{
+		return m_sessionController ? m_sessionController->workingState() : nullptr;
+	}
 
 	bool eventFilter(QObject* watched, QEvent* event) override;
 
@@ -166,7 +183,6 @@ public slots:
 	void openProject();
 	bool saveProject();
 	bool saveProjectAs();
-	bool saveProjectAsNewVersion();
 	void saveProjectAsDefaultTemplate();
 	void showSettingsDialog();
 	void aboutMXM();
@@ -213,6 +229,22 @@ private:
 	void handleSaveResult(QString const & filename, bool songSavedSuccessfully);
 	bool guiSaveProject();
 	bool guiSaveProjectAs( const QString & filename );
+	void updateWorkingStateFromDiskBaseline(const QString& projectFilePath);
+	QByteArray snapshotCurrentSongXml(QString* errorOut = nullptr, bool allowCachedPluginState = false) const;
+	void applySessionMetadata(const ProjectSessionMetadata& metadata);
+	void refreshMetadataFromHistoryService();
+	void refreshProjectContextToolbar(bool snapshotLiveSong = false);
+	void refreshHistoryMetadataCache();
+	void updateWindowToolButtons();
+	void ensureLoadProgressDialog();
+	void updateLoadProgressDialog(quint64 gen, ProjectLifecycleState phase, int current, int total, const QString& label, bool cancellable);
+	void finishLoadProgressUi();
+	ProjectHistoryService* historyService() const
+	{
+		return m_sessionController ? m_sessionController->historyService() : nullptr;
+	}
+	void onRemixSwitchRequested(const QString& remixName);
+	void onNewRemixRequested();
 
 	class MovableQMdiArea : public QMdiArea
 	{
@@ -258,13 +290,29 @@ private:
 
 	QBasicTimer m_updateTimer;
 	QTimer m_autoSaveTimer;
+	QTimer m_contextRefreshTimer;
+	QTimer m_loadProgressDelayTimer;
 
 	friend class GuiApplication;
 
 	QMenu * m_viewMenu;
 
 	ToolButton * m_metronomeToggle;
+	std::array<ToolButton*, 7> m_windowToolButtons{};
 	QAction* m_stopRecordingAction = nullptr;
+	ProjectSessionController* m_sessionController = nullptr;
+	ProjectContextToolbarWidget* m_projectContextToolbar = nullptr;
+	QPointer<ProjectHistoryDialog> m_historyDialog;
+	ProjectWorkingState* m_historyDialogWorkingState = nullptr;
+	QProgressDialog* m_loadProgressDialog = nullptr;
+	QPushButton* m_loadCancelButton = nullptr;
+	bool m_loadWaitCursorActive = false;
+	quint64 m_activeLoadGeneration = 0;
+	bool m_cachedHasHistory = false;
+	QString m_cachedActiveRemix;
+	QStringList m_cachedRemixNames;
+	int m_cachedVersionNumber = 0;
+	NetChangeSummary m_cachedNetChanges;
 
 	SessionState m_session;
 	
@@ -279,6 +327,9 @@ private slots:
 	void onExportProject();
 	void onExportProjectTracks();
 	void onImportProject();
+	void onProjectHistory();
+	void onProjectPortability();
+	void onRevertToSavedProject();
 	void updateRecordingStatus();
 
 signals:

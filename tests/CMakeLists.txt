@@ -24,7 +24,13 @@ set(MXM_TESTS
 	src/core/PluginCatalogTest.cpp
 	src/core/PluginGroupingTest.cpp
 	src/core/PluginParameterSyncTest.cpp
+	src/core/ProjectAssetServiceTest.cpp
+	src/core/ProjectHistoryServiceTest.cpp
+	src/core/ProjectPackageServiceTest.cpp
+	src/core/ProjectSchemaTest.cpp
+	src/core/ProjectSessionControllerTest.cpp
 	src/core/ProjectVersionTest.cpp
+	src/core/ProjectWorkingStateTest.cpp
 	src/core/RecordingSessionTest.cpp
 	src/core/RelativePathsTest.cpp
 	src/core/SampleBufferTest.cpp
@@ -63,7 +69,7 @@ foreach(MXM_TEST_SRC IN LISTS MXM_TESTS)
 	get_filename_component(MXM_TEST_NAME ${MXM_TEST_SRC} NAME_WE)
 
 	add_executable(${MXM_TEST_NAME} ${MXM_TEST_SRC})
-	if(WIN32 AND MXM_TEST_NAME STREQUAL "MulticoreSchedulerTest")
+	if(WIN32 AND (MXM_TEST_NAME STREQUAL "MulticoreSchedulerTest" OR MXM_TEST_NAME STREQUAL "ProjectHistoryServiceTest"))
 		add_test(NAME ${MXM_TEST_NAME} COMMAND ${CMAKE_COMMAND}
 			-DTEST_EXECUTABLE=$<TARGET_FILE:${MXM_TEST_NAME}>
 			-DTEST_OUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${MXM_TEST_NAME}.txt
@@ -97,6 +103,10 @@ endforeach()
 
 target_sources(StereoDelayTest PRIVATE ${CMAKE_SOURCE_DIR}/plugins/Delay/StereoDelay.cpp)
 target_include_directories(StereoDelayTest PRIVATE ${CMAKE_SOURCE_DIR}/plugins/Delay)
+
+target_compile_definitions(ProjectSchemaTest PRIVATE
+	MXM_GENERATED_SCHEMA_PATH="${CMAKE_BINARY_DIR}/data/schema/mxm-project-schema.json")
+add_dependencies(ProjectSchemaTest mxm-project-schema)
 
 if(MXM_HAVE_OGGVORBIS)
 	target_compile_definitions(SampleDecoderChannelTest PRIVATE

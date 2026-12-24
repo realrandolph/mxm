@@ -30,10 +30,12 @@
 #ifdef MXM_HAVE_LV2
 
 #include <lilv/lilv.h>
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <vector>
 
+#include <QMetaObject>
 #include <QStringList>
 
 #include "LinkedModelGroups.h"
@@ -188,6 +190,7 @@ private:
 	void buildAudioBuses();
 	void buildAudioBusesForProc(Lv2Proc& proc, std::vector<AudioBus>& inputBuses,
 		std::vector<AudioBus>& outputBuses, QStringList& limitations);
+	void connectModelDirtySignals();
 	void copyModelsFromLmms();
 	void copyModelsToLmms() const;
 	void run(f_cnt_t frames);
@@ -204,6 +207,10 @@ private:
 	bool m_hasGUI = false;
 	std::function<void()> m_uiCloseCallback;
 	std::function<void()> m_reloadCallback;
+
+	std::vector<QString> m_cachedStatesBase64;
+	std::atomic<bool> m_stateCacheDirty{true};
+	std::vector<QMetaObject::Connection> m_modelDirtyConnections;
 
 	const LilvPlugin* m_plugin;
 };

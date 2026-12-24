@@ -57,6 +57,7 @@
 #include "Oscilloscope.h"
 #include "PianoRoll.h"
 #include "PositionLine.h"
+#include "ProjectSessionController.h"
 #include "TextFloat.h"
 #include "TimeDisplayWidget.h"
 #include "TimeLineWidget.h"
@@ -1040,8 +1041,12 @@ SongEditorWindow::SongEditorWindow(Song* song) :
 
 	// Track actions
 	auto addSongAction = [&](DropToolBar* bar, const char* icon, const QString& text,
-		QObject* receiver, const char* slot) {
+		QObject* receiver, const char* slot, const QString& toolTip = QString()) {
 		auto* action = new QAction(embed::getIconPixmap(icon), text, this);
+		if (!toolTip.isEmpty())
+		{
+			action->setToolTip(toolTip);
+		}
 		bar->addAction(action);
 		connect(action, SIGNAL(triggered()), receiver, slot);
 	};
@@ -1072,8 +1077,10 @@ SongEditorWindow::SongEditorWindow(Song* song) :
 	m_editor->m_timeLine->addToolButtons(timeLineToolBar);
 
 	DropToolBar *insertActionsToolBar = addDropToolBarToTop(tr("Bar insert controls"));
-	addSongAction(insertActionsToolBar, "insert_bar", tr("Insert bar"), song, SLOT(insertBar()));
-	addSongAction(insertActionsToolBar, "remove_bar", tr("Remove bar"), song, SLOT(removeBar()));
+	addSongAction(insertActionsToolBar, "insert_bar", tr("Insert bar"), song, SLOT(insertBar()),
+		tr("Insert a bar at the playhead, shifting clips starting at or after the playhead right by one bar (Shift+Enter / Shift+Insert)"));
+	addSongAction(insertActionsToolBar, "remove_bar", tr("Remove bar"), song, SLOT(removeBar()),
+		tr("Remove a bar at the playhead, shifting clips starting at or after the playhead left by one bar (Shift+Backspace / Shift+Delete)"));
 
 	const int toolbarButtonHeight = (m_toolBar && m_playAction && m_toolBar->widgetForAction(m_playAction))
 		? m_toolBar->widgetForAction(m_playAction)->sizeHint().height()
@@ -1129,7 +1136,16 @@ SongEditorWindow::SongEditorWindow(Song* song) :
 	m_snapSizeLabel->setFont(theme::tabularMonoFont(theme::FontSizeCaption));
 	snapToolBar->addWidget( m_snapSizeLabel );
 
-	connect(song, SIGNAL(projectLoaded()), this, SLOT(adjustUiAfterProjectLoad()));
+	if (getGUI() && getGUI()->mainWindow() && getGUI()->mainWindow()->sessionController())
+	{
+		connect(getGUI()->mainWindow()->sessionController(),
+			&ProjectSessionController::projectReady,
+			this,
+			[this](const ProjectTransitionResult&)
+			{
+				adjustUiAfterProjectLoad();
+			});
+	}
 	connect(this, SIGNAL(resized()), m_editor, SLOT(updatePositionLine()));
 }
 

@@ -19,6 +19,7 @@ liblilv-dev
 liblist-moreutils-perl
 libmp3lame-dev
 libogg-dev
+libqt6sql6-sqlite
 libqt6svg6-dev
 libsamplerate0-dev
 libsdl2-dev

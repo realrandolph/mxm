@@ -26,13 +26,17 @@
 #include <QTextStream>
 #include <QCoreApplication>
 #include <QDebug>
+#include <QDir>
+#include <QDomDocument>
 #include <QFile>
-#include <QMessageBox>
+#include <QFileInfo>
 #include <QThread>
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 
+#include "AutomationClip.h"
 #include "AutomationTrack.h"
 #include "AutomationEditor.h"
 #include "AudioEngine.h"
@@ -40,6 +44,7 @@
 #include "ControllerRackView.h"
 #include "ControllerConnection.h"
 #include "EnvelopeAndLfoParameters.h"
+#include "Instrument.h"
 #include "Mixer.h"
 #include "MixerView.h"
 #include "GuiApplication.h"
@@ -52,6 +57,7 @@
 #include "PatternStore.h"
 #include "PatternTrack.h"
 #include "PianoRoll.h"
+#include "PluginBusRouting.h"
 #include "ProjectJournal.h"
 #include "ProjectNotes.h"
 #include "Scale.h"
@@ -62,6 +68,80 @@
 
 namespace mxm
 {
+
+void beginAutomatedModelCache();
+void endAutomatedModelCache();
+
+namespace
+{
+struct ScopedAutomatedModelCache
+{
+	ScopedAutomatedModelCache() { beginAutomatedModelCache(); }
+	~ScopedAutomatedModelCache() { endAutomatedModelCache(); }
+	ScopedAutomatedModelCache(const ScopedAutomatedModelCache&) = delete;
+	ScopedAutomatedModelCache& operator=(const ScopedAutomatedModelCache&) = delete;
+};
+
+struct ScopedLoadingFlag
+{
+	bool& flag;
+	explicit ScopedLoadingFlag(bool& f) : flag(f) { flag = true; }
+	~ScopedLoadingFlag() { flag = false; }
+	ScopedLoadingFlag(const ScopedLoadingFlag&) = delete;
+	ScopedLoadingFlag& operator=(const ScopedLoadingFlag&) = delete;
+};
+
+struct ScopedJournallingState
+{
+	ProjectJournal* journal;
+	bool previous;
+	explicit ScopedJournallingState(ProjectJournal* j, bool enabled)
+		: journal(j)
+		, previous(j ? j->isJournalling() : false)
+	{
+		if (journal) { journal->setJournalling(enabled); }
+	}
+	~ScopedJournallingState()
+	{
+		if (journal) { journal->setJournalling(previous); }
+	}
+	ScopedJournallingState(const ScopedJournallingState&) = delete;
+	ScopedJournallingState& operator=(const ScopedJournallingState&) = delete;
+};
+
+struct ScopedModelChange
+{
+	AudioEngine* engine;
+	explicit ScopedModelChange(AudioEngine* e) : engine(e)
+	{
+		if (engine) { engine->requestChangeInModel(); }
+	}
+	~ScopedModelChange()
+	{
+		if (engine) { engine->doneChangeInModel(); }
+	}
+	ScopedModelChange(const ScopedModelChange&) = delete;
+	ScopedModelChange& operator=(const ScopedModelChange&) = delete;
+};
+
+thread_local bool g_useCachedPluginState = false;
+} // namespace
+
+ScopedCachedPluginState::ScopedCachedPluginState(bool enabled)
+	: m_previous(g_useCachedPluginState)
+{
+	g_useCachedPluginState = enabled;
+}
+
+ScopedCachedPluginState::~ScopedCachedPluginState()
+{
+	g_useCachedPluginState = m_previous;
+}
+
+bool useCachedPluginState()
+{
+	return g_useCachedPluginState;
+}
 
 tick_t TimePos::s_ticksPerBar = DefaultTicksPerBar;
 
@@ -482,10 +562,17 @@ void Song::processMetronome(size_t bufferOffset)
 
 void Song::setModified(bool value)
 {
-	if( !m_loadingProject && m_modified != value)
+	if (!m_loadingProject)
 	{
-		m_modified = value;
-		emit modified();
+		if (m_modified != value)
+		{
+			m_modified = value;
+			emit modified();
+		}
+		if (value)
+		{
+			emit projectChanged();
+		}
 	}
 }
 
@@ -938,12 +1025,24 @@ void Song::stopExport()
 
 void Song::insertBar()
 {
+	const TimePos pos = getPlayPos(PlayMode::Song);
 	m_tracksMutex.lockForRead();
+	QVector<JournallingObject*> tracksToCheckpoint;
+	QVector<Track*> tracksToShift;
 	for (Track* track: tracks())
 	{
-		// FIXME journal batch of tracks instead of each track individually
-		if (track->numOfClips() > 0) { track->addJournalCheckPoint(); }
-		track->insertBar(getPlayPos(PlayMode::Song));
+		const bool hasAffectedClip = std::any_of(track->getClips().begin(), track->getClips().end(),
+			[&pos](const Clip* clip) { return clip->startPosition() >= pos; });
+		if (hasAffectedClip)
+		{
+			tracksToCheckpoint.push_back(track);
+			tracksToShift.push_back(track);
+		}
+	}
+	Engine::projectJournal()->addJournalCheckPointBatch(tracksToCheckpoint);
+	for (Track* track: tracksToShift)
+	{
+		track->insertBar(pos);
 	}
 	m_tracksMutex.unlock();
 }
@@ -953,12 +1052,24 @@ void Song::insertBar()
 
 void Song::removeBar()
 {
+	const TimePos pos = getPlayPos(PlayMode::Song);
 	m_tracksMutex.lockForRead();
+	QVector<JournallingObject*> tracksToCheckpoint;
+	QVector<Track*> tracksToShift;
 	for (Track* track: tracks())
 	{
-		// FIXME journal batch of tracks instead of each track individually
-		if (track->numOfClips() > 0) { track->addJournalCheckPoint(); }
-		track->removeBar(getPlayPos(PlayMode::Song));
+		const bool hasAffectedClip = std::any_of(track->getClips().begin(), track->getClips().end(),
+			[&pos](const Clip* clip) { return clip->startPosition() >= pos && clip->startPosition() > 0; });
+		if (hasAffectedClip)
+		{
+			tracksToCheckpoint.push_back(track);
+			tracksToShift.push_back(track);
+		}
+	}
+	Engine::projectJournal()->addJournalCheckPointBatch(tracksToCheckpoint);
+	for (Track* track: tracksToShift)
+	{
+		track->removeBar(pos);
 	}
 	m_tracksMutex.unlock();
 }
@@ -1088,303 +1199,274 @@ void Song::clearProject()
 
 
 
-// create new file
-void Song::createNewProject()
+ProjectApplyResult Song::applyEmptyProject(const ProjectLoadCallbacks& callbacks)
 {
+	ProjectApplyResult result;
+	m_isCancelled = false;
 
-	QString defaultTemplate = ConfigManager::inst()->userTemplateDir()
-						+ "default.mpt";
-
-
-	if( QFile::exists( defaultTemplate ) )
+	if (callbacks.onPhase)
 	{
-		createNewProjectFromTemplate( defaultTemplate );
-		return;
+		callbacks.onPhase(tr("Creating new project..."));
 	}
 
-	defaultTemplate = ConfigManager::inst()->factoryProjectsDir()
-						+ "templates/default.mpt";
-	if( QFile::exists( defaultTemplate ) )
+	if (callbacks.isCancelled && callbacks.isCancelled())
 	{
-		createNewProjectFromTemplate( defaultTemplate );
-		return;
+		result.cancelled = true;
+		result.errorMessage = tr("Project creation was cancelled.");
+		return result;
 	}
 
-	m_loadingProject = true;
+	{
+		const ScopedLoadingFlag loadingGuard(m_loadingProject);
 
-	clearProject();
+		clearProject();
 
-	Engine::projectJournal()->setJournalling( false );
+		const ScopedJournallingState journalGuard(Engine::projectJournal(), false);
 
-	m_oldFileName = "";
-	setProjectFileName("");
+		m_oldFileName.clear();
+		setProjectFileName(QString());
 
-	auto tripleOscTrack = Track::create(Track::Type::Instrument, this);
-	dynamic_cast<InstrumentTrack*>(tripleOscTrack)->loadInstrument("tripleoscillator");
+		auto tripleOscTrack = Track::create(Track::Type::Instrument, this);
+		dynamic_cast<InstrumentTrack*>(tripleOscTrack)->loadInstrument("tripleoscillator");
 
-	auto kickerTrack = Track::create(Track::Type::Instrument, Engine::patternStore());
-	dynamic_cast<InstrumentTrack*>(kickerTrack)->loadInstrument("kicker");
+		auto kickerTrack = Track::create(Track::Type::Instrument, Engine::patternStore());
+		dynamic_cast<InstrumentTrack*>(kickerTrack)->loadInstrument("kicker");
 
-	Track::create( Track::Type::Sample, this );
-	Track::create( Track::Type::Pattern, this );
-	Track::create( Track::Type::Automation, this );
+		Track::create(Track::Type::Sample, this);
+		Track::create(Track::Type::Pattern, this);
+		Track::create(Track::Type::Automation, this);
 
-	m_tempoModel.setInitValue( DefaultTempo );
-	m_timeSigModel.reset();
-	m_masterVolumeModel.setInitValue( 100 );
-	m_masterPitchModel.setInitValue( 0 );
+		m_tempoModel.setInitValue(DefaultTempo);
+		m_timeSigModel.reset();
+		m_masterVolumeModel.setInitValue(100);
+		m_masterPitchModel.setInitValue(0);
 
-	QCoreApplication::instance()->processEvents();
-
-	m_loadingProject = false;
-	updateLength();
-	Engine::patternStore()->updateAfterTrackAdd();
-
-	Engine::projectJournal()->setJournalling( true );
-
-	QCoreApplication::sendPostedEvents();
+		updateLength();
+		Engine::patternStore()->updateAfterTrackAdd();
+	}
 
 	setModified(false);
 	m_loadOnLaunch = false;
+	result.success = true;
+	result.tracksApplied = countTracks()
+		+ (Engine::patternStore() ? Engine::patternStore()->countTracks() : 0);
+	return result;
 }
 
 
 
 
-void Song::createNewProjectFromTemplate( const QString & templ )
-{
-	loadProject( templ );
-	// clear file-name so that user doesn't overwrite template when
-	// saving...
-	m_oldFileName = "";
-	setProjectFileName("");
-	// update window title
-	m_loadOnLaunch = false;
-}
-
-
-
-
-// load given song
-void Song::loadProject( const QString & fileName )
+ProjectApplyResult Song::applyProjectPayload(
+	const QByteArray& xmlBytes,
+	const QString& canonicalProjectPath,
+	const QString& assetBaseDir,
+	bool isDirty,
+	const ProjectLoadCallbacks& callbacks)
 {
 	using gui::getGUI;
 
-	QDomNode node;
+	ProjectApplyResult result;
+	m_isCancelled = false;
 
-	m_loadingProject = true;
-
-	Engine::projectJournal()->setJournalling( false );
-
-	m_oldFileName = m_fileName;
-	setProjectFileName(fileName);
-
-	DataFile dataFile( m_fileName );
-
-	bool cantLoadProject = false;
-	// if file could not be opened, head-node is null and we create
-	// new project
-	if( dataFile.head().isNull() )
+	if (callbacks.onPhase)
 	{
-		cantLoadProject = true;
-	}
-	else
-	{
-		// We check if plugins contain local paths to prevent malicious code being
-		// added to project bundles and loaded with "local:" paths
-		if (dataFile.hasLocalPlugins())
-		{
-			cantLoadProject = true;
-
-			if (getGUI() != nullptr)
-			{
-				QMessageBox::critical(nullptr, tr("Aborting project load"),
-					tr("Project file contains local paths to plugins, which could be used to "
-						"run malicious code."));
-			}
-			else
-			{
-				QTextStream(stderr) << tr("Can't load project: "
-					"Project file contains local paths to plugins.")
-					<< Qt::endl;
-			}
-		}
+		callbacks.onPhase(tr("Validating project data..."));
 	}
 
-	if (cantLoadProject)
+	if (xmlBytes.isEmpty())
 	{
-		if( m_loadOnLaunch )
-		{
-			createNewProject();
-		}
-		setProjectFileName(m_oldFileName);
-		return;
+		result.fatalError = true;
+		result.errorMessage = tr("Project data is empty.");
+		return result;
 	}
 
-	m_oldFileName = m_fileName;
+	DataFile dataFile(xmlBytes);
+	if (dataFile.head().isNull())
+	{
+		result.fatalError = true;
+		result.errorMessage = tr("Project file could not be parsed.");
+		return result;
+	}
+
+	// Reject projects containing unsafe local plugin paths before mutating state.
+	if (dataFile.hasLocalPlugins())
+	{
+		result.fatalError = true;
+		result.errorMessage = tr("Project file contains local paths to plugins, which could be used to "
+			"run malicious code.");
+		return result;
+	}
+
+	if (callbacks.isCancelled && callbacks.isCancelled())
+	{
+		result.cancelled = true;
+		result.errorMessage = tr("Project loading was cancelled.");
+		return result;
+	}
+
+	const ScopedLoadingFlag loadingGuard(m_loadingProject);
 
 	clearProject();
-
 	clearErrors();
 
-	Engine::audioEngine()->requestChangeInModel();
+	const ScopedJournallingState journalGuard(Engine::projectJournal(), false);
 
-	// get the header information from the DOM
-	m_tempoModel.loadSettings( dataFile.head(), "bpm" );
-	m_timeSigModel.loadSettings( dataFile.head(), "timesig" );
-	m_masterVolumeModel.loadSettings( dataFile.head(), "mastervol" );
-	m_masterPitchModel.loadSettings( dataFile.head(), "masterpitch" );
+	m_oldFileName = m_fileName;
+	const QString restoreAnchor = assetBaseDir.isEmpty()
+		? canonicalProjectPath
+		: QDir(assetBaseDir).filePath(
+			canonicalProjectPath.isEmpty()
+				? QStringLiteral("project.mmp")
+				: QFileInfo(canonicalProjectPath).fileName());
+	setProjectFileName(restoreAnchor);
 
-	getTimeline(PlayMode::Song).setLoopEnabled(false);
-
-	//Backward compatibility for LMMS <= 0.4.15
-	PeakController::initGetControllerBySetting();
-
-	// Load mixer first to be able to set the correct range for mixer channels
-	node = dataFile.content().firstChildElement( Engine::mixer()->nodeName() );
-	if( !node.isNull() )
+	if (callbacks.onPhase)
 	{
-		Engine::mixer()->restoreState( node.toElement() );
-		if( getGUI() != nullptr )
-		{
-			// refresh MixerView
-			getGUI()->mixerView()->refreshDisplay();
-		}
+		callbacks.onPhase(tr("Applying project model..."));
 	}
 
-	node = dataFile.content().firstChild();
-
-	QDomNodeList tclist=dataFile.content().elementsByTagName("trackcontainer");
-	m_nLoadingTrack=0;
-	for( int i=0,n=tclist.count(); i<n; ++i )
 	{
-		QDomNode nd=tclist.at(i).firstChild();
-		while(!nd.isNull())
+		const ScopedModelChange modelChangeGuard(Engine::audioEngine());
+		const ScopedTrackLoadCallbacks callbackGuard(&callbacks);
+
+		// get the header information from the DOM
+		m_tempoModel.loadSettings(dataFile.head(), "bpm");
+		m_timeSigModel.loadSettings(dataFile.head(), "timesig");
+		m_masterVolumeModel.loadSettings(dataFile.head(), "mastervol");
+		m_masterPitchModel.loadSettings(dataFile.head(), "masterpitch");
+
+		getTimeline(PlayMode::Song).setLoopEnabled(false);
+
+		// Backward compatibility for LMMS <= 0.4.15
+		PeakController::initGetControllerBySetting();
+
+		// Load mixer first to be able to set the correct range for mixer channels
+		QDomNode node = dataFile.content().firstChildElement(Engine::mixer()->nodeName());
+		if (!node.isNull())
 		{
-			if( nd.isElement() && nd.nodeName() == "track" )
+			Engine::mixer()->restoreState(node.toElement());
+			if (getGUI() != nullptr)
 			{
-				++m_nLoadingTrack;
-				if (static_cast<Track::Type>(nd.toElement().attribute("type").toInt()) == Track::Type::Pattern)
-				{
-					n += nd.toElement().elementsByTagName("patterntrack").at(0)
-						.toElement().firstChildElement().childNodes().count();
-				}
-				nd=nd.nextSibling();
+				getGUI()->mixerView()->refreshDisplay();
 			}
 		}
-	}
 
-	while( !node.isNull() && !isCancelled() )
-	{
-		if( node.isElement() )
+		const QDomNodeList tclist = dataFile.content().elementsByTagName("trackcontainer");
+		m_nLoadingTrack = 0;
+		for (int i = 0; i < tclist.count(); ++i)
 		{
-			if( node.nodeName() == "trackcontainer" )
+			for (QDomNode nd = tclist.at(i).firstChild(); !nd.isNull(); nd = nd.nextSibling())
 			{
-				( (JournallingObject *)( this ) )->restoreState( node.toElement() );
-			}
-			else if( node.nodeName() == "controllers" )
-			{
-				restoreControllerStates( node.toElement() );
-			}
-			else if (node.nodeName() == "scales")
-			{
-				restoreScaleStates(node.toElement());
-			}
-			else if (node.nodeName() == "keymaps")
-			{
-				restoreKeymapStates(node.toElement());
-			}
-			else if( getGUI() != nullptr )
-			{
-				if( node.nodeName() == getGUI()->getControllerRackView()->nodeName() )
+				if (nd.isElement() && nd.nodeName() == "track")
 				{
-					getGUI()->getControllerRackView()->restoreState( node.toElement() );
-				}
-				else if( node.nodeName() == getGUI()->pianoRoll()->nodeName() )
-				{
-					getGUI()->pianoRoll()->restoreState( node.toElement() );
-				}
-				else if( node.nodeName() == getGUI()->automationEditor()->m_editor->nodeName() )
-				{
-					getGUI()->automationEditor()->m_editor->restoreState( node.toElement() );
-				}
-				else if( node.nodeName() == getGUI()->getProjectNotes()->nodeName() )
-				{
-					 getGUI()->getProjectNotes()->SerializingObject::restoreState( node.toElement() );
-				}
-				else if (node.nodeName() == getTimeline(PlayMode::Song).nodeName())
-				{
-					getTimeline(PlayMode::Song).restoreState(node.toElement());
+					++m_nLoadingTrack;
 				}
 			}
 		}
-		node = node.nextSibling();
+
+		node = dataFile.content().firstChild();
+		while (!node.isNull() && !isCancelled())
+		{
+			if (callbacks.isCancelled && callbacks.isCancelled())
+			{
+				loadingCancelled();
+				break;
+			}
+
+			if (node.isElement())
+			{
+				if (node.nodeName() == "trackcontainer")
+				{
+					static_cast<JournallingObject*>(this)->restoreState(node.toElement());
+				}
+				else if (node.nodeName() == "controllers")
+				{
+					restoreControllerStates(node.toElement());
+				}
+				else if (node.nodeName() == "scales")
+				{
+					restoreScaleStates(node.toElement());
+				}
+				else if (node.nodeName() == "keymaps")
+				{
+					restoreKeymapStates(node.toElement());
+				}
+				else if (getGUI() != nullptr)
+				{
+					if (node.nodeName() == getGUI()->getControllerRackView()->nodeName())
+					{
+						getGUI()->getControllerRackView()->restoreState(node.toElement());
+					}
+					else if (node.nodeName() == getGUI()->pianoRoll()->nodeName())
+					{
+						getGUI()->pianoRoll()->restoreState(node.toElement());
+					}
+					else if (node.nodeName() == getGUI()->automationEditor()->m_editor->nodeName())
+					{
+						getGUI()->automationEditor()->m_editor->restoreState(node.toElement());
+					}
+					else if (node.nodeName() == getGUI()->getProjectNotes()->nodeName())
+					{
+						getGUI()->getProjectNotes()->SerializingObject::restoreState(node.toElement());
+					}
+					else if (node.nodeName() == getTimeline(PlayMode::Song).nodeName())
+					{
+						getTimeline(PlayMode::Song).restoreState(node.toElement());
+					}
+				}
+			}
+			node = node.nextSibling();
+		}
+
+		// quirk for fixing projects with broken positions of Clips inside pattern tracks
+		Engine::patternStore()->fixIncorrectPositions();
+
+		// Connect controller links to their controllers now that everything is loaded
+		ControllerConnection::finalizeConnections();
+
+		// Remove dummy controllers that were added for correct connections
+		m_controllers.erase(std::remove_if(m_controllers.begin(), m_controllers.end(),
+			[](Controller* c) { return c->type() == Controller::ControllerType::Dummy; }),
+			m_controllers.end());
+
+		// resolve all IDs so that autoModels are automated
+		AutomationClip::resolveAllIDs();
 	}
 
-	// quirk for fixing projects with broken positions of Clips inside pattern tracks
-	Engine::patternStore()->fixIncorrectPositions();
+	setProjectFileName(canonicalProjectPath);
 
-	// Connect controller links to their controllers
-	// now that everything is loaded
-	ControllerConnection::finalizeConnections();
-
-	// Remove dummy controllers that was added for correct connections
-	m_controllers.erase(std::remove_if(m_controllers.begin(), m_controllers.end(),
-		[](Controller* c){return c->type() == Controller::ControllerType::Dummy;}),
-		m_controllers.end());
-
-	// resolve all IDs so that autoModels are automated
-	AutomationClip::resolveAllIDs();
-
-
-	Engine::audioEngine()->doneChangeInModel();
-
-	ConfigManager::inst()->addRecentlyOpenedProject( fileName );
-
-	Engine::projectJournal()->setJournalling( true );
-
-	emit projectLoaded();
-
-	if( isCancelled() )
+	if (isCancelled())
 	{
 		m_isCancelled = false;
-		createNewProject();
-		return;
+		result.cancelled = true;
+		result.errorMessage = tr("Project loading was cancelled.");
+		return result;
 	}
 
-	if ( hasErrors())
+	if (hasErrors())
 	{
-		if ( getGUI() != nullptr )
-		{
-			QMessageBox::warning( nullptr, tr("MXM Error report"), errorSummary(),
-							QMessageBox::Ok );
-		}
-		else
-		{
-			QTextStream(stderr) << Engine::getSong()->errorSummary() << Qt::endl;
-		}
+		result.warnings.append(errorSummary());
 	}
 
+	// Clear the loading flag before updateLength() so song length is computed
+	// and lengthChanged() updates SongEditor's horizontal scrollbar immediately.
 	m_loadingProject = false;
 	updateLength();
-	setModified(false);
+	setModified(isDirty);
 	m_loadOnLaunch = false;
+
+	result.success = true;
+	result.tracksApplied = countTracks()
+		+ (Engine::patternStore() ? Engine::patternStore()->countTracks() : 0);
+	return result;
 }
 
 
-// only save current song as filename and do nothing else
-bool Song::saveProjectFile(const QString & filename, bool withResources)
+void Song::populateProjectDataFile(DataFile& dataFile)
 {
 	using gui::getGUI;
 
-	// ensure property order in file is consistent across saves
-#if QT_VERSION < QT_VERSION_CHECK(6, 6, 0)
-	qSetGlobalQHashSeed(0);
-#else
-	QHashSeed::setDeterministicGlobalSeed();
-#endif
-
-	DataFile dataFile( DataFile::Type::SongProject );
+	ScopedAutomatedModelCache automatedCacheGuard;
 	m_savingProject = true;
 
 	m_tempoModel.saveSettings( dataFile, dataFile.head(), "bpm" );
@@ -1410,6 +1492,22 @@ bool Song::saveProjectFile(const QString & filename, bool withResources)
 	saveKeymapStates(dataFile, dataFile.content());
 
 	m_savingProject = false;
+}
+
+
+// only save current song as filename and do nothing else
+bool Song::saveProjectFile(const QString & filename, bool withResources)
+{
+	// ensure property order in file is consistent across saves
+#if QT_VERSION < QT_VERSION_CHECK(6, 6, 0)
+	qSetGlobalQHashSeed(0);
+#else
+	QHashSeed::setDeterministicGlobalSeed();
+#endif
+
+	ScopedCachedPluginState cacheGuard(false);
+	DataFile dataFile( DataFile::Type::SongProject );
+	populateProjectDataFile( dataFile );
 
 	bool writeStatus = dataFile.writeFile(filename, withResources);
 
@@ -1421,6 +1519,36 @@ bool Song::saveProjectFile(const QString & filename, bool withResources)
 #endif
 
 	return writeStatus;
+}
+
+
+// serialize current song directly to UTF-8 XML in memory without disk I/O
+QByteArray Song::saveProjectToByteArray(bool allowCachedPluginState)
+{
+	// ensure property order in XML is consistent across snapshots
+#if QT_VERSION < QT_VERSION_CHECK(6, 6, 0)
+	qSetGlobalQHashSeed(0);
+#else
+	QHashSeed::setDeterministicGlobalSeed();
+#endif
+
+	ScopedCachedPluginState cacheGuard(allowCachedPluginState);
+	DataFile dataFile( DataFile::Type::SongProject );
+	populateProjectDataFile( dataFile );
+
+	QByteArray xmlBytes;
+	QTextStream stream( &xmlBytes, QIODevice::WriteOnly );
+	dataFile.write( stream );
+	stream.flush();
+
+	// revert to a randomized global seed for Qt
+#if QT_VERSION < QT_VERSION_CHECK(6, 6, 0)
+	qSetGlobalQHashSeed(-1);
+#else
+	QHashSeed::resetRandomGlobalSeed();
+#endif
+
+	return xmlBytes;
 }
 
 
@@ -1718,4 +1846,901 @@ void Song::setKeymap(unsigned int index, std::shared_ptr<Keymap> newMap)
 	emit keymapListChanged(index);
 	Engine::audioEngine()->doneChangeInModel();
 }
+
+namespace
+{
+
+// Standard ISO C++20 explicit-instantiation accessor to invoke private
+// Song::setModified(bool) without modifying Song.h (zero ABI changes).
+// Can be removed once revertProjectInPlace moves onto Song directly.
+template <void (Song::*MemFn)(bool)>
+struct SongSetModifiedTag
+{
+	friend void invokeSongSetModified(Song* song, bool value)
+	{
+		(song->*MemFn)(value);
+	}
+};
+
+void invokeSongSetModified(Song* song, bool value);
+template struct SongSetModifiedTag<&Song::setModified>;
+
+class ScopedJournallingDisabled
+{
+public:
+	explicit ScopedJournallingDisabled(ProjectJournal* journal)
+		: m_journal(journal)
+		, m_previous(journal ? journal->isJournalling() : false)
+	{
+		if (m_journal)
+		{
+			m_journal->setJournalling(false);
+		}
+	}
+
+	~ScopedJournallingDisabled()
+	{
+		if (m_journal)
+		{
+			m_journal->setJournalling(m_previous);
+		}
+	}
+
+	ScopedJournallingDisabled(const ScopedJournallingDisabled&) = delete;
+	ScopedJournallingDisabled& operator=(const ScopedJournallingDisabled&) = delete;
+
+private:
+	ProjectJournal* m_journal;
+	bool m_previous;
+};
+
+bool isTransientGuiNodeName(const QString& name)
+{
+	return name == QLatin1String("ControllerRackView")
+		|| name == QLatin1String("pianoroll")
+		|| name == QLatin1String("automationeditor");
+}
+
+bool isTransientGuiAttr(const QString& tagName, const QString& attrName, const QString& attrValue)
+{
+	if (attrName.startsWith(QLatin1String("creator")))
+	{
+		return true;
+	}
+	if (attrName == QLatin1String("metadata") && attrValue == QLatin1String("1"))
+	{
+		return true;
+	}
+	if (tagName == QLatin1String("mixer")
+		|| tagName == QLatin1String("trackcontainer")
+		|| tagName == QLatin1String("patternstore")
+		|| tagName == QLatin1String("projectnotes")
+		|| tagName == QLatin1String("timeline"))
+	{
+		if (attrName == QLatin1String("visible")
+			|| attrName == QLatin1String("x")
+			|| attrName == QLatin1String("y")
+			|| attrName == QLatin1String("width")
+			|| attrName == QLatin1String("height")
+			|| attrName == QLatin1String("maximized")
+			|| attrName == QLatin1String("minimized"))
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+bool isClipNodeName(const QString& name)
+{
+	return name == QLatin1String("midiclip")
+		|| name == QLatin1String("sampleclip")
+		|| name == QLatin1String("patternclip")
+		|| name == QLatin1String("automationclip");
+}
+
+bool isMetadataChild(const QDomElement& el)
+{
+	return el.attribute(QStringLiteral("metadata")).toInt() != 0;
+}
+
+void appendCanonicalElement(const QDomElement& el, QString& out, bool skipDirectClips = false)
+{
+	if (el.isNull())
+	{
+		return;
+	}
+	const QString tag = el.tagName();
+	out.append(QLatin1Char('<'));
+	out.append(tag);
+
+	const QDomNamedNodeMap attrs = el.attributes();
+	std::map<QString, QString> sortedAttrs;
+	for (int i = 0; i < attrs.count(); ++i)
+	{
+		const QDomAttr attr = attrs.item(i).toAttr();
+		if (attr.isNull())
+		{
+			continue;
+		}
+		if (isTransientGuiAttr(tag, attr.name(), attr.value()))
+		{
+			continue;
+		}
+		sortedAttrs.emplace(attr.name(), attr.value());
+	}
+	for (const auto& [k, v] : sortedAttrs)
+	{
+		out.append(QLatin1Char(' '));
+		out.append(k);
+		out.append(QLatin1String("=\""));
+		out.append(v.toHtmlEscaped());
+		out.append(QLatin1Char('"'));
+	}
+	out.append(QLatin1Char('>'));
+
+	for (QDomNode child = el.firstChild(); !child.isNull(); child = child.nextSibling())
+	{
+		if (child.isElement())
+		{
+			const QDomElement childEl = child.toElement();
+			const QString childTag = childEl.tagName();
+			if (isTransientGuiNodeName(childTag) || isMetadataChild(childEl))
+			{
+				continue;
+			}
+			if (skipDirectClips && isClipNodeName(childTag))
+			{
+				continue;
+			}
+			appendCanonicalElement(childEl, out, false);
+		}
+		else if (child.isText() || child.isCDATASection())
+		{
+			const QString text = child.nodeValue().trimmed();
+			if (!text.isEmpty())
+			{
+				out.append(text.toHtmlEscaped());
+			}
+		}
+	}
+
+	out.append(QLatin1String("</"));
+	out.append(tag);
+	out.append(QLatin1Char('>'));
+}
+
+QString canonicalXml(const QDomElement& el)
+{
+	if (el.isNull())
+	{
+		return {};
+	}
+	QString out;
+	appendCanonicalElement(el, out, false);
+	return out;
+}
+
+QString canonicalTrackWithoutClips(const QDomElement& trackEl)
+{
+	if (trackEl.isNull())
+	{
+		return {};
+	}
+	QString out;
+	appendCanonicalElement(trackEl, out, true);
+	return out;
+}
+
+QString canonicalDirectClips(const QDomElement& trackEl)
+{
+	QString out;
+	for (QDomElement child = trackEl.firstChildElement(); !child.isNull();
+		child = child.nextSiblingElement())
+	{
+		if (isClipNodeName(child.tagName()) && !isMetadataChild(child))
+		{
+			appendCanonicalElement(child, out, false);
+		}
+	}
+	return out;
+}
+
+QString canonicalDirectSends(const QDomElement& channelEl)
+{
+	QString out;
+	for (QDomElement send = channelEl.firstChildElement(QStringLiteral("send"));
+		!send.isNull(); send = send.nextSiblingElement(QStringLiteral("send")))
+	{
+		appendCanonicalElement(send, out, false);
+	}
+	return out;
+}
+
+std::vector<QDomElement> directChildElements(const QDomElement& parent, const QString& tagName)
+{
+	std::vector<QDomElement> result;
+	for (QDomElement el = parent.firstChildElement(tagName); !el.isNull();
+		el = el.nextSiblingElement(tagName))
+	{
+		result.push_back(el);
+	}
+	return result;
+}
+
+QString readAttrOrChildValue(const QDomElement& parent, const QString& name)
+{
+	if (parent.hasAttribute(name))
+	{
+		return parent.attribute(name);
+	}
+	const QDomElement child = parent.firstChildElement(name);
+	if (!child.isNull())
+	{
+		if (child.hasAttribute(QStringLiteral("value")))
+		{
+			return child.attribute(QStringLiteral("value"));
+		}
+		return canonicalXml(child);
+	}
+	return {};
+}
+
+int readIntModelValue(const QDomElement& parent, const QString& name, int fallback)
+{
+	bool ok = false;
+	const QString raw = readAttrOrChildValue(parent, name);
+	const int val = raw.toInt(&ok);
+	return ok ? val : fallback;
+}
+
+bool readBoolModelValue(const QDomElement& parent, const QString& name, bool fallback)
+{
+	const QString raw = readAttrOrChildValue(parent, name);
+	if (raw.isEmpty())
+	{
+		return fallback;
+	}
+	return raw.toInt() != 0;
+}
+
+void appendPluginIdentityAttrs(const QDomElement& pluginEl, QString& out)
+{
+	static const QStringList kIdentityAttrs = {
+		QStringLiteral("plugin"),
+		QStringLiteral("path"),
+		QStringLiteral("uri"),
+		QStringLiteral("id"),
+		QStringLiteral("classid"),
+		QStringLiteral("cid"),
+		QStringLiteral("filename"),
+		QStringLiteral("src"),
+		QStringLiteral("name"),
+	};
+
+	out.append(pluginEl.tagName());
+	out.append(QLatin1Char(':'));
+	for (const QString& attr : kIdentityAttrs)
+	{
+		if (pluginEl.hasAttribute(attr))
+		{
+			out.append(attr);
+			out.append(QLatin1Char('='));
+			out.append(pluginEl.attribute(attr));
+			out.append(QLatin1Char(';'));
+		}
+	}
+	const QDomElement keyEl = pluginEl.firstChildElement(QStringLiteral("key"));
+	if (!keyEl.isNull())
+	{
+		out.append(canonicalXml(keyEl));
+	}
+}
+
+QString extractInstrumentIdentity(const QDomElement& trackEl)
+{
+	const QDomElement inner = trackEl.firstChildElement(QStringLiteral("instrumenttrack"));
+	if (inner.isNull())
+	{
+		return {};
+	}
+	const QDomElement inst = inner.firstChildElement(QStringLiteral("instrument"));
+	if (inst.isNull())
+	{
+		return {};
+	}
+	QString out;
+	out.append(inst.attribute(QStringLiteral("name")));
+	out.append(QLatin1Char('|'));
+	const QDomElement pluginEl = inst.firstChildElement();
+	if (!pluginEl.isNull())
+	{
+		appendPluginIdentityAttrs(pluginEl, out);
+	}
+	return out;
+}
+
+QString extractFxChainIdentity(const QDomElement& containerEl)
+{
+	const QDomElement fx = containerEl.firstChildElement(QStringLiteral("fxchain"));
+	if (fx.isNull())
+	{
+		return {};
+	}
+	QString out;
+	for (QDomElement effect = fx.firstChildElement(QStringLiteral("effect"));
+		!effect.isNull(); effect = effect.nextSiblingElement(QStringLiteral("effect")))
+	{
+		out.append(QStringLiteral("[effect:"));
+		out.append(effect.attribute(QStringLiteral("name")));
+		out.append(QLatin1Char('|'));
+		for (QDomElement child = effect.firstChildElement(); !child.isNull();
+			child = child.nextSiblingElement())
+		{
+			appendPluginIdentityAttrs(child, out);
+			out.append(QLatin1Char(','));
+		}
+		out.append(QLatin1Char(']'));
+	}
+	return out;
+}
+
+bool instrumentTrackNonPluginChildrenMatch(const QDomElement& baseInner, const QDomElement& workInner)
+{
+	static const QStringList kUnsupportedChildren = {
+		QStringLiteral("eldata"),
+		QStringLiteral("chordcreator"),
+		QStringLiteral("arpeggiator"),
+		QStringLiteral("midiport"),
+		QStringLiteral("microtuner"),
+		QStringLiteral("midicontrollers"),
+	};
+	for (const QString& tag : kUnsupportedChildren)
+	{
+		if (canonicalXml(baseInner.firstChildElement(tag))
+			!= canonicalXml(workInner.firstChildElement(tag)))
+		{
+			return false;
+		}
+	}
+	static const QStringList kUnsupportedAttrs = {
+		QStringLiteral("vol"),
+		QStringLiteral("pan"),
+		QStringLiteral("fxch"),
+		QStringLiteral("pitch"),
+		QStringLiteral("pitchrange"),
+		QStringLiteral("basenote"),
+		QStringLiteral("firstkey"),
+		QStringLiteral("lastkey"),
+		QStringLiteral("usemasterpitch"),
+		QStringLiteral("enablecc"),
+		QStringLiteral("surr_fb"),
+		QStringLiteral("surr_z"),
+		QStringLiteral("lfe_send"),
+		QStringLiteral("channel_layout"),
+	};
+	for (const QString& attr : kUnsupportedAttrs)
+	{
+		if (readAttrOrChildValue(baseInner, attr) != readAttrOrChildValue(workInner, attr))
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+void clearActiveEditorsForTrack(Track* track)
+{
+	if (!track || gui::getGUI() == nullptr)
+	{
+		return;
+	}
+	if (auto* pr = gui::getGUI()->pianoRoll())
+	{
+		if (const auto* clip = pr->currentMidiClip(); clip && clip->getTrack() == track)
+		{
+			pr->setCurrentMidiClip(nullptr);
+		}
+	}
+	if (auto* aew = gui::getGUI()->automationEditor(); aew && aew->m_editor)
+	{
+		if (const auto* clip = aew->m_editor->currentClip(); clip && clip->getTrack() == track)
+		{
+			aew->setCurrentClip(nullptr);
+		}
+	}
+}
+
+void restoreBasicTrackAttributes(Track* track, const QDomElement& baseTrack, const QDomElement& workTrack)
+{
+	if (baseTrack.hasAttribute(QStringLiteral("name")) != workTrack.hasAttribute(QStringLiteral("name"))
+		|| baseTrack.attribute(QStringLiteral("name")) != workTrack.attribute(QStringLiteral("name")))
+	{
+		const QString newName = baseTrack.hasAttribute(QStringLiteral("name"))
+			? baseTrack.attribute(QStringLiteral("name"))
+			: baseTrack.firstChildElement().attribute(QStringLiteral("name"));
+		track->setName(newName);
+	}
+	if (readAttrOrChildValue(baseTrack, QStringLiteral("muted"))
+		!= readAttrOrChildValue(workTrack, QStringLiteral("muted")))
+	{
+		track->setMuted(readBoolModelValue(baseTrack, QStringLiteral("muted"), track->isMuted()));
+	}
+	if (readAttrOrChildValue(baseTrack, QStringLiteral("solo"))
+		!= readAttrOrChildValue(workTrack, QStringLiteral("solo")))
+	{
+		track->setSolo(readBoolModelValue(baseTrack, QStringLiteral("solo"), track->isSolo()));
+	}
+	if (baseTrack.attribute(QStringLiteral("mutedBeforeSolo"), QStringLiteral("0"))
+		!= workTrack.attribute(QStringLiteral("mutedBeforeSolo"), QStringLiteral("0")))
+	{
+		track->setMutedBeforeSolo(
+			baseTrack.attribute(QStringLiteral("mutedBeforeSolo"), QStringLiteral("0")).toInt() != 0);
+	}
+	if (baseTrack.hasAttribute(QStringLiteral("color")) != workTrack.hasAttribute(QStringLiteral("color"))
+		|| baseTrack.attribute(QStringLiteral("color")) != workTrack.attribute(QStringLiteral("color")))
+	{
+		if (baseTrack.hasAttribute(QStringLiteral("color")))
+		{
+			track->setColor(QColor{baseTrack.attribute(QStringLiteral("color"))});
+		}
+		else
+		{
+			track->setColor(std::nullopt);
+		}
+	}
+	if (baseTrack.attribute(QStringLiteral("trackheight")) != workTrack.attribute(QStringLiteral("trackheight")))
+	{
+		const int storedHeight = baseTrack.attribute(QStringLiteral("trackheight")).toInt();
+		if (storedHeight >= MINIMAL_TRACK_HEIGHT)
+		{
+			track->setHeight(storedHeight);
+		}
+	}
+}
+
+bool restoreChannelSendsFromDom(Mixer* mixer, int num, const QDomElement& baseCh)
+{
+	MixerChannel* ch = mixer->mixerChannel(num);
+	if (!ch)
+	{
+		return false;
+	}
+	while (!ch->m_sends.empty())
+	{
+		mixer->deleteChannelSend(ch->m_sends.front());
+	}
+	for (QDomElement send = baseCh.firstChildElement(QStringLiteral("send"));
+		!send.isNull(); send = send.nextSiblingElement(QStringLiteral("send")))
+	{
+		const int sendTo = send.attribute(QStringLiteral("channel")).toInt();
+		if (sendTo < 0 || sendTo >= mixer->numChannels())
+		{
+			continue;
+		}
+		auto mapping = loadChannelMapping(send);
+		if (!mapping)
+		{
+			mapping = AudioChannelMapping{};
+		}
+		const auto mappingError = mapping->validationError(
+			ch->channelLayout().channels(),
+			mixer->mixerChannel(sendTo)->channelLayout().channels());
+		MixerRoute* route = mixer->createChannelSend(num, sendTo, 1.0f,
+			mappingError.isEmpty() ? *mapping : AudioChannelMapping{});
+		if (!route)
+		{
+			continue;
+		}
+		if (!mappingError.isEmpty())
+		{
+			return false;
+		}
+		route->amount()->loadSettings(send, QStringLiteral("amount"));
+	}
+	return true;
+}
+
+} // namespace
+
+bool revertProjectInPlace(const QByteArray& baselineXml,
+	const QByteArray& workingXml,
+	bool* didApplyChangesOut)
+{
+	if (didApplyChangesOut)
+	{
+		*didApplyChangesOut = false;
+	}
+	if (baselineXml.isEmpty() || workingXml.isEmpty())
+	{
+		return false;
+	}
+
+	Song* song = Engine::getSong();
+	Mixer* mixer = Engine::mixer();
+	if (!song || !mixer)
+	{
+		return false;
+	}
+
+	QDomDocument baseDoc;
+	QDomDocument workDoc;
+	if (!static_cast<bool>(baseDoc.setContent(baselineXml))
+		|| !static_cast<bool>(workDoc.setContent(workingXml)))
+	{
+		return false;
+	}
+
+	const QDomElement baseRoot = baseDoc.documentElement();
+	const QDomElement workRoot = workDoc.documentElement();
+	const QDomElement baseHead = baseRoot.firstChildElement(QStringLiteral("head"));
+	const QDomElement workHead = workRoot.firstChildElement(QStringLiteral("head"));
+	const QDomElement baseSong = baseRoot.firstChildElement(QStringLiteral("song"));
+	const QDomElement workSong = workRoot.firstChildElement(QStringLiteral("song"));
+	if (baseHead.isNull() || workHead.isNull() || baseSong.isNull() || workSong.isNull())
+	{
+		return false;
+	}
+
+	// Must have exactly one <trackcontainer> under <song> in both documents.
+	const auto baseContainers = directChildElements(baseSong, QStringLiteral("trackcontainer"));
+	const auto workContainers = directChildElements(workSong, QStringLiteral("trackcontainer"));
+	if (baseContainers.size() != 1 || workContainers.size() != 1)
+	{
+		return false;
+	}
+
+	// Fall back to full load if any non-track song-level section changed.
+	static const QStringList kStrictSongSections = {
+		QStringLiteral("controllers"),
+		QStringLiteral("scales"),
+		QStringLiteral("keymaps"),
+		QStringLiteral("projectnotes"),
+		QStringLiteral("timeline"),
+	};
+	for (const QString& section : kStrictSongSections)
+	{
+		if (canonicalXml(baseSong.firstChildElement(section))
+			!= canonicalXml(workSong.firstChildElement(section)))
+		{
+			return false;
+		}
+	}
+
+	// Validate <mixer> structure.
+	const QDomElement baseMixer = baseSong.firstChildElement(QStringLiteral("mixer"));
+	const QDomElement workMixer = workSong.firstChildElement(QStringLiteral("mixer"));
+	if (baseMixer.isNull() != workMixer.isNull())
+	{
+		return false;
+	}
+
+	std::vector<QDomElement> baseChannels;
+	std::vector<QDomElement> workChannels;
+	if (!baseMixer.isNull())
+	{
+		baseChannels = directChildElements(baseMixer, QStringLiteral("mixerchannel"));
+		workChannels = directChildElements(workMixer, QStringLiteral("mixerchannel"));
+		if (baseChannels.size() != workChannels.size())
+		{
+			return false;
+		}
+		for (std::size_t i = 0; i < baseChannels.size(); ++i)
+		{
+			const int baseNum = baseChannels[i].attribute(QStringLiteral("num")).toInt();
+			const int workNum = workChannels[i].attribute(QStringLiteral("num")).toInt();
+			if (baseNum != workNum || baseNum < 0 || baseNum >= mixer->numChannels())
+			{
+				return false;
+			}
+			if (extractFxChainIdentity(baseChannels[i]) != extractFxChainIdentity(workChannels[i]))
+			{
+				return false;
+			}
+		}
+	}
+
+	// Validate <track> structure and plugin identities.
+	const auto baseTracks = directChildElements(baseContainers[0], QStringLiteral("track"));
+	const auto workTracks = directChildElements(workContainers[0], QStringLiteral("track"));
+	const auto& liveTracks = song->tracks();
+	if (baseTracks.size() != workTracks.size()
+		|| baseTracks.size() != static_cast<std::size_t>(liveTracks.size()))
+	{
+		return false;
+	}
+
+	for (std::size_t i = 0; i < baseTracks.size(); ++i)
+	{
+		const QDomElement& bt = baseTracks[i];
+		const QDomElement& wt = workTracks[i];
+		if (bt.attribute(QStringLiteral("type")) != wt.attribute(QStringLiteral("type")))
+		{
+			return false;
+		}
+		const auto type = static_cast<Track::Type>(bt.attribute(QStringLiteral("type")).toInt());
+		if (liveTracks[i]->type() != type)
+		{
+			return false;
+		}
+		if (type == Track::Type::Instrument)
+		{
+			if (extractInstrumentIdentity(bt) != extractInstrumentIdentity(wt))
+			{
+				return false;
+			}
+			const QDomElement bInner = bt.firstChildElement(QStringLiteral("instrumenttrack"));
+			const QDomElement wInner = wt.firstChildElement(QStringLiteral("instrumenttrack"));
+			if (extractFxChainIdentity(bInner) != extractFxChainIdentity(wInner))
+			{
+				return false;
+			}
+			if (canonicalXml(bInner) != canonicalXml(wInner)
+				&& !instrumentTrackNonPluginChildrenMatch(bInner, wInner))
+			{
+				return false;
+			}
+		}
+		else if (type == Track::Type::Sample)
+		{
+			const QDomElement bInner = bt.firstChildElement(QStringLiteral("sampletrack"));
+			const QDomElement wInner = wt.firstChildElement(QStringLiteral("sampletrack"));
+			if (extractFxChainIdentity(bInner) != extractFxChainIdentity(wInner))
+			{
+				return false;
+			}
+			if (canonicalXml(bInner) != canonicalXml(wInner))
+			{
+				// Only allow clip/basic-attr changes on sample tracks for now;
+				// fall back cleanly if inner sampletrack settings differ.
+				return false;
+			}
+		}
+		else if (type == Track::Type::Pattern)
+		{
+			const QDomElement bInner = bt.firstChildElement(QStringLiteral("patterntrack"));
+			const QDomElement wInner = wt.firstChildElement(QStringLiteral("patterntrack"));
+			if (canonicalXml(bInner) != canonicalXml(wInner))
+			{
+				return false;
+			}
+		}
+	}
+
+	// All safety checks passed — apply only the changed entities in-place.
+	ScopedJournallingDisabled journalGuard(Engine::projectJournal());
+	bool didApply = false;
+	bool anyMixerChanged = false;
+	bool anyMixerGraphChanged = false;
+	bool anyAutomationClipTouched = false;
+
+	// 1. <head>
+	if (readAttrOrChildValue(baseHead, QStringLiteral("bpm"))
+		!= readAttrOrChildValue(workHead, QStringLiteral("bpm")))
+	{
+		song->tempoModel().loadSettings(baseHead, QStringLiteral("bpm"));
+		didApply = true;
+	}
+	if (baseHead.attribute(QStringLiteral("timesig_numerator"))
+			!= workHead.attribute(QStringLiteral("timesig_numerator"))
+		|| baseHead.attribute(QStringLiteral("timesig_denominator"))
+			!= workHead.attribute(QStringLiteral("timesig_denominator"))
+		|| canonicalXml(baseHead.firstChildElement(QStringLiteral("timesig")))
+			!= canonicalXml(workHead.firstChildElement(QStringLiteral("timesig"))))
+	{
+		song->getTimeSigModel().loadSettings(baseHead, QStringLiteral("timesig"));
+		didApply = true;
+	}
+	if (readAttrOrChildValue(baseHead, QStringLiteral("mastervol"))
+		!= readAttrOrChildValue(workHead, QStringLiteral("mastervol")))
+	{
+		song->setMasterVolume(readIntModelValue(baseHead, QStringLiteral("mastervol"), song->masterVolume()));
+		didApply = true;
+	}
+	if (readAttrOrChildValue(baseHead, QStringLiteral("masterpitch"))
+		!= readAttrOrChildValue(workHead, QStringLiteral("masterpitch")))
+	{
+		song->setMasterPitch(readIntModelValue(baseHead, QStringLiteral("masterpitch"), song->masterPitch()));
+		didApply = true;
+	}
+
+	// 2. <mixer> hrtf attribute (outside requestChangesGuard).
+	if (!baseMixer.isNull()
+		&& baseMixer.attribute(QStringLiteral("hrtf")) != workMixer.attribute(QStringLiteral("hrtf")))
+	{
+		if (Engine::audioEngine())
+		{
+			Engine::audioEngine()->setHrtfEnabled(baseMixer.attribute(QStringLiteral("hrtf")).toInt() != 0);
+		}
+		didApply = true;
+		anyMixerChanged = true;
+	}
+
+	// 3. <mixerchannel> — layouts first, then scalars/FX/sends.
+	if (!baseMixer.isNull())
+	{
+		std::vector<std::size_t> changedChannels;
+		for (std::size_t i = 0; i < baseChannels.size(); ++i)
+		{
+			if (canonicalXml(baseChannels[i]) != canonicalXml(workChannels[i]))
+			{
+				changedChannels.push_back(i);
+			}
+		}
+
+		for (std::size_t i : changedChannels)
+		{
+			const QDomElement& bc = baseChannels[i];
+			const QDomElement& wc = workChannels[i];
+			if (bc.attribute(QStringLiteral("channel_layout"))
+				!= wc.attribute(QStringLiteral("channel_layout")))
+			{
+				const int num = bc.attribute(QStringLiteral("num")).toInt();
+				MixerChannel* ch = mixer->mixerChannel(num);
+				const auto guard = Engine::audioEngine()->requestChangesGuard();
+				ch->setChannelLayout(AudioChannelLayout::fromString(
+					bc.attribute(QStringLiteral("channel_layout")), DEFAULT_CHANNELS));
+				anyMixerChanged = true;
+				anyMixerGraphChanged = true;
+				didApply = true;
+			}
+		}
+
+		for (std::size_t i : changedChannels)
+		{
+			const QDomElement& bc = baseChannels[i];
+			const QDomElement& wc = workChannels[i];
+			const int num = bc.attribute(QStringLiteral("num")).toInt();
+			MixerChannel* ch = mixer->mixerChannel(num);
+
+			if (readAttrOrChildValue(bc, QStringLiteral("volume"))
+				!= readAttrOrChildValue(wc, QStringLiteral("volume")))
+			{
+				ch->m_volumeModel.loadSettings(bc, QStringLiteral("volume"));
+			}
+			if (readAttrOrChildValue(bc, QStringLiteral("muted"))
+				!= readAttrOrChildValue(wc, QStringLiteral("muted")))
+			{
+				ch->m_muteModel.loadSettings(bc, QStringLiteral("muted"));
+			}
+			if (readAttrOrChildValue(bc, QStringLiteral("soloed"))
+				!= readAttrOrChildValue(wc, QStringLiteral("soloed")))
+			{
+				ch->m_soloModel.loadSettings(bc, QStringLiteral("soloed"));
+			}
+			if (bc.attribute(QStringLiteral("name")) != wc.attribute(QStringLiteral("name")))
+			{
+				ch->m_name = bc.attribute(QStringLiteral("name"));
+			}
+			if (bc.hasAttribute(QStringLiteral("color")) != wc.hasAttribute(QStringLiteral("color"))
+				|| bc.attribute(QStringLiteral("color")) != wc.attribute(QStringLiteral("color")))
+			{
+				ch->setColor(bc.hasAttribute(QStringLiteral("color"))
+					? std::optional<QColor>(QColor{bc.attribute(QStringLiteral("color"))})
+					: std::nullopt);
+			}
+
+			const QDomElement baseFx = bc.firstChildElement(ch->m_fxChain.nodeName());
+			const QDomElement workFx = wc.firstChildElement(ch->m_fxChain.nodeName());
+			if (canonicalXml(baseFx) != canonicalXml(workFx))
+			{
+				const auto guard = Engine::audioEngine()->requestChangesGuard();
+				ch->m_fxChain.restoreState(baseFx);
+				anyMixerGraphChanged = true;
+			}
+
+			if (canonicalDirectSends(bc) != canonicalDirectSends(wc))
+			{
+				const auto guard = Engine::audioEngine()->requestChangesGuard();
+				restoreChannelSendsFromDom(mixer, num, bc);
+				anyMixerGraphChanged = true;
+			}
+
+			anyMixerChanged = true;
+			didApply = true;
+		}
+
+		if (anyMixerGraphChanged)
+		{
+			mixer->refreshPluginBusRoutes();
+		}
+		if (anyMixerChanged)
+		{
+			emit mixer->dataChanged();
+			if (gui::getGUI() != nullptr && gui::getGUI()->mixerView() != nullptr)
+			{
+				gui::getGUI()->mixerView()->refreshDisplay();
+			}
+		}
+	}
+
+	// 4. <track> — revert only changed tracks without reloading unchanged plugins.
+	for (std::size_t i = 0; i < baseTracks.size(); ++i)
+	{
+		const QDomElement& bt = baseTracks[i];
+		const QDomElement& wt = workTracks[i];
+		if (canonicalXml(bt) == canonicalXml(wt))
+		{
+			continue;
+		}
+
+		Track* track = liveTracks[i];
+		const bool clipsDiffer = canonicalDirectClips(bt) != canonicalDirectClips(wt);
+		const bool nonClipDiffers = canonicalTrackWithoutClips(bt) != canonicalTrackWithoutClips(wt);
+
+		if (clipsDiffer)
+		{
+			clearActiveEditorsForTrack(track);
+			{
+				const auto guard = Engine::audioEngine()->requestChangesGuard();
+				track->deleteClips();
+			}
+			for (QDomElement clipEl = bt.firstChildElement(); !clipEl.isNull();
+				clipEl = clipEl.nextSiblingElement())
+			{
+				if (!isClipNodeName(clipEl.tagName()) || isMetadataChild(clipEl))
+				{
+					continue;
+				}
+				Clip* clip = track->createClip(TimePos(0));
+				clip->restoreState(clipEl);
+				if (clipEl.tagName() == QLatin1String("automationclip"))
+				{
+					anyAutomationClipTouched = true;
+				}
+			}
+			if (track->isAutomationTrack())
+			{
+				anyAutomationClipTouched = true;
+			}
+			didApply = true;
+		}
+
+		if (nonClipDiffers)
+		{
+			restoreBasicTrackAttributes(track, bt, wt);
+			if (track->type() == Track::Type::Instrument)
+			{
+				auto* instTrack = static_cast<InstrumentTrack*>(track);
+				const QDomElement bInner = bt.firstChildElement(QStringLiteral("instrumenttrack"));
+				const QDomElement wInner = wt.firstChildElement(QStringLiteral("instrumenttrack"));
+				const QDomElement bInst = bInner.firstChildElement(QStringLiteral("instrument"));
+				const QDomElement wInst = wInner.firstChildElement(QStringLiteral("instrument"));
+				if (canonicalXml(bInst) != canonicalXml(wInst)
+					&& instTrack->instrument() != nullptr
+					&& !bInst.firstChildElement().isNull())
+				{
+					instTrack->instrument()->restoreState(bInst.firstChildElement());
+				}
+
+				const QDomElement bFx = bInner.firstChildElement(
+					instTrack->audioBusHandle()->effects()->nodeName());
+				const QDomElement wFx = wInner.firstChildElement(
+					instTrack->audioBusHandle()->effects()->nodeName());
+				if (canonicalXml(bFx) != canonicalXml(wFx))
+				{
+					const auto guard = Engine::audioEngine()->requestChangesGuard();
+					instTrack->audioBusHandle()->effects()->restoreState(bFx);
+				}
+			}
+			didApply = true;
+		}
+	}
+
+	if (anyAutomationClipTouched)
+	{
+		AutomationClip::resolveAllIDs();
+	}
+
+	Engine::projectJournal()->clearJournal();
+	song->updateLength();
+	invokeSongSetModified(song, false);
+
+	if (didApplyChangesOut)
+	{
+		*didApplyChangesOut = didApply;
+	}
+	return true;
+}
+
 } // namespace mxm

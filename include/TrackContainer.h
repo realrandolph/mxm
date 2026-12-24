@@ -32,6 +32,7 @@
 
 #include <QReadWriteLock>
 
+#include "ProjectSessionTypes.h"
 #include "Track.h"
 #include "JournallingObject.h"
 
@@ -40,6 +41,19 @@ namespace mxm
 
 class AutomationClip;
 class InstrumentTrack;
+
+class MXM_EXPORT ScopedTrackLoadCallbacks
+{
+public:
+	explicit ScopedTrackLoadCallbacks(const ProjectLoadCallbacks* callbacks);
+	~ScopedTrackLoadCallbacks();
+
+	ScopedTrackLoadCallbacks(const ScopedTrackLoadCallbacks&) = delete;
+	ScopedTrackLoadCallbacks& operator=(const ScopedTrackLoadCallbacks&) = delete;
+
+private:
+	const ProjectLoadCallbacks* m_previous = nullptr;
+};
 
 namespace gui
 {

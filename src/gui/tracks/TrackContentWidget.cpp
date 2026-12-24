@@ -38,6 +38,7 @@
 #include "GuiApplication.h"
 #include "PatternEditor.h"
 #include "PatternStore.h"
+#include "ProjectWorkingState.h"
 #include "Song.h"
 #include "SongEditor.h"
 #include "StringPairDrag.h"
@@ -612,6 +613,22 @@ void TrackContentWidget::mousePressEvent( QMouseEvent * me )
 		const float snapSize = getGUI()->songEditor()->m_editor->getSnapSize();
 		const TimePos timePos = TimePos(getPosition(pos.x())).quantize(snapSize, true);
 		getTrack()->createClip(timePos);
+		Engine::getSong()->setModified();
+		const auto& tracks = Engine::getSong()->tracks();
+		bool marked = false;
+		for (std::size_t i = 0; i < tracks.size(); ++i)
+		{
+			if (tracks[i] == getTrack())
+			{
+				markWorkingEntityDirty(QStringLiteral("track:0:%1").arg(i));
+				marked = true;
+				break;
+			}
+		}
+		if (!marked)
+		{
+			markWorkingStateFullDirty();
+		}
 	}
 }
 

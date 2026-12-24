@@ -86,6 +86,8 @@ SET(MXM_SRCS
 	gui/modals/ExportProjectDialog.cpp
 	gui/modals/FileDialog.cpp
 	gui/modals/MultiFolderDialog.cpp
+	gui/modals/ProjectHistoryDialog.cpp
+	gui/modals/ProjectPortabilityDialog.cpp
 	gui/modals/RenameDialog.cpp
 	gui/modals/SetupDialog.cpp
 	gui/modals/VersionedSaveDialog.cpp
@@ -127,6 +129,7 @@ SET(MXM_SRCS
 	gui/widgets/Oscilloscope.cpp
 	gui/widgets/PeakIndicator.cpp
 	gui/widgets/PixmapButton.cpp
+	gui/widgets/ProjectContextToolbarWidget.cpp
 	gui/widgets/SimpleTextFloat.cpp
 	gui/widgets/SurroundPannerWidget.cpp
 	gui/widgets/TabBar.cpp
@@ -136,6 +139,7 @@ SET(MXM_SRCS
 	gui/widgets/TextFloat.cpp
 	gui/widgets/TimeDisplayWidget.cpp
 	gui/widgets/ToolButton.cpp
+	gui/widgets/WorkingStateStatusWidget.cpp
 
 	PARENT_SCOPE
 )

@@ -62,7 +62,8 @@ private slots:
 
 		// Core transport & song state must operate without GUI widgets.
 		Song* song = Engine::getSong();
-		song->createNewProject();
+		const auto applyResult = song->applyEmptyProject();
+		QVERIFY(applyResult.success);
 		song->setTempo(132);
 		QCOMPARE(song->getTempo(), 132);
 

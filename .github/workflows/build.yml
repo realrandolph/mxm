@@ -86,6 +86,13 @@ jobs:
             -DFLTK_BUILD_GL=OFF
           cmake --build fltk/build
           cmake --install fltk/build
+      - name: Cache FetchContent dependencies
+        uses: actions/cache@v6
+        with:
+          key: fetchcontent-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/3rdparty/CMakeLists.txt') }}
+          path: |
+            build/_deps/libgit2-src
+            build/_deps/libgit2-subbuild
       - name: Cache ccache data
         uses: actions/cache@v6
         with:
@@ -202,6 +209,13 @@ jobs:
             -DFLTK_BUILD_GL=OFF
           cmake --build fltk/build
           cmake --install fltk/build
+      - name: Cache FetchContent dependencies
+        uses: actions/cache@v6
+        with:
+          key: fetchcontent-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/3rdparty/CMakeLists.txt') }}
+          path: |
+            build/_deps/libgit2-src
+            build/_deps/libgit2-subbuild
       - name: Cache ccache data
         uses: actions/cache@v6
         with:
@@ -369,6 +383,8 @@ jobs:
     runs-on: windows-2025-vs2026
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: 4
+      CCACHE_MAXSIZE: 3G
+      CCACHE_COMPRESS: 'true'
     steps:
       - name: Check out
         uses: actions/checkout@v7
@@ -381,6 +397,13 @@ jobs:
         with:
           key: vcpkg-msvc-x86_64-${{ hashFiles('vcpkg.json') }}
           path: build\vcpkg_installed
+      - name: Cache FetchContent dependencies
+        uses: actions/cache@v6
+        with:
+          key: fetchcontent-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/3rdparty/CMakeLists.txt') }}
+          path: |
+            build\_deps\libgit2-src
+            build\_deps\libgit2-subbuild
       - name: Cache ccache data
         uses: actions/cache@v6
         with:
@@ -415,6 +438,10 @@ jobs:
             -Werror=dev `
             -Wno-error=non-target-directive `
             -DCMAKE_BUILD_TYPE=${{ startsWith(github.ref, 'refs/tags/') && 'Release' || 'RelWithDebInfo' }} `
+            -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded `
+            -DCMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO="/DEBUG:FASTLINK" `
+            -DCMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO="/DEBUG:FASTLINK" `
+            -DCMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO="/DEBUG:FASTLINK" `
             -DTARGET_UARCH=official `
             -DUSE_COMPILE_CACHE=ON `
             -DUSE_WERROR=ON `

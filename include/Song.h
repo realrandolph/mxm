@@ -39,6 +39,7 @@
 #include "RecordingSession.h"
 #include "mxm_constants.h"
 #include "MeterModel.h"
+#include "ProjectSessionTypes.h"
 #include "Timeline.h"
 #include "TrackContainer.h"
 #include "VstSyncController.h"
@@ -49,6 +50,7 @@ namespace mxm
 {
 
 class AutomationTrack;
+class DataFile;
 class Keymap;
 class MidiClip;
 class Scale;
@@ -65,6 +67,20 @@ const bpm_t DefaultTempo = 140;
 const bpm_t MaxTempo = 999;
 const tick_t MaxSongLength = 9999 * DefaultTicksPerBar;
 
+
+class MXM_EXPORT ScopedCachedPluginState
+{
+public:
+	explicit ScopedCachedPluginState(bool enabled);
+	~ScopedCachedPluginState();
+	ScopedCachedPluginState(const ScopedCachedPluginState&) = delete;
+	ScopedCachedPluginState& operator=(const ScopedCachedPluginState&) = delete;
+
+private:
+	bool m_previous;
+};
+
+MXM_EXPORT bool useCachedPluginState();
 
 class MXM_EXPORT Song : public TrackContainer
 {
@@ -247,17 +263,25 @@ public:
 	AutomatedValueMap automatedValuesAt(TimePos time, int clipNum = -1) const override;
 
 	// file management
-	void createNewProject();
-	void createNewProjectFromTemplate( const QString & templ );
-	void loadProject( const QString & filename );
+	ProjectApplyResult applyProjectPayload(
+		const QByteArray& xmlBytes,
+		const QString& canonicalProjectPath,
+		const QString& assetBaseDir,
+		bool isDirty,
+		const ProjectLoadCallbacks& callbacks = {});
+	ProjectApplyResult applyEmptyProject(
+		const ProjectLoadCallbacks& callbacks = {});
 	bool guiSaveProject();
 	bool guiSaveProjectAs(const QString & filename);
 	bool saveProjectFile(const QString & filename, bool withResources = false);
+	QByteArray saveProjectToByteArray(bool allowCachedPluginState = false);
 
 	const QString & projectFileName() const
 	{
 		return m_fileName;
 	}
+
+	void setProjectFileName(QString const & projectFileName);
 
 	bool isLoadingProject() const
 	{
@@ -414,8 +438,6 @@ private:
 
 	void setModified(bool value);
 
-	void setProjectFileName(QString const & projectFileName);
-
 	AutomationTrack * m_globalAutomationTrack;
 
 	IntModel m_tempoModel;
@@ -477,13 +499,14 @@ private:
 	RecordingSession m_recording{this};
 	std::atomic<f_cnt_t> m_recordingSkipFrames{0};
 
+	void populateProjectDataFile(DataFile& dataFile);
+
 	friend class Engine;
 	friend class gui::SongEditor;
 	friend class SampleTrack;
 	friend class gui::ControllerRackView;
 
 signals:
-	void projectLoaded();
 	void playbackStateChanged();
 	void playbackPositionJumped();
 	void lengthChanged( int bars );
@@ -494,6 +517,7 @@ signals:
 	void stopped();
 	void recordingStateChanged();
 	void modified();
+	void projectChanged();
 	void projectFileNameChanged();
 	void scaleListChanged(int index);
 	void keymapListChanged(int index);

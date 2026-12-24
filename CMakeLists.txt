@@ -62,7 +62,7 @@ SET(PROJECT_COPYRIGHT   "2008-${PROJECT_YEAR} LMMS Developers and MXM contributo
 SET(VERSION_MAJOR       "1")
 SET(VERSION_MINOR       "0")
 SET(VERSION_RELEASE     "0")
-SET(VERSION_STAGE       "alpha.4")
+SET(VERSION_STAGE       "alpha.5")
 SET(VERSION_BUILD       "")
 SET(VERSION             "${VERSION_MAJOR}.${VERSION_MINOR}.${VERSION_RELEASE}")
 IF(VERSION_STAGE)
@@ -267,7 +267,7 @@ else()
 	set(MXM_QT_MIN_VERSION 6.2.0)
 endif()
 
-find_package(Qt6 ${MXM_QT_MIN_VERSION} COMPONENTS Core Gui Widgets Xml Svg REQUIRED)
+find_package(Qt6 ${MXM_QT_MIN_VERSION} COMPONENTS Core Gui Widgets Xml Svg Sql REQUIRED)
 find_package(Qt6 COMPONENTS LinguistTools QUIET)
 
 message(STATUS "Using Qt version: ${Qt6_VERSION}")
@@ -277,6 +277,7 @@ include_directories(SYSTEM
 	${Qt6Gui_INCLUDE_DIRS}
 	${Qt6Widgets_INCLUDE_DIRS}
 	${Qt6Xml_INCLUDE_DIRS}
+	${Qt6Sql_INCLUDE_DIRS}
 )
 
 set(QT_LIBRARIES
@@ -285,6 +286,7 @@ set(QT_LIBRARIES
 	Qt6::Widgets
 	Qt6::Xml
 	Qt6::Svg
+	Qt6::Sql
 )
 
 # X11 support for native plugin editor windows on Linux (VST2, VST3, LV2/Suil)

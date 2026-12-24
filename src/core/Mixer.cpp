@@ -25,8 +25,10 @@
 #include "Mixer.h"
 
 #include <QDebug>
+#include <QDomDocument>
 #include <QDomElement>
 #include <QMetaObject>
+#include <QTextStream>
 #include <QThread>
 #include <array>
 #include <algorithm>
@@ -39,6 +41,7 @@
 #include "AudioEngine.h"
 #include "AudioEngineWorkerThread.h"
 #include "ChannelLayoutModel.h"
+#include "ProjectWorkingState.h"
 #include "Song.h"
 
 #include "InstrumentTrack.h"
@@ -199,7 +202,8 @@ MixerChannel::MixerChannel( int idx, Model * _parent ) :
 	m_lock(),
 	m_queued( false ),
 	m_dependenciesMet(0),
-	m_channelIndex(idx)
+	m_channelIndex(idx),
+	m_layoutJournal(this)
 {
 	populateChannelLayoutModel(m_channelLayoutModel, m_layoutChoices, m_channelLayout);
 
@@ -247,9 +251,59 @@ void MixerChannel::setChannelLayout(const AudioChannelLayout& layout)
 		mixer->prepareRouteMappings();
 		mixer->refreshPluginBusRoutes();
 	}
+	markWorkingEntityDirty(QStringLiteral("mixerchannel:%1").arg(index()));
 }
 
 
+
+
+void MixerChannel::checkpointLayout()
+{
+	m_layoutJournal.addJournalCheckPoint();
+	markWorkingEntityDirty(QStringLiteral("mixerchannel:%1").arg(index()));
+}
+
+
+void MixerChannel::LayoutJournal::saveSettings(QDomDocument& /*doc*/, QDomElement& parent)
+{
+	parent.setAttribute(QStringLiteral("num"), m_channel->index());
+	parent.setAttribute(QStringLiteral("layout"), m_channel->channelLayout().toString());
+}
+
+
+void MixerChannel::LayoutJournal::loadSettings(const QDomElement& elem)
+{
+	if (elem.hasAttribute(QStringLiteral("layout")))
+	{
+		m_channel->setChannelLayout(AudioChannelLayout::fromString(
+			elem.attribute(QStringLiteral("layout")), DEFAULT_CHANNELS));
+	}
+}
+
+
+void Mixer::checkpointHrtf()
+{
+	m_hrtfJournal.addJournalCheckPoint();
+	markWorkingEntityDirty(QStringLiteral("mixer:attrs"));
+}
+
+
+void Mixer::HrtfJournal::saveSettings(QDomDocument& /*doc*/, QDomElement& parent)
+{
+	if (auto* engine = Engine::audioEngine())
+	{
+		parent.setAttribute(QStringLiteral("enabled"), engine->hrtfEnabled() ? 1 : 0);
+	}
+}
+
+
+void Mixer::HrtfJournal::loadSettings(const QDomElement& elem)
+{
+	if (elem.hasAttribute(QStringLiteral("enabled")) && Engine::audioEngine())
+	{
+		Engine::audioEngine()->setHrtfEnabled(elem.attribute(QStringLiteral("enabled")).toInt() != 0);
+	}
+}
 
 
 MixerChannel::~MixerChannel()
@@ -2043,35 +2097,66 @@ void Mixer::clearChannel(mix_ch_t index)
 	}
 }
 
+static QDomElement saveMixerChannelElement(QDomDocument& doc, MixerChannel* ch, int channelIndex)
+{
+	QDomElement mixch = doc.createElement(QStringLiteral("mixerchannel"));
+
+	ch->m_fxChain.saveState(doc, mixch);
+	ch->m_volumeModel.saveSettings(doc, mixch, "volume");
+	ch->m_muteModel.saveSettings(doc, mixch, "muted");
+	ch->m_soloModel.saveSettings(doc, mixch, "soloed");
+	mixch.setAttribute("num", channelIndex);
+	mixch.setAttribute("name", ch->m_name);
+	mixch.setAttribute("channel_layout", ch->channelLayout().toString());
+	if (const auto& color = ch->color()) { mixch.setAttribute("color", color->name()); }
+
+	// add the channel sends
+	for (const auto& send : ch->m_sends)
+	{
+		QDomElement sendsDom = doc.createElement(QStringLiteral("send"));
+		mixch.appendChild(sendsDom);
+
+		sendsDom.setAttribute("channel", send->receiverIndex());
+		send->amount()->saveSettings(doc, sendsDom, "amount");
+		saveChannelMapping(doc, sendsDom, send->channelMapping());
+	}
+
+	return mixch;
+}
+
+bool serializeMixerChannelEntity(int channelIndex, QByteArray* out)
+{
+	Mixer* mixer = Engine::mixer();
+	if (!mixer || !out || channelIndex < 0 || channelIndex > mixer->numChannels())
+	{
+		return false;
+	}
+	MixerChannel* ch = mixer->mixerChannel(channelIndex);
+	if (!ch)
+	{
+		return false;
+	}
+	QDomDocument doc;
+	const QDomElement el = saveMixerChannelElement(doc, ch, channelIndex);
+	doc.appendChild(el);
+	QString xml;
+	QTextStream stream(&xml);
+	el.save(stream, 0);
+	*out = xml.toUtf8();
+	return !out->isEmpty();
+}
+
 void Mixer::saveSettings( QDomDocument & _doc, QDomElement & _this )
 {
+	if (auto* engine = Engine::audioEngine())
+	{
+		_this.setAttribute(QStringLiteral("hrtf"), engine->hrtfEnabled() ? 1 : 0);
+	}
 	// save channels
 	for (auto i = std::size_t{0}; i < m_mixerChannels.size(); ++i)
 	{
-		MixerChannel * ch = m_mixerChannels[i];
-
-		QDomElement mixch = _doc.createElement( QString( "mixerchannel" ) );
-		_this.appendChild( mixch );
-
-		ch->m_fxChain.saveState( _doc, mixch );
-		ch->m_volumeModel.saveSettings( _doc, mixch, "volume" );
-		ch->m_muteModel.saveSettings( _doc, mixch, "muted" );
-		ch->m_soloModel.saveSettings( _doc, mixch, "soloed" );
-		mixch.setAttribute("num", static_cast<qulonglong>(i));
-		mixch.setAttribute( "name", ch->m_name );
-		mixch.setAttribute("channel_layout", ch->channelLayout().toString());
-		if (const auto& color = ch->color()) { mixch.setAttribute("color", color->name()); }
-
-		// add the channel sends
-		for (const auto& send : ch->m_sends)
-		{
-			QDomElement sendsDom = _doc.createElement( QString( "send" ) );
-			mixch.appendChild( sendsDom );
-
-			sendsDom.setAttribute("channel", send->receiverIndex());
-			send->amount()->saveSettings(_doc, sendsDom, "amount");
-			saveChannelMapping(_doc, sendsDom, send->channelMapping());
-		}
+		QDomElement mixch = saveMixerChannelElement(_doc, m_mixerChannels[i], static_cast<int>(i));
+		_this.appendChild(mixch);
 	}
 }
 
@@ -2092,6 +2177,11 @@ void Mixer::allocateChannelsTo(int num)
 void Mixer::loadSettings( const QDomElement & _this )
 {
 	clear();
+
+	if (_this.hasAttribute(QStringLiteral("hrtf")) && Engine::audioEngine())
+	{
+		Engine::audioEngine()->setHrtfEnabled(_this.attribute(QStringLiteral("hrtf")).toInt() != 0);
+	}
 
 	// Load every channel layout before creating any send so that saved channel
 	// mappings are validated against their final endpoints regardless of the
