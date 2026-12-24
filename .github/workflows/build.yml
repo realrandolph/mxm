@@ -494,7 +494,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           archive: false
-          path: build\mxm-*.exe
+          path: build\mxm-*-msvc*-win64.exe
       - name: Trim ccache and print statistics
         if: always()
         run: |
@@ -603,7 +603,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           archive: false
-          path: build\mxm-*.exe
+          path: build\mxm-*-clangarm64-arm64.exe
       - name: Trim ccache and print statistics
         if: always()
         run: |
