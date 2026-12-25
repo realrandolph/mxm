@@ -1,6 +1,8 @@
 set(MXM_SRCS
 	${MXM_SRCS}
 
+	core/AbletonImportAdapter.cpp
+	core/ArchiveUtil.cpp
 	core/AudioBuffer.cpp
 	core/AudioChannelLayout.cpp
 	core/AudioBusHandle.cpp
@@ -50,6 +52,7 @@ set(MXM_SRCS
 	core/MixHelpers.cpp
 	core/Model.cpp
 	core/ModelVisitor.cpp
+	core/NativeProjectBuilder.cpp
 	core/Note.cpp
 	core/NotePlayHandle.cpp
 	core/NoteProcessor.cpp
@@ -70,6 +73,7 @@ set(MXM_SRCS
 	core/PresetPreviewPlayHandle.cpp
 	core/ProjectAssetService.cpp
 	core/ProjectHistoryService.cpp
+	core/ProjectImportService.cpp
 	core/ProjectJournal.cpp
 	core/ProjectPackageService.cpp
 	core/ProjectRenderer.cpp

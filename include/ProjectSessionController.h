@@ -38,6 +38,7 @@
 #include <QtGlobal>
 
 #include "ProjectHistoryService.h"
+#include "ProjectImportTypes.h"
 #include "ProjectSessionTypes.h"
 #include "ProjectWorkingState.h"
 #include "mxm_export.h"
@@ -111,6 +112,7 @@ public:
 		bool allowRecovery = true,
 		bool addToRecent = true);
 	quint64 requestOpenPackage(const QString& packagePath);
+	quint64 requestOpenForeignImport(const ImportReport& report);
 	quint64 requestResumeRecovery(const RecoverableWorkingState& recovery);
 	quint64 requestSwitchRemix(const QString& remixName,
 		const QByteArray& outgoingLiveXml = {});

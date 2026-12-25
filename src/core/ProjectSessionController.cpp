@@ -38,6 +38,7 @@
 
 #include "ConfigManager.h"
 #include "Engine.h"
+#include "ProjectImportService.h"
 #include "ProjectPackageService.h"
 #include "ProjectSchema.h"
 #include "ProjectSemanticDiff.h"
@@ -562,6 +563,18 @@ quint64 ProjectSessionController::requestOpenPackage(const QString& packagePath)
 	return openProject(req);
 }
 
+quint64 ProjectSessionController::requestOpenForeignImport(const ImportReport& report)
+{
+	ProjectOpenRequest req;
+	req.sourceKind = ProjectSourceKind::ForeignImport;
+	req.requestedPath = report.sourcePath;
+	req.assetResolutionBase = report.assetBaseDir;
+	req.directPayloadXml = report.nativeProjectXml;
+	req.addToRecent = false;
+	req.allowRecovery = false;
+	return openProject(req);
+}
+
 quint64 ProjectSessionController::requestResumeRecovery(const RecoverableWorkingState& recovery)
 {
 	ProjectOpenRequest req;
@@ -983,6 +996,38 @@ PreparedProject ProjectSessionController::prepareProjectSync(
 		prepared.isDirty = false;
 		prepared.storePath = ProjectWorkingState::createEphemeralStorePath();
 		openStore(prepared.storePath, {});
+		prepared.metadata.storePath = prepared.storePath;
+		break;
+	}
+	case ProjectSourceKind::ForeignImport:
+	{
+		if (callbacks.onPhase)
+		{
+			callbacks.onPhase(QObject::tr("Preparing imported project..."));
+		}
+		if (request.directPayloadXml.isEmpty())
+		{
+			return fail(QObject::tr("Imported project contains no data."));
+		}
+		prepared.payloadXml = request.directPayloadXml;
+		prepared.baselineXml = request.directPayloadXml;
+		prepared.baselineSha256 = computeCanonicalSha256(request.directPayloadXml);
+		prepared.payloadSha256 = prepared.baselineSha256;
+		prepared.canonicalProjectPath.clear();
+		prepared.assetResolutionBase = request.assetResolutionBase;
+		prepared.addToRecent = false;
+		prepared.isDirty = false;
+		prepared.storePath = ProjectWorkingState::createEphemeralStorePath();
+		if (openStore(prepared.storePath, {}) && targetWorkingState)
+		{
+			targetWorkingState->applyAtomicBaselineAndState(
+				request.directPayloadXml,
+				{},
+				0,
+				request.directPayloadXml,
+				prepared.baselineSha256,
+				prepared.payloadSha256);
+		}
 		prepared.metadata.storePath = prepared.storePath;
 		break;
 	}

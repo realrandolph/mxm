@@ -1,0 +1,614 @@
+/*
+ * AbletonImportTest.cpp - headless unit & integration tests for DAW project import
+ *                         (ArchiveUtil, NativeProjectBuilder, ProjectImportService,
+ *                          AbletonImportAdapter, and ProjectSessionController lifecycle)
+ *
+ * Copyright (c) 2026 MXM contributors
+ *
+ * This file is part of MXM (Musica ex Machina), a fork of LMMS - https://lmms.io
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public
+ * License along with this program (see COPYING); if not, write to the
+ * Free Software Foundation, Inc., 51 Franklin Street, Fifth Floor,
+ * Boston, MA 02110-1301 USA.
+ */
+
+#include <cstring>
+#include <memory>
+#include <vector>
+
+#include <QDir>
+#include <QDomDocument>
+#include <QFile>
+#include <QSignalSpy>
+#include <QTemporaryDir>
+#include <QtTest/QtTest>
+
+#include "AbletonImportAdapter.h"
+#include "ArchiveUtil.h"
+#include "Engine.h"
+#include "MidiClip.h"
+#include "NativeProjectBuilder.h"
+#include "Note.h"
+#include "ProjectImportService.h"
+#include "ProjectPackageService.h"
+#include "ProjectSessionController.h"
+#include "ProjectStoragePaths.h"
+#include "Song.h"
+#include "TimePos.h"
+#include "Track.h"
+
+using namespace mxm;
+
+namespace
+{
+
+QByteArray makeMinimalWavBytes()
+{
+	// Minimal valid 44-byte header + 16 frames of 16-bit mono PCM silence @ 44100 Hz.
+	constexpr quint32 sampleRate = 44100;
+	constexpr quint16 numChannels = 1;
+	constexpr quint16 bitsPerSample = 16;
+	constexpr quint32 numSamples = 16;
+	constexpr quint32 dataSize = numSamples * numChannels * (bitsPerSample / 8);
+	constexpr quint32 riffSize = 36 + dataSize;
+	constexpr quint32 byteRate = sampleRate * numChannels * (bitsPerSample / 8);
+	constexpr quint16 blockAlign = numChannels * (bitsPerSample / 8);
+
+	QByteArray out;
+	out.reserve(static_cast<qsizetype>(44 + dataSize));
+	auto putLe16 = [&](quint16 v) {
+		out.append(static_cast<char>(v & 0xFF));
+		out.append(static_cast<char>((v >> 8) & 0xFF));
+	};
+	auto putLe32 = [&](quint32 v) {
+		out.append(static_cast<char>(v & 0xFF));
+		out.append(static_cast<char>((v >> 8) & 0xFF));
+		out.append(static_cast<char>((v >> 16) & 0xFF));
+		out.append(static_cast<char>((v >> 24) & 0xFF));
+	};
+
+	out.append("RIFF", 4);
+	putLe32(riffSize);
+	out.append("WAVE", 4);
+	out.append("fmt ", 4);
+	putLe32(16);
+	putLe16(1); // PCM
+	putLe16(numChannels);
+	putLe32(sampleRate);
+	putLe32(byteRate);
+	putLe16(blockAlign);
+	putLe16(bitsPerSample);
+	out.append("data", 4);
+	putLe32(dataSize);
+	out.append(QByteArray(static_cast<qsizetype>(dataSize), '\0'));
+	return out;
+}
+
+QByteArray buildSyntheticAlsXml(bool live12MainTrack, bool includeDiagnostics, const QString& sampleRelPath)
+{
+	const QString masterTag = live12MainTrack ? QStringLiteral("MainTrack") : QStringLiteral("MasterTrack");
+	const QString creator = live12MainTrack ? QStringLiteral("Ableton Live 12.0") : QStringLiteral("Ableton Live 11.3");
+
+	QString xml;
+	xml += QStringLiteral("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+	xml += QStringLiteral("<Ableton MajorVersion=\"5\" Creator=\"%1\">\n").arg(creator);
+	xml += QStringLiteral("  <LiveSet>\n");
+	xml += QStringLiteral("    <Tracks>\n");
+
+	// Group track (Id=10)
+	xml += QStringLiteral("      <GroupTrack Id=\"10\">\n");
+	xml += QStringLiteral("        <Name><EffectiveName Value=\"Rhythm Group\"/></Name>\n");
+	xml += QStringLiteral("        <Color Value=\"2\"/>\n");
+	xml += QStringLiteral("        <TrackGroupId Value=\"-1\"/>\n");
+	xml += QStringLiteral("      </GroupTrack>\n");
+
+	// Return track (Id=20)
+	xml += QStringLiteral("      <ReturnTrack Id=\"20\">\n");
+	xml += QStringLiteral("        <Name><EffectiveName Value=\"Reverb Bus\"/></Name>\n");
+	xml += QStringLiteral("        <Color Value=\"8\"/>\n");
+	xml += QStringLiteral("        <DeviceChain>\n");
+	xml += QStringLiteral("          <Mixer>\n");
+	xml += QStringLiteral("            <Volume><Manual Value=\"0.75\"/></Volume>\n");
+	xml += QStringLiteral("            <Speaker><Manual Value=\"true\"/></Speaker>\n");
+	xml += QStringLiteral("            <SoloSink Value=\"false\"/>\n");
+	xml += QStringLiteral("          </Mixer>\n");
+	xml += QStringLiteral("          <DeviceChain><Devices/></DeviceChain>\n");
+	xml += QStringLiteral("        </DeviceChain>\n");
+	xml += QStringLiteral("      </ReturnTrack>\n");
+
+	// MIDI track inside Rhythm Group
+	xml += QStringLiteral("      <MidiTrack Id=\"1\">\n");
+	xml += QStringLiteral("        <Name><UserName Value=\"Lead Synth\"/></Name>\n");
+	xml += QStringLiteral("        <Color Value=\"5\"/>\n");
+	xml += QStringLiteral("        <TrackGroupId Value=\"10\"/>\n");
+	xml += QStringLiteral("        <DeviceChain>\n");
+	xml += QStringLiteral("          <Mixer>\n");
+	xml += QStringLiteral("            <Volume><Manual Value=\"0.8\"/></Volume>\n");
+	xml += QStringLiteral("            <Pan><Manual Value=\"-0.25\"/></Pan>\n");
+	xml += QStringLiteral("            <Speaker><Manual Value=\"true\"/></Speaker>\n");
+	xml += QStringLiteral("            <SoloSink Value=\"false\"/>\n");
+	xml += QStringLiteral("            <Sends>\n");
+	xml += QStringLiteral("              <TrackSendHolder Id=\"20\"><Send><Manual Value=\"0.35\"/></Send></TrackSendHolder>\n");
+	xml += QStringLiteral("            </Sends>\n");
+	xml += QStringLiteral("          </Mixer>\n");
+	xml += QStringLiteral("          <MainSequencer>\n");
+	if (includeDiagnostics)
+	{
+		xml += QStringLiteral("            <ClipSlotList><ClipSlot><ClipSlot><Value><MidiClip Time=\"0\"/></Value></ClipSlot></ClipSlot></ClipSlotList>\n");
+	}
+	xml += QStringLiteral("            <ClipTimeable><ArrangerAutomation><Events>\n");
+	xml += QStringLiteral("              <MidiClip Id=\"0\" Time=\"0\">\n");
+	xml += QStringLiteral("                <Name Value=\"Intro Hook\"/>\n");
+	xml += QStringLiteral("                <CurrentStart Value=\"0\"/>\n");
+	xml += QStringLiteral("                <CurrentEnd Value=\"4\"/>\n");
+	xml += QStringLiteral("                <Disabled Value=\"false\"/>\n");
+	xml += QStringLiteral("                <Color Value=\"5\"/>\n");
+	xml += QStringLiteral("                <Notes><KeyTracks>\n");
+	xml += QStringLiteral("                  <KeyTrack>\n");
+	xml += QStringLiteral("                    <MidiKey Value=\"60\"/>\n");
+	xml += QStringLiteral("                    <Notes>\n");
+	xml += QStringLiteral("                      <MidiNoteEvent Time=\"0\" Duration=\"1\" Velocity=\"100\" IsEnabled=\"true\"/>\n");
+	xml += QStringLiteral("                      <MidiNoteEvent Time=\"2\" Duration=\"0.5\" Velocity=\"64\" IsEnabled=\"true\"/>\n");
+	xml += QStringLiteral("                    </Notes>\n");
+	xml += QStringLiteral("                  </KeyTrack>\n");
+	xml += QStringLiteral("                </KeyTracks></Notes>\n");
+	xml += QStringLiteral("              </MidiClip>\n");
+	xml += QStringLiteral("            </Events></ArrangerAutomation></ClipTimeable>\n");
+	xml += QStringLiteral("          </MainSequencer>\n");
+	xml += QStringLiteral("          <DeviceChain><Devices>\n");
+	if (includeDiagnostics)
+	{
+		xml += QStringLiteral("            <PluginDevice><PluginDesc><Vst3PluginInfo><Name Value=\"MissingUltraSynth\"/><Uid Value=\"DEAD-BEEF\"/></Vst3PluginInfo></PluginDesc></PluginDevice>\n");
+		xml += QStringLiteral("            <AudioEffectGroupDevice/>\n");
+		xml += QStringLiteral("            <Eq8/>\n");
+	}
+	xml += QStringLiteral("          </Devices></DeviceChain>\n");
+	xml += QStringLiteral("        </DeviceChain>\n");
+	if (includeDiagnostics)
+	{
+		xml += QStringLiteral("        <AutomationEnvelopes><Envelopes>\n");
+		xml += QStringLiteral("          <AutomationEnvelope>\n");
+		xml += QStringLiteral("            <Automation><Events>\n");
+		xml += QStringLiteral("              <FloatEvent Time=\"0\" Value=\"0.2\"/>\n");
+		xml += QStringLiteral("              <FloatEvent Time=\"4\" Value=\"0.9\"/>\n");
+		xml += QStringLiteral("            </Events></Automation>\n");
+		xml += QStringLiteral("          </AutomationEnvelope>\n");
+		xml += QStringLiteral("        </Envelopes></AutomationEnvelopes>\n");
+	}
+	xml += QStringLiteral("      </MidiTrack>\n");
+
+	// Audio track
+	xml += QStringLiteral("      <AudioTrack Id=\"2\">\n");
+	xml += QStringLiteral("        <Name><EffectiveName Value=\"Kick Loop\"/></Name>\n");
+	xml += QStringLiteral("        <Color Value=\"1\"/>\n");
+	xml += QStringLiteral("        <TrackGroupId Value=\"10\"/>\n");
+	xml += QStringLiteral("        <DeviceChain>\n");
+	xml += QStringLiteral("          <Mixer>\n");
+	xml += QStringLiteral("            <Volume><Manual Value=\"1.0\"/></Volume>\n");
+	xml += QStringLiteral("            <Pan><Manual Value=\"0.0\"/></Pan>\n");
+	xml += QStringLiteral("            <Speaker><Manual Value=\"false\"/></Speaker>\n");
+	xml += QStringLiteral("            <SoloSink Value=\"true\"/>\n");
+	xml += QStringLiteral("          </Mixer>\n");
+	xml += QStringLiteral("          <MainSequencer>\n");
+	xml += QStringLiteral("            <Sample><ArrangerAutomation><Events>\n");
+	xml += QStringLiteral("              <AudioClip Id=\"0\" Time=\"4\">\n");
+	xml += QStringLiteral("                <Name Value=\"Kick\"/>\n");
+	xml += QStringLiteral("                <CurrentStart Value=\"4\"/>\n");
+	xml += QStringLiteral("                <CurrentEnd Value=\"8\"/>\n");
+	xml += QStringLiteral("                <Disabled Value=\"false\"/>\n");
+	xml += QStringLiteral("                <Color Value=\"1\"/>\n");
+	if (includeDiagnostics)
+	{
+		xml += QStringLiteral("                <IsWarped Value=\"true\"/>\n");
+		xml += QStringLiteral("                <WarpMarkers><WarpMarker/><WarpMarker/><WarpMarker/></WarpMarkers>\n");
+	}
+	xml += QStringLiteral("                <SampleRef>\n");
+	xml += QStringLiteral("                  <DefaultSampleRate Value=\"44100\"/>\n");
+	xml += QStringLiteral("                  <FileRef>\n");
+	xml += QStringLiteral("                    <RelativePath Value=\"%1\"/>\n").arg(sampleRelPath);
+	xml += QStringLiteral("                  </FileRef>\n");
+	xml += QStringLiteral("                </SampleRef>\n");
+	xml += QStringLiteral("              </AudioClip>\n");
+	xml += QStringLiteral("            </Events></ArrangerAutomation></Sample>\n");
+	xml += QStringLiteral("          </MainSequencer>\n");
+	xml += QStringLiteral("          <DeviceChain><Devices/></DeviceChain>\n");
+	xml += QStringLiteral("        </DeviceChain>\n");
+	xml += QStringLiteral("      </AudioTrack>\n");
+
+	xml += QStringLiteral("    </Tracks>\n");
+	xml += QStringLiteral("    <%1>\n").arg(masterTag);
+	xml += QStringLiteral("      <DeviceChain><Mixer>\n");
+	xml += QStringLiteral("        <Tempo><Manual Value=\"128\"/></Tempo>\n");
+	xml += QStringLiteral("        <Volume><Manual Value=\"0.9\"/></Volume>\n");
+	xml += QStringLiteral("        <TimeSignature><TimeSignatures><RemoteableTimeSignature>\n");
+	xml += QStringLiteral("          <Numerator Value=\"3\"/><Denominator Value=\"4\"/>\n");
+	xml += QStringLiteral("        </RemoteableTimeSignature></TimeSignatures></TimeSignature>\n");
+	xml += QStringLiteral("      </Mixer></DeviceChain>\n");
+	xml += QStringLiteral("    </%1>\n").arg(masterTag);
+	xml += QStringLiteral("  </LiveSet>\n");
+	xml += QStringLiteral("</Ableton>\n");
+	return xml.toUtf8();
+}
+
+bool writeMaliciousZipWithPath(const QString& zipPath, const QString& rawEntryName, quint32 externalAttr = 0)
+{
+	const QByteArray payload("evil");
+	const QByteArray nameUtf8 = rawEntryName.toUtf8();
+	const quint32 crc = ArchiveUtil::computeCrc32(payload);
+
+	QByteArray out;
+	auto le16 = [&](quint16 v) {
+		out.append(static_cast<char>(v & 0xFF));
+		out.append(static_cast<char>((v >> 8) & 0xFF));
+	};
+	auto le32 = [&](quint32 v) {
+		out.append(static_cast<char>(v & 0xFF));
+		out.append(static_cast<char>((v >> 8) & 0xFF));
+		out.append(static_cast<char>((v >> 16) & 0xFF));
+		out.append(static_cast<char>((v >> 24) & 0xFF));
+	};
+
+	// Local header
+	le32(0x04034b50U);
+	le16(20);
+	le16(0x0800);
+	le16(0); // stored
+	le16(0);
+	le16(0x0021);
+	le32(crc);
+	le32(static_cast<quint32>(payload.size()));
+	le32(static_cast<quint32>(payload.size()));
+	le16(static_cast<quint16>(nameUtf8.size()));
+	le16(0);
+	out.append(nameUtf8);
+	out.append(payload);
+
+	const quint32 cdOffset = static_cast<quint32>(out.size());
+	// Central header
+	le32(0x02014b50U);
+	le16(0x0314); // unix
+	le16(20);
+	le16(0x0800);
+	le16(0);
+	le16(0);
+	le16(0x0021);
+	le32(crc);
+	le32(static_cast<quint32>(payload.size()));
+	le32(static_cast<quint32>(payload.size()));
+	le16(static_cast<quint16>(nameUtf8.size()));
+	le16(0);
+	le16(0);
+	le16(0);
+	le16(0);
+	le32(externalAttr);
+	le32(0); // local offset
+	out.append(nameUtf8);
+
+	const quint32 cdSize = static_cast<quint32>(out.size()) - cdOffset;
+	// EOCD
+	le32(0x06054b50U);
+	le16(0);
+	le16(0);
+	le16(1);
+	le16(1);
+	le32(cdSize);
+	le32(cdOffset);
+	le16(0);
+
+	return ArchiveUtil::writeBytesAtomically(zipPath, out);
+}
+
+class MockDawAdapter : public IProjectImportAdapter
+{
+public:
+	ImportAdapterInfo info() const override
+	{
+		return {
+			QStringLiteral("mock-daw"),
+			QStringLiteral("Mock DAW"),
+			{ QStringLiteral("mdaw") },
+			QStringLiteral("Mock DAW (*.mdaw)")
+		};
+	}
+
+	bool canHandle(const QString& sourcePath) const override
+	{
+		return sourcePath.endsWith(QStringLiteral(".mdaw"), Qt::CaseInsensitive);
+	}
+
+	bool inspectCandidates(const QString& sourcePath, QVector<ImportCandidate>& out, QString*) const override
+	{
+		out.push_back({ QStringLiteral("main"), QFileInfo(sourcePath).completeBaseName(), {}, 10 });
+		return true;
+	}
+
+	bool convert(const QString& sourcePath, const ImportOptions&, const QString& stagingDir,
+		const ProjectLoadCallbacks&, ImportReport& reportOut) const override
+	{
+		NativeProjectBuilder builder;
+		builder.setTempo(135.0);
+		reportOut.adapterId = info().id;
+		reportOut.sourcePath = sourcePath;
+		reportOut.stagingDir = stagingDir;
+		reportOut.assetBaseDir = stagingDir;
+		reportOut.nativeProjectXml = builder.buildXml();
+		reportOut.ok = !reportOut.nativeProjectXml.isEmpty();
+		return reportOut.ok;
+	}
+};
+
+} // namespace
+
+class AbletonImportTest : public QObject
+{
+	Q_OBJECT
+
+private slots:
+	void initTestCase()
+	{
+		Engine::init(true);
+	}
+
+	void cleanupTestCase()
+	{
+		Engine::destroy();
+	}
+
+	void archiveUtilSafetyAndGzipCaps()
+	{
+		QVERIFY(ArchiveUtil::isSafeRelativeArchivePath(QStringLiteral("Samples/kick.wav")));
+		QVERIFY(!ArchiveUtil::isSafeRelativeArchivePath(QStringLiteral("")));
+		QVERIFY(!ArchiveUtil::isSafeRelativeArchivePath(QStringLiteral("/etc/passwd")));
+		QVERIFY(!ArchiveUtil::isSafeRelativeArchivePath(QStringLiteral("../escape.wav")));
+		QVERIFY(!ArchiveUtil::isSafeRelativeArchivePath(QStringLiteral("a/../../escape.wav")));
+		QVERIFY(!ArchiveUtil::isSafeRelativeArchivePath(QStringLiteral("C:/windows/system32")));
+		QVERIFY(!ArchiveUtil::isSafeRelativeArchivePath(QStringLiteral("Samples\\kick.wav")));
+
+		QByteArray plain = "hello plain xml";
+		QByteArray roundtrip;
+		QVERIFY(ArchiveUtil::gzipDecompressBounded(plain, 1024, roundtrip));
+		QCOMPARE(roundtrip, plain);
+
+		// Gzip bomb cap check.
+		QByteArray bigZeros(1024 * 1024, 'A');
+		QByteArray gz;
+		QVERIFY(ArchiveUtil::gzipCompress(bigZeros, gz));
+		QByteArray bombOut;
+		QString err;
+		QVERIFY(!ArchiveUtil::gzipDecompressBounded(gz, 65536, bombOut, &err, 10));
+		QVERIFY(!err.isEmpty());
+
+		// Malicious ZIPs: traversal, absolute path, symlink.
+		QTemporaryDir tmp;
+		const QString travZip = tmp.filePath(QStringLiteral("trav.zip"));
+		QVERIFY(writeMaliciousZipWithPath(travZip, QStringLiteral("../escape.wav")));
+		QVector<ZipEntryInfo> entries;
+		QVERIFY(!ArchiveUtil::listZipEntries(travZip, entries));
+
+		const QString absZip = tmp.filePath(QStringLiteral("abs.zip"));
+		QVERIFY(writeMaliciousZipWithPath(absZip, QStringLiteral("/etc/passwd")));
+		QVERIFY(!ArchiveUtil::listZipEntries(absZip, entries));
+
+		const QString symZip = tmp.filePath(QStringLiteral("sym.zip"));
+		const quint32 symlinkAttr = (0120777U << 16);
+		QVERIFY(writeMaliciousZipWithPath(symZip, QStringLiteral("link.wav"), symlinkAttr));
+		QVERIFY(!ArchiveUtil::listZipEntries(symZip, entries));
+	}
+
+	void importLive11AndLive12Als()
+	{
+		QTemporaryDir tmp;
+		ProjectStoragePaths::ScopedDataRootOverride dataRoot(tmp.filePath(QStringLiteral("appdata")));
+
+		// Write Live 11 gzipped .als with adjacent sample file.
+		const QString samplePath = tmp.filePath(QStringLiteral("Samples/kick.wav"));
+		QVERIFY(ArchiveUtil::writeBytesAtomically(samplePath, makeMinimalWavBytes()));
+
+		const QByteArray als11Xml = buildSyntheticAlsXml(false, false, QStringLiteral("Samples/kick.wav"));
+		QByteArray als11Gz;
+		QVERIFY(ArchiveUtil::gzipCompress(als11Xml, als11Gz));
+		const QString als11Path = tmp.filePath(QStringLiteral("Live11Set.als"));
+		QVERIFY(ArchiveUtil::writeBytesAtomically(als11Path, als11Gz));
+
+		ImportReport rep11 = ProjectImportService::instance().prepareImport(
+			QString::fromLatin1(AbletonImportAdapter::kAdapterId), als11Path);
+		QVERIFY2(rep11.ok, qPrintable(rep11.fatalErrorMessage));
+		QVERIFY(!rep11.hasCompatibilityIssues());
+		QVERIFY(rep11.sourceVersion.contains(QStringLiteral("11.3")));
+		QCOMPARE(rep11.assets.size(), 1);
+		QVERIFY(!rep11.assets.first().missing);
+
+		QDomDocument doc11;
+		QVERIFY(static_cast<bool>(doc11.setContent(rep11.nativeProjectXml)));
+		const QDomElement head11 = doc11.documentElement().firstChildElement(QStringLiteral("head"));
+		QCOMPARE(head11.attribute(QStringLiteral("bpm")).toDouble(), 128.0);
+		QCOMPARE(head11.attribute(QStringLiteral("timesig_numerator")).toInt(), 3);
+		QCOMPARE(head11.attribute(QStringLiteral("timesig_denominator")).toInt(), 4);
+		ProjectImportService::cleanupStaging(rep11.stagingDir);
+
+		// Write Live 12 plain-XML .als (MainTrack).
+		const QByteArray als12Xml = buildSyntheticAlsXml(true, false, QStringLiteral("Samples/kick.wav"));
+		const QString als12Path = tmp.filePath(QStringLiteral("Live12Set.als"));
+		QVERIFY(ArchiveUtil::writeBytesAtomically(als12Path, als12Xml));
+
+		ImportReport rep12 = ProjectImportService::instance().prepareImport(
+			QString::fromLatin1(AbletonImportAdapter::kAdapterId), als12Path);
+		QVERIFY2(rep12.ok, qPrintable(rep12.fatalErrorMessage));
+		QVERIFY(rep12.sourceVersion.contains(QStringLiteral("12.0")));
+		QVERIFY(!rep12.hasCompatibilityIssues());
+		ProjectImportService::cleanupStaging(rep12.stagingDir);
+	}
+
+	void multiAlsZipAndDiagnosticsAndRelink()
+	{
+		QTemporaryDir tmp;
+		ProjectStoragePaths::ScopedDataRootOverride dataRoot(tmp.filePath(QStringLiteral("appdata")));
+
+		const QByteArray alsWithDiags = buildSyntheticAlsXml(true, true, QStringLiteral("Samples/missing_kick.wav"));
+		const QByteArray alsSecond = buildSyntheticAlsXml(false, false, QStringLiteral("Samples/kick.wav"));
+		QByteArray alsGz1;
+		QByteArray alsGz2;
+		QVERIFY(ArchiveUtil::gzipCompress(alsWithDiags, alsGz1));
+		QVERIFY(ArchiveUtil::gzipCompress(alsSecond, alsGz2));
+
+		const QString zipPath = tmp.filePath(QStringLiteral("MyProject.zip"));
+		std::vector<ZipWriteEntry> zipEntries = {
+			{ QStringLiteral("MyProject/Main.als"), alsGz1 },
+			{ QStringLiteral("MyProject/Backup/Old.als"), alsGz2 },
+			{ QStringLiteral("__MACOSX/._Main.als"), QByteArray("junk") },
+			{ QStringLiteral("MyProject/Samples/kick.wav"), makeMinimalWavBytes() },
+		};
+		QVERIFY(ArchiveUtil::writeZipAtomically(zipPath, zipEntries));
+
+		QVector<ImportCandidate> candidates;
+		QVERIFY(ProjectImportService::instance().inspectCandidates(
+			QString::fromLatin1(AbletonImportAdapter::kAdapterId), zipPath, candidates));
+		QCOMPARE(candidates.size(), 2);
+
+		ImportOptions opts;
+		opts.selectedCandidateId = QStringLiteral("MyProject/Main.als");
+		ImportReport rep = ProjectImportService::instance().prepareImport(
+			QString::fromLatin1(AbletonImportAdapter::kAdapterId), zipPath, opts);
+		QVERIFY(rep.ok);
+		QVERIFY(rep.hasCompatibilityIssues());
+		QCOMPARE(rep.missingAssetCount(), 1);
+		QCOMPARE(rep.unavailablePluginCount(), 1);
+		QVERIFY(rep.unsupportedFeatureCount() >= 3); // Rack, Eq8, Session clips
+		QVERIFY(rep.partialConversionCount() >= 2); // Warping, Automation
+
+		// Relink the missing sample and rebuild cleanly.
+		const QString relinkWav = tmp.filePath(QStringLiteral("relinked_kick.wav"));
+		QVERIFY(ArchiveUtil::writeBytesAtomically(relinkWav, makeMinimalWavBytes()));
+
+		QHash<QString, QString> relinkMap;
+		relinkMap.insert(QStringLiteral("Samples/missing_kick.wav"), relinkWav);
+		ImportReport rebuilt = ProjectImportService::instance().relinkAndRebuild(rep, relinkMap);
+		QVERIFY(rebuilt.ok);
+		QCOMPARE(rebuilt.missingAssetCount(), 0);
+		QVERIFY(!QDir(rep.stagingDir).exists()); // Prior staging cleaned up
+		ProjectImportService::cleanupStaging(rebuilt.stagingDir);
+	}
+
+	void cancellationAndMalformedCleanup()
+	{
+		QTemporaryDir tmp;
+		ProjectStoragePaths::ScopedDataRootOverride dataRoot(tmp.filePath(QStringLiteral("appdata")));
+
+		const QString badPath = tmp.filePath(QStringLiteral("corrupt.als"));
+		QVERIFY(ArchiveUtil::writeBytesAtomically(badPath, QByteArray("<Ableton><Unclosed")));
+
+		ImportReport badRep = ProjectImportService::instance().prepareImport(
+			QString::fromLatin1(AbletonImportAdapter::kAdapterId), badPath);
+		QVERIFY(!badRep.ok);
+		QVERIFY(badRep.fatalError);
+		QVERIFY(badRep.stagingDir.isEmpty());
+
+		ProjectLoadCallbacks cancelCb;
+		cancelCb.isCancelled = []() { return true; };
+		ImportReport cancelRep = ProjectImportService::instance().prepareImport(
+			QString::fromLatin1(AbletonImportAdapter::kAdapterId), badPath, {}, cancelCb);
+		QVERIFY(!cancelRep.ok);
+		QVERIFY(cancelRep.cancelled);
+		QVERIFY(cancelRep.stagingDir.isEmpty());
+	}
+
+	void sessionControllerApplyAndSaveReopen()
+	{
+		QTemporaryDir tmp;
+		ProjectStoragePaths::ScopedDataRootOverride dataRoot(tmp.filePath(QStringLiteral("appdata")));
+
+		const QByteArray alsXml = buildSyntheticAlsXml(true, false, QStringLiteral("Samples/kick.wav"));
+		const QString zipPath = tmp.filePath(QStringLiteral("Collected.zip"));
+		std::vector<ZipWriteEntry> zipEntries = {
+			{ QStringLiteral("Collected/Set.als"), alsXml },
+			{ QStringLiteral("Collected/Samples/kick.wav"), makeMinimalWavBytes() },
+		};
+		QVERIFY(ArchiveUtil::writeZipAtomically(zipPath, zipEntries));
+
+		ImportReport rep = ProjectImportService::instance().prepareImport(
+			QString::fromLatin1(AbletonImportAdapter::kAdapterId), zipPath);
+		QVERIFY(rep.ok);
+
+		// Promote staged assets into persistent MXM-managed directory.
+		QString managedAssetsDir;
+		QVERIFY(ProjectImportService::promoteStagedAssetsToManagedDir(
+			rep.stagingDir, QStringLiteral("Collected"), &managedAssetsDir));
+		rep.assetBaseDir = managedAssetsDir;
+		ProjectImportService::cleanupStaging(rep.stagingDir);
+
+		ProjectSessionController controller;
+		QSignalSpy readySpy(&controller, &ProjectSessionController::projectReady);
+		QSignalSpy failSpy(&controller, &ProjectSessionController::projectFailed);
+
+		controller.requestOpenForeignImport(rep);
+		QTRY_COMPARE_WITH_TIMEOUT(readySpy.count() + failSpy.count(), 1, 10000);
+		QCOMPARE(failSpy.count(), 0);
+		QCOMPARE(readySpy.count(), 1);
+
+		Song* song = Engine::getSong();
+		QVERIFY(song != nullptr);
+		QCOMPARE(song->getTempo(), 128);
+		QCOMPARE(song->tracks().size(), std::size_t{2});
+		QCOMPARE(song->tracks()[0]->name(), QStringLiteral("Lead Synth"));
+		QCOMPARE(song->tracks()[1]->name(), QStringLiteral("Kick Loop"));
+		QVERIFY(!song->tracks()[0]->folderId().isEmpty());
+		QCOMPARE(song->tracks()[0]->getClips().size(), std::size_t{1});
+		auto* midiClip = dynamic_cast<MidiClip*>(song->tracks()[0]->getClips()[0]);
+		QVERIFY(midiClip != nullptr);
+		QCOMPARE(midiClip->notes().size(), std::size_t{2});
+
+		// Save to .mmp, .mmpz, and .mxmp.
+		const QString mmpPath = tmp.filePath(QStringLiteral("saved.mmp"));
+		QVERIFY(song->saveProjectFile(mmpPath, false));
+		QVERIFY(QFileInfo::exists(mmpPath));
+
+		const QString mmpzPath = tmp.filePath(QStringLiteral("saved.mmpz"));
+		QVERIFY(song->saveProjectFile(mmpzPath, false));
+		QVERIFY(QFileInfo::exists(mmpzPath));
+
+		const QString mxmpPath = tmp.filePath(QStringLiteral("saved.mxmp"));
+		const PackageExportResult pkgRes = ProjectPackageService::exportPackage(
+			mmpPath, song->saveProjectToByteArray(false), mxmpPath, {});
+		QVERIFY2(pkgRes.success, qPrintable(pkgRes.userErrorMessage));
+		QVERIFY(QFileInfo::exists(mxmpPath));
+
+		// Reopen saved .mmp and verify clean state.
+		readySpy.clear();
+		controller.requestOpenFile(mmpPath, false, false);
+		QTRY_COMPARE_WITH_TIMEOUT(readySpy.count(), 1, 10000);
+		QCOMPARE(song->getTempo(), 128);
+		QCOMPARE(song->tracks().size(), std::size_t{2});
+	}
+
+	void extensibilityRegisterMockAdapter()
+	{
+		ProjectImportService localRegistry;
+		localRegistry.registerAdapter(std::make_unique<MockDawAdapter>());
+		QCOMPARE(localRegistry.adapters().size(), 1);
+		QCOMPARE(localRegistry.adapters().first().id, QStringLiteral("mock-daw"));
+
+		QTemporaryDir tmp;
+		ProjectStoragePaths::ScopedDataRootOverride dataRoot(tmp.filePath(QStringLiteral("appdata")));
+		const QString mockFile = tmp.filePath(QStringLiteral("demo.mdaw"));
+		QVERIFY(ArchiveUtil::writeBytesAtomically(mockFile, QByteArray("mock")));
+
+		ImportReport rep = localRegistry.prepareImport({}, mockFile);
+		QVERIFY(rep.ok);
+		QCOMPARE(rep.adapterId, QStringLiteral("mock-daw"));
+		ProjectImportService::cleanupStaging(rep.stagingDir);
+	}
+};
+
+QTEST_MAIN(AbletonImportTest)
+#include "AbletonImportTest.moc"

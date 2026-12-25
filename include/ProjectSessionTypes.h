@@ -41,6 +41,7 @@ enum class ProjectSourceKind
 	CanonicalFile,
 	WorkingState,
 	Package,
+	ForeignImport,
 	Recovery,
 	RemixSwitch,
 	VersionRestore,

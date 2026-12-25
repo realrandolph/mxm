@@ -4,6 +4,7 @@ set(CMAKE_INCLUDE_CURRENT_DIR ON)
 set(CMAKE_AUTOMOC ON)
 
 set(MXM_TESTS
+	src/core/AbletonImportTest.cpp
 	src/core/ArrayVectorTest.cpp
 	src/core/AudioBufferTest.cpp
 	src/core/AudioChannelLayoutTest.cpp
@@ -89,6 +90,9 @@ foreach(MXM_TEST_SRC IN LISTS MXM_TESTS)
 	endif()
 	if((MXM_TEST_NAME STREQUAL "ModernUiLayoutTest" OR MXM_TEST_NAME STREQUAL "WorkspaceLayoutTest") AND MXM_BUILD_LINUX)
 		set_tests_properties(${MXM_TEST_NAME} PROPERTIES LABELS "unit;gui" ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+	endif()
+	if(MXM_TEST_NAME STREQUAL "AbletonImportTest" AND MXM_BUILD_LINUX)
+		set_tests_properties(${MXM_TEST_NAME} PROPERTIES LABELS "unit" ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 	endif()
 
 	# TODO CMake 3.12: Propagate usage requirements by linking to mxmobjs
