@@ -233,7 +233,7 @@ private:
 	QByteArray snapshotCurrentSongXml(QString* errorOut = nullptr, bool allowCachedPluginState = false) const;
 	void applySessionMetadata(const ProjectSessionMetadata& metadata);
 	void refreshMetadataFromHistoryService();
-	void refreshProjectContextToolbar(bool snapshotLiveSong = false);
+	void refreshProjectContextToolbar();
 	void refreshHistoryMetadataCache();
 	void updateWindowToolButtons();
 	void ensureLoadProgressDialog();
@@ -290,7 +290,6 @@ private:
 
 	QBasicTimer m_updateTimer;
 	QTimer m_autoSaveTimer;
-	QTimer m_contextRefreshTimer;
 	QTimer m_loadProgressDelayTimer;
 
 	friend class GuiApplication;
@@ -312,7 +311,6 @@ private:
 	QString m_cachedActiveRemix;
 	QStringList m_cachedRemixNames;
 	int m_cachedVersionNumber = 0;
-	NetChangeSummary m_cachedNetChanges;
 
 	SessionState m_session;
 	

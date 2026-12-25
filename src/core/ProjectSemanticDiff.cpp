@@ -1602,8 +1602,8 @@ NetChangeSummary ProjectSemanticDiff::compare(const QByteArray& baselineXml,
 			summary.settingsModified = 1;
 			summary.modifications = 1;
 			summary.highlights.push_back(
-				QObject::tr("Project content differs from the last saved file (%11).")
-					.arg(deltaSymbol()));
+				QObject::tr("Project content differs from the last saved file (%1).")
+					.arg(deltaSymbol() + QLatin1Char('1')));
 		}
 		return summary;
 	}
@@ -1640,7 +1640,8 @@ NetChangeSummary ProjectSemanticDiff::compare(const QByteArray& baselineXml,
 	{
 		++summary.settingsModified;
 		summary.highlights.push_back(
-			QObject::tr("Tempo or time signature changed (%11).").arg(deltaSymbol()));
+			QObject::tr("Tempo or time signature changed (%1).")
+				.arg(deltaSymbol() + QLatin1Char('1')));
 	}
 	if (attrsCanonical(baseHead, tempoAttrs) != attrsCanonical(workHead, tempoAttrs))
 	{
@@ -1705,8 +1706,8 @@ NetChangeSummary ProjectSemanticDiff::compare(const QByteArray& baselineXml,
 			++summary.effectsModified;
 		}
 		summary.highlights.push_back(
-			QObject::tr("Internal plugin state changed (%11): %2")
-				.arg(deltaSymbol(), opaqueSummary));
+			QObject::tr("Internal plugin state changed (%1): %2")
+				.arg(deltaSymbol() + QLatin1Char('1'), opaqueSummary));
 	}
 
 	summary.clipsChanged = summary.clipsAdded + summary.clipsModified + summary.clipsRemoved;

@@ -113,6 +113,9 @@ add_dependencies(ProjectSchemaTest mxm-project-schema)
 target_compile_definitions(ProjectSemanticDiffTest PRIVATE
 	MXM_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 
+target_compile_definitions(ProjectSessionControllerTest PRIVATE
+	MXM_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+
 if(MXM_HAVE_OGGVORBIS)
 	target_compile_definitions(SampleDecoderChannelTest PRIVATE
 		MXM_TEST_HAVE_OGGVORBIS

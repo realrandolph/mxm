@@ -86,6 +86,7 @@
 #include "ProjectHistoryService.h"
 #include "ProjectPackageService.h"
 #include "ProjectPortabilityDialog.h"
+#include "ProjectSemanticDiff.h"
 #include "ProjectWorkingState.h"
 #include "PluginBrowser.h"
 #include "PluginFactory.h"
@@ -281,7 +282,6 @@ MainWindow::MainWindow() :
 	m_toolsMenu( nullptr ),
 	m_pluginBrowser(nullptr),
 	m_autoSaveTimer( this ),
-	m_contextRefreshTimer( this ),
 	m_loadProgressDelayTimer( this ),
 	m_viewMenu( nullptr ),
 	m_metronomeToggle( 0 ),
@@ -327,26 +327,79 @@ MainWindow::MainWindow() :
 			}
 			updateLoadProgressDialog(gen, phase, current, total, label, cancellable);
 		});
+	m_sessionController->setLiveSnapshotProvider(
+		[this](bool allowCachedPluginState, bool hasEntities) -> ProjectSessionController::LiveSnapshotCapture {
+			ProjectSessionController::LiveSnapshotCapture capture;
+			const DirtyWorkingEntities dirty = takeDirtyWorkingEntities();
+			if (!dirty.fullSnapshotRequired && dirty.entityKeys.isEmpty())
+			{
+				// Never trigger a blind full snapshot when there are zero dirty entities.
+				return capture;
+			}
+			if (!dirty.fullSnapshotRequired && !dirty.entityKeys.isEmpty() && hasEntities)
+			{
+#if QT_VERSION < QT_VERSION_CHECK(6, 6, 0)
+				qSetGlobalQHashSeed(0);
+#else
+				QHashSeed::setDeterministicGlobalSeed();
+#endif
+				std::vector<WorkingEntityUpdate> updates;
+				updates.reserve(static_cast<std::size_t>(dirty.entityKeys.size()));
+				bool allCaptured = true;
+				{
+					ScopedCachedPluginState cacheGuard(allowCachedPluginState);
+					for (const QString& key : dirty.entityKeys)
+					{
+						WorkingEntityUpdate upd;
+						if (!captureWorkingEntityUpdate(key, &upd))
+						{
+							allCaptured = false;
+							break;
+						}
+						updates.push_back(std::move(upd));
+					}
+				}
+#if QT_VERSION < QT_VERSION_CHECK(6, 6, 0)
+				qSetGlobalQHashSeed(-1);
+#else
+				QHashSeed::resetRandomGlobalSeed();
+#endif
+				if (allCaptured && !updates.empty())
+				{
+					capture.isIncremental = true;
+					capture.hasChanges = true;
+					capture.entityUpdates = std::move(updates);
+					return capture;
+				}
+			}
+
+			const QByteArray liveXml = snapshotCurrentSongXml(nullptr, allowCachedPluginState);
+			if (!liveXml.isEmpty())
+			{
+				capture.isIncremental = false;
+				capture.hasChanges = true;
+				capture.fullXml = liveXml;
+			}
+			return capture;
+		});
 	connect(m_sessionController, &ProjectSessionController::metadataChanged, this,
 		[this](const ProjectSessionMetadata& meta) {
 			applySessionMetadata(meta);
-			refreshProjectContextToolbar(false);
+			refreshProjectContextToolbar();
 		});
 	connect(m_sessionController, &ProjectSessionController::netChangesReady, this,
-		[this](quint64 gen, const NetChangeSummary& summary) {
+		[this](quint64 gen, const NetChangeSummary&) {
 			if (!m_sessionController || gen != m_sessionController->currentGeneration())
 			{
 				return;
 			}
-			m_cachedNetChanges = summary;
-			refreshProjectContextToolbar(false);
+			refreshProjectContextToolbar();
 		});
 	connect(m_sessionController, &ProjectSessionController::projectReady, this,
 		[this](const ProjectTransitionResult& result) {
-			clearWorkingEntityDirty();
 			applySessionMetadata(result.metadata);
 			resetWindowTitle();
-			refreshProjectContextToolbar(false);
+			refreshProjectContextToolbar();
 			if (!result.warnings.isEmpty())
 			{
 				statusBar()->showMessage(result.warnings.join(QStringLiteral(" — ")), 8000);
@@ -491,23 +544,20 @@ MainWindow::MainWindow() :
 	connect( Engine::getSong(), SIGNAL(playbackStateChanged()),
 				this, SLOT(updatePlayPauseIcons()));
 
-	m_contextRefreshTimer.setSingleShot(true);
-	m_contextRefreshTimer.setInterval(400);
-	connect(&m_contextRefreshTimer, &QTimer::timeout, this, [this] {
-		refreshProjectContextToolbar(true);
-	});
-
 	connect(Engine::getSong(), &Song::modified, this, [this] {
 		if (QThread::currentThread() == thread())
 		{
 			resetWindowTitle();
-			m_contextRefreshTimer.start();
+			if (m_sessionController)
+			{
+				m_sessionController->notifyProjectEdited();
+			}
 		}
 	});
 	connect(Engine::getSong(), &Song::projectChanged, this, [this] {
-		if (QThread::currentThread() == thread())
+		if (QThread::currentThread() == thread() && m_sessionController)
 		{
-			m_contextRefreshTimer.start();
+			m_sessionController->notifyProjectEdited();
 		}
 	});
 	connect(Engine::getSong(), &Song::projectFileNameChanged, this, &MainWindow::resetWindowTitle);
@@ -1152,7 +1202,6 @@ void MainWindow::createNewProject()
 {
 	if( mayChangeProject(true) )
 	{
-		m_contextRefreshTimer.stop();
 		if (m_sessionController)
 		{
 			m_sessionController->requestNewProject();
@@ -1617,7 +1666,6 @@ void MainWindow::closeEvent( QCloseEvent * _ce )
 	}
 	closing = true;
 
-	m_contextRefreshTimer.stop();
 	if (m_historyDialog && m_historyDialog->isVisible())
 	{
 		m_historyDialog->hide();
@@ -2091,17 +2139,19 @@ void MainWindow::handleSaveResult(QString const & filename, bool songSavedSucces
 {
 	if (songSavedSuccessfully)
 	{
-		m_contextRefreshTimer.stop();
 		TextFloat::displayMessage( tr( "Project saved" ), tr( "The project %1 is now saved.").arg( filename ),
 				embed::getIconPixmap( "project_save", 24, 24 ), 2000 );
 		ConfigManager::inst()->addRecentlyOpenedProject(filename);
 
 		ProjectWorkingState* ws = workingState();
 		ProjectHistoryService* hs = historyService();
+		QByteArray savedXml;
+		qint64 savedMtimeMs = 0;
 		if (ws && !filename.isEmpty())
 		{
 			const QFileInfo info(filename);
-			QByteArray savedXml = snapshotCurrentSongXml();
+			savedMtimeMs = info.exists() ? info.lastModified().toMSecsSinceEpoch() : 0;
+			savedXml = snapshotCurrentSongXml();
 			if (savedXml.isEmpty())
 			{
 				QFile file(filename);
@@ -2127,31 +2177,30 @@ void MainWindow::handleSaveResult(QString const & filename, bool songSavedSucces
 				}
 			}
 
-			if (ws->isOpen())
+			if (ws->isOpen() && hs && !savedXml.isEmpty())
 			{
-				ws->resetToBaseline(
-					savedXml,
-					info.absoluteFilePath(),
-					info.exists() ? info.lastModified().toMSecsSinceEpoch() : 0);
-				clearWorkingEntityDirty();
-				m_cachedNetChanges = NetChangeSummary{};
-
-				if (hs && !savedXml.isEmpty())
+				hs->ensureInitialized(filename, savedXml, ws);
+				const HistoryOperationResult saveRes = hs->recordSave(
+					savedXml, *ws, info.absolutePath());
+				if (!saveRes.success && !saveRes.userErrorMessage.isEmpty())
 				{
-					hs->ensureInitialized(filename, savedXml, ws);
-					const HistoryOperationResult saveRes = hs->recordSave(
-						savedXml, *ws, info.absolutePath());
-					if (!saveRes.success && !saveRes.userErrorMessage.isEmpty())
-					{
-						statusBar()->showMessage(saveRes.userErrorMessage, 8000);
-					}
+					statusBar()->showMessage(saveRes.userErrorMessage, 8000);
 				}
 			}
 		}
 
-		resetWindowTitle();
 		refreshMetadataFromHistoryService();
-		refreshProjectContextToolbar(false);
+		if (m_sessionController)
+		{
+			m_sessionController->notifySaveSucceeded(
+				QFileInfo(filename).absoluteFilePath(),
+				savedXml,
+				savedMtimeMs,
+				m_sessionController->metadata());
+		}
+
+		resetWindowTitle();
+		refreshProjectContextToolbar();
 		if (m_historyDialog && m_historyDialog->isVisible())
 		{
 			m_historyDialog->refresh();
@@ -2159,6 +2208,10 @@ void MainWindow::handleSaveResult(QString const & filename, bool songSavedSucces
 	}
 	else
 	{
+		if (m_sessionController)
+		{
+			m_sessionController->notifySaveFailed();
+		}
 		TextFloat::displayMessage( tr( "Project NOT saved." ), tr( "The project %1 was not saved!" ).arg(filename),
 				embed::getIconPixmap( "error" ), 4000 );
 	}
@@ -2220,7 +2273,7 @@ void MainWindow::onProjectHistory()
 		m_historyDialog->setModal(false);
 		connect(m_historyDialog, &ProjectHistoryDialog::historyChanged, this, [this] {
 			refreshMetadataFromHistoryService();
-			refreshProjectContextToolbar(false);
+			refreshProjectContextToolbar();
 		});
 		connect(m_historyDialog, &ProjectHistoryDialog::visibilityChanged, this, [this](bool visible) {
 			if (m_projectContextToolbar)
@@ -2392,71 +2445,23 @@ void MainWindow::finishLoadProgressUi()
 	}
 }
 
-void MainWindow::refreshProjectContextToolbar(bool snapshotLiveSong)
+void MainWindow::refreshProjectContextToolbar()
 {
 	if (!m_projectContextToolbar)
 	{
 		return;
 	}
 
-	ProjectWorkingState* ws = workingState();
-	if (snapshotLiveSong && ws && ws->isOpen())
-	{
-		const DirtyWorkingEntities dirty = takeDirtyWorkingEntities();
-		bool enqueuedIncremental = false;
-		if (!dirty.fullSnapshotRequired
-			&& !dirty.entityKeys.isEmpty()
-			&& ws->activeBranchHasEntities())
-		{
-#if QT_VERSION < QT_VERSION_CHECK(6, 6, 0)
-			qSetGlobalQHashSeed(0);
-#else
-			QHashSeed::setDeterministicGlobalSeed();
-#endif
-			std::vector<WorkingEntityUpdate> updates;
-			updates.reserve(static_cast<std::size_t>(dirty.entityKeys.size()));
-			bool allCaptured = true;
-			{
-				ScopedCachedPluginState cacheGuard(true);
-				for (const QString& key : dirty.entityKeys)
-				{
-					WorkingEntityUpdate upd;
-					if (!captureWorkingEntityUpdate(key, &upd))
-					{
-						allCaptured = false;
-						break;
-					}
-					updates.push_back(std::move(upd));
-				}
-			}
-#if QT_VERSION < QT_VERSION_CHECK(6, 6, 0)
-			qSetGlobalQHashSeed(-1);
-#else
-			QHashSeed::resetRandomGlobalSeed();
-#endif
-			if (allCaptured && !updates.empty())
-			{
-				ws->enqueueEntityUpdates(updates);
-				enqueuedIncremental = true;
-			}
-		}
-
-		if (!enqueuedIncremental)
-		{
-			const QByteArray liveXml = snapshotCurrentSongXml(nullptr, true);
-			if (!liveXml.isEmpty())
-			{
-				ws->enqueueStateUpdate(liveXml);
-			}
-		}
-	}
+	const NetChangeSummary summary = m_sessionController
+		? m_sessionController->cachedNetChanges()
+		: NetChangeSummary{};
 
 	m_projectContextToolbar->updateContext(
 		m_cachedHasHistory,
 		m_cachedActiveRemix,
 		m_cachedRemixNames,
 		m_cachedVersionNumber,
-		m_cachedNetChanges);
+		summary);
 }
 
 void MainWindow::onRemixSwitchRequested(const QString& remixName)
@@ -2465,10 +2470,11 @@ void MainWindow::onRemixSwitchRequested(const QString& remixName)
 	ProjectWorkingState* ws = workingState();
 	if (!m_sessionController || !hs || !hs->isInitialized() || !ws)
 	{
-		refreshProjectContextToolbar(false);
+		refreshProjectContextToolbar();
 		return;
 	}
 
+	m_sessionController->flushPendingEditsSync();
 	const QByteArray liveXml = snapshotCurrentSongXml();
 	if (!liveXml.isEmpty() && ws->isOpen())
 	{
@@ -2539,7 +2545,7 @@ void MainWindow::onNewRemixRequested()
 	}
 
 	refreshMetadataFromHistoryService();
-	refreshProjectContextToolbar(false);
+	refreshProjectContextToolbar();
 	statusBar()->showMessage(res.userMessage, 4000);
 }
 
@@ -2575,26 +2581,17 @@ void MainWindow::onRevertToSavedProject()
 		return;
 	}
 
-	QStringList countParts;
-	if (m_cachedNetChanges.additions > 0)
-	{
-		countParts.append(QStringLiteral("+%1").arg(m_cachedNetChanges.additions));
-	}
-	if (m_cachedNetChanges.modifications > 0)
-	{
-		countParts.append(QStringLiteral("~%1").arg(m_cachedNetChanges.modifications));
-	}
-	if (m_cachedNetChanges.deletions > 0)
-	{
-		countParts.append(QStringLiteral("-%1").arg(m_cachedNetChanges.deletions));
-	}
+	const NetChangeSummary netChanges = m_sessionController
+		? m_sessionController->cachedNetChanges()
+		: NetChangeSummary{};
+	const QString countsText = ProjectSemanticDiff::formatChangeCounts(netChanges);
 	const QString remixLabel = m_cachedActiveRemix.trimmed().isEmpty()
 		? tr("Main")
 		: m_cachedActiveRemix.trimmed();
-	const QString scopeLine = countParts.isEmpty()
+	const QString scopeLine = countsText.isEmpty()
 		? tr("Discard all unsaved changes on remix \"%1\"?").arg(remixLabel)
 		: tr("Discard all unsaved changes on remix \"%1\" (%2)?")
-			.arg(remixLabel, countParts.join(QLatin1Char(' ')));
+			.arg(remixLabel, countsText);
 
 	const auto answer = QMessageBox::warning(
 		this,
@@ -2633,7 +2630,6 @@ void MainWindow::onRevertToSavedProject()
 		}
 	}
 
-	m_contextRefreshTimer.stop();
 	song->stop();
 	bool didApplyChanges = false;
 	const bool revertedInPlace = !baselineXml.isEmpty() && !workingXml.isEmpty()
@@ -2646,22 +2642,22 @@ void MainWindow::onRevertToSavedProject()
 		}
 		return;
 	}
-	m_contextRefreshTimer.stop();
 
-	if (ws && ws->isOpen() && !baselineXml.isEmpty())
+	// Rebaseline to the normalized post-discard live snapshot (NOT raw legacy disk XML).
+	const QByteArray postDiscardLiveXml = snapshotCurrentSongXml(nullptr, true);
+	refreshMetadataFromHistoryService();
+	if (m_sessionController)
 	{
+		ProjectSessionMetadata meta = m_sessionController->metadata();
 		const QFileInfo info(projectPath);
-		ws->resetToBaseline(
-			baselineXml,
-			info.absoluteFilePath(),
-			info.exists() ? info.lastModified().toMSecsSinceEpoch() : 0);
-		ws->flush();
+		meta.canonicalProjectPath = info.absoluteFilePath();
+		meta.lastSavedMtimeMs = info.exists() ? info.lastModified().toMSecsSinceEpoch() : 0;
+		m_sessionController->notifyInPlaceDiscardSucceeded(
+			postDiscardLiveXml.isEmpty() ? baselineXml : postDiscardLiveXml,
+			meta);
 	}
 
-	clearWorkingEntityDirty();
-	m_cachedNetChanges = NetChangeSummary{};
-	refreshMetadataFromHistoryService();
-	refreshProjectContextToolbar(false);
+	refreshProjectContextToolbar();
 	resetWindowTitle();
 	if (m_historyDialog && m_historyDialog->isVisible())
 	{

@@ -40,6 +40,7 @@
 #include "Engine.h"
 #include "ProjectPackageService.h"
 #include "ProjectSchema.h"
+#include "ProjectSemanticDiff.h"
 #include "Song.h"
 
 namespace mxm
@@ -243,15 +244,23 @@ bool checkCancelled(
 
 ProjectSessionController::ProjectSessionController(QObject* parent)
 	: QObject(parent)
+	, m_editCaptureTimer(this)
 {
 	qRegisterMetaType<mxm::ProjectLifecycleState>("mxm::ProjectLifecycleState");
 	qRegisterMetaType<mxm::ProjectSessionMetadata>("mxm::ProjectSessionMetadata");
 	qRegisterMetaType<mxm::ProjectTransitionResult>("mxm::ProjectTransitionResult");
 	qRegisterMetaType<mxm::PreparedProject>("mxm::PreparedProject");
+
+	m_editCaptureTimer.setSingleShot(true);
+	m_editCaptureTimer.setInterval(300);
+	connect(&m_editCaptureTimer, &QTimer::timeout, this, [this]() {
+		captureAndEnqueueEdits(true);
+	});
 }
 
 ProjectSessionController::~ProjectSessionController()
 {
+	m_editCaptureTimer.stop();
 	if (m_activeCancelFlag)
 	{
 		m_activeCancelFlag->store(true, std::memory_order_release);
@@ -282,6 +291,16 @@ bool ProjectSessionController::isBusy() const
 quint64 ProjectSessionController::currentGeneration() const
 {
 	return m_currentGeneration;
+}
+
+quint64 ProjectSessionController::baselineRevision() const
+{
+	return m_baselineRevision;
+}
+
+quint64 ProjectSessionController::workingRevision() const
+{
+	return m_workingRevision;
 }
 
 const ProjectSessionMetadata& ProjectSessionController::metadata() const
@@ -332,9 +351,18 @@ void ProjectSessionController::setHistoryServiceRefreshCallback(HistoryRefreshCa
 	m_historyRefreshCallback = std::move(callback);
 }
 
+void ProjectSessionController::setLiveSnapshotProvider(LiveSnapshotProvider provider)
+{
+	m_liveSnapshotProvider = std::move(provider);
+}
+
 quint64 ProjectSessionController::openProject(const ProjectOpenRequest& request)
 {
 	pruneFinishedThreads();
+
+	// Cancel any pending debounced capture from the outgoing session.
+	m_editCaptureTimer.stop();
+	m_suppressEditCapture = true;
 
 	// Cancel any in-flight preparation for an older generation.
 	if (m_activeCancelFlag)
@@ -606,9 +634,204 @@ void ProjectSessionController::updateCachedNetChanges(
 	{
 		return;
 	}
+	if (summary.baselineRevision != 0 && summary.baselineRevision != m_baselineRevision)
+	{
+		return;
+	}
+	if (summary.workingRevision < m_lastPublishedWorkingRevision)
+	{
+		return;
+	}
+	m_lastPublishedWorkingRevision = summary.workingRevision;
 	m_cachedNetChanges = summary;
-	m_metadata.differsFromSaved = summary.differsFromSaved;
+	m_metadata.differsFromSaved = summary.hasChanges();
 	emit netChangesReady(generationId, summary);
+}
+
+void ProjectSessionController::notifyProjectEdited()
+{
+	if (m_suppressEditCapture || isBusy())
+	{
+		return;
+	}
+	if (!m_workingState || !m_workingState->isOpen())
+	{
+		return;
+	}
+	if (!m_cachedNetChanges.pending)
+	{
+		m_cachedNetChanges.pending = true;
+		emit netChangesReady(m_currentGeneration, m_cachedNetChanges);
+	}
+	m_editCaptureTimer.start();
+}
+
+void ProjectSessionController::flushPendingEditsSync()
+{
+	const bool hadPendingTimer = m_editCaptureTimer.isActive();
+	m_editCaptureTimer.stop();
+	if (m_suppressEditCapture || !m_workingState || !m_workingState->isOpen())
+	{
+		return;
+	}
+	if (hadPendingTimer || m_liveSnapshotProvider)
+	{
+		captureAndEnqueueEdits(true);
+		m_workingState->flush();
+	}
+}
+
+void ProjectSessionController::captureAndEnqueueEdits(bool allowCachedPluginState)
+{
+	if (m_suppressEditCapture || isBusy())
+	{
+		return;
+	}
+	if (!m_workingState || !m_workingState->isOpen())
+	{
+		return;
+	}
+	if (!m_liveSnapshotProvider)
+	{
+		return;
+	}
+
+	const bool hasEntities = m_workingState->activeBranchHasEntities();
+	const LiveSnapshotCapture capture = m_liveSnapshotProvider(allowCachedPluginState, hasEntities);
+	if (!capture.hasChanges)
+	{
+		if (m_cachedNetChanges.pending)
+		{
+			m_cachedNetChanges.pending = false;
+			emit netChangesReady(m_currentGeneration, m_cachedNetChanges);
+		}
+		return;
+	}
+
+	const quint64 workRev = ++m_workingRevision;
+	if (capture.isIncremental)
+	{
+		m_workingState->enqueueEntityUpdates(
+			capture.entityUpdates,
+			capture.deletedEntityKeys,
+			capture.opaqueSummary,
+			m_baselineRevision,
+			workRev);
+	}
+	else if (!capture.fullXml.isEmpty())
+	{
+		m_workingState->enqueueStateUpdate(
+			capture.fullXml,
+			{},
+			capture.opaqueSummary,
+			m_baselineRevision,
+			workRev);
+	}
+}
+
+void ProjectSessionController::publishCleanSummary(quint64 generationId)
+{
+	m_cachedNetChanges = NetChangeSummary{};
+	m_cachedNetChanges.baselineRevision = m_baselineRevision;
+	m_cachedNetChanges.workingRevision = 0;
+	m_cachedNetChanges.differsFromSaved = false;
+	m_cachedNetChanges.pending = false;
+	m_lastPublishedWorkingRevision = 0;
+	m_metadata.differsFromSaved = false;
+	emit netChangesReady(generationId, m_cachedNetChanges);
+	emit metadataChanged(m_metadata);
+}
+
+void ProjectSessionController::notifySaveSucceeded(const QString& savedPath,
+	const QByteArray& savedXml,
+	qint64 savedMtimeMs,
+	const ProjectSessionMetadata& updatedMeta)
+{
+	m_editCaptureTimer.stop();
+	const bool prevSuppress = m_suppressEditCapture;
+	m_suppressEditCapture = true;
+
+	const quint64 nextBaseRev = ++m_baselineRevision;
+	m_workingRevision = 0;
+	m_lastPublishedWorkingRevision = 0;
+
+	bool storeOk = true;
+	if (m_workingState && m_workingState->isOpen() && !savedXml.isEmpty())
+	{
+		m_workingState->setSessionGeneration(m_currentGeneration);
+		m_workingState->setBaselineRevision(nextBaseRev);
+		storeOk = m_workingState->resetToBaseline(savedXml, savedPath, savedMtimeMs, nextBaseRev);
+	}
+
+	clearWorkingEntityDirty();
+	m_metadata = updatedMeta;
+	m_metadata.generationId = m_currentGeneration;
+	if (!savedPath.isEmpty())
+	{
+		m_metadata.canonicalProjectPath = savedPath;
+	}
+	if (savedMtimeMs > 0)
+	{
+		m_metadata.lastSavedMtimeMs = savedMtimeMs;
+	}
+
+	if (storeOk)
+	{
+		publishCleanSummary(m_currentGeneration);
+	}
+	else
+	{
+		// Do not silently turn unsaved changes into a clean state on storage failure.
+		emit metadataChanged(m_metadata);
+	}
+	m_suppressEditCapture = prevSuppress;
+}
+
+void ProjectSessionController::notifySaveFailed()
+{
+	// Preserve current m_cachedNetChanges and dirty state intact.
+	emit netChangesReady(m_currentGeneration, m_cachedNetChanges);
+}
+
+void ProjectSessionController::notifyInPlaceDiscardSucceeded(const QByteArray& postDiscardLiveXml,
+	const ProjectSessionMetadata& updatedMeta)
+{
+	m_editCaptureTimer.stop();
+	const bool prevSuppress = m_suppressEditCapture;
+	m_suppressEditCapture = true;
+
+	const quint64 nextBaseRev = ++m_baselineRevision;
+	m_workingRevision = 0;
+	m_lastPublishedWorkingRevision = 0;
+
+	bool storeOk = true;
+	if (m_workingState && m_workingState->isOpen() && !postDiscardLiveXml.isEmpty())
+	{
+		m_workingState->setSessionGeneration(m_currentGeneration);
+		m_workingState->setBaselineRevision(nextBaseRev);
+		storeOk = m_workingState->resetToBaseline(
+			postDiscardLiveXml,
+			updatedMeta.canonicalProjectPath,
+			updatedMeta.lastSavedMtimeMs,
+			nextBaseRev);
+		if (storeOk)
+		{
+			m_workingState->flush();
+		}
+	}
+
+	clearWorkingEntityDirty();
+	m_metadata = updatedMeta;
+	m_metadata.generationId = m_currentGeneration;
+	if (storeOk)
+	{
+		publishCleanSummary(m_currentGeneration);
+	}
+	else
+	{
+		emit metadataChanged(m_metadata);
+	}
+	m_suppressEditCapture = prevSuppress;
 }
 
 void ProjectSessionController::invalidateHistoryCache()
@@ -621,6 +844,8 @@ void ProjectSessionController::invalidateHistoryCache()
 
 void ProjectSessionController::shutdownAsyncOrWait(bool waitForFlush)
 {
+	m_editCaptureTimer.stop();
+	m_suppressEditCapture = true;
 	if (m_activeCancelFlag)
 	{
 		m_activeCancelFlag->store(true, std::memory_order_release);
@@ -840,24 +1065,38 @@ PreparedProject ProjectSessionController::prepareProjectSync(
 		prepared.addToRecent = request.addToRecent;
 
 		bool usedWorkingState = false;
+		const bool diskModifiedExternally =
+			lightMeta.exists
+			&& !lightMeta.savedBaselineSha256.isEmpty()
+			&& lightMeta.savedBaselineSha256 != baselineSha;
 		if (request.allowRecovery && storeOpened && targetWorkingState
 			&& lightMeta.exists && lightMeta.dirtySinceSave)
 		{
-			if (callbacks.onPhase)
+			// Check whether opening/migrating the store safely repaired a legacy false-dirty DB.
+			const bool stillDirtyAfterMigration = targetWorkingState->status().differsFromSaved;
+			if (stillDirtyAfterMigration && diskModifiedExternally)
 			{
-				callbacks.onPhase(QObject::tr("Loading saved working changes..."));
+				prepared.warnings.append(QObject::tr(
+					"The project file was modified outside MXM. Unsaved working changes were preserved separately rather than applied over the newer file."));
 			}
-			const auto snap = targetWorkingState->readBranchSnapshot();
-			++prepared.telemetry.snapshotReassemblies;
-			if (snap && !snap->stateXml.isEmpty())
+			else if (stillDirtyAfterMigration)
 			{
-				prepared.payloadXml = snap->stateXml;
-				prepared.payloadSha256 = snap->canonicalSha256.isEmpty()
-					? computeCanonicalSha256(snap->stateXml)
-					: snap->canonicalSha256;
-				prepared.isDirty = true;
-				prepared.sourceKind = ProjectSourceKind::WorkingState;
-				usedWorkingState = true;
+				if (callbacks.onPhase)
+				{
+					callbacks.onPhase(QObject::tr("Loading saved working changes..."));
+				}
+				const auto snap = targetWorkingState->readBranchSnapshot();
+				++prepared.telemetry.snapshotReassemblies;
+				if (snap && !snap->stateXml.isEmpty())
+				{
+					prepared.payloadXml = snap->stateXml;
+					prepared.payloadSha256 = snap->canonicalSha256.isEmpty()
+						? computeCanonicalSha256(snap->stateXml)
+						: snap->canonicalSha256;
+					prepared.isDirty = true;
+					prepared.sourceKind = ProjectSourceKind::WorkingState;
+					usedWorkingState = true;
+				}
 			}
 		}
 
@@ -866,29 +1105,9 @@ PreparedProject ProjectSessionController::prepareProjectSync(
 			prepared.payloadXml = diskXml;
 			prepared.payloadSha256 = baselineSha;
 			prepared.isDirty = false;
-
-			const bool storeMatchesDisk = lightMeta.exists
-				&& !lightMeta.dirtySinceSave
-				&& lightMeta.savedBaselineSha256 == baselineSha
-				&& lightMeta.savedBaselineMtimeMs == baselineMtimeMs;
-
-			if (storeOpened && targetWorkingState && !storeMatchesDisk)
-			{
-				QString applyError;
-				targetWorkingState->applyAtomicBaselineAndState(
-					diskXml,
-					canonicalPath,
-					baselineMtimeMs,
-					diskXml,
-					baselineSha,
-					baselineSha,
-					nullptr,
-					&applyError);
-				if (!applyError.isEmpty())
-				{
-					prepared.warnings.append(applyError);
-				}
-			}
+			// Note: clean-open semantic baseline reconciliation happens in applyPreparedProject()
+			// using the exact post-apply live Song snapshot so legacy migrations/defaults never
+			// produce false diffs. Here we only avoid redundant writes if already clean & matching.
 		}
 
 		prepared.metadata.canonicalProjectPath = canonicalPath;
@@ -1355,9 +1574,14 @@ void ProjectSessionController::applyPreparedProject(
 		m_historyService = nextHistoryService;
 	}
 
+	const quint64 nextBaseRev = ++m_baselineRevision;
+	m_workingRevision = 0;
+	m_lastPublishedWorkingRevision = 0;
+
 	if (m_workingState)
 	{
 		m_workingState->setSessionGeneration(gen);
+		m_workingState->setBaselineRevision(nextBaseRev);
 		if (swappedWorkingState || !m_netChangesConnection)
 		{
 			attachWorkingStateSignals(m_workingState);
@@ -1366,7 +1590,83 @@ void ProjectSessionController::applyPreparedProject(
 
 	m_metadata = prepared.metadata;
 	m_metadata.generationId = gen;
-	m_cachedNetChanges.differsFromSaved = m_metadata.differsFromSaved;
+
+	// Reconcile semantic comparison baseline strictly from the fully applied model.
+	if (!prepared.isDirty)
+	{
+		QByteArray postApplyXml = song->saveProjectToByteArray(true);
+		if (postApplyXml.isEmpty())
+		{
+			postApplyXml = prepared.payloadXml;
+		}
+		if (m_workingState && m_workingState->isOpen() && !postApplyXml.isEmpty())
+		{
+			QString applyError;
+			const bool isSavedFile = !prepared.canonicalProjectPath.isEmpty();
+			const bool ok = m_workingState->applyAtomicBaselineAndState(
+				postApplyXml,
+				isSavedFile ? prepared.canonicalProjectPath : QString(),
+				isSavedFile ? prepared.baselineMtimeMs : 0,
+				postApplyXml,
+				isSavedFile ? prepared.baselineSha256 : QString(),
+				QString(),
+				nullptr,
+				&applyError,
+				nextBaseRev);
+			if (!ok && !applyError.isEmpty())
+			{
+				transitionResult.warnings.append(applyError);
+			}
+		}
+		m_cachedNetChanges = NetChangeSummary{};
+		m_cachedNetChanges.baselineRevision = nextBaseRev;
+		m_cachedNetChanges.workingRevision = 0;
+		m_cachedNetChanges.differsFromSaved = false;
+		m_cachedNetChanges.pending = false;
+		m_metadata.differsFromSaved = false;
+	}
+	else
+	{
+		// Dirty open (WorkingState, Recovery, VersionRestore, dirty RemixSwitch):
+		// NEVER overwrite the saved baseline with recovered/restored edits!
+		QByteArray baselineXml = prepared.baselineXml;
+		if (baselineXml.isEmpty() && m_workingState && m_workingState->isOpen())
+		{
+			// For VersionRestore / RemixSwitch where prepared.baselineXml was not read
+			// from disk, compare against the store's existing saved baseline.
+			NetChangeSummary summary = m_workingState->computeNetChanges();
+			if (!prepared.payloadXml.isEmpty())
+			{
+				// Prefer comparing against the incoming payload directly if available
+				// via ProjectWorkingState's stored baseline.
+				summary = ProjectSemanticDiff::compare(
+					baselineXml.isEmpty() ? QByteArray() : baselineXml,
+					prepared.payloadXml);
+				if (const auto snap = m_workingState->readBranchSnapshot();
+					snap.has_value() && !snap->stateXml.isEmpty())
+				{
+					summary = m_workingState->computeNetChanges();
+				}
+			}
+			summary.baselineRevision = nextBaseRev;
+			summary.workingRevision = 0;
+			summary.pending = false;
+			m_cachedNetChanges = summary;
+			m_metadata.differsFromSaved = summary.hasChanges();
+		}
+		else
+		{
+			NetChangeSummary summary = ProjectSemanticDiff::compare(baselineXml, prepared.payloadXml);
+			summary.baselineRevision = nextBaseRev;
+			summary.workingRevision = 0;
+			summary.pending = false;
+			m_cachedNetChanges = summary;
+			m_metadata.differsFromSaved = summary.hasChanges();
+		}
+	}
+
+	clearWorkingEntityDirty();
+	m_suppressEditCapture = false;
 
 	if (prepared.addToRecent && !prepared.canonicalProjectPath.isEmpty())
 	{
@@ -1383,6 +1683,7 @@ void ProjectSessionController::applyPreparedProject(
 
 	setState(ProjectLifecycleState::Ready, gen);
 	logLifecycleTelemetry(transitionResult);
+	emit netChangesReady(gen, m_cachedNetChanges);
 	emit metadataChanged(m_metadata);
 	emit projectReady(transitionResult);
 }
@@ -1407,9 +1708,19 @@ void ProjectSessionController::attachWorkingStateSignals(
 			{
 				return;
 			}
+			if (summary.baselineRevision != 0 && summary.baselineRevision != m_baselineRevision)
+			{
+				return;
+			}
+			if (summary.workingRevision < m_lastPublishedWorkingRevision)
+			{
+				return;
+			}
+			m_lastPublishedWorkingRevision = summary.workingRevision;
 			m_cachedNetChanges = summary;
-			m_metadata.differsFromSaved = summary.differsFromSaved;
+			m_metadata.differsFromSaved = summary.hasChanges();
 			emit netChangesReady(emitGen, summary);
+			emit metadataChanged(m_metadata);
 		},
 		Qt::QueuedConnection);
 }

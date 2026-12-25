@@ -57,6 +57,7 @@
 #include "DataFile.h"
 #include "Engine.h"
 #include "ProjectSchema.h"
+#include "ProjectSemanticDiff.h"
 #include "ProjectStoragePaths.h"
 #include "Song.h"
 
@@ -898,257 +899,6 @@ bool quarantineCorruptDatabase(const QString& dbPath, QString* quarantinePathOut
 	return true;
 }
 
-QString elementCanonicalXml(const QDomElement& el)
-{
-	if (el.isNull())
-	{
-		return {};
-	}
-	QDomDocument wrapper;
-	wrapper.appendChild(wrapper.importNode(el, true));
-	return ProjectSchema::canonicalizeXml(wrapper);
-}
-
-QString trackIdentityKey(const QDomElement& trackEl, int occurrenceIndex)
-{
-	const QString type = trackEl.attribute(QStringLiteral("type"));
-	const QString name = trackEl.attribute(QStringLiteral("name"));
-	return QStringLiteral("%1|%2|%3").arg(type, name).arg(occurrenceIndex);
-}
-
-void stripOpaqueElements(QDomElement& el)
-{
-	QDomNode child = el.firstChild();
-	while (!child.isNull())
-	{
-		QDomNode next = child.nextSibling();
-		if (child.isElement())
-		{
-			QDomElement childEl = child.toElement();
-			if (ProjectSchema::isOpaqueExtensionElement(childEl.tagName()))
-			{
-				el.removeChild(child);
-			}
-			else
-			{
-				stripOpaqueElements(childEl);
-			}
-		}
-		child = next;
-	}
-}
-
-QString trackOwnSettingsCanonicalXml(const QDomElement& trackEl)
-{
-	if (trackEl.isNull())
-	{
-		return {};
-	}
-	QDomDocument wrapper;
-	QDomElement copy = wrapper.importNode(trackEl, true).toElement();
-	QDomNode child = copy.firstChild();
-	while (!child.isNull())
-	{
-		QDomNode next = child.nextSibling();
-		if (child.isElement())
-		{
-			const QString tag = child.toElement().tagName();
-			if (tag == QStringLiteral("midiclip")
-				|| tag == QStringLiteral("sampleclip")
-				|| tag == QStringLiteral("patternclip")
-				|| tag == QStringLiteral("automationclip"))
-			{
-				copy.removeChild(child);
-			}
-			else if (tag == QStringLiteral("patterntrack") || tag == QStringLiteral("bbtrack"))
-			{
-				// Nested patternstore tracks/clips are compared individually; do
-				// not double-count the enclosing PatternTrack as modified when a
-				// step note or instrument inside the pattern store changes.
-				QDomNode ptChild = child.firstChild();
-				while (!ptChild.isNull())
-				{
-					QDomNode ptNext = ptChild.nextSibling();
-					if (ptChild.isElement()
-						&& (ptChild.toElement().tagName() == QStringLiteral("trackcontainer")
-							|| ptChild.toElement().tagName() == QStringLiteral("patternstore")))
-					{
-						child.removeChild(ptChild);
-					}
-					ptChild = ptNext;
-				}
-			}
-		}
-		child = next;
-	}
-	stripOpaqueElements(copy);
-	wrapper.appendChild(copy);
-	return ProjectSchema::canonicalizeXml(wrapper);
-}
-
-std::map<QString, QString> extractTrackMap(const QDomDocument& doc)
-{
-	std::map<QString, QString> tracks;
-	std::map<QString, int> seenCounts;
-	const QDomNodeList nodes = doc.elementsByTagName(QStringLiteral("track"));
-	for (int i = 0; i < nodes.count(); ++i)
-	{
-		const QDomElement el = nodes.at(i).toElement();
-		if (el.isNull())
-		{
-			continue;
-		}
-		const QString baseKey = el.attribute(QStringLiteral("type")) + QLatin1Char('|')
-			+ el.attribute(QStringLiteral("name"));
-		const int count = seenCounts[baseKey]++;
-		tracks.emplace(trackIdentityKey(el, count), trackOwnSettingsCanonicalXml(el));
-	}
-	return tracks;
-}
-
-std::map<QString, int> extractNoteCounts(const QDomDocument& doc)
-{
-	std::map<QString, int> counts;
-	const QDomNodeList notes = doc.elementsByTagName(QStringLiteral("note"));
-	for (int i = 0; i < notes.count(); ++i)
-	{
-		const QDomElement el = notes.at(i).toElement();
-		if (el.isNull())
-		{
-			continue;
-		}
-		counts[elementCanonicalXml(el)] += 1;
-	}
-	return counts;
-}
-
-std::map<QString, int> extractElementCounts(const QDomDocument& doc, const QStringList& tagNames)
-{
-	std::map<QString, int> counts;
-	for (const QString& tag : tagNames)
-	{
-		counts[tag] = doc.elementsByTagName(tag).count();
-	}
-	return counts;
-}
-
-void collectOpaqueElements(const QDomElement& el, QStringList& out)
-{
-	if (ProjectSchema::isOpaqueExtensionElement(el.tagName()))
-	{
-		out.push_back(elementCanonicalXml(el));
-		return;
-	}
-	for (QDomElement child = el.firstChildElement(); !child.isNull(); child = child.nextSiblingElement())
-	{
-		collectOpaqueElements(child, out);
-	}
-}
-
-QStringList extractOpaquePluginFingerprints(const QDomDocument& doc)
-{
-	QStringList out;
-	const QDomElement root = doc.documentElement();
-	if (!root.isNull())
-	{
-		collectOpaqueElements(root, out);
-	}
-	out.sort();
-	return out;
-}
-
-void stripTransientElementsAndAttrs(QDomElement& elem, bool isRoot)
-{
-	if (isRoot)
-	{
-		elem.removeAttribute(QStringLiteral("creatorversion"));
-		elem.removeAttribute(QStringLiteral("creatorplatform"));
-		elem.removeAttribute(QStringLiteral("creatorplatformtype"));
-	}
-
-	const QString selfTag = elem.tagName();
-	if (selfTag == QStringLiteral("mixer")
-		|| selfTag == QStringLiteral("trackcontainer")
-		|| selfTag == QStringLiteral("patternstore")
-		|| selfTag == QStringLiteral("projectnotes")
-		|| selfTag == QStringLiteral("timeline"))
-	{
-		elem.removeAttribute(QStringLiteral("visible"));
-		elem.removeAttribute(QStringLiteral("x"));
-		elem.removeAttribute(QStringLiteral("y"));
-		elem.removeAttribute(QStringLiteral("width"));
-		elem.removeAttribute(QStringLiteral("height"));
-		elem.removeAttribute(QStringLiteral("maximized"));
-		elem.removeAttribute(QStringLiteral("minimized"));
-	}
-
-	QDomNode child = elem.firstChild();
-	while (!child.isNull())
-	{
-		QDomNode next = child.nextSibling();
-		if (child.isElement())
-		{
-			QDomElement childEl = child.toElement();
-			const QString tag = childEl.tagName();
-			if (tag == QStringLiteral("ControllerRackView")
-				|| tag == QStringLiteral("pianoroll")
-				|| tag == QStringLiteral("automationeditor")
-				|| childEl.attribute(QStringLiteral("metadata")) == QStringLiteral("1"))
-			{
-				elem.removeChild(child);
-			}
-			else
-			{
-				stripTransientElementsAndAttrs(childEl, false);
-			}
-		}
-		child = next;
-	}
-}
-
-std::map<QString, QString> extractMixerChannelMap(const QDomDocument& doc)
-{
-	std::map<QString, QString> channels;
-	const QDomNodeList nodes = doc.elementsByTagName(QStringLiteral("mixerchannel"));
-	for (int i = 0; i < nodes.count(); ++i)
-	{
-		const QDomElement el = nodes.at(i).toElement();
-		if (el.isNull())
-		{
-			continue;
-		}
-		const QString key = el.attribute(QStringLiteral("num"), QString::number(i));
-		QDomDocument wrapper;
-		QDomElement copy = wrapper.importNode(el, true).toElement();
-		stripOpaqueElements(copy);
-		wrapper.appendChild(copy);
-		channels.emplace(key, ProjectSchema::canonicalizeXml(wrapper));
-	}
-	return channels;
-}
-
-QString formatDeltaTag(int add, int mod, int del)
-{
-	QStringList parts;
-	if (add > 0)
-	{
-		parts.append(QStringLiteral("+%1").arg(add));
-	}
-	if (mod > 0)
-	{
-		parts.append(QStringLiteral("~%1").arg(mod));
-	}
-	if (del > 0)
-	{
-		parts.append(QStringLiteral("-%1").arg(del));
-	}
-	if (parts.isEmpty())
-	{
-		return {};
-	}
-	return QStringLiteral("(%1)").arg(parts.join(QLatin1Char(' ')));
-}
-
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -1339,6 +1089,8 @@ LightweightWorkingMetadata ProjectWorkingState::readLightweightMetadata(
 			}
 			meta.savedBaselineMtimeMs = readMeta(db, QStringLiteral("saved_baseline_mtime_ms")).toLongLong();
 			meta.savedBaselineSha256 = readMeta(db, QStringLiteral("saved_baseline_sha256"));
+			meta.semanticBaselineSha256 = readMeta(db, QStringLiteral("semantic_baseline_sha256"));
+			meta.semanticSchemaVersion = readMeta(db, QStringLiteral("semantic_schema_version")).toInt();
 
 			const QString targetBranch = branchName.isEmpty() ? meta.activeBranch : branchName;
 			QSqlQuery stateQ(db);
@@ -1530,6 +1282,8 @@ bool ProjectWorkingState::open(const QString& storeFilePath,
 	QString loadedBaselinePath = canonicalProjectPath;
 	QByteArray loadedBaselineXml;
 	QString loadedBaselineSha;
+	QString loadedSemanticBaselineSha;
+	int loadedSemanticSchemaVersion = 0;
 	qint64 loadedBaselineMtime = 0;
 	QByteArray loadedWorkingXml;
 	QString loadedOpaqueSummary;
@@ -1642,6 +1396,8 @@ bool ProjectWorkingState::open(const QString& storeFilePath,
 					loadedBaselineXml = QByteArray::fromBase64(savedXmlB64.toLatin1());
 				}
 				loadedBaselineSha = readMeta(db, QStringLiteral("saved_baseline_sha256"));
+				loadedSemanticBaselineSha = readMeta(db, QStringLiteral("semantic_baseline_sha256"));
+				loadedSemanticSchemaVersion = readMeta(db, QStringLiteral("semantic_schema_version")).toInt();
 				loadedBaselineMtime = readMeta(db, QStringLiteral("saved_baseline_mtime_ms")).toLongLong();
 
 				QSqlQuery branchQuery(db);
@@ -1656,6 +1412,68 @@ bool ProjectWorkingState::open(const QString& storeFilePath,
 					loadedOpaqueSummary = branchQuery.value(2).toString();
 					loadedDirty = branchQuery.value(3).toInt() != 0;
 					loadedUpdatedAt = branchQuery.value(4).toLongLong();
+				}
+
+				// Legacy dirty DB migration / verification:
+				// Stores written before ProjectSemanticDiff::kSemanticSchemaVersion could
+				// carry false-positive dirty_since_save flags caused by unfiltered raw XML
+				// hashes or legacy-to-modern format normalization.
+				if (loadedSemanticSchemaVersion < ProjectSemanticDiff::kSemanticSchemaVersion
+					&& loadedDirty
+					&& !loadedBaselineXml.isEmpty()
+					&& !loadedWorkingXml.isEmpty())
+				{
+					bool diskMatchesBaseline = true;
+					if (!loadedBaselinePath.isEmpty() && QFileInfo::exists(loadedBaselinePath))
+					{
+						const QFileInfo diskInfo(loadedBaselinePath);
+						const qint64 diskMtime = diskInfo.lastModified().toMSecsSinceEpoch();
+						const QByteArray diskXml = readProjectFileAsXml(loadedBaselinePath);
+						const QString diskSha = diskXml.isEmpty()
+							? QString()
+							: computeCanonicalSha256(diskXml);
+						if (!loadedBaselineSha.isEmpty() && !diskSha.isEmpty()
+							&& diskSha != loadedBaselineSha)
+						{
+							diskMatchesBaseline = false;
+						}
+						else if (loadedBaselineMtime > 0 && diskMtime != loadedBaselineMtime
+							&& !diskSha.isEmpty() && !loadedBaselineSha.isEmpty()
+							&& diskSha != loadedBaselineSha)
+						{
+							diskMatchesBaseline = false;
+						}
+					}
+
+					const NetChangeSummary migratedSummary =
+						ProjectSemanticDiff::compare(loadedBaselineXml, loadedWorkingXml, loadedOpaqueSummary);
+					const QString newSemanticSha =
+						ProjectSemanticDiff::computeSemanticFingerprint(loadedBaselineXml);
+
+					if (!migratedSummary.hasChanges())
+					{
+						// Safe repair: no genuine semantic edits exist relative to baseline.
+						loadedDirty = false;
+						loadedSemanticBaselineSha = newSemanticSha;
+						loadedSemanticSchemaVersion = ProjectSemanticDiff::kSemanticSchemaVersion;
+						QSqlQuery repairQ(db);
+						repairQ.prepare(QStringLiteral(
+							"UPDATE branch_state SET dirty_since_save = 0 WHERE branch_name = :b;"));
+						repairQ.bindValue(QStringLiteral(":b"), loadedBranch);
+						repairQ.exec();
+						writeMeta(db, QStringLiteral("semantic_baseline_sha256"), newSemanticSha);
+						writeMeta(db, QStringLiteral("semantic_schema_version"),
+							QString::number(ProjectSemanticDiff::kSemanticSchemaVersion));
+					}
+					else if (diskMatchesBaseline)
+					{
+						// Genuine edits exist and baseline matches disk: keep dirty and upgrade schema version.
+						loadedSemanticBaselineSha = newSemanticSha;
+						loadedSemanticSchemaVersion = ProjectSemanticDiff::kSemanticSchemaVersion;
+						writeMeta(db, QStringLiteral("semantic_baseline_sha256"), newSemanticSha);
+						writeMeta(db, QStringLiteral("semantic_schema_version"),
+							QString::number(ProjectSemanticDiff::kSemanticSchemaVersion));
+					}
 				}
 
 				QSqlQuery entityCheck(db);
@@ -1702,6 +1520,7 @@ bool ProjectWorkingState::open(const QString& storeFilePath,
 		m_savedBaselinePath = loadedBaselinePath;
 		m_savedBaselineXml = loadedBaselineXml;
 		m_savedBaselineSha256 = loadedBaselineSha;
+		m_semanticBaselineSha256 = loadedSemanticBaselineSha;
 		m_savedBaselineMtimeMs = loadedBaselineMtime;
 		m_latestWorkingXml = loadedWorkingXml;
 		m_latestOpaqueSummary = loadedOpaqueSummary;
@@ -1797,6 +1616,16 @@ quint64 ProjectWorkingState::sessionGeneration() const
 	return m_sessionGeneration.load(std::memory_order_acquire);
 }
 
+void ProjectWorkingState::setBaselineRevision(quint64 baselineRevision)
+{
+	m_baselineRevision.store(baselineRevision, std::memory_order_release);
+}
+
+quint64 ProjectWorkingState::baselineRevision() const
+{
+	return m_baselineRevision.load(std::memory_order_acquire);
+}
+
 bool ProjectWorkingState::isOpen() const
 {
 	std::lock_guard<std::mutex> lock(m_mutex);
@@ -1823,7 +1652,9 @@ QString ProjectWorkingState::activeBranch() const
 
 quint64 ProjectWorkingState::enqueueStateUpdate(const QByteArray& projectXml,
 	const QByteArray& assetManifestJson,
-	const QString& opaqueSummary)
+	const QString& opaqueSummary,
+	quint64 baselineRevision,
+	quint64 workingRevision)
 {
 	quint64 seq = 0;
 	{
@@ -1835,19 +1666,33 @@ quint64 ProjectWorkingState::enqueueStateUpdate(const QByteArray& projectXml,
 
 		seq = ++m_latestQueuedSeq;
 		const quint64 genId = m_sessionGeneration.load(std::memory_order_acquire);
+		const quint64 effBaseRev = baselineRevision > 0
+			? baselineRevision
+			: m_baselineRevision.load(std::memory_order_acquire);
 		const QString branch = m_activeBranch;
 
 		// Do NOT run canonical XML parsing/hashing on the calling GUI thread.
-		// Coalesce an older queued full-state update for the same branch so burst edits stay bounded.
+		// Coalesce an older queued full-state update for the same branch and
+		// baseline revision without ever crossing a baseline/transition barrier.
 		bool coalesced = false;
-		if (m_queue.size() >= MAX_PENDING_OPS || !m_queue.empty())
+		if (!m_queue.empty())
 		{
 			for (auto it = m_queue.rbegin(); it != m_queue.rend(); ++it)
 			{
-				if (it->kind == PendingOp::Kind::StateUpdate && it->branchName == branch)
+				if (it->kind == PendingOp::Kind::SetBaseline
+					|| it->kind == PendingOp::Kind::AtomicBaselineAndState
+					|| it->kind == PendingOp::Kind::RevertToSaved
+					|| it->kind == PendingOp::Kind::SwitchBranch)
+				{
+					break;
+				}
+				if (it->kind == PendingOp::Kind::StateUpdate
+					&& it->branchName == branch
+					&& it->generationId == genId
+					&& it->baselineRevision == effBaseRev)
 				{
 					it->seq = seq;
-					it->generationId = genId;
+					it->workingRevision = workingRevision;
 					it->payloadXml = projectXml;
 					it->assetManifestJson = assetManifestJson;
 					it->opaqueSummary = opaqueSummary;
@@ -1865,6 +1710,8 @@ quint64 ProjectWorkingState::enqueueStateUpdate(const QByteArray& projectXml,
 			op.kind = PendingOp::Kind::StateUpdate;
 			op.seq = seq;
 			op.generationId = genId;
+			op.baselineRevision = effBaseRev;
+			op.workingRevision = workingRevision;
 			op.branchName = branch;
 			op.payloadXml = projectXml;
 			op.assetManifestJson = assetManifestJson;
@@ -1891,7 +1738,9 @@ quint64 ProjectWorkingState::enqueueStateUpdate(const QByteArray& projectXml,
 
 quint64 ProjectWorkingState::enqueueEntityUpdates(const std::vector<WorkingEntityUpdate>& updates,
 	const QStringList& deletedKeys,
-	const QString& opaqueSummary)
+	const QString& opaqueSummary,
+	quint64 baselineRevision,
+	quint64 workingRevision)
 {
 	if (updates.empty() && deletedKeys.isEmpty())
 	{
@@ -1908,18 +1757,23 @@ quint64 ProjectWorkingState::enqueueEntityUpdates(const std::vector<WorkingEntit
 
 		seq = ++m_latestQueuedSeq;
 		const quint64 genId = m_sessionGeneration.load(std::memory_order_acquire);
+		const quint64 effBaseRev = baselineRevision > 0
+			? baselineRevision
+			: m_baselineRevision.load(std::memory_order_acquire);
 		const QString branch = m_activeBranch;
 		const qint64 now = currentTimeMs();
 
-		// Coalesce into a trailing EntityUpdates op for the same branch if present.
-		// No XML parsing, DOM construction, or SHA-256 on the GUI thread.
+		// Coalesce into a trailing EntityUpdates op for the same branch/generation/baseline.
+		// Never crosses any baseline/reset/switch barrier because we only check m_queue.back().
 		if (!m_queue.empty()
 			&& m_queue.back().kind == PendingOp::Kind::EntityUpdates
-			&& m_queue.back().branchName == branch)
+			&& m_queue.back().branchName == branch
+			&& m_queue.back().generationId == genId
+			&& m_queue.back().baselineRevision == effBaseRev)
 		{
 			PendingOp& tail = m_queue.back();
 			tail.seq = seq;
-			tail.generationId = genId;
+			tail.workingRevision = workingRevision;
 			tail.timestampMs = now;
 			if (!opaqueSummary.isEmpty())
 			{
@@ -1966,6 +1820,8 @@ quint64 ProjectWorkingState::enqueueEntityUpdates(const std::vector<WorkingEntit
 			op.kind = PendingOp::Kind::EntityUpdates;
 			op.seq = seq;
 			op.generationId = genId;
+			op.baselineRevision = effBaseRev;
+			op.workingRevision = workingRevision;
 			op.branchName = branch;
 			op.entityUpdates = updates;
 			op.deletedEntityKeys = deletedKeys;
@@ -2089,7 +1945,8 @@ std::optional<BranchSnapshot> ProjectWorkingState::readBranchSnapshot(const QStr
 
 bool ProjectWorkingState::setSavedBaseline(const QByteArray& canonicalProjectXml,
 	const QString& canonicalFilePath,
-	qint64 fileMtimeMs)
+	qint64 fileMtimeMs,
+	quint64 baselineRevision)
 {
 	quint64 seq = 0;
 	const QString sha = computeCanonicalSha256(canonicalProjectXml);
@@ -2101,6 +1958,13 @@ bool ProjectWorkingState::setSavedBaseline(const QByteArray& canonicalProjectXml
 		}
 		seq = ++m_latestQueuedSeq;
 		const quint64 genId = m_sessionGeneration.load(std::memory_order_acquire);
+		const quint64 effBaseRev = baselineRevision > 0
+			? baselineRevision
+			: m_baselineRevision.load(std::memory_order_acquire);
+		if (baselineRevision > 0)
+		{
+			m_baselineRevision.store(baselineRevision, std::memory_order_release);
+		}
 		m_savedBaselineXml = canonicalProjectXml;
 		m_savedBaselineSha256 = sha;
 		m_savedBaselinePath = canonicalFilePath;
@@ -2110,19 +1974,22 @@ bool ProjectWorkingState::setSavedBaseline(const QByteArray& canonicalProjectXml
 			m_canonicalProjectPath = canonicalFilePath;
 		}
 
-		if (m_latestWorkingXml.isEmpty())
+		if (m_latestWorkingXml.isEmpty() || m_latestWorkingXml == canonicalProjectXml)
 		{
 			m_differsFromSaved = false;
 		}
 		else
 		{
-			m_differsFromSaved = (computeCanonicalSha256(m_latestWorkingXml) != sha);
+			m_differsFromSaved = ProjectSemanticDiff::compare(
+				canonicalProjectXml, m_latestWorkingXml, m_latestOpaqueSummary).hasChanges();
 		}
 
 		PendingOp op;
 		op.kind = PendingOp::Kind::SetBaseline;
 		op.seq = seq;
 		op.generationId = genId;
+		op.baselineRevision = effBaseRev;
+		op.workingRevision = 0;
 		op.branchName = m_activeBranch;
 		op.payloadXml = canonicalProjectXml;
 		op.filePath = canonicalFilePath;
@@ -2139,13 +2006,15 @@ bool ProjectWorkingState::setSavedBaseline(const QByteArray& canonicalProjectXml
 
 bool ProjectWorkingState::resetToBaseline(const QByteArray& baselineXml,
 	const QString& canonicalFilePath,
-	qint64 fileMtimeMs)
+	qint64 fileMtimeMs,
+	quint64 baselineRevision)
 {
 	if (!flush())
 	{
 		return false;
 	}
-	return applyAtomicBaselineAndState(baselineXml, canonicalFilePath, fileMtimeMs, baselineXml);
+	return applyAtomicBaselineAndState(baselineXml, canonicalFilePath, fileMtimeMs, baselineXml,
+		{}, {}, nullptr, nullptr, baselineRevision);
 }
 
 bool ProjectWorkingState::applyAtomicBaselineAndState(const QByteArray& baselineXml,
@@ -2155,7 +2024,8 @@ bool ProjectWorkingState::applyAtomicBaselineAndState(const QByteArray& baseline
 	const QString& precomputedBaselineSha,
 	const QString& precomputedWorkingSha,
 	bool* differsFromSavedOut,
-	QString* errorOut)
+	QString* errorOut,
+	quint64 baselineRevision)
 {
 	quint64 seq = 0;
 	{
@@ -2169,11 +2039,21 @@ bool ProjectWorkingState::applyAtomicBaselineAndState(const QByteArray& baseline
 			return false;
 		}
 
+		const quint64 effBaseRev = baselineRevision > 0
+			? baselineRevision
+			: m_baselineRevision.load(std::memory_order_acquire);
+		if (baselineRevision > 0)
+		{
+			m_baselineRevision.store(baselineRevision, std::memory_order_release);
+		}
+
 		seq = ++m_latestQueuedSeq;
 		PendingOp op;
 		op.kind = PendingOp::Kind::AtomicBaselineAndState;
 		op.seq = seq;
 		op.generationId = m_sessionGeneration.load(std::memory_order_acquire);
+		op.baselineRevision = effBaseRev;
+		op.workingRevision = 0;
 		op.branchName = m_activeBranch;
 		op.payloadXml = baselineXml;
 		op.secondaryXml = workingXml;
@@ -2529,250 +2409,11 @@ NetChangeSummary ProjectWorkingState::computeNetChangesBetween(const QByteArray&
 	const QByteArray& workingXml,
 	const QString& opaqueSummary)
 {
-	NetChangeSummary summary;
-
-	if (workingXml.isEmpty() && baselineXml.isEmpty())
+	if (!baselineXml.isEmpty() && baselineXml == workingXml && opaqueSummary.isEmpty())
 	{
-		return summary;
+		return NetChangeSummary{};
 	}
-	if (baselineXml.isEmpty())
-	{
-		summary.differsFromSaved = true;
-		summary.highlights.push_back(tr("Project has never been saved to a project file."));
-		if (!opaqueSummary.isEmpty())
-		{
-			summary.opaquePluginChanges = true;
-			summary.highlights.push_back(opaqueSummary);
-		}
-		return summary;
-	}
-
-	QDomDocument baseDoc;
-	QDomDocument workDoc;
-	const bool baseValid = static_cast<bool>(baseDoc.setContent(baselineXml));
-	const bool workValid = static_cast<bool>(workDoc.setContent(workingXml));
-
-	if (!baseValid || !workValid)
-	{
-		if (baselineXml != workingXml)
-		{
-			summary.differsFromSaved = true;
-			summary.modifications = 1;
-			summary.highlights.push_back(tr("Project content differs from the last saved file (~1)."));
-		}
-		return summary;
-	}
-
-	QDomElement baseRoot = baseDoc.documentElement();
-	QDomElement workRoot = workDoc.documentElement();
-	stripTransientElementsAndAttrs(baseRoot, true);
-	stripTransientElementsAndAttrs(workRoot, true);
-
-	const QString baseCanon = ProjectSchema::canonicalizeXml(baseDoc);
-	const QString workCanon = ProjectSchema::canonicalizeXml(workDoc);
-	if (baseCanon == workCanon)
-	{
-		summary.differsFromSaved = false;
-		summary.additions = 0;
-		summary.modifications = 0;
-		summary.deletions = 0;
-		return summary;
-	}
-
-	summary.differsFromSaved = true;
-
-	// Head tempo / time signature comparison.
-	const QDomElement baseHead = baseRoot.firstChildElement(QStringLiteral("head"));
-	const QDomElement workHead = workRoot.firstChildElement(QStringLiteral("head"));
-	const QStringList headAttrs = {
-		QStringLiteral("bpm"),
-		QStringLiteral("timesig_numerator"),
-		QStringLiteral("timesig_denominator")
-	};
-	for (const QString& attr : headAttrs)
-	{
-		if (baseHead.attribute(attr) != workHead.attribute(attr))
-		{
-			summary.tempoOrTimeSigChanged = true;
-			break;
-		}
-	}
-	if (summary.tempoOrTimeSigChanged)
-	{
-		summary.modifications += 1;
-		summary.highlights.push_back(tr("Tempo or time signature changed (~1)."));
-	}
-
-	// Track comparison.
-	const auto baseTracks = extractTrackMap(baseDoc);
-	const auto workTracks = extractTrackMap(workDoc);
-	for (const auto& [key, xml] : workTracks)
-	{
-		const auto it = baseTracks.find(key);
-		if (it == baseTracks.end())
-		{
-			++summary.tracksAdded;
-			summary.additions += 1;
-		}
-		else if (it->second != xml)
-		{
-			++summary.tracksModified;
-			summary.modifications += 1;
-		}
-	}
-	for (const auto& [key, xml] : baseTracks)
-	{
-		Q_UNUSED(xml);
-		if (workTracks.find(key) == workTracks.end())
-		{
-			++summary.tracksRemoved;
-			summary.deletions += 1;
-		}
-	}
-	if (summary.tracksAdded > 0)
-	{
-		summary.highlights.push_back(tr("%1 track(s) added (+%1).").arg(summary.tracksAdded));
-	}
-	if (summary.tracksRemoved > 0)
-	{
-		summary.highlights.push_back(tr("%1 track(s) removed (-%1).").arg(summary.tracksRemoved));
-	}
-	if (summary.tracksModified > 0)
-	{
-		summary.highlights.push_back(tr("%1 track(s) modified (~%1).").arg(summary.tracksModified));
-	}
-
-	// Clip count comparison.
-	const QStringList clipTags = {
-		QStringLiteral("midiclip"),
-		QStringLiteral("sampleclip"),
-		QStringLiteral("patternclip"),
-		QStringLiteral("automationclip")
-	};
-	const auto baseClips = extractElementCounts(baseDoc, clipTags);
-	const auto workClips = extractElementCounts(workDoc, clipTags);
-	for (const QString& tag : clipTags)
-	{
-		const int diff = workClips.at(tag) - baseClips.at(tag);
-		if (diff > 0)
-		{
-			summary.additions += diff;
-			summary.clipsAdded += diff;
-			summary.clipsChanged += diff;
-		}
-		else if (diff < 0)
-		{
-			summary.deletions += (-diff);
-			summary.clipsRemoved += (-diff);
-			summary.clipsChanged += (-diff);
-		}
-	}
-	if (summary.clipsAdded > 0 || summary.clipsRemoved > 0)
-	{
-		summary.highlights.push_back(tr("Clips changed %1.")
-			.arg(formatDeltaTag(summary.clipsAdded, 0, summary.clipsRemoved)));
-	}
-
-	// Note-level comparison (multiset diff of <note> elements so adding two
-	// step notes in Pattern Editor reports +2 instead of double-counting
-	// enclosing tracks as modified).
-	const auto baseNotes = extractNoteCounts(baseDoc);
-	const auto workNotes = extractNoteCounts(workDoc);
-	int notesAdded = 0;
-	int notesRemoved = 0;
-	for (const auto& [fp, workCount] : workNotes)
-	{
-		const auto it = baseNotes.find(fp);
-		const int baseCount = (it == baseNotes.end()) ? 0 : it->second;
-		if (workCount > baseCount)
-		{
-			notesAdded += (workCount - baseCount);
-		}
-	}
-	for (const auto& [fp, baseCount] : baseNotes)
-	{
-		const auto it = workNotes.find(fp);
-		const int workCount = (it == workNotes.end()) ? 0 : it->second;
-		if (baseCount > workCount)
-		{
-			notesRemoved += (baseCount - workCount);
-		}
-	}
-	summary.additions += notesAdded;
-	summary.deletions += notesRemoved;
-	if (notesAdded > 0 || notesRemoved > 0)
-	{
-		summary.highlights.push_back(tr("Notes changed %1.")
-			.arg(formatDeltaTag(notesAdded, 0, notesRemoved)));
-	}
-
-	// Mixer comparison.
-	const auto baseChannels = extractMixerChannelMap(baseDoc);
-	const auto workChannels = extractMixerChannelMap(workDoc);
-	for (const auto& [num, xml] : workChannels)
-	{
-		const auto it = baseChannels.find(num);
-		if (it == baseChannels.end())
-		{
-			++summary.mixerChanges;
-			++summary.mixerAdded;
-			summary.additions += 1;
-		}
-		else if (it->second != xml)
-		{
-			++summary.mixerChanges;
-			++summary.mixerModified;
-			summary.modifications += 1;
-		}
-	}
-	for (const auto& [num, xml] : baseChannels)
-	{
-		Q_UNUSED(xml);
-		if (workChannels.find(num) == workChannels.end())
-		{
-			++summary.mixerChanges;
-			++summary.mixerRemoved;
-			summary.deletions += 1;
-		}
-	}
-	const QDomElement baseMixer = baseDoc.elementsByTagName(QStringLiteral("mixer")).at(0).toElement();
-	const QDomElement workMixer = workDoc.elementsByTagName(QStringLiteral("mixer")).at(0).toElement();
-	if (attributesToJsonObject(baseMixer) != attributesToJsonObject(workMixer)
-		&& summary.mixerChanges == 0)
-	{
-		summary.mixerChanges = 1;
-		summary.mixerModified = 1;
-		summary.modifications += 1;
-	}
-	if (summary.mixerAdded > 0 || summary.mixerModified > 0 || summary.mixerRemoved > 0)
-	{
-		summary.highlights.push_back(tr("Mixer routing or levels changed %1.")
-			.arg(formatDeltaTag(summary.mixerAdded, summary.mixerModified, summary.mixerRemoved)));
-	}
-
-	// Opaque plugin state comparison.
-	const QStringList baseOpaque = extractOpaquePluginFingerprints(baseDoc);
-	const QStringList workOpaque = extractOpaquePluginFingerprints(workDoc);
-	if (baseOpaque != workOpaque || !opaqueSummary.isEmpty())
-	{
-		summary.opaquePluginChanges = true;
-		summary.modifications += 1;
-		summary.highlights.push_back(opaqueSummary.isEmpty()
-			? tr("Internal plugin state changed (~1).")
-			: tr("Internal plugin state changed (~1): %1").arg(opaqueSummary));
-	}
-
-	if (summary.additions == 0 && summary.modifications == 0 && summary.deletions == 0)
-	{
-		summary.modifications = 1;
-	}
-
-	if (summary.highlights.isEmpty())
-	{
-		summary.highlights.push_back(tr("Project metadata or settings changed %1.")
-			.arg(formatDeltaTag(summary.additions, summary.modifications, summary.deletions)));
-	}
-	return summary;
+	return ProjectSemanticDiff::compare(baselineXml, workingXml, opaqueSummary);
 }
 
 bool ProjectWorkingState::revertToSaved(QByteArray* restoredSavedXmlOut, QString* errorOut)
@@ -2801,6 +2442,8 @@ bool ProjectWorkingState::revertToSaved(QByteArray* restoredSavedXmlOut, QString
 		op.kind = PendingOp::Kind::RevertToSaved;
 		op.seq = seq;
 		op.generationId = m_sessionGeneration.load(std::memory_order_acquire);
+		op.baselineRevision = m_baselineRevision.load(std::memory_order_acquire);
+		op.workingRevision = 0;
 		op.branchName = branch;
 		op.payloadXml = baseline;
 		op.timestampMs = currentTimeMs();
@@ -2851,6 +2494,8 @@ bool ProjectWorkingState::resetBranchWorkingState(const QString& branchName,
 		op.kind = PendingOp::Kind::RevertToSaved;
 		op.seq = seq;
 		op.generationId = m_sessionGeneration.load(std::memory_order_acquire);
+		op.baselineRevision = m_baselineRevision.load(std::memory_order_acquire);
+		op.workingRevision = 0;
 		op.branchName = branchName;
 		op.payloadXml = savedXml;
 		op.timestampMs = currentTimeMs();
@@ -3050,7 +2695,8 @@ void ProjectWorkingState::workerLoop(QString dbPath, QString connectionName)
 			while (true)
 			{
 				PendingOp op;
-				QString baselineSha;
+				QByteArray baselineXml;
+				QByteArray currentWorkingXml;
 				{
 					std::unique_lock<std::mutex> lock(m_mutex);
 					m_cv.wait(lock, [&]() { return m_stopRequested || !m_queue.empty(); });
@@ -3069,19 +2715,20 @@ void ProjectWorkingState::workerLoop(QString dbPath, QString connectionName)
 					}
 					op = std::move(m_queue.front());
 					m_queue.pop_front();
-					baselineSha = m_savedBaselineSha256;
+					baselineXml = m_savedBaselineXml;
+					currentWorkingXml = m_latestWorkingXml;
 				}
 
 				QString opErr;
 				bool computedDirty = op.dirtySinceSave;
 				QByteArray reassembledXml;
 				QString computedBaselineSha;
-				const bool ok = applyOperationLocked(&db, op, baselineSha, &entityCache, &opErr,
-					&computedDirty, &reassembledXml, &computedBaselineSha);
+				QString computedSemanticBaselineSha;
+				NetChangeSummary computedSummary;
+				const bool ok = applyOperationLocked(&db, op, baselineXml, currentWorkingXml, &entityCache, &opErr,
+					&computedDirty, &reassembledXml, &computedBaselineSha, &computedSemanticBaselineSha,
+					&computedSummary);
 				bool emitDiff = false;
-				QByteArray diffBaseXml;
-				QByteArray diffWorkXml;
-				QString diffOpaqueSummary;
 				{
 					std::lock_guard<std::mutex> lock(m_mutex);
 					if (ok)
@@ -3091,11 +2738,19 @@ void ProjectWorkingState::workerLoop(QString dbPath, QString connectionName)
 						if (op.kind == PendingOp::Kind::SetBaseline && !computedBaselineSha.isEmpty())
 						{
 							m_savedBaselineSha256 = computedBaselineSha;
+							if (!computedSemanticBaselineSha.isEmpty())
+							{
+								m_semanticBaselineSha256 = computedSemanticBaselineSha;
+							}
 						}
 						if (op.kind == PendingOp::Kind::AtomicBaselineAndState)
 						{
 							m_savedBaselineXml = op.payloadXml;
 							m_savedBaselineSha256 = computedBaselineSha;
+							if (!computedSemanticBaselineSha.isEmpty())
+							{
+								m_semanticBaselineSha256 = computedSemanticBaselineSha;
+							}
 							m_savedBaselinePath = op.filePath;
 							m_savedBaselineMtimeMs = op.timestampMs;
 							if (!op.filePath.isEmpty())
@@ -3130,9 +2785,6 @@ void ProjectWorkingState::workerLoop(QString dbPath, QString connectionName)
 									|| op.kind == PendingOp::Kind::RevertToSaved))
 							{
 								emitDiff = true;
-								diffBaseXml = m_savedBaselineXml;
-								diffWorkXml = m_latestWorkingXml;
-								diffOpaqueSummary = m_latestOpaqueSummary;
 							}
 						}
 						else if (m_queue.size() > LAGGING_QUEUE_THRESHOLD)
@@ -3155,18 +2807,10 @@ void ProjectWorkingState::workerLoop(QString dbPath, QString connectionName)
 				emitStatusSnapshot();
 				if (emitDiff)
 				{
-					std::this_thread::yield();
-					bool stopRequested = false;
-					{
-						std::lock_guard<std::mutex> lock(m_mutex);
-						stopRequested = m_stopRequested;
-					}
-					if (!stopRequested)
-					{
-						const NetChangeSummary summary = computeNetChangesBetween(
-							diffBaseXml, diffWorkXml, diffOpaqueSummary);
-						emit netChangesReady(op.generationId, summary);
-					}
+					computedSummary.baselineRevision = op.baselineRevision;
+					computedSummary.workingRevision = op.workingRevision;
+					computedSummary.pending = false;
+					emit netChangesReady(op.generationId, computedSummary);
 				}
 			}
 			db.close();
@@ -3177,12 +2821,15 @@ void ProjectWorkingState::workerLoop(QString dbPath, QString connectionName)
 
 bool ProjectWorkingState::applyOperationLocked(void* dbHandle,
 	const PendingOp& op,
-	const QString& baselineSha,
+	const QByteArray& baselineXml,
+	const QByteArray& currentWorkingXml,
 	void* entityCacheHandle,
 	QString* errorOut,
 	bool* computedDirtyOut,
 	QByteArray* reassembledXmlOut,
-	QString* computedBaselineShaOut)
+	QString* computedBaselineShaOut,
+	QString* computedSemanticBaselineShaOut,
+	NetChangeSummary* computedSummaryOut)
 {
 	auto* db = static_cast<QSqlDatabase*>(dbHandle);
 	auto* entityCache = static_cast<BranchEntityCacheMap*>(entityCacheHandle);
@@ -3206,6 +2853,7 @@ bool ProjectWorkingState::applyOperationLocked(void* dbHandle,
 	bool isEntityOp = false;
 	BranchEntityCache nextBranchCache;
 	QByteArray localReassembledXml;
+	NetChangeSummary localSummary;
 
 	if (op.kind == PendingOp::Kind::StateUpdate || op.kind == PendingOp::Kind::RevertToSaved)
 	{
@@ -3215,10 +2863,12 @@ bool ProjectWorkingState::applyOperationLocked(void* dbHandle,
 			: computeCanonicalSha256(op.payloadXml);
 		if (op.kind == PendingOp::Kind::StateUpdate)
 		{
-			dirty = baselineSha.isEmpty() ? true : (canonicalSha != baselineSha);
+			localSummary = computeNetChangesBetween(baselineXml, op.payloadXml, op.opaqueSummary);
+			dirty = localSummary.hasChanges();
 		}
 		else
 		{
+			localSummary = NetChangeSummary{};
 			dirty = false;
 		}
 		if (!writeBranchEntities(*db, op.branchName, op.payloadXml, ts,
@@ -3386,7 +3036,8 @@ bool ProjectWorkingState::applyOperationLocked(void* dbHandle,
 		if (ok)
 		{
 			const QString canonicalSha = computeCanonicalSha256(localReassembledXml);
-			dirty = baselineSha.isEmpty() ? true : (canonicalSha != baselineSha);
+			localSummary = computeNetChangesBetween(baselineXml, localReassembledXml, op.opaqueSummary);
+			dirty = localSummary.hasChanges();
 			wroteEntities = !nextBranchCache.empty();
 
 			QSqlQuery q(*db);
@@ -3435,13 +3086,25 @@ bool ProjectWorkingState::applyOperationLocked(void* dbHandle,
 		const QString sha = !op.precomputedSha256.isEmpty()
 			? op.precomputedSha256
 			: computeCanonicalSha256(op.payloadXml);
+		const QString semanticSha = ProjectSemanticDiff::computeSemanticFingerprint(op.payloadXml);
 		if (computedBaselineShaOut)
 		{
 			*computedBaselineShaOut = sha;
 		}
+		if (computedSemanticBaselineShaOut)
+		{
+			*computedSemanticBaselineShaOut = semanticSha;
+		}
+		localSummary = currentWorkingXml.isEmpty()
+			? NetChangeSummary{}
+			: computeNetChangesBetween(op.payloadXml, currentWorkingXml, op.opaqueSummary);
+		dirty = localSummary.hasChanges();
 		ok = writeMeta(*db, QStringLiteral("saved_baseline_xml_b64"),
 				QString::fromLatin1(op.payloadXml.toBase64()), &err)
 			&& writeMeta(*db, QStringLiteral("saved_baseline_sha256"), sha, &err)
+			&& writeMeta(*db, QStringLiteral("semantic_baseline_sha256"), semanticSha, &err)
+			&& writeMeta(*db, QStringLiteral("semantic_schema_version"),
+				QString::number(ProjectSemanticDiff::kSemanticSchemaVersion), &err)
 			&& writeMeta(*db, QStringLiteral("saved_baseline_mtime_ms"),
 				QString::number(op.timestampMs), &err);
 		if (ok && !op.filePath.isEmpty())
@@ -3454,7 +3117,7 @@ bool ProjectWorkingState::applyOperationLocked(void* dbHandle,
 			upd.prepare(QStringLiteral(
 				"UPDATE branch_state SET dirty_since_save = :dirty, updated_at_ms = :ts "
 				"WHERE branch_name = :b;"));
-			upd.bindValue(QStringLiteral(":dirty"), op.dirtySinceSave ? 1 : 0);
+			upd.bindValue(QStringLiteral(":dirty"), dirty ? 1 : 0);
 			upd.bindValue(QStringLiteral(":ts"), now);
 			upd.bindValue(QStringLiteral(":b"), op.branchName);
 			if (!upd.exec())
@@ -3475,19 +3138,34 @@ bool ProjectWorkingState::applyOperationLocked(void* dbHandle,
 			: ((op.secondaryXml == op.payloadXml)
 				? baselineShaLocal
 				: computeCanonicalSha256(op.secondaryXml));
+		const QString semanticSha = ProjectSemanticDiff::computeSemanticFingerprint(op.payloadXml);
 
-		dirty = baselineShaLocal.isEmpty()
-			? !workingShaLocal.isEmpty()
-			: (workingShaLocal != baselineShaLocal);
+		if (op.payloadXml == op.secondaryXml)
+		{
+			localSummary = NetChangeSummary{};
+			dirty = false;
+		}
+		else
+		{
+			localSummary = computeNetChangesBetween(op.payloadXml, op.secondaryXml, op.opaqueSummary);
+			dirty = localSummary.hasChanges();
+		}
 
 		if (computedBaselineShaOut)
 		{
 			*computedBaselineShaOut = baselineShaLocal;
 		}
+		if (computedSemanticBaselineShaOut)
+		{
+			*computedSemanticBaselineShaOut = semanticSha;
+		}
 
 		ok = writeMeta(*db, QStringLiteral("saved_baseline_xml_b64"),
 				QString::fromLatin1(op.payloadXml.toBase64()), &err)
 			&& writeMeta(*db, QStringLiteral("saved_baseline_sha256"), baselineShaLocal, &err)
+			&& writeMeta(*db, QStringLiteral("semantic_baseline_sha256"), semanticSha, &err)
+			&& writeMeta(*db, QStringLiteral("semantic_schema_version"),
+				QString::number(ProjectSemanticDiff::kSemanticSchemaVersion), &err)
 			&& writeMeta(*db, QStringLiteral("saved_baseline_mtime_ms"),
 				QString::number(op.timestampMs), &err);
 		if (ok && !op.filePath.isEmpty())
@@ -3580,6 +3258,10 @@ bool ProjectWorkingState::applyOperationLocked(void* dbHandle,
 	if (ok && computedDirtyOut)
 	{
 		*computedDirtyOut = dirty;
+	}
+	if (ok && computedSummaryOut)
+	{
+		*computedSummaryOut = localSummary;
 	}
 	if (!ok && errorOut)
 	{
