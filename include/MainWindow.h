@@ -26,6 +26,7 @@
 #define MXM_GUI_MAIN_WINDOW_H
 
 #include <array>
+#include <atomic>
 #include <memory>
 
 #include <QBasicTimer>
@@ -305,6 +306,7 @@ private:
 	QPushButton* m_loadCancelButton = nullptr;
 	bool m_loadWaitCursorActive = false;
 	quint64 m_activeLoadGeneration = 0;
+	std::shared_ptr<std::atomic<bool>> m_activeImportCancelFlag;
 	bool m_cachedHasHistory = false;
 	QString m_cachedActiveRemix;
 	QStringList m_cachedRemixNames;
@@ -323,6 +325,7 @@ private slots:
 	void onExportProject();
 	void onExportProjectTracks();
 	void onImportProject();
+	void importForeignProject(const QString& adapterId);
 	void onProjectHistory();
 	void onProjectPortability();
 	void onRevertToSavedProject();

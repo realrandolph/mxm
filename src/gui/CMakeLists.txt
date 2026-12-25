@@ -88,6 +88,7 @@ SET(MXM_SRCS
 	gui/modals/FileDialog.cpp
 	gui/modals/MultiFolderDialog.cpp
 	gui/modals/ProjectHistoryDialog.cpp
+	gui/modals/ProjectImportReportDialog.cpp
 	gui/modals/ProjectPortabilityDialog.cpp
 	gui/modals/RenameDialog.cpp
 	gui/modals/SetupDialog.cpp

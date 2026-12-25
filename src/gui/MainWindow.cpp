@@ -25,6 +25,7 @@
 #include "MainWindow.h"
 
 #include <algorithm>
+#include <thread>
 
 #include <QAction>
 #include <QApplication>
@@ -40,6 +41,7 @@
 #include <QKeySequence>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QDesktopServices>
 #include <QDir>
 #include <QDomDocument>
@@ -84,6 +86,8 @@
 #include "ProjectContextToolbarWidget.h"
 #include "ProjectHistoryDialog.h"
 #include "ProjectHistoryService.h"
+#include "ProjectImportReportDialog.h"
+#include "ProjectImportService.h"
 #include "ProjectPackageService.h"
 #include "ProjectPortabilityDialog.h"
 #include "ProjectSemanticDiff.h"
@@ -301,7 +305,7 @@ MainWindow::MainWindow() :
 	m_loadProgressDelayTimer.setSingleShot(true);
 	m_loadProgressDelayTimer.setInterval(250);
 	connect(&m_loadProgressDelayTimer, &QTimer::timeout, this, [this] {
-		if (m_sessionController && m_sessionController->isBusy())
+		if ((m_sessionController && m_sessionController->isBusy()) || m_activeImportCancelFlag)
 		{
 			ensureLoadProgressDialog();
 			m_loadProgressDialog->show();
@@ -330,7 +334,7 @@ MainWindow::MainWindow() :
 	connect(m_sessionController, &ProjectSessionController::progressChanged, this,
 		[this](quint64 gen, ProjectLifecycleState phase, int current, int total,
 			const QString& label, bool cancellable) {
-			if (!m_sessionController || gen != m_sessionController->currentGeneration())
+			if (!m_sessionController || (gen != 0 && gen != m_sessionController->currentGeneration()))
 			{
 				return;
 			}
@@ -604,6 +608,11 @@ MainWindow::MainWindow() :
 
 MainWindow::~MainWindow()
 {
+	if (m_activeImportCancelFlag)
+	{
+		m_activeImportCancelFlag->store(true, std::memory_order_relaxed);
+		m_activeImportCancelFlag.reset();
+	}
 	finishLoadProgressUi();
 	for( PluginView *view : m_tools )
 	{
@@ -675,6 +684,23 @@ void MainWindow::finalize()
 	addAction(project_menu, "project_save", tr("Save as default template"), &MainWindow::saveProjectAsDefaultTemplate);
 	project_menu->addSeparator();
 	addAction(project_menu, "project_import", tr("Import..."), &MainWindow::onImportProject);
+	QMenu* importProjectMenu = project_menu->addMenu(
+		embed::getIconPixmap("project_import"), tr("Import &Project"));
+	importProjectMenu->setObjectName(QStringLiteral("importProjectMenu"));
+	importProjectMenu->setToolTip(tr("Import a full project from another DAW as an editable MXM project."));
+	const auto importAdapters = ProjectImportService::instance().adapters();
+	for (const auto& adapter : importAdapters)
+	{
+		const QString adapterId = adapter.id;
+		QAction* adapterAction = importProjectMenu->addAction(
+			embed::getIconPixmap("project_import"),
+			tr("%1...").arg(adapter.displayName));
+		adapterAction->setToolTip(tr("Import a %1 project into MXM.").arg(adapter.displayName));
+		adapterAction->setProperty("accessibleName", tr("Import %1 Project").arg(adapter.displayName));
+		connect(adapterAction, &QAction::triggered, this, [this, adapterId] {
+			importForeignProject(adapterId);
+		});
+	}
 	addAction(project_menu, "project_export", tr("E&xport..."), &MainWindow::onExportProject,
 		keySequence(Qt::CTRL, Qt::Key_E));
 	addAction(project_menu, "project_export", tr("Export &Tracks..."), &MainWindow::onExportProjectTracks,
@@ -2278,6 +2304,10 @@ void MainWindow::ensureLoadProgressDialog()
 	m_loadCancelButton = new QPushButton(tr("Cancel"), m_loadProgressDialog);
 	m_loadProgressDialog->setCancelButton(m_loadCancelButton);
 	connect(m_loadProgressDialog, &QProgressDialog::canceled, this, [this] {
+		if (m_activeImportCancelFlag)
+		{
+			m_activeImportCancelFlag->store(true, std::memory_order_relaxed);
+		}
 		if (m_sessionController)
 		{
 			m_sessionController->requestCancel();
@@ -2572,6 +2602,277 @@ void MainWindow::onImportProject()
 
 		song->setLoadOnLaunch(false);
 	}
+}
+
+void MainWindow::importForeignProject(const QString& adapterId)
+{
+	if (!m_sessionController)
+	{
+		return;
+	}
+
+	IProjectImportAdapter* adapter = ProjectImportService::instance().findAdapterById(adapterId);
+	if (!adapter)
+	{
+		QMessageBox::warning(this, tr("Import Unavailable"),
+			tr("The requested project import format is not available."));
+		return;
+	}
+
+	const ImportAdapterInfo adapterInfo = adapter->info();
+	const QString filter = adapterInfo.fileDialogFilter.isEmpty()
+		? tr("All Files (*.*)")
+		: adapterInfo.fileDialogFilter;
+
+	FileDialog ofd(this,
+		tr("Import %1 Project").arg(adapterInfo.displayName),
+		ConfigManager::inst()->userProjectsDir(),
+		filter);
+	ofd.setFileMode(FileDialog::ExistingFile);
+	if (ofd.exec() != QDialog::Accepted || ofd.selectedFiles().isEmpty())
+	{
+		return;
+	}
+
+	const QString sourcePath = ofd.selectedFiles().first();
+	if (sourcePath.isEmpty())
+	{
+		return;
+	}
+
+	QVector<ImportCandidate> candidates;
+	QString inspectError;
+	if (!ProjectImportService::instance().inspectCandidates(adapterId, sourcePath, candidates, &inspectError))
+	{
+		QMessageBox::warning(this,
+			tr("Could Not Inspect Project"),
+			inspectError.isEmpty()
+				? tr("The selected file could not be read as a valid %1 project.").arg(adapterInfo.displayName)
+				: inspectError);
+		return;
+	}
+
+	ImportOptions options;
+	if (candidates.size() > 1)
+	{
+		QDialog chooser(this);
+		chooser.setObjectName(QStringLiteral("importCandidateDialog"));
+		chooser.setWindowTitle(tr("Select Project to Import"));
+		chooser.setAccessibleName(tr("Select Project to Import Dialog"));
+		chooser.setMinimumSize(420, 280);
+		chooser.setStyleSheet(QStringLiteral(
+			"QDialog#importCandidateDialog { background-color: %1; color: %2; }"
+			"QListWidget { background-color: %3; border: 1px solid %4; border-radius: 3px; color: %2; }"
+			"QListWidget:focus { border: 1px solid %5; }"
+			"QPushButton { background-color: %6; color: %2; border: 1px solid %4; border-radius: 3px; padding: 5px 12px; }"
+			"QPushButton:focus { border: 1px solid %5; }")
+			.arg(theme::cssColor(theme::chassisBg()),
+				theme::cssColor(theme::textPrimary()),
+				theme::cssColor(theme::recessedBg()),
+				theme::cssColor(theme::hairline()),
+				theme::cssColor(theme::semanticColor(theme::SemanticState::Focus)),
+				theme::cssColor(theme::surfaceBg())));
+
+		auto* layout = new QVBoxLayout(&chooser);
+		layout->setContentsMargins(theme::SpaceLG, theme::SpaceLG, theme::SpaceLG, theme::SpaceLG);
+		layout->setSpacing(theme::SpaceMD);
+
+		auto* promptLabel = new QLabel(
+			tr("This archive contains multiple projects. Choose the one to import:"), &chooser);
+		promptLabel->setWordWrap(true);
+		layout->addWidget(promptLabel);
+
+		auto* listWidget = new QListWidget(&chooser);
+		listWidget->setAccessibleName(tr("Available projects in archive"));
+		listWidget->setToolTip(tr("Select the project to convert into a native MXM project."));
+		for (const auto& candidate : candidates)
+		{
+			auto* item = new QListWidgetItem(candidate.displayName, listWidget);
+			item->setData(Qt::UserRole, candidate.id);
+			if (!candidate.archiveRelativePath.isEmpty())
+			{
+				item->setToolTip(candidate.archiveRelativePath);
+			}
+		}
+		listWidget->setCurrentRow(0);
+		layout->addWidget(listWidget, 1);
+
+		auto* btnRow = new QHBoxLayout();
+		btnRow->addStretch(1);
+		auto* cancelBtn = new QPushButton(tr("Cancel"), &chooser);
+		cancelBtn->setAccessibleName(tr("Cancel project selection"));
+		auto* okBtn = new QPushButton(tr("Import Selected"), &chooser);
+		okBtn->setAccessibleName(tr("Import selected project"));
+		okBtn->setDefault(true);
+		btnRow->addWidget(cancelBtn);
+		btnRow->addWidget(okBtn);
+		layout->addLayout(btnRow);
+
+		connect(cancelBtn, &QPushButton::clicked, &chooser, &QDialog::reject);
+		connect(okBtn, &QPushButton::clicked, &chooser, &QDialog::accept);
+		connect(listWidget, &QListWidget::itemDoubleClicked, &chooser, &QDialog::accept);
+
+		if (chooser.exec() != QDialog::Accepted || !listWidget->currentItem())
+		{
+			return;
+		}
+		options.selectedCandidateId = listWidget->currentItem()->data(Qt::UserRole).toString();
+	}
+	else if (candidates.size() == 1)
+	{
+		options.selectedCandidateId = candidates.front().id;
+	}
+
+	if (m_activeImportCancelFlag)
+	{
+		m_activeImportCancelFlag->store(true, std::memory_order_relaxed);
+	}
+	auto cancelFlag = std::make_shared<std::atomic<bool>>(false);
+	m_activeImportCancelFlag = cancelFlag;
+
+	if (!m_loadWaitCursorActive)
+	{
+		QApplication::setOverrideCursor(Qt::WaitCursor);
+		m_loadWaitCursorActive = true;
+	}
+	updateLoadProgressDialog(
+		0,
+		ProjectLifecycleState::Preparing,
+		0,
+		0,
+		tr("Preparing %1 project...").arg(adapterInfo.displayName),
+		true);
+	m_loadProgressDelayTimer.start();
+
+	QPointer<MainWindow> self(this);
+	std::thread([self, adapterId, sourcePath, options, cancelFlag]() mutable {
+		ProjectLoadCallbacks callbacks;
+		callbacks.isCancelled = [cancelFlag]() {
+			return cancelFlag->load(std::memory_order_relaxed);
+		};
+		callbacks.onPhase = [self, cancelFlag](const QString& label) {
+			if (cancelFlag->load(std::memory_order_relaxed) || !self)
+			{
+				return;
+			}
+			QMetaObject::invokeMethod(self.data(), [self, label] {
+				if (self && self->m_activeImportCancelFlag)
+				{
+					self->updateLoadProgressDialog(
+						0, ProjectLifecycleState::Preparing, 0, 0, label, true);
+				}
+			}, Qt::QueuedConnection);
+		};
+		callbacks.onProgress = [self, cancelFlag](int current, int total, const QString& label) {
+			if (cancelFlag->load(std::memory_order_relaxed) || !self)
+			{
+				return;
+			}
+			QMetaObject::invokeMethod(self.data(), [self, current, total, label] {
+				if (self && self->m_activeImportCancelFlag)
+				{
+					self->updateLoadProgressDialog(
+						0, ProjectLifecycleState::Preparing, current, total, label, true);
+				}
+			}, Qt::QueuedConnection);
+		};
+
+		ImportReport report = ProjectImportService::instance().prepareImport(
+			adapterId, sourcePath, options, callbacks);
+
+		if (!self)
+		{
+			ProjectImportService::cleanupStaging(report.stagingDir);
+			return;
+		}
+
+		QMetaObject::invokeMethod(self.data(), [self, report = std::move(report), cancelFlag]() mutable {
+			if (!self)
+			{
+				ProjectImportService::cleanupStaging(report.stagingDir);
+				return;
+			}
+
+			if (self->m_activeImportCancelFlag == cancelFlag)
+			{
+				self->m_activeImportCancelFlag.reset();
+			}
+			self->finishLoadProgressUi();
+
+			if (report.cancelled || cancelFlag->load(std::memory_order_relaxed))
+			{
+				ProjectImportService::cleanupStaging(report.stagingDir);
+				if (self->statusBar())
+				{
+					self->statusBar()->showMessage(tr("Project import cancelled."), 5000);
+				}
+				return;
+			}
+
+			if (report.fatalError || !report.ok)
+			{
+				ProjectImportService::cleanupStaging(report.stagingDir);
+				const QString msg = report.fatalErrorMessage.isEmpty()
+					? tr("The selected project could not be imported.")
+					: report.fatalErrorMessage;
+				if (self->statusBar())
+				{
+					self->statusBar()->showMessage(msg, 10000);
+				}
+				QMessageBox::warning(self, tr("Could Not Import Project"), msg);
+				return;
+			}
+
+			if (report.hasCompatibilityIssues())
+			{
+				ProjectImportReportDialog dialog(report, self);
+				dialog.setRelinkCallback([](const ImportReport& prior, const QHash<QString, QString>& relinked) {
+					return ProjectImportService::instance().relinkAndRebuild(prior, relinked);
+				});
+				if (dialog.exec() != QDialog::Accepted)
+				{
+					ProjectImportService::cleanupStaging(dialog.currentReport().stagingDir);
+					if (self->statusBar())
+					{
+						self->statusBar()->showMessage(tr("Project import cancelled."), 5000);
+					}
+					return;
+				}
+				report = dialog.currentReport();
+			}
+
+			const QString stagingDirToClean = report.stagingDir;
+			if (!report.assetBaseDir.isEmpty())
+			{
+				QString managedAssetsDir;
+				QString promoteError;
+				if (!ProjectImportService::promoteStagedAssetsToManagedDir(
+						report.assetBaseDir, report.sourceDisplayName, &managedAssetsDir, &promoteError))
+				{
+					ProjectImportService::cleanupStaging(stagingDirToClean);
+					const QString msg = promoteError.isEmpty()
+						? tr("Could not copy imported media into MXM-managed storage.")
+						: promoteError;
+					QMessageBox::warning(self, tr("Could Not Import Project"), msg);
+					return;
+				}
+				ProjectImportService::cleanupStaging(stagingDirToClean);
+				report.assetBaseDir = managedAssetsDir;
+				report.stagingDir.clear();
+			}
+			else if (!stagingDirToClean.isEmpty())
+			{
+				ProjectImportService::cleanupStaging(stagingDirToClean);
+				report.stagingDir.clear();
+			}
+
+			if (self->m_sessionController)
+			{
+				self->m_sessionController->flushPendingEditsSync();
+				self->m_sessionController->requestOpenForeignImport(report);
+			}
+		}, Qt::QueuedConnection);
+	}).detach();
 }
 
 MainWindow::MovableQMdiArea::MovableQMdiArea(QWidget* parent) :
