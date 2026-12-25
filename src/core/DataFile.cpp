@@ -30,6 +30,7 @@
 #include <cmath>
 #include <map>
 
+#include <QCoreApplication>
 #include <QDebug>
 #include <QFile>
 #include <QFileInfo>
@@ -37,6 +38,7 @@
 #include <QMessageBox>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QThread>
 
 #include "base64.h"
 #include "ConfigManager.h"
@@ -2114,7 +2116,10 @@ void DataFile::findProblematicLadspaPlugins()
 		}
 	}
 
-	if (numberOfProblematicPlugins > 0)
+	if (numberOfProblematicPlugins > 0
+		&& gui::getGUI() != nullptr
+		&& QCoreApplication::instance() != nullptr
+		&& QThread::currentThread() == QCoreApplication::instance()->thread())
 	{
 		QMessageBox::warning(nullptr, QObject::tr("LADSPA plugins"),
 			QObject::tr("The project contains %1 LADSPA plugin(s) which might have not been restored correctly! Please check the project.").arg(numberOfProblematicPlugins));

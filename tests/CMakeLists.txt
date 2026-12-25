@@ -28,6 +28,7 @@ set(MXM_TESTS
 	src/core/ProjectHistoryServiceTest.cpp
 	src/core/ProjectPackageServiceTest.cpp
 	src/core/ProjectSchemaTest.cpp
+	src/core/ProjectSemanticDiffTest.cpp
 	src/core/ProjectSessionControllerTest.cpp
 	src/core/ProjectStoragePathsTest.cpp
 	src/core/ProjectVersionTest.cpp
@@ -108,6 +109,9 @@ target_include_directories(StereoDelayTest PRIVATE ${CMAKE_SOURCE_DIR}/plugins/D
 target_compile_definitions(ProjectSchemaTest PRIVATE
 	MXM_GENERATED_SCHEMA_PATH="${CMAKE_BINARY_DIR}/data/schema/mxm-project-schema.json")
 add_dependencies(ProjectSchemaTest mxm-project-schema)
+
+target_compile_definitions(ProjectSemanticDiffTest PRIVATE
+	MXM_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 
 if(MXM_HAVE_OGGVORBIS)
 	target_compile_definitions(SampleDecoderChannelTest PRIVATE

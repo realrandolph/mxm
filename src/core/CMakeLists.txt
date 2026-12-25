@@ -74,6 +74,7 @@ set(MXM_SRCS
 	core/ProjectPackageService.cpp
 	core/ProjectRenderer.cpp
 	core/ProjectSchema.cpp
+	core/ProjectSemanticDiff.cpp
 	core/ProjectSessionController.cpp
 	core/ProjectStoragePaths.cpp
 	core/ProjectVersion.cpp

@@ -114,6 +114,9 @@ struct LightweightWorkingMetadata
 struct NetChangeSummary
 {
 	bool differsFromSaved = false;
+	bool pending = false;
+	quint64 baselineRevision = 0;
+	quint64 workingRevision = 0;
 	int additions = 0;
 	int modifications = 0;
 	int deletions = 0;
@@ -122,14 +125,33 @@ struct NetChangeSummary
 	int tracksModified = 0;
 	int clipsChanged = 0;
 	int clipsAdded = 0;
+	int clipsModified = 0;
 	int clipsRemoved = 0;
+	int notesAdded = 0;
+	int notesModified = 0;
+	int notesRemoved = 0;
+	int automationAdded = 0;
+	int automationModified = 0;
+	int automationRemoved = 0;
 	int mixerChanges = 0;
 	int mixerAdded = 0;
 	int mixerModified = 0;
 	int mixerRemoved = 0;
+	int effectsAdded = 0;
+	int effectsModified = 0;
+	int effectsRemoved = 0;
+	int controllersAdded = 0;
+	int controllersModified = 0;
+	int controllersRemoved = 0;
+	int settingsModified = 0;
 	bool tempoOrTimeSigChanged = false;
 	bool opaquePluginChanges = false;
 	QStringList highlights;
+
+	bool hasChanges() const
+	{
+		return differsFromSaved || (additions + modifications + deletions) > 0;
+	}
 };
 
 struct SavePublicationResult
