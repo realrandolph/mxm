@@ -4,6 +4,11 @@ IF(MXM_BUILD_WIN32)
         INSTALL(FILES $<TARGET_FILE:Qt6::QSvgIconPlugin> DESTINATION iconengines)
         INSTALL(FILES $<TARGET_FILE:Qt6::QSvgPlugin> DESTINATION imageformats)
         INSTALL(FILES $<TARGET_FILE:Qt6::Svg> DESTINATION .)
+        # Qt SQL drivers are loaded dynamically and are not discovered from mxm.exe.
+        if(NOT TARGET Qt6::QSQLiteDriverPlugin)
+                message(FATAL_ERROR "The Qt SQLite driver is required for Windows project history and working state.")
+        endif()
+        INSTALL(FILES $<TARGET_FILE:Qt6::QSQLiteDriverPlugin> DESTINATION sqldrivers)
 ENDIF()
 
 IF(MXM_BUILD_WIN32 OR MXM_INSTALL_DEPENDENCIES)
@@ -15,7 +20,10 @@ IF(MXM_BUILD_WIN32 OR MXM_INSTALL_DEPENDENCIES)
 
 	GET_PROPERTY(PLUGINS_BUILT GLOBAL PROPERTY PLUGINS_BUILT)
 
+	SET(MXM_DEP_TARGETS mxm)
 	IF(MXM_BUILD_WIN32)
+		# Include the driver in the DLL dependency scan as well as installing it above.
+		LIST(APPEND MXM_DEP_TARGETS Qt6::QSQLiteDriverPlugin)
 		SET(MXM_DEP_DESTINATION ${BIN_DIR})
 		SET(PLUGIN_DEP_DESTINATION ${BIN_DIR})
 	ELSE()
@@ -25,7 +33,7 @@ IF(MXM_BUILD_WIN32 OR MXM_INSTALL_DEPENDENCIES)
 
 	INSTALL_TARGET_DEPENDENCIES(
 			NAME "main_binary"
-			TARGETS mxm
+			TARGETS ${MXM_DEP_TARGETS}
 			DESTINATION "${MXM_DEP_DESTINATION}"
 			LIB_DIRS  ${LIB_DIRS}
 	)
