@@ -29,6 +29,7 @@ set(MXM_TESTS
 	src/core/ProjectPackageServiceTest.cpp
 	src/core/ProjectSchemaTest.cpp
 	src/core/ProjectSessionControllerTest.cpp
+	src/core/ProjectStoragePathsTest.cpp
 	src/core/ProjectVersionTest.cpp
 	src/core/ProjectWorkingStateTest.cpp
 	src/core/RecordingSessionTest.cpp

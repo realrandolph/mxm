@@ -46,6 +46,7 @@
 #include <QSaveFile>
 
 #include "ProjectSchema.h"
+#include "ProjectStoragePaths.h"
 #include "ProjectWorkingState.h"
 
 namespace mxm
@@ -583,39 +584,7 @@ QString ProjectHistoryService::repositoryPathForProject(const QString& projectFi
 	{
 		return {};
 	}
-	const QFileInfo info(projectFilePath);
-	const QString canonicalDir = info.absolutePath();
-	const QString normalizedPath = QDir::cleanPath(info.absoluteFilePath());
-	const QString baseName = info.completeBaseName().isEmpty()
-		? QStringLiteral("project")
-		: info.completeBaseName();
-	const QByteArray digest = QCryptographicHash::hash(
-		normalizedPath.toUtf8(),
-		QCryptographicHash::Sha256).toHex().left(12);
-	QString slug;
-	slug.reserve(baseName.size());
-	for (const QChar ch : baseName.toLower())
-	{
-		if (ch.isLetterOrNumber() || ch == QLatin1Char('-') || ch == QLatin1Char('_'))
-		{
-			slug.append(ch);
-		}
-		else
-		{
-			slug.append(QLatin1Char('-'));
-		}
-	}
-	while (slug.contains(QStringLiteral("--")))
-	{
-		slug.replace(QStringLiteral("--"), QStringLiteral("-"));
-	}
-	slug = slug.trimmed();
-	if (slug.isEmpty())
-	{
-		slug = QStringLiteral("project");
-	}
-	const QString projectKey = QStringLiteral("%1-%2").arg(slug, QString::fromLatin1(digest));
-	return QDir(canonicalDir).filePath(QStringLiteral(".mxm-history/%1").arg(projectKey));
+	return ProjectStoragePaths::resolveReadOnlyLookup(projectFilePath).historyDir;
 }
 
 QString ProjectHistoryService::sanitizeBranchName(const QString& variationName)
@@ -1280,9 +1249,42 @@ bool ProjectHistoryService::initializeHistory(const QString& projectFilePath,
 	const QFileInfo projectInfo(projectFilePath);
 	const QString projectDir = projectInfo.absolutePath();
 	m_projectFilePath = projectInfo.absoluteFilePath();
-	m_repoPath = repositoryPathForProject(m_projectFilePath);
 
-	if (QFileInfo::exists(QDir(m_repoPath).filePath(QStringLiteral(".git"))))
+	QString storageErr;
+	const ProjectStorageLocation location = ProjectStoragePaths::resolveForProject(
+		m_projectFilePath, {}, &storageErr);
+	if (!location.isValid())
+	{
+		m_lastDeveloperDiagnostic = QStringLiteral("Failed to resolve project storage: %1").arg(storageErr);
+		if (userErrorOut)
+		{
+			*userErrorOut = storageErr.isEmpty()
+				? ProjectStoragePaths::unwritableAppDataErrorMessage(ProjectStoragePaths::projectHistoryRoot())
+				: storageErr;
+		}
+		return false;
+	}
+
+	const auto verifyRepo = [](const QString& path) {
+		return openRepo(path) != nullptr;
+	};
+	const LegacyMigrationResult migration = ProjectStoragePaths::migrateLegacyStorageIfNeeded(
+		m_projectFilePath, location, verifyRepo);
+	if (!migration.ok)
+	{
+		m_lastDeveloperDiagnostic = migration.developerDiagnostic;
+		if (userErrorOut)
+		{
+			*userErrorOut = migration.userErrorMessage.isEmpty()
+				? translateBackendError(QStringLiteral("history setup"), migration.developerDiagnostic)
+				: migration.userErrorMessage;
+		}
+		return false;
+	}
+
+	m_repoPath = location.historyDir;
+
+	if (verifyRepo(m_repoPath))
 	{
 		return openHistory(m_projectFilePath, userErrorOut);
 	}
@@ -1292,7 +1294,7 @@ bool ProjectHistoryService::initializeHistory(const QString& projectFilePath,
 		m_lastDeveloperDiagnostic = QStringLiteral("Failed to create history directory: %1").arg(m_repoPath);
 		if (userErrorOut)
 		{
-			*userErrorOut = translateBackendError(QStringLiteral("history setup"), QStringLiteral("permission denied"));
+			*userErrorOut = ProjectStoragePaths::unwritableAppDataErrorMessage(m_repoPath);
 		}
 		return false;
 	}
@@ -1386,8 +1388,16 @@ bool ProjectHistoryService::ensureInitialized(const QString& projectFilePath,
 	}
 
 	const QFileInfo info(projectFilePath);
-	const QString repoPath = repositoryPathForProject(info.absoluteFilePath());
-	if (QFileInfo::exists(QDir(repoPath).filePath(QStringLiteral(".git"))))
+	const QString absPath = info.absoluteFilePath();
+	const ProjectStorageLocation lookup = ProjectStoragePaths::resolveReadOnlyLookup(absPath);
+	const auto verifyRepo = [](const QString& path) {
+		return openRepo(path) != nullptr;
+	};
+	const QString legacyRepo = ProjectStoragePaths::legacyHistoryPathForProject(absPath);
+	const bool hasTargetRepo = verifyRepo(lookup.historyDir);
+	const bool hasLegacyRepo = !legacyRepo.isEmpty() && QFileInfo(legacyRepo).isDir() && verifyRepo(legacyRepo);
+
+	if (hasTargetRepo || hasLegacyRepo)
 	{
 		if (openHistory(projectFilePath, userErrorOut))
 		{
@@ -1417,9 +1427,57 @@ bool ProjectHistoryService::openHistory(const QString& projectFilePath, QString*
 	}
 
 	const QFileInfo info(projectFilePath);
-	const QString repoPath = repositoryPathForProject(info.absoluteFilePath());
+	const QString absPath = info.absoluteFilePath();
+	const ProjectStorageLocation lookup = ProjectStoragePaths::resolveReadOnlyLookup(absPath);
+	QString repoPath = lookup.historyDir;
+
+	const auto verifyRepo = [](const QString& path) {
+		return openRepo(path) != nullptr;
+	};
+
 	QString diag;
 	GitRepoPtr repo = openRepo(repoPath, &diag);
+	if (!repo)
+	{
+		// Check for legacy adjacent .mxm-history/<slug>-<hash> repository and migrate non-destructively.
+		const QString legacyRepo = ProjectStoragePaths::legacyHistoryPathForProject(absPath);
+		if (!legacyRepo.isEmpty() && QFileInfo(legacyRepo).isDir() && verifyRepo(legacyRepo))
+		{
+			QString storageErr;
+			const ProjectStorageLocation target = ProjectStoragePaths::resolveForProject(
+				absPath, {}, &storageErr);
+			if (!target.isValid())
+			{
+				m_initialized = false;
+				m_lastDeveloperDiagnostic = storageErr;
+				if (userErrorOut)
+				{
+					*userErrorOut = storageErr.isEmpty()
+						? ProjectStoragePaths::unwritableAppDataErrorMessage(ProjectStoragePaths::projectHistoryRoot())
+						: storageErr;
+				}
+				return false;
+			}
+			const LegacyMigrationResult migration = ProjectStoragePaths::migrateLegacyStorageIfNeeded(
+				absPath, target, verifyRepo);
+			if (!migration.ok)
+			{
+				m_initialized = false;
+				m_lastDeveloperDiagnostic = migration.developerDiagnostic;
+				if (userErrorOut)
+				{
+					*userErrorOut = migration.userErrorMessage.isEmpty()
+						? ProjectStoragePaths::unwritableAppDataErrorMessage(target.projectDir)
+						: migration.userErrorMessage;
+				}
+				return false;
+			}
+			repoPath = target.historyDir;
+			diag.clear();
+			repo = openRepo(repoPath, &diag);
+		}
+	}
+
 	if (!repo)
 	{
 		m_initialized = false;
@@ -1433,7 +1491,7 @@ bool ProjectHistoryService::openHistory(const QString& projectFilePath, QString*
 		return false;
 	}
 
-	m_projectFilePath = info.absoluteFilePath();
+	m_projectFilePath = absPath;
 	m_repoPath = repoPath;
 	m_initialized = true;
 	captureKnownRepositoryState();

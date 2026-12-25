@@ -30,6 +30,7 @@
 #include <QTest>
 
 #include "ProjectHistoryService.h"
+#include "ProjectStoragePaths.h"
 #include "ProjectWorkingState.h"
 
 namespace
@@ -137,7 +138,20 @@ class ProjectHistoryServiceTest : public QObject
 {
 	Q_OBJECT
 
+	QTemporaryDir m_appDataRoot;
+
 private slots:
+	void initTestCase()
+	{
+		QVERIFY(m_appDataRoot.isValid());
+		mxm::ProjectStoragePaths::setDataRootOverride(m_appDataRoot.path());
+	}
+
+	void cleanupTestCase()
+	{
+		mxm::ProjectStoragePaths::setDataRootOverride({});
+	}
+
 	void initializeCreateVersionsAndVerifyStandardGitRepo()
 	{
 		QTemporaryDir tmp;

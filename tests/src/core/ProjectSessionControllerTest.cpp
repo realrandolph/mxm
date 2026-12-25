@@ -35,6 +35,7 @@
 #include "ConfigManager.h"
 #include "ProjectHistoryService.h"
 #include "ProjectSessionController.h"
+#include "ProjectStoragePaths.h"
 #include "ProjectWorkingState.h"
 #include "Song.h"
 
@@ -99,6 +100,7 @@ class ProjectSessionControllerTest : public QObject
 	Q_OBJECT
 
 	QTemporaryDir m_testWorkingDir;
+	QTemporaryDir m_appDataRoot;
 	QString m_prevWorkingDir;
 
 private slots:
@@ -106,6 +108,8 @@ private slots:
 	{
 		QVERIFY(qobject_cast<QCoreApplication*>(QCoreApplication::instance()) != nullptr);
 		QVERIFY(m_testWorkingDir.isValid());
+		QVERIFY(m_appDataRoot.isValid());
+		mxm::ProjectStoragePaths::setDataRootOverride(m_appDataRoot.path());
 		mxm::Engine::init(true);
 		m_prevWorkingDir = mxm::ConfigManager::inst()->workingDir();
 		mxm::ConfigManager::inst()->setWorkingDir(m_testWorkingDir.path());
@@ -118,6 +122,7 @@ private slots:
 			mxm::ConfigManager::inst()->setWorkingDir(m_prevWorkingDir);
 		}
 		mxm::Engine::destroy();
+		mxm::ProjectStoragePaths::setDataRootOverride({});
 	}
 
 	void prepareCleanCanonicalFileUsesSingleReadAndStoreOpen()

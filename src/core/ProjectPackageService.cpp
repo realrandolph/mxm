@@ -47,6 +47,7 @@
 #include "ProjectAssetService.h"
 #include "ProjectHistoryService.h"
 #include "ProjectSchema.h"
+#include "ProjectStoragePaths.h"
 
 namespace mxm
 {
@@ -1232,12 +1233,22 @@ PackageImportResult ProjectPackageService::importPackage(
 	bool historyRestored = false;
 	if (!historyRecs.empty())
 	{
-		const QString targetHistoryDir = QDir::cleanPath(
-			ProjectHistoryService::repositoryPathForProject(extractedProjectPath));
+		QString storageErr;
+		const ProjectStorageLocation storageLoc = ProjectStoragePaths::resolveForProject(
+			extractedProjectPath, {}, &storageErr);
+		if (!storageLoc.isValid())
+		{
+			rollback();
+			result.userErrorMessage = storageErr.isEmpty()
+				? QStringLiteral("Could not create the Project History folder for the imported project.")
+				: storageErr;
+			return result;
+		}
+		const QString targetHistoryDir = QDir::cleanPath(storageLoc.historyDir);
 		if (!QDir().mkpath(targetHistoryDir))
 		{
 			rollback();
-			result.userErrorMessage = QStringLiteral("Could not create the Project History folder for the imported project.");
+			result.userErrorMessage = ProjectStoragePaths::unwritableAppDataErrorMessage(targetHistoryDir);
 			return result;
 		}
 		for (const ZipCentralRecord* rec : historyRecs)

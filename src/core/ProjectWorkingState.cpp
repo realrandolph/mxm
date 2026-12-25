@@ -57,6 +57,7 @@
 #include "DataFile.h"
 #include "Engine.h"
 #include "ProjectSchema.h"
+#include "ProjectStoragePaths.h"
 #include "Song.h"
 
 #ifdef Q_OS_UNIX
@@ -1262,24 +1263,43 @@ ProjectWorkingState::~ProjectWorkingState()
 
 QString ProjectWorkingState::defaultStoreDirectory()
 {
-	return QDir::cleanPath(ConfigManager::inst()->workingDir() + QStringLiteral("working-state"));
+	return ProjectStoragePaths::projectHistoryRoot();
 }
 
 QString ProjectWorkingState::storePathForProject(const QString& canonicalProjectPath, const QString& storeDir)
 {
-	const QString baseDir = storeDir.isEmpty() ? defaultStoreDirectory() : storeDir;
-	const QString key = canonicalProjectPath.isEmpty()
-		? QStringLiteral("untitled")
-		: normalizeStoreKey(canonicalProjectPath);
-	const QString hash = sha256Hex(key.toUtf8()).left(24);
-	return QDir(baseDir).filePath(QStringLiteral("project-%1.sqlite").arg(hash));
+	if (canonicalProjectPath.isEmpty())
+	{
+		return createEphemeralStorePath(storeDir);
+	}
+
+	ProjectStorageLocation loc = ProjectStoragePaths::resolveForProject(canonicalProjectPath, storeDir);
+	if (!loc.isValid())
+	{
+		loc = ProjectStoragePaths::resolveReadOnlyLookup(canonicalProjectPath, storeDir);
+	}
+	else
+	{
+		ProjectStoragePaths::migrateLegacyStorageIfNeeded(
+			canonicalProjectPath,
+			loc,
+			{},
+			storeDir.isEmpty() ? QString{} : storeDir);
+	}
+	return loc.workingStateFile;
 }
 
 QString ProjectWorkingState::createEphemeralStorePath(const QString& storeDir)
 {
-	const QString baseDir = storeDir.isEmpty() ? defaultStoreDirectory() : storeDir;
-	const QString id = QUuid::createUuid().toString(QUuid::Id128);
-	return QDir(baseDir).filePath(QStringLiteral("unsaved-%1.sqlite").arg(id));
+	const ProjectStorageLocation loc = ProjectStoragePaths::createUnsavedProjectLocation(storeDir);
+	if (loc.isValid())
+	{
+		return loc.workingStateFile;
+	}
+	const QString unsavedRoot = ProjectStoragePaths::unsavedProjectsRoot(storeDir);
+	const QString timestamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss"));
+	const QString id = QUuid::createUuid().toString(QUuid::Id128).left(8);
+	return QDir(unsavedRoot).filePath(QStringLiteral("Session-%1-%2/working-state.sqlite").arg(timestamp, id));
 }
 
 void ProjectWorkingState::removeStoreFiles(const QString& storeFilePath)
@@ -1348,20 +1368,17 @@ LightweightWorkingMetadata ProjectWorkingState::readLightweightMetadata(
 
 std::optional<RecoverableWorkingState> ProjectWorkingState::findLatestRecoverableState(const QString& storeDir)
 {
-	const QString dirPath = storeDir.isEmpty() ? defaultStoreDirectory() : storeDir;
-	const QDir dir(dirPath);
-	if (!dir.exists())
+	const QStringList candidates = ProjectStoragePaths::listProjectWorkingStateFiles(storeDir);
+	if (candidates.isEmpty())
 	{
 		return std::nullopt;
 	}
 
-	const QStringList candidates = dir.entryList(QStringList{ QStringLiteral("*.sqlite") }, QDir::Files);
 	std::optional<RecoverableWorkingState> best;
 	const qint64 nowMs = currentTimeMs();
 
-	for (const QString& fileName : candidates)
+	for (const QString& path : candidates)
 	{
-		const QString path = dir.absoluteFilePath(fileName);
 		const QString lockKey = normalizeStoreKey(path);
 		{
 			std::lock_guard<std::mutex> lockGuard(g_activeLocksMutex);
@@ -1678,7 +1695,8 @@ bool ProjectWorkingState::open(const QString& storeFilePath,
 	{
 		std::lock_guard<std::mutex> lock(m_mutex);
 		m_storeFilePath = storeFilePath;
-		m_storeDir = parentDir.absolutePath();
+		const QString inferredRoot = ProjectStoragePaths::inferDataRootFromStorePath(storeFilePath);
+		m_storeDir = inferredRoot.isEmpty() ? parentDir.absolutePath() : inferredRoot;
 		m_canonicalProjectPath = canonicalProjectPath.isEmpty() ? loadedBaselinePath : canonicalProjectPath;
 		m_activeBranch = loadedBranch;
 		m_savedBaselinePath = loadedBaselinePath;
@@ -2875,14 +2893,25 @@ bool ProjectWorkingState::reassociateProjectPath(const QString& newCanonicalPath
 	}
 
 	QString currentStorePath;
-	QString storeDir;
+	QString currentCanonicalPath;
 	{
 		std::lock_guard<std::mutex> lock(m_mutex);
 		currentStorePath = m_storeFilePath;
-		storeDir = m_storeDir;
+		currentCanonicalPath = m_canonicalProjectPath;
 	}
 
-	const QString newStorePath = storePathForProject(newCanonicalPath, storeDir);
+	// Only pass an explicit override when the current store actually lives under
+	// a custom grouped data root (e.g. unit test overrides).
+	const QString inferredRoot = ProjectStoragePaths::inferDataRootFromStorePath(currentStorePath);
+	const QString dataRoot = inferredRoot.isEmpty() ? QString{} : inferredRoot;
+
+	const ProjectStorageLocation newLocation = ProjectStoragePaths::rebindProjectPath(
+		currentCanonicalPath, newCanonicalPath, isCopyOrSaveAs, dataRoot, errorOut);
+	if (!newLocation.isValid())
+	{
+		return false;
+	}
+	const QString newStorePath = newLocation.workingStateFile;
 	if (newStorePathOut)
 	{
 		*newStorePathOut = newStorePath;
@@ -2890,8 +2919,26 @@ bool ProjectWorkingState::reassociateProjectPath(const QString& newCanonicalPath
 
 	if (isCopyOrSaveAs && newStorePath != currentStorePath)
 	{
+		// Checkpoint WAL before copying so all committed edits are inside the main SQLite file.
+		{
+			const QString cpConn = uniqueConnectionName("mxm_ws_cp");
+			{
+				QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), cpConn);
+				db.setDatabaseName(currentStorePath);
+				if (db.open())
+				{
+					QSqlQuery cp(db);
+					cp.exec(QStringLiteral("PRAGMA wal_checkpoint(TRUNCATE);"));
+					db.close();
+				}
+			}
+			QSqlDatabase::removeDatabase(cpConn);
+		}
+
 		const QFileInfo info(newStorePath);
 		QDir().mkpath(info.absolutePath());
+		QFile::remove(newStorePath + QStringLiteral("-wal"));
+		QFile::remove(newStorePath + QStringLiteral("-shm"));
 		if (QFileInfo::exists(newStorePath) && !QFile::remove(newStorePath))
 		{
 			if (errorOut) { *errorOut = tr("Could not replace target working-state file %1.").arg(newStorePath); }
