@@ -46,6 +46,7 @@ SET(MXM_SRCS
 	gui/StringPairDrag.cpp
 	gui/SubWindow.cpp
 	gui/ToolPluginView.cpp
+	gui/WorkspaceLayoutController.cpp
 
 	gui/clips/AutomationClipView.cpp
 	gui/clips/ClipView.cpp

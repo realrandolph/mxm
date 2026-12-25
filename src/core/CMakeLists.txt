@@ -106,6 +106,7 @@ set(MXM_SRCS
 	core/Clip.cpp
 	core/ValueBuffer.cpp
 	core/VstSyncController.cpp
+	core/WorkspaceLayout.cpp
 	core/WorkstationPaths.cpp
 	core/StepRecorder.cpp
 

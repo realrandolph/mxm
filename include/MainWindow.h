@@ -61,6 +61,7 @@ class ProjectHistoryDialog;
 class SideBar;
 class SubWindow;
 class ToolButton;
+class WorkspaceLayoutController;
 
 
 class MainWindow : public QMainWindow
@@ -163,8 +164,7 @@ public:
 	static void saveWidgetState( QWidget * _w, QDomElement & _de );
 	static void restoreWidgetState( QWidget * _w, const QDomElement & _de );
 	void setAllSubWindowsDetached(bool detached);
-	void applyDefaultWorkspaceLayout(bool revealDefaults = false);
-	void resetDefaultWorkspaceLayout();
+	WorkspaceLayoutController* layoutController() const { return m_layoutController; }
 	ProjectSessionController* sessionController() const { return m_sessionController; }
 	ProjectWorkingState* workingState() const
 	{
@@ -223,7 +223,6 @@ private:
 	void finalize();
 
 	void toggleWindow( QWidget *window, bool forceShow = false );
-	void scheduleWorkspaceLayout();
 
 	void exportProject(bool multiExport = false);
 	void handleSaveResult(QString const & filename, bool songSavedSuccessfully);
@@ -266,8 +265,7 @@ private:
 
 	QWidget * m_toolBar;
 	QGridLayout * m_toolBarLayout;
-	bool m_autoTileWorkspace = true;
-	bool m_applyingDefaultLayout = false;
+	WorkspaceLayoutController* m_layoutController = nullptr;
 
 	struct keyModifiers
 	{

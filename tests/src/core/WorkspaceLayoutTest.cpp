@@ -1,0 +1,417 @@
+/*
+ * WorkspaceLayoutTest.cpp - unit tests for workspace layout model, storage,
+ * project round-trip, legacy compatibility, semantic diff neutrality, and tiler.
+ *
+ * Copyright (c) 2026 MXM contributors
+ *
+ * This file is part of MXM (Musica ex Machina), a fork of LMMS - https://lmms.io
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public
+ * License along with this program (see COPYING); if not, write to the
+ * Free Software Foundation, Inc., 51 Franklin Street, Fifth Floor,
+ * Boston, MA 02110-1301 USA.
+ *
+ */
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QDomDocument>
+#include <QFile>
+#include <QTemporaryDir>
+#include <QTest>
+
+#include "DataFile.h"
+#include "Engine.h"
+#include "ProjectPackageService.h"
+#include "ProjectSemanticDiff.h"
+#include "Song.h"
+#include "WorkspaceLayout.h"
+
+using namespace mxm;
+
+namespace
+{
+
+WorkspaceLayoutSnapshot makeCustomSnapshot(const QString& activeId,
+	bool songVisible,
+	bool mixerVisible,
+	bool pianoVisible,
+	double songH)
+{
+	WorkspaceLayoutSnapshot snap;
+	snap.activeWindowId = activeId;
+
+	WorkspaceWindowEntry song;
+	song.id = QStringLiteral("songeditor");
+	song.visible = songVisible;
+	song.relX = 0.0;
+	song.relY = 0.0;
+	song.relWidth = 1.0;
+	song.relHeight = songH;
+	song.zOrder = 2;
+
+	WorkspaceWindowEntry mixer;
+	mixer.id = QStringLiteral("mixer");
+	mixer.visible = mixerVisible;
+	mixer.relX = 0.0;
+	mixer.relY = songH;
+	mixer.relWidth = 1.0;
+	mixer.relHeight = 1.0 - songH;
+	mixer.zOrder = 1;
+
+	WorkspaceWindowEntry piano;
+	piano.id = QStringLiteral("pianoroll");
+	piano.visible = pianoVisible;
+	piano.relX = 0.1;
+	piano.relY = 0.1;
+	piano.relWidth = 0.7;
+	piano.relHeight = 0.6;
+	piano.zOrder = 3;
+
+	snap.windows = {song, mixer, piano};
+	return snap;
+}
+
+bool hasAnyOverlap(const QVector<WorkspaceTiler::TilePlacement>& placements)
+{
+	for (int i = 0; i < placements.size(); ++i)
+	{
+		for (int j = i + 1; j < placements.size(); ++j)
+		{
+			if (placements[i].geometry.intersects(placements[j].geometry))
+			{
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+qint64 rectArea(const QRect& r)
+{
+	return static_cast<qint64>(r.width()) * static_cast<qint64>(r.height());
+}
+
+} // namespace
+
+class WorkspaceLayoutTest : public QObject
+{
+	Q_OBJECT
+
+private slots:
+	void initTestCase()
+	{
+		Engine::init(true);
+	}
+
+	void cleanupTestCase()
+	{
+		Engine::destroy();
+	}
+
+	void testGlobalLayoutDefaultAndPersistence()
+	{
+		QTemporaryDir tempDir;
+		QVERIFY(tempDir.isValid());
+		WorkspaceLayoutStorage::ScopedConfigRootOverride overrideRoot(tempDir.path());
+
+		// Clean install returns built-in default with Song Editor + Mixer visible.
+		const WorkspaceLayoutSnapshot initial = WorkspaceLayoutStorage::loadGlobalLayout();
+		QVERIFY(initial.isValid());
+		QVERIFY(initial.findWindow(QStringLiteral("songeditor")) != nullptr);
+		QVERIFY(initial.findWindow(QStringLiteral("songeditor"))->visible);
+		QVERIFY(initial.findWindow(QStringLiteral("mixer")) != nullptr);
+		QVERIFY(initial.findWindow(QStringLiteral("mixer"))->visible);
+		QVERIFY(initial.findWindow(QStringLiteral("pianoroll")) != nullptr);
+		QVERIFY(!initial.findWindow(QStringLiteral("pianoroll"))->visible);
+
+		// Save custom global preset and reload independently of any project.
+		const WorkspaceLayoutSnapshot custom =
+			makeCustomSnapshot(QStringLiteral("pianoroll"), true, false, true, 0.45);
+		QString err;
+		QVERIFY2(WorkspaceLayoutStorage::saveGlobalLayout(custom, &err), qPrintable(err));
+
+		const WorkspaceLayoutSnapshot reloaded = WorkspaceLayoutStorage::loadGlobalLayout();
+		QCOMPARE(reloaded, custom);
+	}
+
+	void testProjectLayoutStatesAndSemanticDiffNeutrality()
+	{
+		Song* song = Engine::getSong();
+		QVERIFY(song != nullptr);
+
+		// Start from a clean empty project.
+		QVERIFY(song->applyEmptyProject().success);
+		QVERIFY(!song->hasProjectLayoutPreset());
+		QVERIFY(!song->hasCurrentLayoutState());
+		QVERIFY(!song->isModified());
+
+		const QByteArray baselineXml = song->saveProjectToByteArray();
+		QVERIFY(!baselineXml.isEmpty());
+
+		const WorkspaceLayoutSnapshot presetA =
+			makeCustomSnapshot(QStringLiteral("songeditor"), true, true, false, 0.55);
+		const WorkspaceLayoutSnapshot currentB =
+			makeCustomSnapshot(QStringLiteral("pianoroll"), true, false, true, 0.40);
+
+		// Reload the clean baseline XML so we start with isModified() == false.
+		QVERIFY(song->applyProjectPayload(baselineXml, {}, {}, false).success);
+		QVERIFY(!song->isModified());
+
+		const QByteArray cleanXml = song->saveProjectToByteArray();
+		QVERIFY(!cleanXml.isEmpty());
+
+		// Layout-only mutations must NEVER mark Song dirty.
+		QVERIFY(song->applyProjectPayload(cleanXml, {}, {}, false).success);
+		QVERIFY(!song->isModified());
+
+		song->setProjectLayoutPreset(presetA);
+		QVERIFY(song->hasProjectLayoutPreset());
+		QCOMPARE(*song->projectLayoutPreset(), presetA);
+		QVERIFY(!song->isModified());
+
+		song->setCurrentLayoutState(currentB);
+		QVERIFY(song->hasCurrentLayoutState());
+		QCOMPARE(*song->currentLayoutState(), currentB);
+		QVERIFY(!song->isModified());
+
+		const QByteArray modifiedLayoutXml = song->saveProjectToByteArray();
+		QVERIFY(!modifiedLayoutXml.isEmpty());
+
+		// ProjectSemanticDiff must report 0 musical changes.
+		const auto diff = ProjectSemanticDiff::compare(cleanXml, modifiedLayoutXml);
+		QCOMPARE(diff.additions, 0);
+		QCOMPARE(diff.modifications, 0);
+		QCOMPARE(diff.deletions, 0);
+
+		// Reopen from serialized XML: both preset A and current B survive independently.
+		QVERIFY(song->applyProjectPayload(modifiedLayoutXml, {}, {}, false).success);
+		QVERIFY(song->hasProjectLayoutPreset());
+		QVERIFY(song->hasCurrentLayoutState());
+		QCOMPARE(*song->projectLayoutPreset(), presetA);
+		QCOMPARE(*song->currentLayoutState(), currentB);
+
+		// Removing project preset leaves current state untouched and stays clean.
+		song->clearProjectLayoutPreset();
+		QVERIFY(!song->hasProjectLayoutPreset());
+		QVERIFY(song->hasCurrentLayoutState());
+		QCOMPARE(*song->currentLayoutState(), currentB);
+		QVERIFY(!song->isModified());
+
+		// New project must NOT leak previous project's layout state.
+		QVERIFY(song->applyEmptyProject().success);
+		QVERIFY(!song->hasProjectLayoutPreset());
+		QVERIFY(!song->hasCurrentLayoutState());
+	}
+
+	void testMmpMmpzAndMxmpRoundTrip()
+	{
+		QTemporaryDir tempDir;
+		QVERIFY(tempDir.isValid());
+
+		Song* song = Engine::getSong();
+		QVERIFY(song->applyEmptyProject().success);
+
+		const WorkspaceLayoutSnapshot preset =
+			makeCustomSnapshot(QStringLiteral("songeditor"), true, true, false, 0.62);
+		const WorkspaceLayoutSnapshot current =
+			makeCustomSnapshot(QStringLiteral("pianoroll"), true, true, true, 0.48);
+
+		song->setProjectLayoutPreset(preset);
+		song->setCurrentLayoutState(current);
+
+		// 1. MMP round-trip
+		const QString mmpPath = QDir(tempDir.path()).filePath(QStringLiteral("layout_test.mmp"));
+		QVERIFY(song->saveProjectFile(mmpPath, false));
+		QFile mmpFile(mmpPath);
+		QVERIFY(mmpFile.open(QIODevice::ReadOnly));
+		QVERIFY(song->applyProjectPayload(mmpFile.readAll(), mmpPath, tempDir.path(), false).success);
+		QVERIFY(song->hasProjectLayoutPreset());
+		QVERIFY(song->hasCurrentLayoutState());
+		QCOMPARE(*song->projectLayoutPreset(), preset);
+		QCOMPARE(*song->currentLayoutState(), current);
+
+		// 2. MMPZ round-trip
+		const QString mmpzPath = QDir(tempDir.path()).filePath(QStringLiteral("layout_test.mmpz"));
+		QVERIFY(song->saveProjectFile(mmpzPath, false));
+		DataFile mmpzData(mmpzPath);
+		QByteArray mmpzXml;
+		QTextStream ts(&mmpzXml, QIODevice::WriteOnly);
+		mmpzData.write(ts);
+		ts.flush();
+		QVERIFY(song->applyProjectPayload(mmpzXml, mmpzPath, tempDir.path(), false).success);
+		QVERIFY(song->hasProjectLayoutPreset());
+		QVERIFY(song->hasCurrentLayoutState());
+		QCOMPARE(*song->projectLayoutPreset(), preset);
+		QCOMPARE(*song->currentLayoutState(), current);
+
+		// 3. MXMP package round-trip
+		const QString mxmpPath = QDir(tempDir.path()).filePath(QStringLiteral("layout_test.mxmp"));
+		QVERIFY(mmpFile.seek(0));
+		const QByteArray mmpBytes = mmpFile.readAll();
+		const auto exportRes = ProjectPackageService::exportPackage(mmpPath, mmpBytes, mxmpPath);
+		QVERIFY2(exportRes.success, qPrintable(exportRes.userErrorMessage));
+
+		const QString extractDir = QDir(tempDir.path()).filePath(QStringLiteral("unpacked"));
+		const auto openRes = ProjectPackageService::importPackage(mxmpPath, extractDir);
+		QVERIFY2(openRes.success, qPrintable(openRes.userErrorMessage));
+		QFile pkgProjectFile(openRes.extractedProjectFilePath);
+		QVERIFY(pkgProjectFile.open(QIODevice::ReadOnly));
+		QVERIFY(song->applyProjectPayload(pkgProjectFile.readAll(), openRes.extractedProjectFilePath, extractDir, false).success);
+		QVERIFY(song->hasProjectLayoutPreset());
+		QVERIFY(song->hasCurrentLayoutState());
+		QCOMPARE(*song->projectLayoutPreset(), preset);
+		QCOMPARE(*song->currentLayoutState(), current);
+	}
+
+	void testLegacyProjectCompatibility()
+	{
+#ifdef MXM_TEST_SOURCE_DIR
+		const QString crunkPath = QStringLiteral(MXM_TEST_SOURCE_DIR)
+			+ QStringLiteral("/data/projects/shorties/Crunk(Demo).mmp");
+		QFile crunkFile(crunkPath);
+		QVERIFY2(crunkFile.open(QIODevice::ReadOnly), qPrintable(crunkPath));
+		const QByteArray crunkBytes = crunkFile.readAll();
+
+		Song* song = Engine::getSong();
+		QVERIFY(song->applyProjectPayload(crunkBytes, crunkPath, {}, false).success);
+		// Legacy project MUST populate resumed current layout state without inventing a preset.
+		QVERIFY(!song->hasProjectLayoutPreset());
+		QVERIFY(song->hasCurrentLayoutState());
+		const auto* songWin = song->currentLayoutState()->findWindow(QStringLiteral("songeditor"));
+		const auto* mixerWin = song->currentLayoutState()->findWindow(QStringLiteral("mixer"));
+		QVERIFY(songWin != nullptr);
+		QVERIFY(songWin->visible);
+		QVERIFY(mixerWin != nullptr);
+		QVERIFY(mixerWin->visible);
+#endif
+
+		// Synthetic legacy XML check
+		const QByteArray synthetic = QByteArrayLiteral(
+			"<?xml version=\"1.0\"?>"
+			"<lmms-project version=\"1.0\" type=\"song\">"
+			"<head bpm=\"120\" timesig_numerator=\"4\" timesig_denominator=\"4\" mastervol=\"100\" masterpitch=\"0\"/>"
+			"<song>"
+			"<trackcontainer type=\"song\" x=\"10\" y=\"20\" width=\"700\" height=\"350\" visible=\"1\" maximized=\"0\"/>"
+			"<mixer x=\"10\" y=\"380\" width=\"700\" height=\"260\" visible=\"1\" maximized=\"0\"/>"
+			"<pianoroll x=\"40\" y=\"40\" width=\"640\" height=\"480\" visible=\"0\" maximized=\"0\"/>"
+			"</song>"
+			"</lmms-project>");
+		QDomDocument doc;
+		QVERIFY(static_cast<bool>(doc.setContent(synthetic)));
+		const QDomElement songEl = doc.documentElement().firstChildElement(QStringLiteral("song"));
+		const WorkspaceLayoutSnapshot legacy = WorkspaceLayoutSnapshot::fromLegacyProjectDom(songEl);
+		QVERIFY(legacy.isValid());
+		QVERIFY(legacy.findWindow(QStringLiteral("songeditor")) != nullptr);
+		QVERIFY(legacy.findWindow(QStringLiteral("mixer")) != nullptr);
+		QVERIFY(legacy.findWindow(QStringLiteral("pianoroll")) != nullptr);
+		QVERIFY(!legacy.findWindow(QStringLiteral("pianoroll"))->visible);
+	}
+
+	void testIntelligentTilerDeterminismAndQuality()
+	{
+		const QVector<QSize> viewports = {
+			QSize(1024, 700),
+			QSize(1440, 900),
+			QSize(1920, 1080),
+		};
+
+		auto spec = [](const char* id, WorkspaceWindowRole role, QSize minSize) {
+			WorkspaceTiler::TileWindowSpec s;
+			s.id = QLatin1String(id);
+			s.role = role;
+			s.minSize = minSize;
+			s.frameOverhead = QSize(6, 28);
+			return s;
+		};
+
+		const QVector<QVector<WorkspaceTiler::TileWindowSpec>> cases = {
+			{ spec("songeditor", WorkspaceWindowRole::SongEditor, QSize(360, 180)) },
+			{ spec("songeditor", WorkspaceWindowRole::SongEditor, QSize(360, 180)),
+			  spec("mixer", WorkspaceWindowRole::Mixer, QSize(340, 180)) },
+			{ spec("songeditor", WorkspaceWindowRole::SongEditor, QSize(360, 180)),
+			  spec("pianoroll", WorkspaceWindowRole::PianoRoll, QSize(360, 200)),
+			  spec("mixer", WorkspaceWindowRole::Mixer, QSize(340, 180)) },
+			{ spec("songeditor", WorkspaceWindowRole::SongEditor, QSize(360, 180)),
+			  spec("pianoroll", WorkspaceWindowRole::PianoRoll, QSize(360, 200)),
+			  spec("automationeditor", WorkspaceWindowRole::AutomationEditor, QSize(320, 160)),
+			  spec("mixer", WorkspaceWindowRole::Mixer, QSize(340, 180)),
+			  spec("controllerrack", WorkspaceWindowRole::ControllerRack, QSize(220, 140)) },
+			{ spec("songeditor", WorkspaceWindowRole::SongEditor, QSize(320, 160)),
+			  spec("pianoroll", WorkspaceWindowRole::PianoRoll, QSize(320, 160)),
+			  spec("patterneditor", WorkspaceWindowRole::PatternEditor, QSize(280, 140)),
+			  spec("automationeditor", WorkspaceWindowRole::AutomationEditor, QSize(280, 140)),
+			  spec("mixer", WorkspaceWindowRole::Mixer, QSize(300, 160)),
+			  spec("controllerrack", WorkspaceWindowRole::ControllerRack, QSize(200, 120)),
+			  spec("projectnotes", WorkspaceWindowRole::ProjectNotes, QSize(200, 120)) },
+		};
+
+		for (const auto& vp : viewports)
+		{
+			for (const auto& openWindows : cases)
+			{
+				const auto r1 = WorkspaceTiler::computeLayout(vp, openWindows);
+				const auto r2 = WorkspaceTiler::computeLayout(vp, openWindows);
+				QCOMPARE(r1.placements.size(), openWindows.size());
+				QCOMPARE(r2.placements.size(), openWindows.size());
+				QVERIFY(!hasAnyOverlap(r1.placements));
+
+				// Deterministic output.
+				for (int i = 0; i < r1.placements.size(); ++i)
+				{
+					QCOMPARE(r1.placements[i].id, r2.placements[i].id);
+					QCOMPARE(r1.placements[i].geometry, r2.placements[i].geometry);
+					QVERIFY(QRect(QPoint(0, 0), vp).contains(r1.placements[i].geometry));
+				}
+
+				// Priority check: Song Editor should receive larger area than utility panels.
+				const auto* songPlacement = r1.findPlacement(QStringLiteral("songeditor"));
+				const auto* notesPlacement = r1.findPlacement(QStringLiteral("projectnotes"));
+				if (songPlacement && notesPlacement)
+				{
+					QVERIFY(rectArea(songPlacement->geometry) > rectArea(notesPlacement->geometry));
+				}
+			}
+		}
+
+		// Infeasible minimum sizes must report feasible == false with feedbackMessage.
+		const QVector<WorkspaceTiler::TileWindowSpec> tooMany = {
+			spec("songeditor", WorkspaceWindowRole::SongEditor, QSize(500, 400)),
+			spec("pianoroll", WorkspaceWindowRole::PianoRoll, QSize(500, 400)),
+			spec("mixer", WorkspaceWindowRole::Mixer, QSize(500, 400)),
+		};
+		const auto infeasible = WorkspaceTiler::computeLayout(QSize(600, 400), tooMany);
+		QVERIFY(!infeasible.feasible);
+		QVERIFY(!infeasible.feedbackMessage.isEmpty());
+	}
+
+	void testViewportClampingAndRelativeAdaptation()
+	{
+		WorkspaceWindowEntry offscreen;
+		offscreen.id = QStringLiteral("pianoroll");
+		offscreen.visible = true;
+		offscreen.relX = 0.95;
+		offscreen.relY = 0.92;
+		offscreen.relWidth = 0.80;
+		offscreen.relHeight = 0.70;
+
+		const QSize smallVp(640, 480);
+		const QRect resolved = WorkspaceLayoutSnapshot::resolveWindowRect(offscreen, smallVp, QSize(200, 140));
+		QVERIFY(QRect(QPoint(0, 0), smallVp).contains(resolved));
+		QVERIFY(resolved.width() >= 200);
+		QVERIFY(resolved.height() >= 140);
+	}
+};
+
+QTEST_MAIN(WorkspaceLayoutTest)
+#include "WorkspaceLayoutTest.moc"

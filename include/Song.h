@@ -27,7 +27,9 @@
 
 #include <array>
 #include <atomic>
+#include <functional>
 #include <memory>
+#include <optional>
 
 #include <QString>
 #include <QHash>  // IWYU pragma: keep
@@ -43,6 +45,7 @@
 #include "Timeline.h"
 #include "TrackContainer.h"
 #include "VstSyncController.h"
+#include "WorkspaceLayout.h"
 
 #include <filesystem> // QTBUG-73263
 
@@ -304,6 +307,18 @@ public:
 		return m_modified;
 	}
 
+	// --- Portable workspace layout metadata (never modifies musical dirty state) ---
+	bool hasProjectLayoutPreset() const { return m_projectLayoutPreset.has_value(); }
+	const std::optional<WorkspaceLayoutSnapshot>& projectLayoutPreset() const { return m_projectLayoutPreset; }
+	void setProjectLayoutPreset(const WorkspaceLayoutSnapshot& snapshot);
+	void clearProjectLayoutPreset();
+
+	bool hasCurrentLayoutState() const { return m_currentLayoutState.has_value(); }
+	const std::optional<WorkspaceLayoutSnapshot>& currentLayoutState() const { return m_currentLayoutState; }
+	void setCurrentLayoutState(const WorkspaceLayoutSnapshot& snapshot);
+
+	void setLiveLayoutCaptureProvider(std::function<WorkspaceLayoutSnapshot()> provider);
+
 	QString nodeName() const override
 	{
 		return "song";
@@ -499,6 +514,10 @@ private:
 	RecordingSession m_recording{this};
 	std::atomic<f_cnt_t> m_recordingSkipFrames{0};
 
+	std::optional<WorkspaceLayoutSnapshot> m_projectLayoutPreset;
+	std::optional<WorkspaceLayoutSnapshot> m_currentLayoutState;
+	std::function<WorkspaceLayoutSnapshot()> m_liveLayoutCaptureProvider;
+
 	void populateProjectDataFile(DataFile& dataFile);
 
 	friend class Engine;
@@ -521,6 +540,7 @@ signals:
 	void projectFileNameChanged();
 	void scaleListChanged(int index);
 	void keymapListChanged(int index);
+	void projectLayoutPresetChanged();
 } ;
 
 

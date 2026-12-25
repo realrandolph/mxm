@@ -1220,6 +1220,9 @@ ProjectApplyResult Song::applyEmptyProject(const ProjectLoadCallbacks& callbacks
 		const ScopedLoadingFlag loadingGuard(m_loadingProject);
 
 		clearProject();
+		m_projectLayoutPreset.reset();
+		m_currentLayoutState.reset();
+		emit projectLayoutPresetChanged();
 
 		const ScopedJournallingState journalGuard(Engine::projectJournal(), false);
 
@@ -1308,6 +1311,8 @@ ProjectApplyResult Song::applyProjectPayload(
 
 	clearProject();
 	clearErrors();
+	m_projectLayoutPreset.reset();
+	m_currentLayoutState.reset();
 
 	const ScopedJournallingState journalGuard(Engine::projectJournal(), false);
 
@@ -1391,6 +1396,22 @@ ProjectApplyResult Song::applyProjectPayload(
 				{
 					restoreKeymapStates(node.toElement());
 				}
+				else if (node.nodeName() == QLatin1String(WorkspaceLayoutSnapshot::kProjectPresetTag))
+				{
+					const auto parsed = WorkspaceLayoutSnapshot::fromXml(node.toElement());
+					if (parsed.isValid())
+					{
+						m_projectLayoutPreset = parsed;
+					}
+				}
+				else if (node.nodeName() == QLatin1String(WorkspaceLayoutSnapshot::kCurrentStateTag))
+				{
+					const auto parsed = WorkspaceLayoutSnapshot::fromXml(node.toElement());
+					if (parsed.isValid())
+					{
+						m_currentLayoutState = parsed;
+					}
+				}
 				else if (getGUI() != nullptr)
 				{
 					if (node.nodeName() == getGUI()->getControllerRackView()->nodeName())
@@ -1431,8 +1452,21 @@ ProjectApplyResult Song::applyProjectPayload(
 
 		// resolve all IDs so that autoModels are automated
 		AutomationClip::resolveAllIDs();
+
+		// Legacy compatibility: if no explicit <workspacelayoutcurrent> exists,
+		// extract meaningful legacy window state as the resumed arrangement
+		// without inventing an explicit project preset.
+		if (!m_currentLayoutState.has_value())
+		{
+			const auto legacyLayout = WorkspaceLayoutSnapshot::fromLegacyProjectDom(dataFile.content());
+			if (legacyLayout.isValid())
+			{
+				m_currentLayoutState = legacyLayout;
+			}
+		}
 	}
 
+	emit projectLayoutPresetChanged();
 	setProjectFileName(canonicalProjectPath);
 
 	if (isCancelled())
@@ -1491,7 +1525,53 @@ void Song::populateProjectDataFile(DataFile& dataFile)
 	saveScaleStates(dataFile, dataFile.content());
 	saveKeymapStates(dataFile, dataFile.content());
 
+	// Persist current live arrangement independently of the optional project preset.
+	std::optional<WorkspaceLayoutSnapshot> currentToSave = m_currentLayoutState;
+	if (m_liveLayoutCaptureProvider)
+	{
+		const auto live = m_liveLayoutCaptureProvider();
+		if (live.isValid())
+		{
+			currentToSave = live;
+		}
+	}
+	if (currentToSave.has_value() && currentToSave->isValid())
+	{
+		dataFile.content().appendChild(
+			currentToSave->toXml(dataFile, QLatin1String(WorkspaceLayoutSnapshot::kCurrentStateTag)));
+	}
+	if (m_projectLayoutPreset.has_value() && m_projectLayoutPreset->isValid())
+	{
+		dataFile.content().appendChild(
+			m_projectLayoutPreset->toXml(dataFile, QLatin1String(WorkspaceLayoutSnapshot::kProjectPresetTag)));
+	}
+
 	m_savingProject = false;
+}
+
+void Song::setProjectLayoutPreset(const WorkspaceLayoutSnapshot& snapshot)
+{
+	if (!snapshot.isValid()) { return; }
+	m_projectLayoutPreset = snapshot;
+	emit projectLayoutPresetChanged();
+}
+
+void Song::clearProjectLayoutPreset()
+{
+	if (!m_projectLayoutPreset.has_value()) { return; }
+	m_projectLayoutPreset.reset();
+	emit projectLayoutPresetChanged();
+}
+
+void Song::setCurrentLayoutState(const WorkspaceLayoutSnapshot& snapshot)
+{
+	if (!snapshot.isValid()) { return; }
+	m_currentLayoutState = snapshot;
+}
+
+void Song::setLiveLayoutCaptureProvider(std::function<WorkspaceLayoutSnapshot()> provider)
+{
+	m_liveLayoutCaptureProvider = std::move(provider);
 }
 
 

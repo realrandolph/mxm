@@ -88,6 +88,7 @@
 #include "ProjectPortabilityDialog.h"
 #include "ProjectSemanticDiff.h"
 #include "ProjectWorkingState.h"
+#include "WorkspaceLayoutController.h"
 #include "PluginBrowser.h"
 #include "PluginFactory.h"
 #include "PluginView.h"
@@ -289,6 +290,14 @@ MainWindow::MainWindow() :
 	m_session( SessionState::Normal )
 {
 	setAttribute( Qt::WA_DeleteOnClose );
+	m_layoutController = new WorkspaceLayoutController(this);
+	connect(m_layoutController, &WorkspaceLayoutController::feedbackMessage, this,
+		[this](const QString& message, int timeoutMs) {
+			if (statusBar())
+			{
+				statusBar()->showMessage(message, timeoutMs);
+			}
+		});
 	m_loadProgressDelayTimer.setSingleShot(true);
 	m_loadProgressDelayTimer.setInterval(250);
 	connect(&m_loadProgressDelayTimer, &QTimer::timeout, this, [this] {
@@ -400,6 +409,10 @@ MainWindow::MainWindow() :
 			applySessionMetadata(result.metadata);
 			resetWindowTitle();
 			refreshProjectContextToolbar();
+			if (m_layoutController)
+			{
+				m_layoutController->restoreLayoutForLoadedProject(result.sourceKind);
+			}
 			if (!result.warnings.isEmpty())
 			{
 				statusBar()->showMessage(result.warnings.join(QStringLiteral(" — ")), 8000);
@@ -465,8 +478,6 @@ MainWindow::MainWindow() :
 
 	auto splitter = new QSplitter(Qt::Horizontal, w);
 	splitter->setChildrenCollapsible(false);
-	connect(sideBar, &SideBar::panelVisibilityChanged, this, &MainWindow::scheduleWorkspaceLayout);
-	connect(splitter, &QSplitter::splitterMoved, this, &MainWindow::scheduleWorkspaceLayout);
 
 	emit initProgress(tr("Preparing plugin browser"));
 	m_pluginBrowser = new PluginBrowser(splitter);
@@ -783,8 +794,8 @@ void MainWindow::finalize()
 		ConfigManager::inst()->setValue("audioengine", "audiodev", Engine::audioEngine()->audioDevName());
 	}
 
-	// Add editor subwindows; concrete positions are computed proportionally
-	// once the workspace is shown via applyDefaultWorkspaceLayout().
+	// Add editor subwindows; concrete positions are restored authoritatively
+	// by WorkspaceLayoutController once the workspace viewport is ready.
 	addWindowedWidget(getGUI()->automationEditor());
 	addWindowedWidget(getGUI()->patternEditor());
 	addWindowedWidget(getGUI()->pianoRoll());
@@ -881,131 +892,21 @@ SubWindow* MainWindow::addWindowedWidget(QWidget *w, Qt::WindowFlags windowFlags
 	}
 
 	m_workspace->addSubWindow(win);
-	connect(win, &SubWindow::userGeometryChanged, this, [this]() {
-		if (!m_applyingDefaultLayout) { m_autoTileWorkspace = false; }
-	});
 	return win;
-}
-
-void MainWindow::scheduleWorkspaceLayout()
-{
-	if (!m_autoTileWorkspace) { return; }
-	QTimer::singleShot(0, this, [this] {
-		if (m_autoTileWorkspace) { applyDefaultWorkspaceLayout(); }
-	});
-}
-
-void MainWindow::applyDefaultWorkspaceLayout(bool revealDefaults)
-{
-	if (!m_workspace || !m_workspace->viewport()) { return; }
-	const QSize vp = m_workspace->viewport()->size();
-	if (vp.width() < 320 || vp.height() < 240) { return; }
-
-	auto* gui = getGUI();
-	if (!gui) { return; }
-
-	SubWindow* songWin = subWindowFor(gui->songEditor());
-	SubWindow* mixerWin = subWindowFor(gui->mixerView());
-	if (!songWin || !mixerWin) { return; }
-
-	QMdiSubWindow* previousActive = m_workspace->activeSubWindow();
-
-	QList<QMdiSubWindow*> otherVisibleWindows;
-	if (revealDefaults)
-	{
-		for (QMdiSubWindow* subWin : m_workspace->subWindowList(QMdiArea::StackingOrder))
-		{
-			if (subWin && subWin != songWin && subWin != mixerWin && subWin->isVisible())
-			{
-				otherVisibleWindows.append(subWin);
-			}
-		}
-	}
-
-	m_applyingDefaultLayout = true;
-
-	auto placeSubWindow = [revealDefaults](SubWindow* win, const QRect& target) {
-		if (!win || win->isDetached()) { return; }
-		if (revealDefaults)
-		{
-			const auto state = win->windowState();
-			if (state & (Qt::WindowMaximized | Qt::WindowMinimized))
-			{
-				win->setProgrammaticWindowState(
-					state & ~(Qt::WindowMaximized | Qt::WindowMinimized));
-			}
-			win->show();
-			win->setProgrammaticGeometry(target);
-			return;
-		}
-		if (win->isVisible() && !win->isMaximized()
-			&& !win->isMinimized() && !win->isFullScreen())
-		{
-			win->setProgrammaticGeometry(target);
-		}
-	};
-
-	const int w = vp.width();
-	const int h = vp.height();
-	const int minMixerH = std::min(h / 2, std::max(240, mixerWin->minimumSizeHint().height()));
-	const int bottomH = std::clamp(static_cast<int>(h * 0.42), minMixerH, std::max(minMixerH, h - 220));
-	const int topH = std::max(180, h - bottomH);
-
-	// Full-width stacked studio layout: Song Editor (58% top) + Mixer (42% bottom)
-	placeSubWindow(songWin, QRect(0, 0, w, topH));
-	placeSubWindow(mixerWin, QRect(0, topH, w, h - topH));
-
-	if (revealDefaults)
-	{
-		// Keep other already-open subwindows on top of the default editors in
-		// their original stacking order so Layout reset never buries them.
-		for (QMdiSubWindow* otherWin : otherVisibleWindows)
-		{
-			if (otherWin && otherWin->isVisible())
-			{
-				otherWin->raise();
-			}
-		}
-
-		if (!otherVisibleWindows.isEmpty())
-		{
-			if (previousActive && previousActive->isVisible()
-				&& previousActive != songWin && previousActive != mixerWin)
-			{
-				m_workspace->setActiveSubWindow(previousActive);
-			}
-			else
-			{
-				m_workspace->setActiveSubWindow(otherVisibleWindows.last());
-			}
-		}
-		else if (!previousActive || !previousActive->isVisible())
-		{
-			if (songWin->isVisible()) { m_workspace->setActiveSubWindow(songWin); }
-			else if (mixerWin->isVisible()) { m_workspace->setActiveSubWindow(mixerWin); }
-		}
-	}
-
-	m_applyingDefaultLayout = false;
-	updateWindowToolButtons();
-}
-
-void MainWindow::resetDefaultWorkspaceLayout()
-{
-	m_autoTileWorkspace = true;
-	applyDefaultWorkspaceLayout(true);
 }
 
 void MainWindow::showEvent(QShowEvent* se)
 {
 	QMainWindow::showEvent(se);
-	if (m_autoTileWorkspace) { applyDefaultWorkspaceLayout(); }
+	if (m_layoutController)
+	{
+		m_layoutController->applyPendingLayoutIfReady();
+	}
 }
 
 void MainWindow::resizeEvent(QResizeEvent* re)
 {
 	QMainWindow::resizeEvent(re);
-	if (isVisible()) { scheduleWorkspaceLayout(); }
 }
 
 
@@ -1142,60 +1043,11 @@ void MainWindow::saveWidgetState(QWidget* w, QDomElement& de)
 	de.setAttribute("height", normalGeometry.height());
 }
 
-void MainWindow::restoreWidgetState(QWidget* w, const QDomElement& de)
+void MainWindow::restoreWidgetState(QWidget*, const QDomElement&)
 {
-	auto* win = subWindowFor(w);
-	if (!win) { return; }
-
-	QRect normalGeometry{
-		de.attribute("x").toInt(),
-		de.attribute("y").toInt(),
-		de.attribute("width").toInt(),
-		de.attribute("height").toInt(),
-	};
-
-	// Clamp restored geometry inside the visible workspace so projects saved on
-	// different monitors/DPIs never strand subwindows off-screen.
-	if (QMdiArea* area = win->mdiArea(); area && area->viewport())
-	{
-		const QSize vp = area->viewport()->size();
-		if (vp.width() >= 200 && vp.height() >= 200)
-		{
-			if (normalGeometry.width() > 0)
-			{
-				normalGeometry.setWidth(std::min(normalGeometry.width(), vp.width()));
-			}
-			if (normalGeometry.height() > 0)
-			{
-				normalGeometry.setHeight(std::min(normalGeometry.height(), vp.height()));
-			}
-			const int maxX = std::max(0, vp.width() - std::max(120, normalGeometry.width()));
-			const int maxY = std::max(0, vp.height() - std::max(80, normalGeometry.height()));
-			normalGeometry.moveLeft(std::clamp(normalGeometry.x(), 0, maxX));
-			normalGeometry.moveTop(std::clamp(normalGeometry.y(), 0, maxY));
-		}
-	}
-
-	if (auto* mw = getGUI() ? getGUI()->mainWindow() : nullptr)
-	{
-		mw->m_autoTileWorkspace = false;
-	}
-
-	// First restore the window, as attempting to resize a maximized window can cause graphical glitches.
-	win->setProgrammaticWindowState(win->windowState() & ~(Qt::WindowMaximized | Qt::WindowMinimized));
-
-	// Then resize it. `QWidget::setGeometry` adjusts the size if it is invalid / under the minimum size.
-	win->setProgrammaticGeometry(normalGeometry);
-
-	// Set the window to its correct "maximized?" state.
-	auto winState = win->windowState();
-	winState.setFlag(Qt::WindowMaximized, de.attribute("maximized").toInt());
-	win->setProgrammaticWindowState(winState);
-
-	if (const auto visible = de.attribute("visible"); !visible.isEmpty())
-	{
-		win->setVisible(visible.toInt());
-	}
+	// Geometry and visibility restoration is handled authoritatively by
+	// WorkspaceLayoutController after projectReady so competing per-widget
+	// restore calls never override saved or preset workspace layouts.
 }
 
 void MainWindow::createNewProject()
@@ -1206,7 +1058,6 @@ void MainWindow::createNewProject()
 		{
 			m_sessionController->requestNewProject();
 		}
-		resetDefaultWorkspaceLayout();
 	}
 }
 
@@ -1540,11 +1391,44 @@ void MainWindow::updateViewMenu()
 		tr("Fullscreen") + "\tF11", this, SLOT(toggleFullscreen()));
 	m_viewMenu->addSeparator();
 
-	auto resetLayoutAction = m_viewMenu->addAction(embed::getIconPixmap("restore"),
-		tr("Reset default workspace layout"),
-		this, &MainWindow::resetDefaultWorkspaceLayout);
-	resetLayoutAction->setShortcut(QKeySequence{Qt::CTRL | Qt::SHIFT | Qt::Key_0});
-	resetLayoutAction->setShortcutContext(Qt::ApplicationShortcut);
+	auto* layoutMenu = m_viewMenu->addMenu(tr("Layout"));
+	const bool hasProjectPreset = m_layoutController && m_layoutController->hasProjectLayoutPreset();
+
+	auto* saveGlobalAction = layoutMenu->addAction(tr("Save as Global Layout"));
+	connect(saveGlobalAction, &QAction::triggered, this, [this]() {
+		if (m_layoutController) { m_layoutController->saveAsGlobalLayout(); }
+	});
+
+	auto* saveProjectAction = layoutMenu->addAction(tr("Save as Project Layout"));
+	connect(saveProjectAction, &QAction::triggered, this, [this]() {
+		if (m_layoutController) { m_layoutController->saveAsProjectLayout(); }
+	});
+
+	layoutMenu->addSeparator();
+
+	auto* applyGlobalAction = layoutMenu->addAction(tr("Apply Global Layout"));
+	connect(applyGlobalAction, &QAction::triggered, this, [this]() {
+		if (m_layoutController) { m_layoutController->applyGlobalLayout(); }
+	});
+
+	auto* applyProjectAction = layoutMenu->addAction(tr("Apply Project Layout"));
+	applyProjectAction->setEnabled(hasProjectPreset);
+	connect(applyProjectAction, &QAction::triggered, this, [this]() {
+		if (m_layoutController) { m_layoutController->applyProjectLayout(); }
+	});
+
+	auto* removeProjectAction = layoutMenu->addAction(tr("Remove Project Layout"));
+	removeProjectAction->setEnabled(hasProjectPreset);
+	connect(removeProjectAction, &QAction::triggered, this, [this]() {
+		if (m_layoutController) { m_layoutController->removeProjectLayout(); }
+	});
+
+	layoutMenu->addSeparator();
+
+	auto* tileOpenAction = layoutMenu->addAction(tr("Tile Open Windows"));
+	connect(tileOpenAction, &QAction::triggered, this, [this]() {
+		if (m_layoutController) { m_layoutController->tileOpenWindows(); }
+	});
 
 	m_viewMenu->addSeparator();
 

@@ -45,6 +45,7 @@ set(MXM_TESTS
 	src/core/SurroundHrtfTest.cpp
 	src/core/TimelineTest.cpp
 	src/core/TrackOrganizationTest.cpp
+	src/core/WorkspaceLayoutTest.cpp
 	src/core/WorkstationPathsTest.cpp
 	src/gui/ModernUiLayoutTest.cpp
 	src/tracks/AutomationTrackTest.cpp
@@ -86,7 +87,7 @@ foreach(MXM_TEST_SRC IN LISTS MXM_TESTS)
 	if(MXM_TEST_NAME STREQUAL "AudioPortAudioTrackInputTest")
 		set_tests_properties(${MXM_TEST_NAME} PROPERTIES LABELS "unit;audio;portaudio" TIMEOUT 60)
 	endif()
-	if(MXM_TEST_NAME STREQUAL "ModernUiLayoutTest" AND MXM_BUILD_LINUX)
+	if((MXM_TEST_NAME STREQUAL "ModernUiLayoutTest" OR MXM_TEST_NAME STREQUAL "WorkspaceLayoutTest") AND MXM_BUILD_LINUX)
 		set_tests_properties(${MXM_TEST_NAME} PROPERTIES LABELS "unit;gui" ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 	endif()
 
@@ -114,6 +115,9 @@ target_compile_definitions(ProjectSemanticDiffTest PRIVATE
 	MXM_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 
 target_compile_definitions(ProjectSessionControllerTest PRIVATE
+	MXM_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+
+target_compile_definitions(WorkspaceLayoutTest PRIVATE
 	MXM_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 
 if(MXM_HAVE_OGGVORBIS)
