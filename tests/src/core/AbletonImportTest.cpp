@@ -30,6 +30,8 @@
 #include <QDir>
 #include <QDomDocument>
 #include <QFile>
+#include <QFileInfo>
+#include <QProcess>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QtTest/QtTest>
@@ -59,6 +61,37 @@ using namespace mxm;
 
 namespace
 {
+
+#ifdef MXM_BUILD_WIN32
+void verifyProjectLoadsInHostExecutable(
+	QTemporaryDir& tmp,
+	const QByteArray& projectXml,
+	const QString& baseName)
+{
+	const QString exePath = qEnvironmentVariable("MXM_TEST_MXM_EXECUTABLE");
+	QVERIFY2(!exePath.isEmpty() && QFileInfo::exists(exePath),
+		"MXM_TEST_MXM_EXECUTABLE must point to the built mxm.exe binary");
+
+	const QString mmpPath = tmp.filePath(baseName + QStringLiteral(".mmp"));
+	const QString wavPath = tmp.filePath(baseName + QStringLiteral(".wav"));
+	QVERIFY(ArchiveUtil::writeBytesAtomically(mmpPath, projectXml));
+
+	QProcess proc;
+	proc.setProcessChannelMode(QProcess::MergedChannels);
+	proc.start(exePath, { QStringLiteral("render"), mmpPath, QStringLiteral("--output"), wavPath });
+	QVERIFY2(proc.waitForStarted(10000), qPrintable(proc.errorString()));
+	QVERIFY2(proc.waitForFinished(60000), "mxm.exe render timed out");
+
+	const QString output = QString::fromUtf8(proc.readAll());
+	QVERIFY2(proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0,
+		qPrintable(QStringLiteral("mxm.exe render failed (%1):\n%2").arg(proc.exitCode()).arg(output)));
+	QVERIFY2(!output.contains(QStringLiteral("wasn't found or could not be loaded")), qPrintable(output));
+	QVERIFY2(!output.contains(QStringLiteral("Unknown LADSPA plugin")), qPrintable(output));
+	QVERIFY2(!output.contains(QStringLiteral("could not be loaded")), qPrintable(output));
+	QVERIFY2(!output.contains(QStringLiteral("Cannot load library")), qPrintable(output));
+	QVERIFY2(QFileInfo(wavPath).size() > 44, "Rendered WAV output should be non-empty");
+}
+#endif
 
 QByteArray makeMinimalWavBytes()
 {
@@ -711,6 +744,12 @@ private slots:
 		QVERIFY(song != nullptr);
 		QCOMPARE(song->tracks().size(), std::size_t{2});
 
+#ifdef MXM_BUILD_WIN32
+		// On Windows, plugin DLLs link against mxm.exe's PE import table and cannot
+		// load directly inside a standalone unit test executable. Verify end-to-end
+		// plugin loading through the real mxm.exe host binary instead.
+		verifyProjectLoadsInHostExecutable(tmp, rep.nativeProjectXml, QStringLiteral("devices_host"));
+#else
 		auto* fxTrack = dynamic_cast<InstrumentTrack*>(song->tracks()[0]);
 		QVERIFY(fxTrack != nullptr);
 		QVERIFY(fxTrack->instrument() != nullptr);
@@ -740,6 +779,7 @@ private slots:
 		auto* reopenedTrack = dynamic_cast<InstrumentTrack*>(song->tracks()[0]);
 		QVERIFY(reopenedTrack != nullptr);
 		QCOMPARE(reopenedTrack->audioBusHandle()->effects()->effects().size(), std::size_t{13});
+#endif
 	}
 
 	void live9RoutingAndParameterFidelity()
@@ -1113,6 +1153,10 @@ private slots:
 		QVERIFY(song != nullptr);
 		QCOMPARE(song->tracks().size(), std::size_t{1});
 
+#ifdef MXM_BUILD_WIN32
+		// On Windows, verify real plugin & LADSPA instantiation inside mxm.exe.
+		verifyProjectLoadsInHostExecutable(tmp, rep.nativeProjectXml, QStringLiteral("live9_host"));
+#else
 		auto* mixer = Engine::mixer();
 		QVERIFY(mixer != nullptr);
 		// Check return channel 2 (B-Delay) instantiated real ladspaeffect (not DummyEffect).
@@ -1134,6 +1178,7 @@ private slots:
 		}
 		QCOMPARE(QString::fromUtf8(trackEffs[2]->descriptor()->name), QStringLiteral("ladspaeffect"));
 		QCOMPARE(QString::fromUtf8(trackEffs[3]->descriptor()->name), QStringLiteral("ladspaeffect"));
+#endif
 
 		// Verify graceful fallback when LADSPA plugins are unavailable (allowLadspa=false).
 		bool phaserUsedLadspa = true;

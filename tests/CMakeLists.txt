@@ -80,7 +80,9 @@ foreach(MXM_TEST_SRC IN LISTS MXM_TESTS)
 			# CMAKE_RUNTIME_OUTPUT_DIRECTORY (plugins/) rather than plugins/ladspa/.
 			list(APPEND _extra_test_args
 				-DTEST_MXM_PLUGIN_DIR=${CMAKE_BINARY_DIR}/plugins
-				"-DTEST_LADSPA_PATHS=${CMAKE_BINARY_DIR}/plugins/ladspa|${CMAKE_BINARY_DIR}/plugins")
+				"-DTEST_LADSPA_PATHS=${CMAKE_BINARY_DIR}/plugins/ladspa|${CMAKE_BINARY_DIR}/plugins"
+				-DTEST_MXM_EXECUTABLE=$<TARGET_FILE:mxm>)
+			add_dependencies(${MXM_TEST_NAME} mxm)
 		endif()
 		add_test(NAME ${MXM_TEST_NAME} COMMAND ${CMAKE_COMMAND}
 			-DTEST_EXECUTABLE=$<TARGET_FILE:${MXM_TEST_NAME}>
