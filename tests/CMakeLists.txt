@@ -73,10 +73,19 @@ foreach(MXM_TEST_SRC IN LISTS MXM_TESTS)
 	get_filename_component(MXM_TEST_NAME ${MXM_TEST_SRC} NAME_WE)
 
 	add_executable(${MXM_TEST_NAME} ${MXM_TEST_SRC})
-	if(WIN32 AND (MXM_TEST_NAME STREQUAL "MulticoreSchedulerTest" OR MXM_TEST_NAME STREQUAL "ProjectHistoryServiceTest"))
+	if(WIN32 AND (MXM_TEST_NAME STREQUAL "MulticoreSchedulerTest" OR MXM_TEST_NAME STREQUAL "ProjectHistoryServiceTest" OR MXM_TEST_NAME STREQUAL "AbletonImportTest"))
+		set(_extra_test_args)
+		if(MXM_TEST_NAME STREQUAL "AbletonImportTest")
+			# On Windows, CMake places MODULE DLLs (veal.dll, tap_echo.dll) in
+			# CMAKE_RUNTIME_OUTPUT_DIRECTORY (plugins/) rather than plugins/ladspa/.
+			list(APPEND _extra_test_args
+				-DTEST_MXM_PLUGIN_DIR=${CMAKE_BINARY_DIR}/plugins
+				"-DTEST_LADSPA_PATHS=${CMAKE_BINARY_DIR}/plugins/ladspa|${CMAKE_BINARY_DIR}/plugins")
+		endif()
 		add_test(NAME ${MXM_TEST_NAME} COMMAND ${CMAKE_COMMAND}
 			-DTEST_EXECUTABLE=$<TARGET_FILE:${MXM_TEST_NAME}>
 			-DTEST_OUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${MXM_TEST_NAME}.txt
+			${_extra_test_args}
 			-P ${CMAKE_CURRENT_SOURCE_DIR}/RunQtTest.cmake)
 	else()
 		add_test(NAME ${MXM_TEST_NAME} COMMAND ${MXM_TEST_NAME})
