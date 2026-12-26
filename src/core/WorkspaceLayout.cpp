@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 #include <QDir>
 #include <QDomDocument>
@@ -155,10 +156,10 @@ double roleAreaWeight(WorkspaceWindowRole role)
 	switch (role)
 	{
 	case WorkspaceWindowRole::SongEditor:       return 1.35;
-	case WorkspaceWindowRole::PianoRoll:        return 1.30;
-	case WorkspaceWindowRole::AutomationEditor: return 1.05;
-	case WorkspaceWindowRole::PatternEditor:    return 1.00;
-	case WorkspaceWindowRole::Mixer:            return 1.00;
+	case WorkspaceWindowRole::PianoRoll:        return 1.25;
+	case WorkspaceWindowRole::AutomationEditor: return 0.95;
+	case WorkspaceWindowRole::PatternEditor:    return 0.90;
+	case WorkspaceWindowRole::Mixer:            return 0.80;
 	case WorkspaceWindowRole::ControllerRack:   return 0.65;
 	case WorkspaceWindowRole::ProjectNotes:     return 0.55;
 	case WorkspaceWindowRole::Microtuner:       return 0.55;
@@ -167,20 +168,39 @@ double roleAreaWeight(WorkspaceWindowRole role)
 	return 0.50;
 }
 
-bool isPrimaryEditor(WorkspaceWindowRole role)
+double preferredAspectRatio(WorkspaceWindowRole role)
+{
+	switch (role)
+	{
+	case WorkspaceWindowRole::SongEditor:       return 2.40;
+	case WorkspaceWindowRole::PianoRoll:        return 2.10;
+	case WorkspaceWindowRole::AutomationEditor: return 2.30;
+	case WorkspaceWindowRole::Mixer:            return 3.20;
+	case WorkspaceWindowRole::PatternEditor:    return 1.40;
+	case WorkspaceWindowRole::ControllerRack:   return 1.10;
+	case WorkspaceWindowRole::ProjectNotes:     return 1.20;
+	case WorkspaceWindowRole::Microtuner:       return 1.20;
+	case WorkspaceWindowRole::Auxiliary:        return 1.25;
+	}
+	return 1.25;
+}
+
+double aspectDistortion(const QRect& rect, double preferred)
+{
+	if (rect.width() <= 0 || rect.height() <= 0 || preferred <= 0.0)
+	{
+		return 1e6;
+	}
+	const double actual = static_cast<double>(rect.width()) / static_cast<double>(rect.height());
+	const double diff = std::log(actual / preferred);
+	return diff * diff;
+}
+
+bool isWideEditor(WorkspaceWindowRole role)
 {
 	return role == WorkspaceWindowRole::SongEditor
 		|| role == WorkspaceWindowRole::PianoRoll
-		|| role == WorkspaceWindowRole::AutomationEditor
-		|| role == WorkspaceWindowRole::PatternEditor;
-}
-
-bool isSidePanel(WorkspaceWindowRole role)
-{
-	return role == WorkspaceWindowRole::ControllerRack
-		|| role == WorkspaceWindowRole::ProjectNotes
-		|| role == WorkspaceWindowRole::Microtuner
-		|| role == WorkspaceWindowRole::Auxiliary;
+		|| role == WorkspaceWindowRole::AutomationEditor;
 }
 
 //! Distributes `total` pixels among `items` according to their `weight` while
@@ -319,6 +339,135 @@ bool stackHorizontally(const QRect& region,
 		x += widths[i];
 	}
 	return feasible;
+}
+
+double computeTotalDistortion(const QVector<TileGroupItem>& items,
+	const QVector<WorkspaceTiler::TilePlacement>& placements)
+{
+	double total = 0.0;
+	for (int i = 0; i < placements.size(); ++i)
+	{
+		double pref = 1.25;
+		for (const auto& item : items)
+		{
+			if (item.spec->id == placements[i].id)
+			{
+				pref = preferredAspectRatio(item.spec->role);
+				break;
+			}
+		}
+		total += aspectDistortion(placements[i].geometry, pref);
+	}
+	return total;
+}
+
+//! Packs items into a column-balanced grid inside `region`, testing column counts
+//! in [minCols, maxCols] and selecting the feasible layout with minimum total
+//! aspect-ratio distortion (or minimum distortion overall if none is feasible).
+bool packPanelsIntoGrid(const QRect& region,
+	const QVector<TileGroupItem>& items,
+	int minCols,
+	int maxCols,
+	QVector<WorkspaceTiler::TilePlacement>& outPlacements)
+{
+	if (items.isEmpty()) { return true; }
+	const int itemCount = static_cast<int>(items.size());
+	const int lo = std::clamp(minCols, 1, itemCount);
+	const int hi = std::clamp(maxCols, lo, itemCount);
+
+	bool haveBest = false;
+	bool bestFeasible = false;
+	double bestScore = std::numeric_limits<double>::max();
+	QVector<WorkspaceTiler::TilePlacement> bestPlacements;
+
+	for (int cols = lo; cols <= hi; ++cols)
+	{
+		QVector<QVector<TileGroupItem>> columns(cols);
+		const int base = items.size() / cols;
+		const int rem = items.size() % cols;
+		int idx = 0;
+		for (int c = 0; c < cols; ++c)
+		{
+			const int count = base + (c < rem ? 1 : 0);
+			for (int r = 0; r < count; ++r)
+			{
+				columns[c].append(items[idx++]);
+			}
+		}
+
+		QVector<int> minColWidths(cols, 0);
+		QVector<double> colWeights(cols, 1.0);
+		for (int c = 0; c < cols; ++c)
+		{
+			for (const auto& item : columns[c])
+			{
+				minColWidths[c] = std::max(minColWidths[c], item.effectiveMin.width());
+			}
+		}
+
+		QVector<int> colWidths;
+		bool colFeasible = distributeAxis(region.width(), minColWidths, colWeights, colWidths);
+
+		QVector<WorkspaceTiler::TilePlacement> candidate;
+		candidate.reserve(items.size());
+		int x = region.x();
+		for (int c = 0; c < cols; ++c)
+		{
+			const QRect colRect(x, region.y(), colWidths[c], region.height());
+			if (!stackVertically(colRect, columns[c], candidate))
+			{
+				colFeasible = false;
+			}
+			x += colWidths[c];
+		}
+
+		const double score = computeTotalDistortion(items, candidate);
+		const bool better = !haveBest
+			|| (colFeasible && !bestFeasible)
+			|| (colFeasible == bestFeasible && score < bestScore);
+		if (better)
+		{
+			haveBest = true;
+			bestFeasible = colFeasible;
+			bestScore = score;
+			bestPlacements = candidate;
+		}
+	}
+
+	outPlacements.append(bestPlacements);
+	return bestFeasible;
+}
+
+int snapEdgeToTargets(int currentEdge,
+	int anchoredOpposite,
+	bool isStartEdge,
+	const QVector<int>& targets,
+	int threshold,
+	int minSpan,
+	int maxSpan)
+{
+	int bestEdge = currentEdge;
+	int bestDist = threshold + 1;
+
+	for (int target : targets)
+	{
+		const int dist = std::abs(target - currentEdge);
+		if (dist > threshold || dist >= bestDist)
+		{
+			continue;
+		}
+		const int newSpan = isStartEdge
+			? (anchoredOpposite - target)
+			: (target - anchoredOpposite);
+		if (newSpan < minSpan || newSpan > maxSpan)
+		{
+			continue;
+		}
+		bestDist = dist;
+		bestEdge = target;
+	}
+
+	return bestEdge;
 }
 
 } // namespace
@@ -783,9 +932,9 @@ WorkspaceTiler::TileResult WorkspaceTiler::computeLayout(const QSize& viewportSi
 	const int vpW = std::max(1, viewportSize.width());
 	const int vpH = std::max(1, viewportSize.height());
 
-	QVector<TileGroupItem> primaries;
+	QVector<TileGroupItem> wides;
 	QVector<TileGroupItem> mixers;
-	QVector<TileGroupItem> sides;
+	QVector<TileGroupItem> panels;
 
 	int detachedCount = 0;
 	for (const auto& spec : openWindows)
@@ -806,32 +955,28 @@ WorkspaceTiler::TileResult WorkspaceTiler::computeLayout(const QSize& viewportSi
 		{
 			mixers.append(item);
 		}
-		else if (isPrimaryEditor(spec.role))
+		else if (isWideEditor(spec.role))
 		{
-			primaries.append(item);
-		}
-		else if (isSidePanel(spec.role))
-		{
-			sides.append(item);
+			wides.append(item);
 		}
 		else
 		{
-			sides.append(item);
+			panels.append(item);
 		}
 	}
 
-	// Deterministic ordering within each bucket by priority descending, then ID ascending.
+	// Deterministic ordering within each tier by priority descending, then ID ascending.
 	auto deterministicLess = [](const TileGroupItem& a, const TileGroupItem& b) {
 		const int pa = rolePriority(a.spec->role);
 		const int pb = rolePriority(b.spec->role);
 		if (pa != pb) { return pa > pb; }
 		return a.spec->id < b.spec->id;
 	};
-	std::sort(primaries.begin(), primaries.end(), deterministicLess);
+	std::sort(wides.begin(), wides.end(), deterministicLess);
 	std::sort(mixers.begin(), mixers.end(), deterministicLess);
-	std::sort(sides.begin(), sides.end(), deterministicLess);
+	std::sort(panels.begin(), panels.end(), deterministicLess);
 
-	const int attachedCount = primaries.size() + mixers.size() + sides.size();
+	const int attachedCount = wides.size() + mixers.size() + panels.size();
 	if (attachedCount == 0)
 	{
 		if (detachedCount > 0)
@@ -843,8 +988,8 @@ WorkspaceTiler::TileResult WorkspaceTiler::computeLayout(const QSize& viewportSi
 
 	if (attachedCount == 1)
 	{
-		const TileGroupItem& only = !primaries.isEmpty() ? primaries.first()
-			: (!mixers.isEmpty() ? mixers.first() : sides.first());
+		const TileGroupItem& only = !wides.isEmpty() ? wides.first()
+			: (!mixers.isEmpty() ? mixers.first() : panels.first());
 		result.placements.append({only.spec->id, QRect(0, 0, vpW, vpH)});
 		if (vpW < only.effectiveMin.width() || vpH < only.effectiveMin.height())
 		{
@@ -859,153 +1004,181 @@ WorkspaceTiler::TileResult WorkspaceTiler::computeLayout(const QSize& viewportSi
 	}
 
 	bool feasible = true;
-	const bool hasPrimaries = !primaries.isEmpty();
+	const bool hasWides = !wides.isEmpty();
 	const bool hasMixers = !mixers.isEmpty();
-	const bool hasSides = !sides.isEmpty();
+	const bool hasPanels = !panels.isEmpty();
 
-	// 1. Reserve right-hand side column for compact utility panels when wide editors are present.
+	// 1. Reserve right-hand side column for compact/square panels when wide editors or Mixer are open.
+	//    Width is bounded by both a sensible fraction (22-30%) and a 460 px cap so ultrawide
+	//    monitors give extra horizontal room to timeline editors instead of over-stretching panels.
 	QRect mainRegion(0, 0, vpW, vpH);
 	QRect sideRegion;
-	if (hasSides && (hasPrimaries || hasMixers))
+	if (hasPanels && (hasWides || hasMixers))
 	{
 		int minMainW = 0;
-		for (const auto& p : primaries) { minMainW = std::max(minMainW, p.effectiveMin.width()); }
+		for (const auto& w : wides) { minMainW = std::max(minMainW, w.effectiveMin.width()); }
 		for (const auto& m : mixers) { minMainW = std::max(minMainW, m.effectiveMin.width()); }
 
 		int minSideW = 0;
-		for (const auto& s : sides) { minSideW = std::max(minSideW, s.effectiveMin.width()); }
+		for (const auto& p : panels) { minSideW = std::max(minSideW, p.effectiveMin.width()); }
 
-		// Give primary/mixer area strong majority width (~72-78% depending on panel count).
-		const double sideWeight = std::clamp(0.24 + 0.02 * (sides.size() - 1), 0.22, 0.30);
-		QVector<int> widths;
-		if (!distributeAxis(vpW, {minMainW, minSideW}, {1.0 - sideWeight, sideWeight}, widths))
+		const double sideFraction = std::clamp(0.24 + 0.02 * (panels.size() - 1), 0.22, 0.30);
+		if (minMainW + minSideW > vpW)
 		{
+			QVector<int> widths;
+			distributeAxis(vpW, {minMainW, minSideW}, {1.0 - sideFraction, sideFraction}, widths);
+			mainRegion = QRect(0, 0, widths[0], vpH);
+			sideRegion = QRect(widths[0], 0, widths[1], vpH);
 			feasible = false;
-		}
-		mainRegion = QRect(0, 0, widths[0], vpH);
-		sideRegion = QRect(widths[0], 0, widths[1], vpH);
-	}
-	else if (hasSides)
-	{
-		// Only side panels are open: arrange them in a balanced grid/row.
-		if (sides.size() <= 2)
-		{
-			if (!stackHorizontally(mainRegion, sides, result.placements)) { feasible = false; }
 		}
 		else
 		{
-			const int split = (sides.size() + 1) / 2;
-			const QVector<TileGroupItem> left = sides.mid(0, split);
-			const QVector<TileGroupItem> right = sides.mid(split);
-			int minLeft = 0;
-			int minRight = 0;
-			for (const auto& i : left) { minLeft = std::max(minLeft, i.effectiveMin.width()); }
-			for (const auto& i : right) { minRight = std::max(minRight, i.effectiveMin.width()); }
-			QVector<int> widths;
-			if (!distributeAxis(vpW, {minLeft, minRight}, {1.0, 1.0}, widths)) { feasible = false; }
-			if (!stackVertically(QRect(0, 0, widths[0], vpH), left, result.placements)) { feasible = false; }
-			if (!stackVertically(QRect(widths[0], 0, widths[1], vpH), right, result.placements)) { feasible = false; }
+			const int targetSideW = std::max(minSideW, std::min(460, static_cast<int>(std::floor(vpW * sideFraction))));
+			const int sideW = std::min(targetSideW, vpW - minMainW);
+			const int mainW = vpW - sideW;
+			mainRegion = QRect(0, 0, mainW, vpH);
+			sideRegion = QRect(mainW, 0, sideW, vpH);
+		}
+	}
+	else if (hasPanels)
+	{
+		// Only square/compact panels are open: pick the grid column count that minimizes distortion.
+		if (!packPanelsIntoGrid(mainRegion, panels, 1, panels.size(), result.placements))
+		{
+			feasible = false;
 		}
 		result.feasible = feasible;
 		if (!feasible)
 		{
 			result.feedbackMessage = QStringLiteral(
-				"Not all %1 open windows fit at their minimum dimensions inside %2x%3 without shrinking below minimum.")
+				"Not all %1 open windows fit at their minimum sizes inside %2x%3 without shrinking below minimum.")
 				.arg(attachedCount).arg(vpW).arg(vpH);
+		}
+		else if (detachedCount > 0)
+		{
+			result.feedbackMessage = QStringLiteral(
+				"Tiled %1 attached window(s); %2 detached window(s) left in place.")
+				.arg(attachedCount).arg(detachedCount);
 		}
 		return result;
 	}
 
-	// 2. Partition mainRegion vertically into primary editor area (top) and Mixer strip (bottom).
-	QRect primaryRegion = mainRegion;
+	// 2. Partition mainRegion vertically into wide timeline editors (top) and compact Mixer strip (bottom).
+	QRect wideRegion = mainRegion;
 	QRect mixerRegion;
-	if (hasPrimaries && hasMixers)
+	if (hasWides && hasMixers)
 	{
-		// Primary area height min depends on how primaries stack (1 row vs 2 rows).
-		int minPrimaryH = 0;
-		if (primaries.size() <= 2)
+		int minWideH = 0;
+		if (wides.size() == 1)
 		{
-			for (const auto& p : primaries) { minPrimaryH = std::max(minPrimaryH, p.effectiveMin.height()); }
+			minWideH = wides[0].effectiveMin.height();
+		}
+		else if (wides.size() == 2)
+		{
+			const int sumMinW = wides[0].effectiveMin.width() + wides[1].effectiveMin.width();
+			const bool canSideBySide = (mainRegion.width() >= sumMinW)
+				&& (mainRegion.width() >= static_cast<int>(std::ceil(mainRegion.height() * 2.6)));
+			minWideH = canSideBySide
+				? std::max(wides[0].effectiveMin.height(), wides[1].effectiveMin.height())
+				: (wides[0].effectiveMin.height() + wides[1].effectiveMin.height());
 		}
 		else
 		{
-			const int topHalf = (primaries.size() + 1) / 2;
-			int topMin = 0;
-			int botMin = 0;
-			for (int i = 0; i < primaries.size(); ++i)
+			int botMinH = 0;
+			for (int i = 1; i < wides.size(); ++i)
 			{
-				if (i < topHalf) { topMin = std::max(topMin, primaries[i].effectiveMin.height()); }
-				else { botMin = std::max(botMin, primaries[i].effectiveMin.height()); }
+				botMinH = std::max(botMinH, wides[i].effectiveMin.height());
 			}
-			minPrimaryH = topMin + botMin;
+			minWideH = wides[0].effectiveMin.height() + botMinH;
 		}
 
 		int minMixerH = 0;
-		for (const auto& m : mixers) { minMixerH += m.effectiveMin.height(); }
+		for (const auto& m : mixers) { minMixerH = std::max(minMixerH, m.effectiveMin.height()); }
 
-		// Favor primary editors over the bottom Mixer strip (~60-66% depending on primary count).
-		const double primaryShare = (primaries.size() == 1) ? 0.58 : 0.66;
-		QVector<int> heights;
-		if (!distributeAxis(mainRegion.height(), {minPrimaryH, minMixerH}, {primaryShare, 1.0 - primaryShare}, heights))
+		if (minWideH + minMixerH > mainRegion.height())
 		{
+			QVector<int> heights;
+			distributeAxis(mainRegion.height(), {minWideH, minMixerH}, {0.72, 0.28}, heights);
+			wideRegion = QRect(mainRegion.x(), mainRegion.y(), mainRegion.width(), heights[0]);
+			mixerRegion = QRect(mainRegion.x(), mainRegion.y() + heights[0], mainRegion.width(), heights[1]);
 			feasible = false;
 		}
-		primaryRegion = QRect(mainRegion.x(), mainRegion.y(), mainRegion.width(), heights[0]);
-		mixerRegion = QRect(mainRegion.x(), mainRegion.y() + heights[0], mainRegion.width(), heights[1]);
+		else
+		{
+			// Cap Mixer height so wide timeline editors retain the majority of vertical space.
+			const int preferredMixerH = std::max(minMixerH, std::clamp(static_cast<int>(vpH * 0.30), 240, 320));
+			const double maxMixerFraction = (wides.size() == 1) ? 0.33 : 0.27;
+			const int cappedMixerH = std::min(preferredMixerH, static_cast<int>(std::floor(vpH * maxMixerFraction)));
+			const int targetMixerH = std::max(minMixerH, cappedMixerH);
+			const int mixerH = std::min(targetMixerH, mainRegion.height() - minWideH);
+			const int wideH = mainRegion.height() - mixerH;
+			wideRegion = QRect(mainRegion.x(), mainRegion.y(), mainRegion.width(), wideH);
+			mixerRegion = QRect(mainRegion.x(), mainRegion.y() + wideH, mainRegion.width(), mixerH);
+		}
 	}
 	else if (hasMixers)
 	{
 		mixerRegion = mainRegion;
 	}
 
-	// 3. Place primary editors inside primaryRegion.
-	if (hasPrimaries)
+	// 3. Place wide timeline editors inside wideRegion.
+	if (hasWides)
 	{
-		if (primaries.size() == 1)
+		if (wides.size() == 1)
 		{
-			const auto& p = primaries.first();
-			result.placements.append({p.spec->id, primaryRegion});
-			if (primaryRegion.width() < p.effectiveMin.width() || primaryRegion.height() < p.effectiveMin.height())
+			const auto& w = wides.first();
+			result.placements.append({w.spec->id, wideRegion});
+			if (wideRegion.width() < w.effectiveMin.width() || wideRegion.height() < w.effectiveMin.height())
 			{
 				feasible = false;
 			}
 		}
-		else if (primaries.size() == 2)
+		else if (wides.size() == 2)
 		{
-			// Stack top-to-bottom on narrow viewports, or side-by-side when wide enough for wide editors.
-			const int sumMinW = primaries[0].effectiveMin.width() + primaries[1].effectiveMin.width();
-			if (primaryRegion.width() >= sumMinW && primaryRegion.width() >= primaryRegion.height() * 1.45)
+			// Stack vertically by default so both preserve full timeline width; only split
+			// side-by-side when the available region is ultrawide (>= 2.6:1) and meets min widths.
+			const int sumMinW = wides[0].effectiveMin.width() + wides[1].effectiveMin.width();
+			if (wideRegion.width() >= sumMinW && wideRegion.width() >= wideRegion.height() * 2.6)
 			{
-				if (!stackHorizontally(primaryRegion, primaries, result.placements)) { feasible = false; }
+				if (!stackHorizontally(wideRegion, wides, result.placements)) { feasible = false; }
 			}
 			else
 			{
-				if (!stackVertically(primaryRegion, primaries, result.placements)) { feasible = false; }
+				if (!stackVertically(wideRegion, wides, result.placements)) { feasible = false; }
 			}
 		}
 		else
 		{
-			// Highest-priority editor gets a full-width top band; remaining editors share bottom band.
-			const QVector<TileGroupItem> topRow = {primaries[0]};
-			const QVector<TileGroupItem> bottomRow = primaries.mid(1);
+			// Highest-priority editor gets a full-width top band; remaining share bottom band.
+			const QVector<TileGroupItem> topRow = {wides[0]};
+			const QVector<TileGroupItem> bottomRow = wides.mid(1);
 			int botMinH = 0;
-			for (const auto& p : bottomRow) { botMinH = std::max(botMinH, p.effectiveMin.height()); }
+			for (const auto& w : bottomRow) { botMinH = std::max(botMinH, w.effectiveMin.height()); }
 			QVector<int> rowHeights;
-			if (!distributeAxis(primaryRegion.height(),
-					{primaries[0].effectiveMin.height(), botMinH},
-					{1.15, 0.95},
+			if (!distributeAxis(wideRegion.height(),
+					{wides[0].effectiveMin.height(), botMinH},
+					{wides[0].weight, 1.0},
 					rowHeights))
 			{
 				feasible = false;
 			}
-			const QRect topRect(primaryRegion.x(), primaryRegion.y(), primaryRegion.width(), rowHeights[0]);
-			const QRect botRect(primaryRegion.x(), primaryRegion.y() + rowHeights[0], primaryRegion.width(), rowHeights[1]);
+			const QRect topRect(wideRegion.x(), wideRegion.y(), wideRegion.width(), rowHeights[0]);
+			const QRect botRect(wideRegion.x(), wideRegion.y() + rowHeights[0], wideRegion.width(), rowHeights[1]);
 			if (!stackHorizontally(topRect, topRow, result.placements)) { feasible = false; }
-			if (!stackHorizontally(botRect, bottomRow, result.placements)) { feasible = false; }
+
+			QVector<TilePlacement> horizCand;
+			QVector<TilePlacement> vertCand;
+			const bool horizOk = stackHorizontally(botRect, bottomRow, horizCand);
+			const bool vertOk = stackVertically(botRect, bottomRow, vertCand);
+			const double horizScore = computeTotalDistortion(bottomRow, horizCand);
+			const double vertScore = computeTotalDistortion(bottomRow, vertCand);
+			const bool pickHoriz = (horizOk && !vertOk) || (horizOk == vertOk && horizScore <= vertScore);
+			result.placements.append(pickHoriz ? horizCand : vertCand);
+			if (!(pickHoriz ? horizOk : vertOk)) { feasible = false; }
 		}
 	}
 
-	// 4. Place mixer(s) across the wide bottom console strip.
+	// 4. Place mixer(s) across the bottom console strip.
 	if (hasMixers)
 	{
 		if (!stackHorizontally(mixerRegion, mixers, result.placements))
@@ -1014,16 +1187,17 @@ WorkspaceTiler::TileResult WorkspaceTiler::computeLayout(const QSize& viewportSi
 		}
 	}
 
-	// 5. Pack utility side panels cleanly inside the right column.
-	if (hasSides)
+	// 5. Pack square/compact panels inside the right-hand column (1 or 2 columns minimizing distortion).
+	if (hasPanels)
 	{
-		if (!stackVertically(sideRegion, sides, result.placements))
+		const int maxSideCols = (panels.size() >= 3) ? 2 : 1;
+		if (!packPanelsIntoGrid(sideRegion, panels, 1, maxSideCols, result.placements))
 		{
 			feasible = false;
 		}
 	}
 
-	// Verify final non-overlap and minimum-size compliance across all placed rectangles.
+	// Verify final non-overlap across all placed rectangles.
 	for (int i = 0; i < result.placements.size(); ++i)
 	{
 		const auto& pa = result.placements[i];
@@ -1051,6 +1225,68 @@ WorkspaceTiler::TileResult WorkspaceTiler::computeLayout(const QSize& viewportSi
 	}
 
 	return result;
+}
+
+QRect WorkspaceTiler::snapResizeRect(
+	const QRect& proposedRect,
+	const QSize& viewportSize,
+	const QVector<QRect>& siblingRects,
+	const QSize& minSize,
+	const QSize& maxSize,
+	const ResizeSnapOptions& options)
+{
+	const int threshold = std::max(0, options.snapThresholdPx);
+	if (threshold == 0 || (!options.snapLeft && !options.snapRight && !options.snapTop && !options.snapBottom))
+	{
+		return proposedRect;
+	}
+
+	QVector<int> xTargets;
+	QVector<int> yTargets;
+	xTargets.reserve(2 + siblingRects.size() * 2);
+	yTargets.reserve(2 + siblingRects.size() * 2);
+
+	xTargets.append(0);
+	xTargets.append(std::max(0, viewportSize.width()));
+	yTargets.append(0);
+	yTargets.append(std::max(0, viewportSize.height()));
+
+	for (const QRect& sib : siblingRects)
+	{
+		xTargets.append(sib.x());
+		xTargets.append(sib.x() + sib.width());
+		yTargets.append(sib.y());
+		yTargets.append(sib.y() + sib.height());
+	}
+
+	const int minW = std::max(1, minSize.width());
+	const int minH = std::max(1, minSize.height());
+	const int maxW = maxSize.width() > 0 ? std::max(minW, maxSize.width()) : std::numeric_limits<int>::max();
+	const int maxH = maxSize.height() > 0 ? std::max(minH, maxSize.height()) : std::numeric_limits<int>::max();
+
+	int left = proposedRect.x();
+	int right = proposedRect.x() + proposedRect.width();
+	int top = proposedRect.y();
+	int bottom = proposedRect.y() + proposedRect.height();
+
+	if (options.snapLeft)
+	{
+		left = snapEdgeToTargets(left, right, true, xTargets, threshold, minW, maxW);
+	}
+	if (options.snapRight)
+	{
+		right = snapEdgeToTargets(right, left, false, xTargets, threshold, minW, maxW);
+	}
+	if (options.snapTop)
+	{
+		top = snapEdgeToTargets(top, bottom, true, yTargets, threshold, minH, maxH);
+	}
+	if (options.snapBottom)
+	{
+		bottom = snapEdgeToTargets(bottom, top, false, yTargets, threshold, minH, maxH);
+	}
+
+	return QRect(left, top, right - left, bottom - top);
 }
 
 } // namespace mxm

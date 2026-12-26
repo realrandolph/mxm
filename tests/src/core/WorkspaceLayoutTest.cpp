@@ -411,6 +411,172 @@ private slots:
 		QVERIFY(resolved.width() >= 200);
 		QVERIFY(resolved.height() >= 140);
 	}
+
+	void testTilerMixerCapAndUltrawideSideCap()
+	{
+		auto spec = [](const char* id, WorkspaceWindowRole role, QSize minSize) {
+			WorkspaceTiler::TileWindowSpec s;
+			s.id = QLatin1String(id);
+			s.role = role;
+			s.minSize = minSize;
+			s.frameOverhead = QSize(6, 28);
+			return s;
+		};
+
+		const QSize vp(1920, 1080);
+
+		// SongEditor + Mixer: Mixer height <= 35% of viewport; SongEditor is larger and wide.
+		{
+			const auto res = WorkspaceTiler::computeLayout(vp, {
+				spec("songeditor", WorkspaceWindowRole::SongEditor, QSize(360, 180)),
+				spec("mixer", WorkspaceWindowRole::Mixer, QSize(340, 180)),
+			});
+			QVERIFY(res.feasible);
+			const auto* song = res.findPlacement(QStringLiteral("songeditor"));
+			const auto* mixer = res.findPlacement(QStringLiteral("mixer"));
+			QVERIFY(song != nullptr);
+			QVERIFY(mixer != nullptr);
+			QVERIFY2(mixer->geometry.height() <= vp.height() * 0.35,
+				qPrintable(QStringLiteral("Mixer height %1 exceeds 35% of %2").arg(mixer->geometry.height()).arg(vp.height())));
+			QVERIFY(rectArea(song->geometry) > rectArea(mixer->geometry));
+			QVERIFY(static_cast<double>(song->geometry.width()) / song->geometry.height() >= 1.8);
+		}
+
+		// SongEditor + PianoRoll + Mixer: Mixer height <= 30% of viewport; wide editors stacked full width.
+		{
+			const auto res = WorkspaceTiler::computeLayout(vp, {
+				spec("songeditor", WorkspaceWindowRole::SongEditor, QSize(360, 180)),
+				spec("pianoroll", WorkspaceWindowRole::PianoRoll, QSize(360, 200)),
+				spec("mixer", WorkspaceWindowRole::Mixer, QSize(340, 180)),
+			});
+			QVERIFY(res.feasible);
+			const auto* song = res.findPlacement(QStringLiteral("songeditor"));
+			const auto* piano = res.findPlacement(QStringLiteral("pianoroll"));
+			const auto* mixer = res.findPlacement(QStringLiteral("mixer"));
+			QVERIFY(song != nullptr);
+			QVERIFY(piano != nullptr);
+			QVERIFY(mixer != nullptr);
+			QVERIFY2(mixer->geometry.height() <= vp.height() * 0.30,
+				qPrintable(QStringLiteral("Mixer height %1 exceeds 30% of %2").arg(mixer->geometry.height()).arg(vp.height())));
+			QCOMPARE(song->geometry.width(), vp.width());
+			QCOMPARE(piano->geometry.width(), vp.width());
+			QVERIFY(rectArea(song->geometry) > rectArea(mixer->geometry));
+			QVERIFY(rectArea(piano->geometry) > rectArea(mixer->geometry));
+		}
+
+		// Ultrawide viewport caps side panel width at 460 px so wide editors get the extra space.
+		{
+			const QSize ultrawide(3440, 1440);
+			const auto res = WorkspaceTiler::computeLayout(ultrawide, {
+				spec("songeditor", WorkspaceWindowRole::SongEditor, QSize(360, 180)),
+				spec("controllerrack", WorkspaceWindowRole::ControllerRack, QSize(220, 140)),
+				spec("projectnotes", WorkspaceWindowRole::ProjectNotes, QSize(220, 140)),
+			});
+			QVERIFY(res.feasible);
+			QVERIFY(!hasAnyOverlap(res.placements));
+			const auto* song = res.findPlacement(QStringLiteral("songeditor"));
+			const auto* ctrl = res.findPlacement(QStringLiteral("controllerrack"));
+			const auto* notes = res.findPlacement(QStringLiteral("projectnotes"));
+			QVERIFY(song != nullptr);
+			QVERIFY(ctrl != nullptr);
+			QVERIFY(notes != nullptr);
+			QVERIFY2(ctrl->geometry.width() <= 460,
+				qPrintable(QStringLiteral("Side panel width %1 exceeded 460px cap").arg(ctrl->geometry.width())));
+			QVERIFY(notes->geometry.width() <= 460);
+			QCOMPARE(song->geometry.width(), ultrawide.width() - ctrl->geometry.width());
+		}
+	}
+
+	void testSnapResizeRect()
+	{
+		const QSize vp(1200, 800);
+		const QVector<QRect> siblings = {
+			QRect(500, 100, 300, 400),
+		};
+		const QSize minSize(200, 150);
+		const QSize maxSize(1200, 800);
+
+		// Snap right edge flush to sibling's left edge (500).
+		{
+			WorkspaceTiler::ResizeSnapOptions opts;
+			opts.snapThresholdPx = 12;
+			opts.snapRight = true;
+			const QRect snapped = WorkspaceTiler::snapResizeRect(
+				QRect(100, 100, 392, 300), vp, siblings, minSize, maxSize, opts);
+			QCOMPARE(snapped.x(), 100);
+			QCOMPARE(snapped.x() + snapped.width(), 500);
+			QCOMPARE(snapped.y(), 100);
+			QCOMPARE(snapped.height(), 300);
+		}
+
+		// Snap left edge flush to sibling's right edge (800).
+		{
+			WorkspaceTiler::ResizeSnapOptions opts;
+			opts.snapThresholdPx = 12;
+			opts.snapLeft = true;
+			const QRect snapped = WorkspaceTiler::snapResizeRect(
+				QRect(808, 120, 300, 260), vp, siblings, minSize, maxSize, opts);
+			QCOMPARE(snapped.x(), 800);
+			QCOMPARE(snapped.x() + snapped.width(), 1108);
+		}
+
+		// Snap to parent viewport boundaries (0, width, height).
+		{
+			WorkspaceTiler::ResizeSnapOptions opts;
+			opts.snapThresholdPx = 12;
+			opts.snapLeft = true;
+			opts.snapTop = true;
+			const QRect tl = WorkspaceTiler::snapResizeRect(
+				QRect(7, 9, 300, 250), vp, {}, minSize, maxSize, opts);
+			QCOMPARE(tl.x(), 0);
+			QCOMPARE(tl.y(), 0);
+			QCOMPARE(tl.x() + tl.width(), 307);
+			QCOMPARE(tl.y() + tl.height(), 259);
+
+			opts.snapLeft = false;
+			opts.snapTop = false;
+			opts.snapRight = true;
+			opts.snapBottom = true;
+			const QRect br = WorkspaceTiler::snapResizeRect(
+				QRect(800, 500, 393, 291), vp, {}, minSize, maxSize, opts);
+			QCOMPARE(br.x() + br.width(), 1200);
+			QCOMPARE(br.y() + br.height(), 800);
+		}
+
+		// Corner snap to sibling edges (both X and Y).
+		{
+			WorkspaceTiler::ResizeSnapOptions opts;
+			opts.snapThresholdPx = 12;
+			opts.snapRight = true;
+			opts.snapBottom = true;
+			const QRect corner = WorkspaceTiler::snapResizeRect(
+				QRect(100, 100, 394, 393), vp, siblings, minSize, maxSize, opts);
+			QCOMPARE(corner.x() + corner.width(), 500);
+			QCOMPARE(corner.y() + corner.height(), 500);
+		}
+
+		// Respect snapThresholdPx (outside threshold => unchanged).
+		{
+			WorkspaceTiler::ResizeSnapOptions opts;
+			opts.snapThresholdPx = 12;
+			opts.snapRight = true;
+			const QRect proposed(100, 100, 380, 300); // right = 480, distance to 500 = 20 > 12
+			const QRect snapped = WorkspaceTiler::snapResizeRect(
+				proposed, vp, siblings, minSize, maxSize, opts);
+			QCOMPARE(snapped, proposed);
+		}
+
+		// Never violate minSize (candidate snap would shrink width below 200).
+		{
+			WorkspaceTiler::ResizeSnapOptions opts;
+			opts.snapThresholdPx = 12;
+			opts.snapRight = true;
+			const QRect proposed(310, 100, 200, 300); // right = 510, sibling left = 500 -> would yield width 190 < 200
+			const QRect snapped = WorkspaceTiler::snapResizeRect(
+				proposed, vp, siblings, minSize, maxSize, opts);
+			QCOMPARE(snapped, proposed);
+		}
+	}
 };
 
 QTEST_MAIN(WorkspaceLayoutTest)

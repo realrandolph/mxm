@@ -186,10 +186,30 @@ public:
 		const TilePlacement* findPlacement(const QString& id) const;
 	};
 
+	struct ResizeSnapOptions
+	{
+		int snapThresholdPx = 12;
+		bool snapLeft = false;
+		bool snapRight = false;
+		bool snapTop = false;
+		bool snapBottom = false;
+	};
+
 	//! Computes a deterministic, non-overlapping (when feasible) layout for the
 	//! given currently open windows inside viewportSize.
 	static TileResult computeLayout(const QSize& viewportSize,
 		const QVector<TileWindowSpec>& openWindows);
+
+	//! Snaps actively dragged edge(s) of proposedRect to parent viewport edges
+	//! and sibling window edges (flush adjacency and edge alignment) within
+	//! snapThresholdPx, keeping opposite edges anchored and honoring minSize/maxSize.
+	static QRect snapResizeRect(
+		const QRect& proposedRect,
+		const QSize& viewportSize,
+		const QVector<QRect>& siblingRects,
+		const QSize& minSize,
+		const QSize& maxSize,
+		const ResizeSnapOptions& options);
 };
 
 } // namespace mxm

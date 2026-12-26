@@ -370,20 +370,26 @@ SongEditor::SongEditor( Song * song ) :
 	mainWindow->addWidgetToToolBar(telemetryBay);
 	mainWindow->addSpacingToToolBar(8);
 
-	auto* restoreLayoutBtn = new WorkspaceLayoutButton(WorkspaceLayoutButton::Mode::RestorePreset, tb);
+	auto* layoutButtonsBay = new QWidget(tb);
+	auto* layoutButtonsLayout = new QHBoxLayout(layoutButtonsBay);
+	layoutButtonsLayout->setContentsMargins(0, 0, 0, 0);
+	layoutButtonsLayout->setSpacing(4);
+
+	auto* restoreLayoutBtn = new WorkspaceLayoutButton(WorkspaceLayoutButton::Mode::RestorePreset, layoutButtonsBay);
 	connect(restoreLayoutBtn, &QAbstractButton::clicked,
 		mainWindow, [mainWindow]() {
 			if (auto* ctrl = mainWindow->layoutController()) { ctrl->restorePreferredPreset(); }
 		});
-	mainWindow->addWidgetToToolBar(restoreLayoutBtn);
-	mainWindow->addSpacingToToolBar(4);
+	layoutButtonsLayout->addWidget(restoreLayoutBtn);
 
-	auto* tileWindowsBtn = new WorkspaceLayoutButton(WorkspaceLayoutButton::Mode::TileOpen, tb);
+	auto* tileWindowsBtn = new WorkspaceLayoutButton(WorkspaceLayoutButton::Mode::TileOpen, layoutButtonsBay);
 	connect(tileWindowsBtn, &QAbstractButton::clicked,
 		mainWindow, [mainWindow]() {
 			if (auto* ctrl = mainWindow->layoutController()) { ctrl->tileOpenWindows(); }
 		});
-	mainWindow->addWidgetToToolBar(tileWindowsBtn);
+	layoutButtonsLayout->addWidget(tileWindowsBtn);
+
+	mainWindow->addWidgetToToolBar(layoutButtonsBay);
 
 	static_cast<QVBoxLayout *>( layout() )->insertWidget( 0, m_timeLine );
 

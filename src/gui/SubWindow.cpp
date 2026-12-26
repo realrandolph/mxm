@@ -36,6 +36,7 @@
 #include <QLayout>
 #include <QMdiArea>
 #include <QMetaMethod>
+#include <QMouseEvent>
 #include <QMoveEvent>
 #include <QPainter>
 #include <QPushButton>
@@ -45,6 +46,7 @@
 
 #include "ConfigManager.h"
 #include "UiTheme.h"
+#include "WorkspaceLayout.h"
 #include "embed.h"
 
 namespace mxm::gui
@@ -213,6 +215,77 @@ void SubWindow::showEvent(QShowEvent* e)
 	{
 		widget()->setWindowState((widget()->windowState() & ~Qt::WindowMinimized) | Qt::WindowActive);
 	}
+}
+
+void SubWindow::mousePressEvent(QMouseEvent* event)
+{
+	m_resizeSnapLeft = false;
+	m_resizeSnapRight = false;
+	m_resizeSnapTop = false;
+	m_resizeSnapBottom = false;
+
+	if (event->button() == Qt::LeftButton && !isDetached() && isNormalWindowState())
+	{
+		const int margin = std::max(8, frameWidth() + 4);
+		const QPoint p = event->pos();
+		m_resizeSnapLeft = (p.x() <= margin);
+		m_resizeSnapRight = (p.x() >= width() - margin);
+		m_resizeSnapTop = (p.y() <= margin);
+		m_resizeSnapBottom = (p.y() >= height() - margin);
+	}
+
+	QMdiSubWindow::mousePressEvent(event);
+}
+
+void SubWindow::mouseMoveEvent(QMouseEvent* event)
+{
+	QMdiSubWindow::mouseMoveEvent(event);
+
+	const bool anyEdge = m_resizeSnapLeft || m_resizeSnapRight || m_resizeSnapTop || m_resizeSnapBottom;
+	if (!m_applyingSnap && anyEdge && !isDetached() && !isMaximized()
+		&& !(event->modifiers() & Qt::AltModifier)
+		&& mdiArea() && mdiArea()->viewport())
+	{
+		QVector<QRect> siblings;
+		for (QMdiSubWindow* other : mdiArea()->subWindowList())
+		{
+			if (other == this || !other->isVisible()) { continue; }
+			if (auto* sub = qobject_cast<SubWindow*>(other); sub && sub->isDetached()) { continue; }
+			siblings.append(other->geometry());
+		}
+
+		WorkspaceTiler::ResizeSnapOptions opts;
+		opts.snapThresholdPx = 12;
+		opts.snapLeft = m_resizeSnapLeft;
+		opts.snapRight = m_resizeSnapRight;
+		opts.snapTop = m_resizeSnapTop;
+		opts.snapBottom = m_resizeSnapBottom;
+
+		const QRect proposed = geometry();
+		const QRect snapped = WorkspaceTiler::snapResizeRect(
+			proposed,
+			mdiArea()->viewport()->size(),
+			siblings,
+			minimumSize(),
+			maximumSize(),
+			opts);
+
+		if (snapped != proposed)
+		{
+			m_applyingSnap = true;
+			setGeometry(snapped);
+			m_applyingSnap = false;
+		}
+	}
+}
+
+void SubWindow::mouseReleaseEvent(QMouseEvent* event)
+{
+	m_resizeSnapLeft = false;
+	m_resizeSnapRight = false;
+	m_resizeSnapTop = false;
+	m_resizeSnapBottom = false;
+	QMdiSubWindow::mouseReleaseEvent(event);
 }
 
 
