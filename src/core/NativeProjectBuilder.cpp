@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 
 #include <QDomDocument>
 #include <QDomElement>
@@ -370,7 +371,11 @@ NativeProjectBuilder::EffectSpec NativeProjectBuilder::makeCompressorEffect(
 	float makeupGainDb,
 	float wetMix,
 	bool enabled,
-	bool limiterMode)
+	bool limiterMode,
+	bool autoMakeup,
+	float autoRelease,
+	int peakMode,
+	float lookaheadMs)
 {
 	EffectSpec spec;
 	spec.plugin.hostDescriptorName = QStringLiteral("compressor");
@@ -383,6 +388,12 @@ NativeProjectBuilder::EffectSpec NativeProjectBuilder::makeCompressorEffect(
 	spec.plugin.params.insert(QStringLiteral("knee"), formatFloat(std::clamp(kneeDb, 0.0f, 96.0f)));
 	spec.plugin.params.insert(QStringLiteral("outGain"), formatFloat(std::clamp(makeupGainDb, -60.0f, 30.0f)));
 	spec.plugin.params.insert(QStringLiteral("limiter"), limiterMode ? QStringLiteral("1") : QStringLiteral("0"));
+	spec.plugin.params.insert(QStringLiteral("autoMakeup"), autoMakeup ? QStringLiteral("1") : QStringLiteral("0"));
+	spec.plugin.params.insert(QStringLiteral("autoRelease"), formatFloat(std::clamp(autoRelease, 0.0f, 100.0f)));
+	spec.plugin.params.insert(QStringLiteral("peakmode"), QString::number(std::clamp(peakMode, 0, 1)));
+	const float clampedLookahead = std::clamp(lookaheadMs, 0.0f, 20.0f);
+	spec.plugin.params.insert(QStringLiteral("lookahead"), clampedLookahead > 0.0f ? QStringLiteral("1") : QStringLiteral("0"));
+	spec.plugin.params.insert(QStringLiteral("lookaheadLength"), formatFloat(clampedLookahead));
 	spec.plugin.params.insert(QStringLiteral("mix"), formatFloat(std::clamp(wetMix * 100.0f, 0.0f, 100.0f)));
 	spec.enabled = enabled;
 	spec.wet = 1.0f; // Mix handled inside CompressorControls::mix
@@ -416,7 +427,11 @@ NativeProjectBuilder::EffectSpec NativeProjectBuilder::makeEqEffect(
 		const float freq = std::clamp(std::isfinite(band.freqHz) ? band.freqHz : 1000.0f, 20.0f, 20000.0f);
 		const float gain = std::clamp(std::isfinite(band.gainDb) ? band.gainDb : 0.0f, -18.0f, 18.0f);
 		const float q = std::clamp(std::isfinite(band.q) ? band.q : 0.707f, 0.05f, 10.0f);
-		const float bwOct = std::clamp(1.0f / std::max(0.25f, q), 0.1f, 4.0f);
+		// EqPeakFilter (plugins/Eq/EqFilter.h) uses RBJ bandwidth in octaves:
+		// alpha = sin(w0) * sinh((ln(2)/2) * bw * w0 / sin(w0)), so bw = (2/ln(2)) * asinh(1/(2*Q)).
+		const float bwOct = std::clamp(
+			(2.0f / std::numbers::ln2_v<float>) * std::asinh(1.0f / (2.0f * q)),
+			0.1f, 4.0f);
 
 		auto assignPeak = [&]() {
 			if (peakIndex >= 4)
@@ -436,11 +451,14 @@ NativeProjectBuilder::EffectSpec NativeProjectBuilder::makeEqEffect(
 			case EqBandSpec::Type::HighPass:
 				if (!hpUsed)
 				{
+					const int hpSlope = (band.slopeDbPerOct >= 48) ? 2 : ((band.slopeDbPerOct >= 24) ? 1 : 0);
 					spec.plugin.params.insert(QStringLiteral("HPactive"), QStringLiteral("1"));
 					spec.plugin.params.insert(QStringLiteral("HPfreq"), formatFloat(freq));
 					spec.plugin.params.insert(QStringLiteral("HPres"), formatFloat(std::clamp(q, 0.003f, 10.0f)));
-					spec.plugin.params.insert(QStringLiteral("HP12"), QStringLiteral("1"));
-					spec.plugin.params.insert(QStringLiteral("HP"), QStringLiteral("0"));
+					spec.plugin.params.insert(QStringLiteral("HP12"), hpSlope == 0 ? QStringLiteral("1") : QStringLiteral("0"));
+					spec.plugin.params.insert(QStringLiteral("HP24"), hpSlope == 1 ? QStringLiteral("1") : QStringLiteral("0"));
+					spec.plugin.params.insert(QStringLiteral("HP48"), hpSlope == 2 ? QStringLiteral("1") : QStringLiteral("0"));
+					spec.plugin.params.insert(QStringLiteral("HP"), QString::number(hpSlope));
 					hpUsed = true;
 				}
 				break;
@@ -478,11 +496,14 @@ NativeProjectBuilder::EffectSpec NativeProjectBuilder::makeEqEffect(
 			case EqBandSpec::Type::LowPass:
 				if (!lpUsed)
 				{
+					const int lpSlope = (band.slopeDbPerOct >= 48) ? 2 : ((band.slopeDbPerOct >= 24) ? 1 : 0);
 					spec.plugin.params.insert(QStringLiteral("LPactive"), QStringLiteral("1"));
 					spec.plugin.params.insert(QStringLiteral("LPfreq"), formatFloat(freq));
 					spec.plugin.params.insert(QStringLiteral("LPres"), formatFloat(std::clamp(q, 0.003f, 10.0f)));
-					spec.plugin.params.insert(QStringLiteral("LP12"), QStringLiteral("1"));
-					spec.plugin.params.insert(QStringLiteral("LP"), QStringLiteral("0"));
+					spec.plugin.params.insert(QStringLiteral("LP12"), lpSlope == 0 ? QStringLiteral("1") : QStringLiteral("0"));
+					spec.plugin.params.insert(QStringLiteral("LP24"), lpSlope == 1 ? QStringLiteral("1") : QStringLiteral("0"));
+					spec.plugin.params.insert(QStringLiteral("LP48"), lpSlope == 2 ? QStringLiteral("1") : QStringLiteral("0"));
+					spec.plugin.params.insert(QStringLiteral("LP"), QString::number(lpSlope));
 					lpUsed = true;
 				}
 				break;
@@ -550,8 +571,11 @@ NativeProjectBuilder::EffectSpec NativeProjectBuilder::makeFlangerEffect(
 	spec.plugin.controlElementName = QStringLiteral("Flanger");
 	spec.plugin.format = PluginFormat::Native;
 	const float delaySec = std::clamp(delayMs / 1000.0f, 0.0001f, 0.05f);
+	// Note: FlangerEffect.cpp computes LFO frequency as (1.0 / LfoFrequency), so
+	// LfoFrequency stores the LFO period in seconds rather than Hz.
+	const float lfoPeriodSec = std::clamp(1.0f / std::max(0.01f, lfoFreqHz), 0.01f, 60.0f);
 	spec.plugin.params.insert(QStringLiteral("DelayTimeSamples"), formatFloat(delaySec));
-	spec.plugin.params.insert(QStringLiteral("LfoFrequency"), formatFloat(std::clamp(lfoFreqHz, 0.01f, 60.0f)));
+	spec.plugin.params.insert(QStringLiteral("LfoFrequency"), formatFloat(lfoPeriodSec));
 	spec.plugin.params.insert(QStringLiteral("LfoAmount"), formatFloat(std::clamp(lfoAmountSeconds, 0.0f, 0.0025f)));
 	spec.plugin.params.insert(QStringLiteral("LfoPhase"), QStringLiteral("90"));
 	spec.plugin.params.insert(QStringLiteral("Feedback"), formatFloat(std::clamp(feedback, -1.0f, 1.0f)));
@@ -659,20 +683,50 @@ NativeProjectBuilder::EffectSpec NativeProjectBuilder::makeFrequencyShifterEffec
 }
 
 NativeProjectBuilder::EffectSpec NativeProjectBuilder::makeMultibandCompressorEffect(
-	float depthNormalized,
-	float timeNormalized,
-	float outGainDb,
-	bool enabled)
+	const MultibandCompressorSpec& mb)
 {
 	EffectSpec spec;
 	spec.plugin.hostDescriptorName = QStringLiteral("lomm");
 	spec.plugin.controlElementName = QStringLiteral("LOMMControls");
 	spec.plugin.format = PluginFormat::Native;
-	spec.plugin.params.insert(QStringLiteral("depth"), formatFloat(std::clamp(depthNormalized, 0.0f, 1.0f)));
-	spec.plugin.params.insert(QStringLiteral("time"), formatFloat(std::clamp(timeNormalized, 0.0f, 10.0f)));
-	spec.plugin.params.insert(QStringLiteral("outVol"), formatFloat(std::clamp(outGainDb, -48.0f, 48.0f)));
-	spec.plugin.params.insert(QStringLiteral("mix"), QStringLiteral("1"));
-	spec.enabled = enabled;
+	spec.plugin.params.insert(QStringLiteral("depth"), formatFloat(std::clamp(mb.depth, 0.0f, 1.0f)));
+	spec.plugin.params.insert(QStringLiteral("time"), formatFloat(std::clamp(mb.time, 0.0f, 10.0f)));
+	spec.plugin.params.insert(QStringLiteral("inVol"), formatFloat(std::clamp(mb.inVol, -48.0f, 48.0f)));
+	spec.plugin.params.insert(QStringLiteral("outVol"), formatFloat(std::clamp(mb.outVol, -48.0f, 48.0f)));
+	spec.plugin.params.insert(QStringLiteral("split1"), formatFloat(std::clamp(mb.split1, 20.0f, 20000.0f)));
+	spec.plugin.params.insert(QStringLiteral("split2"), formatFloat(std::clamp(mb.split2, 20.0f, 20000.0f)));
+	spec.plugin.params.insert(QStringLiteral("split1Enabled"), mb.split1Enabled ? QStringLiteral("1") : QStringLiteral("0"));
+	spec.plugin.params.insert(QStringLiteral("split2Enabled"), mb.split2Enabled ? QStringLiteral("1") : QStringLiteral("0"));
+	spec.plugin.params.insert(QStringLiteral("band1Enabled"), mb.band1Enabled ? QStringLiteral("1") : QStringLiteral("0"));
+	spec.plugin.params.insert(QStringLiteral("band2Enabled"), mb.band2Enabled ? QStringLiteral("1") : QStringLiteral("0"));
+	spec.plugin.params.insert(QStringLiteral("band3Enabled"), mb.band3Enabled ? QStringLiteral("1") : QStringLiteral("0"));
+	spec.plugin.params.insert(QStringLiteral("inHigh"), formatFloat(std::clamp(mb.inHigh, -48.0f, 48.0f)));
+	spec.plugin.params.insert(QStringLiteral("inMid"), formatFloat(std::clamp(mb.inMid, -48.0f, 48.0f)));
+	spec.plugin.params.insert(QStringLiteral("inLow"), formatFloat(std::clamp(mb.inLow, -48.0f, 48.0f)));
+	spec.plugin.params.insert(QStringLiteral("outHigh"), formatFloat(std::clamp(mb.outHigh, -48.0f, 48.0f)));
+	spec.plugin.params.insert(QStringLiteral("outMid"), formatFloat(std::clamp(mb.outMid, -48.0f, 48.0f)));
+	spec.plugin.params.insert(QStringLiteral("outLow"), formatFloat(std::clamp(mb.outLow, -48.0f, 48.0f)));
+	spec.plugin.params.insert(QStringLiteral("aThreshH"), formatFloat(std::clamp(mb.aThreshH, -96.0f, 0.0f)));
+	spec.plugin.params.insert(QStringLiteral("aThreshM"), formatFloat(std::clamp(mb.aThreshM, -96.0f, 0.0f)));
+	spec.plugin.params.insert(QStringLiteral("aThreshL"), formatFloat(std::clamp(mb.aThreshL, -96.0f, 0.0f)));
+	spec.plugin.params.insert(QStringLiteral("aRatioH"), formatFloat(std::clamp(mb.aRatioH, 1.0f, 99.99f)));
+	spec.plugin.params.insert(QStringLiteral("aRatioM"), formatFloat(std::clamp(mb.aRatioM, 1.0f, 99.99f)));
+	spec.plugin.params.insert(QStringLiteral("aRatioL"), formatFloat(std::clamp(mb.aRatioL, 1.0f, 99.99f)));
+	spec.plugin.params.insert(QStringLiteral("bThreshH"), formatFloat(std::clamp(mb.bThreshH, -96.0f, 0.0f)));
+	spec.plugin.params.insert(QStringLiteral("bThreshM"), formatFloat(std::clamp(mb.bThreshM, -96.0f, 0.0f)));
+	spec.plugin.params.insert(QStringLiteral("bThreshL"), formatFloat(std::clamp(mb.bThreshL, -96.0f, 0.0f)));
+	spec.plugin.params.insert(QStringLiteral("bRatioH"), formatFloat(std::clamp(mb.bRatioH, 1.0f, 99.99f)));
+	spec.plugin.params.insert(QStringLiteral("bRatioM"), formatFloat(std::clamp(mb.bRatioM, 1.0f, 99.99f)));
+	spec.plugin.params.insert(QStringLiteral("bRatioL"), formatFloat(std::clamp(mb.bRatioL, 1.0f, 99.99f)));
+	spec.plugin.params.insert(QStringLiteral("atkH"), formatFloat(std::clamp(mb.atkH, 0.0f, 1000.0f)));
+	spec.plugin.params.insert(QStringLiteral("atkM"), formatFloat(std::clamp(mb.atkM, 0.0f, 1000.0f)));
+	spec.plugin.params.insert(QStringLiteral("atkL"), formatFloat(std::clamp(mb.atkL, 0.0f, 1000.0f)));
+	spec.plugin.params.insert(QStringLiteral("relH"), formatFloat(std::clamp(mb.relH, 0.0f, 1000.0f)));
+	spec.plugin.params.insert(QStringLiteral("relM"), formatFloat(std::clamp(mb.relM, 0.0f, 1000.0f)));
+	spec.plugin.params.insert(QStringLiteral("relL"), formatFloat(std::clamp(mb.relL, 0.0f, 1000.0f)));
+	spec.plugin.params.insert(QStringLiteral("knee"), formatFloat(std::clamp(mb.knee, 0.0f, 36.0f)));
+	spec.plugin.params.insert(QStringLiteral("mix"), formatFloat(std::clamp(mb.mix, 0.0f, 1.0f)));
+	spec.enabled = mb.enabled;
 	spec.wet = 1.0f;
 	return spec;
 }

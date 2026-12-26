@@ -738,6 +738,319 @@ private slots:
 		QCOMPARE(reopenedTrack->audioBusHandle()->effects()->effects().size(), std::size_t{13});
 	}
 
+	void live9RoutingAndParameterFidelity()
+	{
+		QTemporaryDir tmp;
+		ProjectStoragePaths::ScopedDataRootOverride dataRoot(tmp.filePath(QStringLiteral("appdata")));
+
+		const QString xml = QStringLiteral(R"(<?xml version="1.0" encoding="UTF-8"?>
+<Ableton MajorVersion="4" MinorVersion="9.0_305" Creator="Ableton Live 9.0.4">
+  <LiveSet>
+    <Tracks>
+      <ReturnTrack Id="2">
+        <Name><EffectiveName Value="A-Reverb"/></Name>
+        <DeviceChain>
+          <AudioOutputRouting><Target Value="AudioOut/Master"/></AudioOutputRouting>
+          <Mixer>
+            <Volume><Manual Value="0.9"/></Volume>
+            <Speaker><Manual Value="true"/></Speaker>
+          </Mixer>
+          <DeviceChain><Devices>
+            <Reverb Id="1">
+              <On><Manual Value="true"/></On>
+              <DecayTime><Manual Value="3624.51904"/></DecayTime>
+              <ShelfHighOn><Manual Value="true"/></ShelfHighOn>
+              <ShelfHiFreq><Manual Value="1314.0647"/></ShelfHiFreq>
+              <MixDirect><Manual Value="1"/></MixDirect>
+              <MixDiffuse><Manual Value="0.965857"/></MixDiffuse>
+              <MixReflect><Manual Value="1.9953"/></MixReflect>
+            </Reverb>
+          </Devices></DeviceChain>
+        </DeviceChain>
+      </ReturnTrack>
+      <ReturnTrack Id="3">
+        <Name><EffectiveName Value="B-Delay"/></Name>
+        <DeviceChain>
+          <AudioOutputRouting><Target Value="AudioOut/Master"/></AudioOutputRouting>
+          <Mixer>
+            <Volume><Manual Value="0.8"/></Volume>
+            <Speaker><Manual Value="true"/></Speaker>
+          </Mixer>
+          <DeviceChain><Devices>
+            <CrossDelay Id="7">
+              <On><Manual Value="true"/></On>
+              <SyncModeLeft><Manual Value="true"/></SyncModeLeft>
+              <BeatDelayEnumL><Manual Value="2"/></BeatDelayEnumL>
+              <MsDelayLeft><Manual Value="22.1"/></MsDelayLeft>
+              <Feedback><Manual Value="0.21"/></Feedback>
+              <DryWet><Manual Value="1"/></DryWet>
+            </CrossDelay>
+          </Devices></DeviceChain>
+        </DeviceChain>
+      </ReturnTrack>
+      <AudioTrack Id="8">
+        <Name><EffectiveName Value="Live9-FX"/></Name>
+        <DeviceChain>
+          <AudioOutputRouting><Target Value="AudioOut/Master"/></AudioOutputRouting>
+          <Mixer>
+            <Volume><Manual Value="0.5"/></Volume>
+            <Pan><Manual Value="0.0"/></Pan>
+            <Speaker><Manual Value="true"/></Speaker>
+            <Sends>
+              <TrackSendHolder><Send><Manual Value="0.0003162277571"/></Send></TrackSendHolder>
+              <TrackSendHolder><Send><Manual Value="0.25"/></Send></TrackSendHolder>
+            </Sends>
+          </Mixer>
+          <MainSequencer><Sample><ArrangerAutomation><Events/></ArrangerAutomation></Sample></MainSequencer>
+          <DeviceChain><Devices>
+            <AutoFilter Id="0">
+              <On><Manual Value="true"/></On>
+              <FilterType><Manual Value="0"/></FilterType>
+              <Cutoff><Manual Value="127"/></Cutoff>
+              <Resonance><Manual Value="0.82"/></Resonance>
+            </AutoFilter>
+            <Compressor2 Id="1">
+              <On><Manual Value="true"/></On>
+              <Threshold><Manual Value="0.25"/></Threshold>
+              <Ratio><Manual Value="4"/></Ratio>
+              <Attack><Manual Value="2"/></Attack>
+              <Release><Manual Value="50"/></Release>
+              <AutoReleaseControlOnOff><Manual Value="true"/></AutoReleaseControlOnOff>
+              <GainCompensation><Manual Value="true"/></GainCompensation>
+              <Model><Manual Value="1"/></Model>
+              <LookAhead><Manual Value="2"/></LookAhead>
+              <DryWet><Manual Value="0.6"/></DryWet>
+              <Knee><Manual Value="6"/></Knee>
+            </Compressor2>
+            <Phaser Id="2">
+              <On><Manual Value="true"/></On>
+              <CenterFrequency><Manual Value="1000"/></CenterFrequency>
+              <Q><Manual Value="0.5"/></Q>
+              <Feedback><Manual Value="0.3"/></Feedback>
+              <LfoAmount><Manual Value="0.4"/></LfoAmount>
+              <DryWet><Manual Value="0.8"/></DryWet>
+            </Phaser>
+            <CrossDelay Id="3">
+              <On><Manual Value="true"/></On>
+              <SyncModeLeft><Manual Value="false"/></SyncModeLeft>
+              <MsDelayLeft><Manual Value="250"/></MsDelayLeft>
+              <Feedback><Manual Value="0.4"/></Feedback>
+              <DryWet><Manual Value="0.5"/></DryWet>
+            </CrossDelay>
+            <MultibandDynamics Id="4">
+              <On><Manual Value="true"/></On>
+              <SplitLowMid><Manual Value="120"/></SplitLowMid>
+              <SplitMidHigh><Manual Value="2500"/></SplitMidHigh>
+              <SplitLowMidOn Value="true"/>
+              <SplitMidHighOn Value="true"/>
+              <SoftKnee><Manual Value="true"/></SoftKnee>
+              <OutputGain><Manual Value="0"/></OutputGain>
+              <GlobalAmount><Manual Value="1"/></GlobalAmount>
+              <GlobalTime><Manual Value="1"/></GlobalTime>
+              <GainLow><Manual Value="0"/></GainLow>
+              <GainMid><Manual Value="0"/></GainMid>
+              <GainHigh><Manual Value="0"/></GainHigh>
+              <AboveThresholdLow><Manual Value="-20"/></AboveThresholdLow>
+              <AboveThresholdMid><Manual Value="-20"/></AboveThresholdMid>
+              <AboveThresholdHigh><Manual Value="-20"/></AboveThresholdHigh>
+              <BelowThresholdLow><Manual Value="-60"/></BelowThresholdLow>
+              <BelowThresholdMid><Manual Value="-60"/></BelowThresholdMid>
+              <BelowThresholdHigh><Manual Value="-60"/></BelowThresholdHigh>
+              <AboveRatioLow><Manual Value="0"/></AboveRatioLow>
+              <AboveRatioMid><Manual Value="0"/></AboveRatioMid>
+              <AboveRatioHigh><Manual Value="0"/></AboveRatioHigh>
+              <BelowRatioLow><Manual Value="0"/></BelowRatioLow>
+              <BelowRatioMid><Manual Value="0"/></BelowRatioMid>
+              <BelowRatioHigh><Manual Value="0"/></BelowRatioHigh>
+              <AttackLow><Manual Value="50"/></AttackLow>
+              <AttackMid><Manual Value="10"/></AttackMid>
+              <AttackHigh><Manual Value="5"/></AttackHigh>
+              <ReleaseLow><Manual Value="300"/></ReleaseLow>
+              <ReleaseMid><Manual Value="200"/></ReleaseMid>
+              <ReleaseHigh><Manual Value="100"/></ReleaseHigh>
+            </MultibandDynamics>
+            <AuPluginDevice Id="5">
+              <On><Manual Value="true"/></On>
+              <PluginDesc><AuPluginInfo>
+                <Name Value="SubBoomBass"/>
+                <Manufacturer Value="Rob Papen"/>
+                <ComponentSubType Value="1346532211"/>
+              </AuPluginInfo></PluginDesc>
+            </AuPluginDevice>
+            <FutureAbletonDevice Id="6">
+              <On><Manual Value="true"/></On>
+              <UserName Value="QuantumVerb"/>
+            </FutureAbletonDevice>
+          </Devices></DeviceChain>
+        </DeviceChain>
+      </AudioTrack>
+    </Tracks>
+    <MasterTrack>
+      <DeviceChain><Mixer>
+        <Tempo><Manual Value="120"/></Tempo>
+        <Volume><Manual Value="1"/></Volume>
+      </Mixer></DeviceChain>
+    </MasterTrack>
+  </LiveSet>
+</Ableton>)");
+
+		const QString alsPath = tmp.filePath(QStringLiteral("live9_fidelity.als"));
+		QVERIFY(ArchiveUtil::writeBytesAtomically(alsPath, xml.toUtf8()));
+
+		ImportReport rep = ProjectImportService::instance().prepareImport(
+			QString::fromLatin1(AbletonImportAdapter::kAdapterId), alsPath);
+		QVERIFY2(rep.ok, qPrintable(rep.fatalErrorMessage));
+
+		// Check explicit diagnostics: AuPluginDevice -> UnavailablePlugin, FutureAbletonDevice -> UnsupportedFeature.
+		QCOMPARE(rep.unavailablePluginCount(), 1);
+		bool sawAuDiag = false;
+		bool sawUnknownDiag = false;
+		for (const auto& d : rep.diagnostics)
+		{
+			if (d.category == ImportDiagnosticCategory::UnavailablePlugin
+				&& d.capabilityOrDependency == QStringLiteral("SubBoomBass")
+				&& d.detail.contains(QStringLiteral("Rob Papen"))
+				&& d.detail.contains(QStringLiteral("Audio Unit")))
+			{
+				sawAuDiag = true;
+			}
+			if (d.category == ImportDiagnosticCategory::UnsupportedFeature
+				&& d.capabilityOrDependency.contains(QStringLiteral("FutureAbletonDevice"))
+				&& d.capabilityOrDependency.contains(QStringLiteral("QuantumVerb")))
+			{
+				sawUnknownDiag = true;
+			}
+		}
+		QVERIFY(sawAuDiag);
+		QVERIFY(sawUnknownDiag);
+
+		// Parse generated MXM XML.
+		QDomDocument doc;
+		QVERIFY(static_cast<bool>(doc.setContent(rep.nativeProjectXml)));
+		const QDomElement songEl = doc.documentElement().firstChildElement(QStringLiteral("song"));
+		const QDomElement tcEl = songEl.firstChildElement(QStringLiteral("trackcontainer"));
+		const QDomElement audioTrackEl = tcEl.firstChildElement(QStringLiteral("track"));
+		const QDomElement stEl = audioTrackEl.firstChildElement(QStringLiteral("sampletrack"));
+		// No double gain: track vol stays unity (100), mixer channel 3 carries 0.5!
+		QCOMPARE(stEl.attribute(QStringLiteral("vol")).toDouble(), 100.0);
+
+		const QDomElement mixerEl = songEl.firstChildElement(QStringLiteral("mixer"));
+		QMap<int, QDomElement> channels;
+		for (QDomElement ch = mixerEl.firstChildElement(QStringLiteral("mixerchannel"));
+			!ch.isNull();
+			ch = ch.nextSiblingElement(QStringLiteral("mixerchannel")))
+		{
+			channels.insert(ch.attribute(QStringLiteral("num")).toInt(), ch);
+		}
+		QVERIFY(channels.contains(0));
+		QVERIFY(channels.contains(1)); // A-Reverb
+		QVERIFY(channels.contains(2)); // B-Delay
+		QVERIFY(channels.contains(3)); // Live9-FX
+		QVERIFY(std::abs(channels[3].attribute(QStringLiteral("volume")).toDouble() - 0.5) < 1e-4);
+
+		// Verify Master sends on channels 1, 2, 3 AND positional return sends 3->1 and 3->2!
+		auto findSend = [](const QDomElement& chEl, int targetCh) -> std::optional<double> {
+			for (QDomElement s = chEl.firstChildElement(QStringLiteral("send"));
+				!s.isNull();
+				s = s.nextSiblingElement(QStringLiteral("send")))
+			{
+				if (s.attribute(QStringLiteral("channel")).toInt() == targetCh)
+				{
+					return s.attribute(QStringLiteral("amount")).toDouble();
+				}
+			}
+			return std::nullopt;
+		};
+		QCOMPARE(findSend(channels[1], 0).value_or(-1.0), 1.0);
+		QCOMPARE(findSend(channels[2], 0).value_or(-1.0), 1.0);
+		QCOMPARE(findSend(channels[3], 0).value_or(-1.0), 1.0);
+		const auto sendToReverb = findSend(channels[3], 1);
+		const auto sendToDelay = findSend(channels[3], 2);
+		QVERIFY(sendToReverb.has_value());
+		QVERIFY(sendToDelay.has_value());
+		QVERIFY(std::abs(*sendToReverb - 0.0003162277571) < 1e-5);
+		QVERIFY(std::abs(*sendToDelay - 0.25) < 1e-5);
+
+		// Verify Reverb Live 9 parameters (color = 1314.0647 Hz, wet ~ 0.7475).
+		const QDomElement revEff = channels[1].firstChildElement(QStringLiteral("fxchain")).firstChildElement(QStringLiteral("effect"));
+		QCOMPARE(revEff.attribute(QStringLiteral("name")), QStringLiteral("reverbsc"));
+		QVERIFY(std::abs(revEff.firstChildElement(QStringLiteral("ReverbSCControls")).attribute(QStringLiteral("color")).toDouble() - 1314.06) < 1.0);
+		QVERIFY(revEff.attribute(QStringLiteral("wet")).toDouble() > 0.7);
+
+		// Verify B-Delay CrossDelay synced BeatDelayEnumL=2 at 120 BPM = 3/16 = 0.375 s.
+		const QDomElement retDelEff = channels[2].firstChildElement(QStringLiteral("fxchain")).firstChildElement(QStringLiteral("effect"));
+		QCOMPARE(retDelEff.attribute(QStringLiteral("name")), QStringLiteral("delay"));
+		QVERIFY(std::abs(retDelEff.firstChildElement(QStringLiteral("Delay")).attribute(QStringLiteral("DelayTimeSamples")).toDouble() - 0.375) < 1e-3);
+
+		// Verify track FX parameters.
+		QDomNodeList fxNodes = stEl.firstChildElement(QStringLiteral("fxchain")).elementsByTagName(QStringLiteral("effect"));
+		QCOMPARE(fxNodes.size(), 5);
+
+		// AutoFilter: Cutoff=127 (MIDI pitch) -> ~12544 Hz.
+		const QDomElement afEff = fxNodes.at(0).toElement();
+		QCOMPARE(afEff.attribute(QStringLiteral("name")), QStringLiteral("dualfilter"));
+		const double cut1 = afEff.firstChildElement(QStringLiteral("DualFilterControls")).attribute(QStringLiteral("cut1")).toDouble();
+		QVERIFY2(cut1 > 12500.0 && cut1 < 12600.0, qPrintable(QString::number(cut1)));
+
+		// Compressor2: linear 0.25 -> -12.04 dB, autoMakeup=1, autoRelease=100, peakmode=1, lookahead=1/10, mix=60, wet=1.
+		const QDomElement cmpEff = fxNodes.at(1).toElement();
+		QCOMPARE(cmpEff.attribute(QStringLiteral("name")), QStringLiteral("compressor"));
+		QCOMPARE(cmpEff.attribute(QStringLiteral("wet")).toDouble(), 1.0);
+		const QDomElement cmpCtrl = cmpEff.firstChildElement(QStringLiteral("CompressorControls"));
+		QVERIFY(std::abs(cmpCtrl.attribute(QStringLiteral("threshold")).toDouble() - (-12.0412)) < 0.05);
+		QCOMPARE(cmpCtrl.attribute(QStringLiteral("autoMakeup")).toInt(), 1);
+		QCOMPARE(cmpCtrl.attribute(QStringLiteral("autoRelease")).toDouble(), 100.0);
+		QCOMPARE(cmpCtrl.attribute(QStringLiteral("peakmode")).toInt(), 1);
+		QCOMPARE(cmpCtrl.attribute(QStringLiteral("lookahead")).toInt(), 1);
+		QCOMPARE(cmpCtrl.attribute(QStringLiteral("lookaheadLength")).toDouble(), 10.0);
+		QCOMPARE(cmpCtrl.attribute(QStringLiteral("mix")).toDouble(), 60.0);
+
+		// Phaser -> Flanger.
+		const QDomElement phEff = fxNodes.at(2).toElement();
+		QCOMPARE(phEff.attribute(QStringLiteral("name")), QStringLiteral("flanger"));
+
+		// CrossDelay unsynced: MsDelayLeft=250 -> 0.25 s.
+		const QDomElement delEff = fxNodes.at(3).toElement();
+		QCOMPARE(delEff.attribute(QStringLiteral("name")), QStringLiteral("delay"));
+		QVERIFY(std::abs(delEff.firstChildElement(QStringLiteral("Delay")).attribute(QStringLiteral("DelayTimeSamples")).toDouble() - 0.25) < 1e-3);
+
+		// MultibandDynamics -> LOMM (NOT OTT defaults!).
+		const QDomElement mbEff = fxNodes.at(4).toElement();
+		QCOMPARE(mbEff.attribute(QStringLiteral("name")), QStringLiteral("lomm"));
+		const QDomElement mbCtrl = mbEff.firstChildElement(QStringLiteral("LOMMControls"));
+		QCOMPARE(mbCtrl.attribute(QStringLiteral("split1")).toDouble(), 2500.0);
+		QCOMPARE(mbCtrl.attribute(QStringLiteral("split2")).toDouble(), 120.0);
+		QCOMPARE(mbCtrl.attribute(QStringLiteral("atkH")).toDouble(), 5.0);
+		QCOMPARE(mbCtrl.attribute(QStringLiteral("atkM")).toDouble(), 10.0);
+		QCOMPARE(mbCtrl.attribute(QStringLiteral("atkL")).toDouble(), 50.0);
+		QCOMPARE(mbCtrl.attribute(QStringLiteral("relH")).toDouble(), 100.0);
+		QCOMPARE(mbCtrl.attribute(QStringLiteral("relM")).toDouble(), 200.0);
+		QCOMPARE(mbCtrl.attribute(QStringLiteral("relL")).toDouble(), 300.0);
+		QCOMPARE(mbCtrl.attribute(QStringLiteral("outHigh")).toDouble(), 0.0);
+		QCOMPARE(mbCtrl.attribute(QStringLiteral("outMid")).toDouble(), 0.0);
+		QCOMPARE(mbCtrl.attribute(QStringLiteral("outLow")).toDouble(), 0.0);
+		QCOMPARE(mbCtrl.attribute(QStringLiteral("aRatioH")).toDouble(), 1.0);
+		QCOMPARE(mbCtrl.attribute(QStringLiteral("aRatioM")).toDouble(), 1.0);
+		QCOMPARE(mbCtrl.attribute(QStringLiteral("aRatioL")).toDouble(), 1.0);
+		QCOMPARE(mbCtrl.attribute(QStringLiteral("bRatioH")).toDouble(), 1.0);
+		QCOMPARE(mbCtrl.attribute(QStringLiteral("bRatioM")).toDouble(), 1.0);
+		QCOMPARE(mbCtrl.attribute(QStringLiteral("bRatioL")).toDouble(), 1.0);
+		QCOMPARE(mbCtrl.attribute(QStringLiteral("depth")).toDouble(), 1.0);
+
+		// Verify live loading produces zero DummyEffects on track and returns!
+		ProjectSessionController controller;
+		QSignalSpy readySpy(&controller, &ProjectSessionController::projectReady);
+		QSignalSpy failSpy(&controller, &ProjectSessionController::projectFailed);
+		controller.requestOpenForeignImport(rep);
+		QTRY_COMPARE_WITH_TIMEOUT(readySpy.count() + failSpy.count(), 1, 10000);
+		QCOMPARE(failSpy.count(), 0);
+		QCOMPARE(readySpy.count(), 1);
+		Song* song = Engine::getSong();
+		QVERIFY(song != nullptr);
+		QCOMPARE(song->tracks().size(), std::size_t{1});
+		ProjectImportService::cleanupStaging(rep.stagingDir);
+	}
+
 	void extensibilityRegisterMockAdapter()
 	{
 		ProjectImportService localRegistry;

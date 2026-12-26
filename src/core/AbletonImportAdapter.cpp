@@ -237,6 +237,7 @@ bool isKnownAbletonNativeDevice(const QString& tagName)
 		QStringLiteral("Hybrid"),
 		QStringLiteral("HybridReverb"),
 		QStringLiteral("Delay"),
+		QStringLiteral("CrossDelay"),
 		QStringLiteral("SimpleDelay"),
 		QStringLiteral("PingPongDelay"),
 		QStringLiteral("FilterDelay"),
@@ -244,6 +245,7 @@ bool isKnownAbletonNativeDevice(const QString& tagName)
 		QStringLiteral("Chorus"),
 		QStringLiteral("Chorus2"),
 		QStringLiteral("Flanger"),
+		QStringLiteral("Phaser"),
 		QStringLiteral("PhaserNew"),
 		QStringLiteral("StereoGain"),
 		QStringLiteral("AutoFilter"),
@@ -294,7 +296,87 @@ QString friendlyDeviceLabel(const QString& tagName)
 	if (tagName == QStringLiteral("FrequencyShifter")) { return QStringLiteral("Frequency Shifter"); }
 	if (tagName == QStringLiteral("UltraAnalog")) { return QStringLiteral("Analog"); }
 	if (tagName == QStringLiteral("InstrumentVector")) { return QStringLiteral("Wavetable"); }
+	if (tagName == QStringLiteral("CrossDelay")) { return QStringLiteral("Simple/Cross Delay"); }
+	if (tagName == QStringLiteral("Phaser") || tagName == QStringLiteral("PhaserNew")) { return QStringLiteral("Phaser"); }
+	if (tagName == QStringLiteral("AuPluginDevice")) { return QStringLiteral("Audio Unit Plugin"); }
 	return tagName;
+}
+
+bool shouldRouteToMaster(const QDomElement& deviceChainEl)
+{
+	const QDomElement routing = deviceChainEl.firstChildElement(QStringLiteral("AudioOutputRouting"));
+	if (routing.isNull())
+	{
+		return true;
+	}
+	const QString target = childValue(routing, QStringLiteral("Target")).trimmed();
+	if (target.isEmpty())
+	{
+		return true;
+	}
+	if (target.compare(QStringLiteral("AudioOut/None"), Qt::CaseInsensitive) == 0
+		|| target.contains(QStringLiteral("SendsOnly"), Qt::CaseInsensitive))
+	{
+		return false;
+	}
+	return true;
+}
+
+float abletonBeatDelayToSeconds(int enumIdx, double bpm)
+{
+	const double safeBpm = (std::isfinite(bpm) && bpm > 0.0) ? bpm : 120.0;
+	// Ableton Live Simple/Cross Delay BeatDelayEnum 0..7 = 1/16 .. 8/16 (1/2) note steps.
+	const int sixteenths = std::clamp(enumIdx, 0, 7) + 1;
+	const double beats = static_cast<double>(sixteenths) * 0.25;
+	return static_cast<float>(beats * (60.0 / safeBpm));
+}
+
+float abletonMbRatioToLomm(double abletonRatio)
+{
+	// In Ableton MultibandDynamics, 0 means 1:1 (no compression) and values in (0, 1)
+	// represent slope reduction where output ratio = 1 / (1 - r).
+	if (!std::isfinite(abletonRatio) || abletonRatio <= 0.0)
+	{
+		return 1.0f;
+	}
+	if (abletonRatio >= 0.99)
+	{
+		return 99.99f;
+	}
+	return std::clamp(static_cast<float>(1.0 / (1.0 - abletonRatio)), 1.0f, 99.99f);
+}
+
+float midiPitchToHz(double midiNote)
+{
+	if (!std::isfinite(midiNote))
+	{
+		return 1000.0f;
+	}
+	return static_cast<float>(440.0 * std::pow(2.0, (midiNote - 69.0) / 12.0));
+}
+
+void emitUnavailablePluginDiag(
+	ImportReport& report,
+	const QString& trackName,
+	const QString& pluginName,
+	const QString& manufacturer = {},
+	const QString& formatLabel = {})
+{
+	QString desc = formatLabel.isEmpty()
+		? QStringLiteral("Plugin '%1'").arg(pluginName)
+		: QStringLiteral("%1 plugin '%2'").arg(formatLabel, pluginName);
+	if (!manufacturer.isEmpty())
+	{
+		desc += QStringLiteral(" by %1").arg(manufacturer);
+	}
+	ImportDiagnostic diag;
+	diag.severity = ImportDiagnosticSeverity::Warning;
+	diag.category = ImportDiagnosticCategory::UnavailablePlugin;
+	diag.location = QStringLiteral("Track '%1'").arg(trackName);
+	diag.capabilityOrDependency = pluginName;
+	diag.detail = QStringLiteral("%1 is not installed or unavailable in MXM's plugin catalog. The track was preserved with a default fallback.")
+		.arg(desc);
+	report.diagnostics.push_back(diag);
 }
 
 float linearToDb(double linearGain)
@@ -379,10 +461,11 @@ NativeProjectBuilder::EffectSpec translateEq8(const QDomElement& dev, bool enabl
 		b.freqHz = freq;
 		b.gainDb = gain;
 		b.q = q;
-		// Ableton EQ8 modes: 0/1=LowCut, 2=LowShelf, 3=Bell, 4=Notch, 5=HighShelf, 6/7=HighCut
+		// Ableton EQ8 modes: 0=LowCut 12dB, 1=LowCut 48dB, 2=LowShelf, 3=Bell, 4=Notch, 5=HighShelf, 6=HighCut 12dB, 7=HighCut 48dB
 		if (mode == 0 || mode == 1)
 		{
 			b.type = NativeProjectBuilder::EqBandSpec::Type::HighPass;
+			b.slopeDbPerOct = (mode == 1) ? 48 : 12;
 		}
 		else if (mode == 2)
 		{
@@ -395,6 +478,7 @@ NativeProjectBuilder::EffectSpec translateEq8(const QDomElement& dev, bool enabl
 		else if (mode == 6 || mode == 7)
 		{
 			b.type = NativeProjectBuilder::EqBandSpec::Type::LowPass;
+			b.slopeDbPerOct = (mode == 7) ? 48 : 12;
 		}
 		else
 		{
@@ -670,6 +754,7 @@ void inspectDeviceList(
 	AssetLookupContext& assetCtx,
 	const QString& trackName,
 	bool isInstrumentTrack,
+	double projectBpm,
 	std::optional<NativeProjectBuilder::PluginMatch>& matchedInstrumentOut,
 	QVector<NativeProjectBuilder::EffectSpec>& matchedEffectsOut,
 	ImportReport& report,
@@ -685,12 +770,15 @@ void inspectDeviceList(
 		const QString tag = dev.tagName();
 		const bool enabled = readManualBool(dev, QStringLiteral("On"), true);
 		const QString label = friendlyDeviceLabel(tag);
+		const QString userName = childValue(dev, QStringLiteral("UserName")).trimmed();
 
 		// 1. Third-party plugins (VST3 / VST2 / AU metadata matched safely via PluginCatalog)
-		if (tag == QStringLiteral("PluginDevice"))
+		if (tag == QStringLiteral("PluginDevice") || tag == QStringLiteral("AuPluginDevice"))
 		{
 			const QDomElement pluginDesc = dev.firstChildElement(QStringLiteral("PluginDesc"));
 			QString pluginName;
+			QString manufacturer;
+			QString formatLabel;
 			QString nativeUid;
 			std::optional<PluginFormat> preferredFormat;
 
@@ -703,6 +791,7 @@ void inspectDeviceList(
 				pluginName = childValue(vst3, QStringLiteral("Name"));
 				nativeUid = childValue(vst3, QStringLiteral("Uid"));
 				preferredFormat = PluginFormat::Vst3;
+				formatLabel = QStringLiteral("VST3");
 			}
 			else if (!vst2.isNull())
 			{
@@ -713,16 +802,19 @@ void inspectDeviceList(
 				}
 				nativeUid = childValue(vst2, QStringLiteral("UniqueId"));
 				preferredFormat = PluginFormat::Vst2;
+				formatLabel = QStringLiteral("VST2");
 			}
 			else if (!au.isNull())
 			{
 				pluginName = childValue(au, QStringLiteral("Name"));
+				manufacturer = childValue(au, QStringLiteral("Manufacturer"));
 				nativeUid = childValue(au, QStringLiteral("ComponentSubType"));
+				formatLabel = QStringLiteral("Audio Unit");
 			}
 
 			if (pluginName.isEmpty())
 			{
-				pluginName = QStringLiteral("Unknown Plugin");
+				pluginName = !userName.isEmpty() ? userName : QStringLiteral("Unknown Plugin");
 			}
 
 			const Plugin::Type pType = (isInstrumentTrack && !matchedInstrumentOut.has_value())
@@ -749,14 +841,7 @@ void inspectDeviceList(
 			}
 			else
 			{
-				ImportDiagnostic diag;
-				diag.severity = ImportDiagnosticSeverity::Warning;
-				diag.category = ImportDiagnosticCategory::UnavailablePlugin;
-				diag.location = QStringLiteral("Track '%1'").arg(trackName);
-				diag.capabilityOrDependency = pluginName;
-				diag.detail = QStringLiteral("Plugin '%1' is not installed or unavailable in MXM's plugin catalog. The track was preserved with a default fallback.")
-					.arg(pluginName);
-				report.diagnostics.push_back(diag);
+				emitUnavailablePluginDiag(report, trackName, pluginName, manufacturer, formatLabel);
 			}
 			continue;
 		}
@@ -790,7 +875,7 @@ void inspectDeviceList(
 					{
 						++translatedBranches;
 						inspectDeviceList(
-							innerDevices, assetCtx, trackName, isInstrumentTrack,
+							innerDevices, assetCtx, trackName, isInstrumentTrack, projectBpm,
 							matchedInstrumentOut, matchedEffectsOut, report, depth + 1);
 					}
 				}
@@ -817,30 +902,79 @@ void inspectDeviceList(
 			double decayMs = readManualDouble(dev, QStringLiteral("DecayTime"), 1500.0);
 			if (decayMs <= 0.0) { decayMs = 1500.0; }
 			const float decaySec = static_cast<float>(decayMs > 50.0 ? decayMs / 1000.0 : decayMs);
-			const float wet = static_cast<float>(readManualDouble(dev, QStringLiteral("DryWet"), 0.5));
-			const float lowpassHz = static_cast<float>(readManualDouble(dev, QStringLiteral("HiFilterFreq"), 10000.0));
+			// Live 10+ uses DryWet; Live 9 uses MixDirect / MixDiffuse / MixReflect.
+			float wet = 0.5f;
+			if (!dev.firstChildElement(QStringLiteral("DryWet")).isNull())
+			{
+				wet = static_cast<float>(readManualDouble(dev, QStringLiteral("DryWet"), 0.5));
+			}
+			else
+			{
+				const double direct = std::max(0.0, readManualDouble(dev, QStringLiteral("MixDirect"), 1.0));
+				const double diffuse = std::max(0.0, readManualDouble(dev, QStringLiteral("MixDiffuse"), 0.5));
+				const double reflect = std::max(0.0, readManualDouble(dev, QStringLiteral("MixReflect"), 0.0));
+				const double total = direct + diffuse + reflect;
+				if (total > 1e-6)
+				{
+					wet = static_cast<float>(std::clamp((diffuse + reflect) / total, 0.0, 1.0));
+				}
+			}
+			float lowpassHz = 10000.0f;
+			if (!dev.firstChildElement(QStringLiteral("HiFilterFreq")).isNull())
+			{
+				lowpassHz = static_cast<float>(readManualDouble(dev, QStringLiteral("HiFilterFreq"), 10000.0));
+			}
+			else if (readManualBool(dev, QStringLiteral("ShelfHighOn"), false))
+			{
+				lowpassHz = static_cast<float>(readManualDouble(dev, QStringLiteral("ShelfHiFreq"), 10000.0));
+			}
 			matchedEffectsOut.push_back(NativeProjectBuilder::makeReverbEffect(decaySec, wet, lowpassHz, 0.0f, enabled));
 			emitPartialDeviceDiag(report, trackName, label, QStringLiteral("ReverbSC"),
-				QStringLiteral("decay %1 s, wet %2%").arg(decaySec, 0, 'f', 2).arg(std::llround(wet * 100.0f)));
+				QStringLiteral("decay %1 s, color %2 Hz, wet %3%")
+					.arg(decaySec, 0, 'f', 2)
+					.arg(std::llround(lowpassHz))
+					.arg(std::llround(wet * 100.0f)));
 			continue;
 		}
 
 		if (tag == QStringLiteral("Compressor2") || tag == QStringLiteral("GlueCompressor") || tag == QStringLiteral("Limiter"))
 		{
 			const bool isLimiter = (tag == QStringLiteral("Limiter"));
-			const float threshDb = isLimiter
-				? static_cast<float>(readManualDouble(dev, QStringLiteral("Ceiling"), -0.3))
-				: linearToDb(readManualDouble(dev, QStringLiteral("Threshold"), 0.25));
+			const bool isGlue = (tag == QStringLiteral("GlueCompressor"));
+			float threshDb = -12.0f;
+			if (isLimiter)
+			{
+				threshDb = static_cast<float>(readManualDouble(dev, QStringLiteral("Ceiling"), -0.3));
+			}
+			else if (isGlue)
+			{
+				// GlueCompressor stores Threshold directly in dB (-40..0).
+				threshDb = static_cast<float>(readManualDouble(dev, QStringLiteral("Threshold"), -12.0));
+			}
+			else
+			{
+				// Compressor2 stores Threshold as linear amplitude (0.000316..1.0).
+				threshDb = linearToDb(readManualDouble(dev, QStringLiteral("Threshold"), 0.25));
+			}
 			const float ratio = isLimiter ? 20.0f : static_cast<float>(readManualDouble(dev, QStringLiteral("Ratio"), 4.0));
 			const float attackMs = static_cast<float>(readManualDouble(dev, QStringLiteral("Attack"), isLimiter ? 1.0 : 10.0));
 			const float releaseMs = static_cast<float>(readManualDouble(dev, QStringLiteral("Release"), 100.0));
 			const float kneeDb = static_cast<float>(readManualDouble(dev, QStringLiteral("Knee"), 6.0));
 			const float makeupDb = static_cast<float>(readManualDouble(dev, QStringLiteral("Gain"), 0.0));
 			const float wet = static_cast<float>(readManualDouble(dev, QStringLiteral("DryWet"), 1.0));
+			const bool autoMakeup = !isLimiter && readManualBool(dev, QStringLiteral("GainCompensation"), false);
+			const float autoRelease = (!isLimiter && readManualBool(dev, QStringLiteral("AutoReleaseControlOnOff"), false)) ? 100.0f : 0.0f;
+			const int peakMode = static_cast<int>(std::llround(readManualDouble(dev, QStringLiteral("Model"), 0.0)));
+			const int lookAheadIdx = static_cast<int>(std::llround(readManualDouble(dev, QStringLiteral("LookAhead"), 0.0)));
+			const float lookaheadMs = (lookAheadIdx == 2) ? 10.0f : ((lookAheadIdx == 1) ? 1.0f : 0.0f);
 			matchedEffectsOut.push_back(NativeProjectBuilder::makeCompressorEffect(
-				threshDb, ratio, attackMs, releaseMs, kneeDb, makeupDb, wet, enabled, isLimiter));
+				threshDb, ratio, attackMs, releaseMs, kneeDb, makeupDb, wet, enabled, isLimiter,
+				autoMakeup, autoRelease, peakMode, lookaheadMs));
 			emitPartialDeviceDiag(report, trackName, label, QStringLiteral("Compressor"),
-				QStringLiteral("thresh %1 dB, ratio %2:1").arg(threshDb, 0, 'f', 1).arg(ratio, 0, 'f', 1));
+				QStringLiteral("thresh %1 dB, ratio %2:1, mix %3%")
+					.arg(threshDb, 0, 'f', 1)
+					.arg(ratio, 0, 'f', 1)
+					.arg(std::llround(wet * 100.0f)));
 			continue;
 		}
 
@@ -858,43 +992,90 @@ void inspectDeviceList(
 			continue;
 		}
 
-		if (tag == QStringLiteral("Delay") || tag == QStringLiteral("SimpleDelay")
-			|| tag == QStringLiteral("PingPongDelay") || tag == QStringLiteral("FilterDelay"))
+		if (tag == QStringLiteral("Delay") || tag == QStringLiteral("CrossDelay")
+			|| tag == QStringLiteral("SimpleDelay") || tag == QStringLiteral("PingPongDelay")
+			|| tag == QStringLiteral("FilterDelay"))
 		{
-			double delayMs = readManualDouble(dev, QStringLiteral("DelayLine_TimeL"), -1.0);
-			if (delayMs < 0.0) { delayMs = readManualDouble(dev, QStringLiteral("DelayLineL"), -1.0); }
-			if (delayMs < 0.0) { delayMs = readManualDouble(dev, QStringLiteral("TimeL"), 250.0); }
-			const float delaySec = static_cast<float>(delayMs > 10.0 ? delayMs / 1000.0 : delayMs);
+			float delaySec = 0.25f;
+			const bool hasCrossDelaySync = !dev.firstChildElement(QStringLiteral("SyncModeLeft")).isNull();
+			if (hasCrossDelaySync)
+			{
+				if (readManualBool(dev, QStringLiteral("SyncModeLeft"), false))
+				{
+					const int beatEnum = static_cast<int>(std::llround(readManualDouble(dev, QStringLiteral("BeatDelayEnumL"), 3.0)));
+					delaySec = abletonBeatDelayToSeconds(beatEnum, projectBpm);
+				}
+				else
+				{
+					const double msLeft = readManualDouble(dev, QStringLiteral("MsDelayLeft"), 250.0);
+					delaySec = static_cast<float>(msLeft / 1000.0);
+				}
+			}
+			else
+			{
+				double delayMs = readManualDouble(dev, QStringLiteral("DelayLine_TimeL"), -1.0);
+				if (delayMs < 0.0) { delayMs = readManualDouble(dev, QStringLiteral("DelayLineL"), -1.0); }
+				if (delayMs < 0.0) { delayMs = readManualDouble(dev, QStringLiteral("TimeL"), 250.0); }
+				delaySec = static_cast<float>(delayMs > 10.0 ? delayMs / 1000.0 : delayMs);
+			}
 			const float feedback = static_cast<float>(readManualDouble(dev, QStringLiteral("Feedback"), 0.35));
 			const float wet = static_cast<float>(readManualDouble(dev, QStringLiteral("DryWet"), 0.35));
 			matchedEffectsOut.push_back(NativeProjectBuilder::makeDelayEffect(delaySec, feedback, wet, 0.0f, enabled));
 			emitPartialDeviceDiag(report, trackName, label, QStringLiteral("Delay"),
-				QStringLiteral("time %1 s, fb %2%").arg(delaySec, 0, 'f', 2).arg(std::llround(feedback * 100.0f)));
+				QStringLiteral("time %1 s, fb %2%, wet %3%")
+					.arg(delaySec, 0, 'f', 3)
+					.arg(std::llround(feedback * 100.0f))
+					.arg(std::llround(wet * 100.0f)));
 			continue;
 		}
 
 		if (tag == QStringLiteral("AutoFilter"))
 		{
-			const float cutoffHz = static_cast<float>(readManualDouble(dev, QStringLiteral("Cutoff"), 1000.0));
-			const float res = static_cast<float>(readManualDouble(dev, QStringLiteral("Resonance"), 0.707));
-			const int type = static_cast<int>(std::llround(readManualDouble(dev, QStringLiteral("FilterType"), 0.0)));
+			float cutoffHz = 1000.0f;
+			if (!dev.firstChildElement(QStringLiteral("Frequency")).isNull())
+			{
+				// Live 10+ stores AutoFilter Frequency directly in Hz.
+				cutoffHz = static_cast<float>(readManualDouble(dev, QStringLiteral("Frequency"), 1000.0));
+			}
+			else
+			{
+				// Live 9 stores AutoFilter Cutoff as MIDI pitch (20..135).
+				cutoffHz = midiPitchToHz(readManualDouble(dev, QStringLiteral("Cutoff"), 83.0));
+			}
+			const float rawRes = static_cast<float>(readManualDouble(dev, QStringLiteral("Resonance"), 0.0));
+			// Map Ableton Resonance [0..1.25] cleanly onto DualFilter Q [0.5..10.0].
+			const float q = std::clamp(0.5f + rawRes * 4.5f, 0.5f, 10.0f);
+			const int abletonType = static_cast<int>(std::llround(readManualDouble(dev, QStringLiteral("FilterType"), 0.0)));
+			// DualFilterControls indices: 0=LP, 1=HP, 2=BP csg, 4=Notch.
+			const int mxmFilterType = (abletonType == 3) ? 4 : std::clamp(abletonType, 0, 2);
 			const float wet = static_cast<float>(readManualDouble(dev, QStringLiteral("DryWet"), 1.0));
-			matchedEffectsOut.push_back(NativeProjectBuilder::makeDualFilterEffect(cutoffHz, res, type, wet, enabled));
+			matchedEffectsOut.push_back(NativeProjectBuilder::makeDualFilterEffect(cutoffHz, q, mxmFilterType, wet, enabled));
 			emitPartialDeviceDiag(report, trackName, label, QStringLiteral("Dual Filter"),
-				QStringLiteral("cutoff %1 Hz").arg(std::llround(cutoffHz)));
+				QStringLiteral("cutoff %1 Hz, Q %2").arg(std::llround(cutoffHz)).arg(q, 0, 'f', 2));
 			continue;
 		}
 
 		if (tag == QStringLiteral("Chorus") || tag == QStringLiteral("Chorus2")
-			|| tag == QStringLiteral("Flanger") || tag == QStringLiteral("PhaserNew"))
+			|| tag == QStringLiteral("Flanger") || tag == QStringLiteral("Phaser")
+			|| tag == QStringLiteral("PhaserNew"))
 		{
-			const float delayMs = static_cast<float>(readManualDouble(dev, QStringLiteral("DelayTime"), 2.0));
-			const float lfoRate = static_cast<float>(readManualDouble(dev, QStringLiteral("Lfo_Rate"), 0.5));
-			const float lfoAmt = static_cast<float>(readManualDouble(dev, QStringLiteral("Lfo_Amount"), 0.001));
+			const bool isPhaser = (tag == QStringLiteral("Phaser") || tag == QStringLiteral("PhaserNew"));
+			const float delayMs = isPhaser
+				? static_cast<float>(std::clamp(1000.0 / std::max(100.0, readManualDouble(dev, QStringLiteral("CenterFrequency"), 1000.0)), 0.1, 20.0))
+				: static_cast<float>(readManualDouble(dev, QStringLiteral("DelayTime"), 2.0));
+			const float lfoRateHz = static_cast<float>(readManualDouble(dev, QStringLiteral("Lfo_Rate"), 0.5));
+			const float lfoAmt = isPhaser
+				? static_cast<float>(std::clamp(readManualDouble(dev, QStringLiteral("LfoAmount"), 0.0) * 0.0025, 0.0, 0.0025))
+				: static_cast<float>(readManualDouble(dev, QStringLiteral("Lfo_Amount"), 0.001));
 			const float fb = static_cast<float>(readManualDouble(dev, QStringLiteral("Feedback"), 0.2));
 			const float wet = static_cast<float>(readManualDouble(dev, QStringLiteral("DryWet"), 0.5));
-			matchedEffectsOut.push_back(NativeProjectBuilder::makeFlangerEffect(delayMs, lfoRate, lfoAmt, fb, wet, enabled));
-			emitPartialDeviceDiag(report, trackName, label, QStringLiteral("Flanger"), QStringLiteral("modulation mapped"));
+			matchedEffectsOut.push_back(NativeProjectBuilder::makeFlangerEffect(delayMs, lfoRateHz, lfoAmt, fb, wet, enabled));
+			emitPartialDeviceDiag(report, trackName, label, QStringLiteral("Flanger"),
+				isPhaser
+					? QStringLiteral("Phaser approximated as Flanger (fb %1%, wet %2%)")
+						.arg(std::llround(fb * 100.0f))
+						.arg(std::llround(wet * 100.0f))
+					: QStringLiteral("modulation mapped"));
 			continue;
 		}
 
@@ -954,12 +1135,51 @@ void inspectDeviceList(
 
 		if (tag == QStringLiteral("MultibandDynamics"))
 		{
-			const float amount = static_cast<float>(readManualDouble(dev, QStringLiteral("Amount"), 0.5));
-			const float time = static_cast<float>(readManualDouble(dev, QStringLiteral("Time"), 1.0));
-			const float outDb = static_cast<float>(readManualDouble(dev, QStringLiteral("OutputGain"), 0.0));
-			matchedEffectsOut.push_back(NativeProjectBuilder::makeMultibandCompressorEffect(amount, time, outDb, enabled));
+			NativeProjectBuilder::MultibandCompressorSpec mb;
+			mb.depth = static_cast<float>(readManualDouble(dev, QStringLiteral("GlobalAmount"),
+				readManualDouble(dev, QStringLiteral("Amount"), 1.0)));
+			mb.time = static_cast<float>(readManualDouble(dev, QStringLiteral("GlobalTime"),
+				readManualDouble(dev, QStringLiteral("Time"), 1.0)));
+			mb.outVol = static_cast<float>(readManualDouble(dev, QStringLiteral("OutputGain"), 0.0));
+			mb.split1 = static_cast<float>(readManualDouble(dev, QStringLiteral("SplitMidHigh"), 2500.0));
+			mb.split2 = static_cast<float>(readManualDouble(dev, QStringLiteral("SplitLowMid"), 120.0));
+			mb.split1Enabled = readManualBool(dev, QStringLiteral("SplitMidHighOn"), true);
+			mb.split2Enabled = readManualBool(dev, QStringLiteral("SplitLowMidOn"), true);
+			mb.band1Enabled = readManualBool(dev, QStringLiteral("ActiveHigh"), true);
+			mb.band2Enabled = readManualBool(dev, QStringLiteral("ActiveMid"), true);
+			mb.band3Enabled = readManualBool(dev, QStringLiteral("ActiveLow"), true);
+			mb.inHigh = static_cast<float>(readManualDouble(dev, QStringLiteral("InputGainHigh"), 0.0));
+			mb.inMid = static_cast<float>(readManualDouble(dev, QStringLiteral("InputGainMid"), 0.0));
+			mb.inLow = static_cast<float>(readManualDouble(dev, QStringLiteral("InputGainLow"), 0.0));
+			mb.outHigh = static_cast<float>(readManualDouble(dev, QStringLiteral("GainHigh"), 0.0));
+			mb.outMid = static_cast<float>(readManualDouble(dev, QStringLiteral("GainMid"), 0.0));
+			mb.outLow = static_cast<float>(readManualDouble(dev, QStringLiteral("GainLow"), 0.0));
+			mb.aThreshH = static_cast<float>(readManualDouble(dev, QStringLiteral("AboveThresholdHigh"), -20.0));
+			mb.aThreshM = static_cast<float>(readManualDouble(dev, QStringLiteral("AboveThresholdMid"), -20.0));
+			mb.aThreshL = static_cast<float>(readManualDouble(dev, QStringLiteral("AboveThresholdLow"), -20.0));
+			mb.bThreshH = static_cast<float>(readManualDouble(dev, QStringLiteral("BelowThresholdHigh"), -60.0));
+			mb.bThreshM = static_cast<float>(readManualDouble(dev, QStringLiteral("BelowThresholdMid"), -60.0));
+			mb.bThreshL = static_cast<float>(readManualDouble(dev, QStringLiteral("BelowThresholdLow"), -60.0));
+			mb.aRatioH = abletonMbRatioToLomm(readManualDouble(dev, QStringLiteral("AboveRatioHigh"), 0.0));
+			mb.aRatioM = abletonMbRatioToLomm(readManualDouble(dev, QStringLiteral("AboveRatioMid"), 0.0));
+			mb.aRatioL = abletonMbRatioToLomm(readManualDouble(dev, QStringLiteral("AboveRatioLow"), 0.0));
+			mb.bRatioH = abletonMbRatioToLomm(readManualDouble(dev, QStringLiteral("BelowRatioHigh"), 0.0));
+			mb.bRatioM = abletonMbRatioToLomm(readManualDouble(dev, QStringLiteral("BelowRatioMid"), 0.0));
+			mb.bRatioL = abletonMbRatioToLomm(readManualDouble(dev, QStringLiteral("BelowRatioLow"), 0.0));
+			mb.atkH = static_cast<float>(readManualDouble(dev, QStringLiteral("AttackHigh"), 5.0));
+			mb.atkM = static_cast<float>(readManualDouble(dev, QStringLiteral("AttackMid"), 10.0));
+			mb.atkL = static_cast<float>(readManualDouble(dev, QStringLiteral("AttackLow"), 50.0));
+			mb.relH = static_cast<float>(readManualDouble(dev, QStringLiteral("ReleaseHigh"), 100.0));
+			mb.relM = static_cast<float>(readManualDouble(dev, QStringLiteral("ReleaseMid"), 200.0));
+			mb.relL = static_cast<float>(readManualDouble(dev, QStringLiteral("ReleaseLow"), 300.0));
+			mb.knee = readManualBool(dev, QStringLiteral("SoftKnee"), true) ? 6.0f : 0.0f;
+			mb.enabled = enabled;
+			matchedEffectsOut.push_back(NativeProjectBuilder::makeMultibandCompressorEffect(mb));
 			emitPartialDeviceDiag(report, trackName, label, QStringLiteral("LOMM"),
-				QStringLiteral("depth %1%").arg(std::llround(amount * 100.0f)));
+				QStringLiteral("splits %1/%2 Hz, depth %3%")
+					.arg(std::llround(mb.split2))
+					.arg(std::llround(mb.split1))
+					.arg(std::llround(mb.depth * 100.0f)));
 			continue;
 		}
 
@@ -1030,11 +1250,19 @@ void inspectDeviceList(
 			continue;
 		}
 
-		// 5. Truly unsupported native Ableton devices
+		// 5. Truly unsupported native Ableton devices & mandatory catch-all (zero silent omissions!)
 		if (isKnownAbletonNativeDevice(tag))
 		{
 			emitUnsupportedDeviceDiag(report, trackName, label,
 				QStringLiteral("Ableton Live device '%1' has no exact native MXM equivalent and was omitted.").arg(label));
+		}
+		else
+		{
+			const QString detailName = !userName.isEmpty()
+				? QStringLiteral("%1 (%2)").arg(tag, userName)
+				: tag;
+			emitUnsupportedDeviceDiag(report, trackName, detailName,
+				QStringLiteral("Unrecognized Ableton device '%1' has no native MXM mapping and was omitted.").arg(detailName));
 		}
 	}
 }
@@ -1044,6 +1272,7 @@ void inspectDevices(
 	AssetLookupContext& assetCtx,
 	const QString& trackName,
 	bool isInstrumentTrack,
+	double projectBpm,
 	std::optional<NativeProjectBuilder::PluginMatch>& matchedInstrumentOut,
 	QVector<NativeProjectBuilder::EffectSpec>& matchedEffectsOut,
 	ImportReport& report)
@@ -1052,13 +1281,15 @@ void inspectDevices(
 	const QDomElement innerChain = deviceChain.firstChildElement(QStringLiteral("DeviceChain"));
 	const QDomElement devicesEl = innerChain.firstChildElement(QStringLiteral("Devices"));
 	inspectDeviceList(
-		devicesEl, assetCtx, trackName, isInstrumentTrack,
+		devicesEl, assetCtx, trackName, isInstrumentTrack, projectBpm,
 		matchedInstrumentOut, matchedEffectsOut, report, 0);
 }
 
 void parseMixerSends(
 	const QDomElement& mixerEl,
 	int fromChannel,
+	bool isReturnChannel,
+	const QVector<int>& returnOrderToMixerChannel,
 	const QMap<int, int>& returnTrackIdToMixerChannel,
 	NativeProjectBuilder& builder)
 {
@@ -1073,17 +1304,21 @@ void parseMixerSends(
 		holder = holder.nextSiblingElement(QStringLiteral("TrackSendHolder")))
 	{
 		const float amount = static_cast<float>(readManualDouble(holder, QStringLiteral("Send"), 0.0));
-		const int idAttr = holder.attribute(QStringLiteral("Id"), QString::number(sendIdx)).toInt();
 		int targetCh = -1;
-		if (returnTrackIdToMixerChannel.contains(idAttr))
+		if (holder.hasAttribute(QStringLiteral("Id")))
 		{
-			targetCh = returnTrackIdToMixerChannel.value(idAttr);
+			const int idAttr = holder.attribute(QStringLiteral("Id")).toInt();
+			if (returnTrackIdToMixerChannel.contains(idAttr))
+			{
+				targetCh = returnTrackIdToMixerChannel.value(idAttr);
+			}
 		}
-		else if (returnTrackIdToMixerChannel.contains(sendIdx))
+		if (targetCh < 0 && sendIdx >= 0 && sendIdx < returnOrderToMixerChannel.size())
 		{
-			targetCh = returnTrackIdToMixerChannel.value(sendIdx);
+			targetCh = returnOrderToMixerChannel.at(sendIdx);
 		}
-		if (targetCh >= 0 && amount > 0.0001f)
+		const bool validDirection = !isReturnChannel || (targetCh > fromChannel);
+		if (targetCh >= 0 && targetCh != fromChannel && validDirection && amount > 0.0f)
 		{
 			builder.addMixerSend(fromChannel, targetCh, amount);
 		}
@@ -1238,6 +1473,7 @@ bool convertLiveSetXml(
 	}
 
 	NativeProjectBuilder builder;
+	double projectBpm = 120.0;
 
 	// Live 9–11 use <MasterTrack>; Live 12 uses <MainTrack>.
 	QDomElement masterTrack = liveSet.firstChildElement(QStringLiteral("MainTrack"));
@@ -1252,8 +1488,8 @@ bool convertLiveSetXml(
 		const QDomElement mixer = dc.firstChildElement(QStringLiteral("Mixer"));
 		if (!mixer.isNull())
 		{
-			const double bpm = readManualDouble(mixer, QStringLiteral("Tempo"), 120.0);
-			builder.setTempo(bpm);
+			projectBpm = readManualDouble(mixer, QStringLiteral("Tempo"), 120.0);
+			builder.setTempo(projectBpm);
 
 			const double masterVol = readManualDouble(mixer, QStringLiteral("Volume"), 1.0);
 			builder.setMasterVolume(static_cast<float>(masterVol * 100.0));
@@ -1279,7 +1515,9 @@ bool convertLiveSetXml(
 	{
 		// Pass 1: register GroupTrack -> TrackFolder and ReturnTrack -> auxiliary mixer channel.
 		QMap<int, QString> groupTrackIdToFolderId;
+		QVector<int> returnOrderToMixerChannel;
 		QMap<int, int> returnTrackIdToMixerChannel;
+		QVector<std::pair<int, QDomElement>> returnMixers;
 		int nextMixerChannel = 1;
 
 		for (QDomElement trackEl = tracksEl.firstChildElement(); !trackEl.isNull(); trackEl = trackEl.nextSiblingElement())
@@ -1311,20 +1549,31 @@ bool convertLiveSetXml(
 
 				const int chNum = nextMixerChannel++;
 				builder.addMixerChannel(chNum, retName, vol, !speakerOn, soloed, colorHex);
+				if (shouldRouteToMaster(dc))
+				{
+					builder.addMixerSend(chNum, 0, 1.0f);
+				}
+				returnOrderToMixerChannel.push_back(chNum);
 				if (trackId >= 0)
 				{
 					returnTrackIdToMixerChannel.insert(trackId, chNum);
 				}
-				returnTrackIdToMixerChannel.insert(returnTrackIdToMixerChannel.size(), chNum);
+				returnMixers.push_back({chNum, mixer});
 
 				std::optional<NativeProjectBuilder::PluginMatch> unusedInst;
 				QVector<NativeProjectBuilder::EffectSpec> retEffects;
-				inspectDevices(trackEl, assetCtx, retName, false, unusedInst, retEffects, report);
+				inspectDevices(trackEl, assetCtx, retName, false, projectBpm, unusedInst, retEffects, report);
 				for (const auto& eff : retEffects)
 				{
 					builder.addMixerEffect(chNum, eff.plugin, eff.enabled, eff.wet);
 				}
 			}
+		}
+
+		// Parse return-to-return sends after all return channels are registered (forward-only to avoid cycles).
+		for (const auto& [retCh, retMixer] : returnMixers)
+		{
+			parseMixerSends(retMixer, retCh, true, returnOrderToMixerChannel, returnTrackIdToMixerChannel, builder);
 		}
 
 		// Pass 2: convert MidiTrack and AudioTrack entries in arrangement order.
@@ -1361,8 +1610,14 @@ bool convertLiveSetXml(
 				.compare(QStringLiteral("true"), Qt::CaseInsensitive) == 0;
 
 			const int mixerCh = nextMixerChannel++;
-			builder.addMixerChannel(mixerCh, trackName, 1.0f, false, false, colorHex);
-			parseMixerSends(mixer, mixerCh, returnTrackIdToMixerChannel, builder);
+			// Put Ableton's linear channel fader gain exclusively on the mixer channel
+			// (leaving track vol at unity = 100) so gain is never applied twice.
+			builder.addMixerChannel(mixerCh, trackName, linearVol, false, false, colorHex);
+			if (shouldRouteToMaster(dc))
+			{
+				builder.addMixerSend(mixerCh, 0, 1.0f);
+			}
+			parseMixerSends(mixer, mixerCh, false, returnOrderToMixerChannel, returnTrackIdToMixerChannel, builder);
 
 			if (hasNonEmptySessionClips(trackEl))
 			{
@@ -1378,7 +1633,7 @@ bool convertLiveSetXml(
 
 			std::optional<NativeProjectBuilder::PluginMatch> matchedInst;
 			QVector<NativeProjectBuilder::EffectSpec> matchedEffects;
-			inspectDevices(trackEl, assetCtx, trackName, isMidi, matchedInst, matchedEffects, report);
+			inspectDevices(trackEl, assetCtx, trackName, isMidi, projectBpm, matchedInst, matchedEffects, report);
 
 			const QDomElement mainSeq = dc.firstChildElement(QStringLiteral("MainSequencer"));
 			const QDomElement sampleSeq = dc.firstChildElement(QStringLiteral("MainSequencer"));
@@ -1388,7 +1643,7 @@ bool convertLiveSetXml(
 				NativeProjectBuilder::MidiTrackSpec spec;
 				spec.name = trackName;
 				spec.colorHex = colorHex;
-				spec.volume = linearVol * 100.0f;
+				spec.volume = 100.0f; // Unity; linear fader gain lives on mixerCh
 				spec.pan = panVal * 100.0f;
 				spec.muted = !speakerOn;
 				spec.soloed = soloed;
@@ -1459,7 +1714,7 @@ bool convertLiveSetXml(
 				NativeProjectBuilder::AudioTrackSpec spec;
 				spec.name = trackName;
 				spec.colorHex = colorHex;
-				spec.volume = linearVol * 100.0f;
+				spec.volume = 100.0f; // Unity; linear fader gain lives on mixerCh
 				spec.pan = panVal * 100.0f;
 				spec.muted = !speakerOn;
 				spec.soloed = soloed;

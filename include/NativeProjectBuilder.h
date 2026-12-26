@@ -71,6 +71,49 @@ public:
 		float freqHz = 1000.0f;
 		float gainDb = 0.0f;
 		float q = 0.707f;
+		int slopeDbPerOct = 12; // 12, 24, or 48 for HighPass / LowPass
+		bool enabled = true;
+	};
+
+	struct MultibandCompressorSpec
+	{
+		float depth = 1.0f;
+		float time = 1.0f;
+		float inVol = 0.0f;
+		float outVol = 0.0f;
+		float split1 = 2500.0f; // High/Mid split Hz
+		float split2 = 120.0f;  // Mid/Low split Hz
+		bool split1Enabled = true;
+		bool split2Enabled = true;
+		bool band1Enabled = true; // High
+		bool band2Enabled = true; // Mid
+		bool band3Enabled = true; // Low
+		float inHigh = 0.0f;
+		float inMid = 0.0f;
+		float inLow = 0.0f;
+		float outHigh = 0.0f;
+		float outMid = 0.0f;
+		float outLow = 0.0f;
+		float aThreshH = -20.0f;
+		float aThreshM = -20.0f;
+		float aThreshL = -20.0f;
+		float aRatioH = 1.0f;
+		float aRatioM = 1.0f;
+		float aRatioL = 1.0f;
+		float bThreshH = -60.0f;
+		float bThreshM = -60.0f;
+		float bThreshL = -60.0f;
+		float bRatioH = 1.0f;
+		float bRatioM = 1.0f;
+		float bRatioL = 1.0f;
+		float atkH = 5.0f;
+		float atkM = 10.0f;
+		float atkL = 50.0f;
+		float relH = 100.0f;
+		float relM = 200.0f;
+		float relL = 300.0f;
+		float knee = 6.0f;
+		float mix = 1.0f;
 		bool enabled = true;
 	};
 
@@ -269,7 +312,11 @@ public:
 		float makeupGainDb = 0.0f,
 		float wetMix = 1.0f,
 		bool enabled = true,
-		bool limiterMode = false);
+		bool limiterMode = false,
+		bool autoMakeup = false,
+		float autoRelease = 0.0f,
+		int peakMode = 0,
+		float lookaheadMs = 0.0f);
 
 	static EffectSpec makeEqEffect(
 		float outputGainDb,
@@ -326,11 +373,7 @@ public:
 		float wetMix = 1.0f,
 		bool enabled = true);
 
-	static EffectSpec makeMultibandCompressorEffect(
-		float depthNormalized,
-		float timeNormalized = 1.0f,
-		float outGainDb = 0.0f,
-		bool enabled = true);
+	static EffectSpec makeMultibandCompressorEffect(const MultibandCompressorSpec& spec);
 
 	static PluginMatch makeSampleInstrument(
 		const QString& stagedSampleRelativePath,
