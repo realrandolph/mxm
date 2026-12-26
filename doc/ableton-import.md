@@ -30,11 +30,36 @@ There is no universal intermediate project format and no second persistence sche
 | Third-Party Plugins | Matched safely against `PluginCatalog` (VST3 / VST2 / AU metadata) without loading binaries from the archive |
 | Automation Envelopes | Imported as automation clip keyframes where present |
 
+### Stock Ableton Device Translation (Native MXM Equivalents)
+
+Stock Ableton Live effects and instruments are translated directly into editable native MXM plugins via typed helpers on `NativeProjectBuilder` (reusable by all DAW import adapters). Each translated device emits a `PartialConversion` diagnostic describing the target plugin and key mapped parameters.
+
+| Ableton Live Device | Native MXM Plugin | Control Tag | Mapped Parameters |
+| --- | --- | --- | --- |
+| `Reverb`, `Hybrid`, `HybridReverb` | `reverbsc` (ReverbSC) | `ReverbSCControls` | `DecayTime` → `size`, `HiFilterFreq` → `color`, `DryWet` → `wet`, `On` |
+| `Compressor2`, `GlueCompressor`, `Limiter` | `compressor` (Compressor) | `CompressorControls` | `Threshold`/`Ceiling` (dB), `Ratio`, `Attack` (ms), `Release` (ms), `Knee`, `Gain` → `outGain`, `DryWet` → `mix`, `limiter` mode |
+| `Eq8` | `eq` (Equalizer) | `Eq` | `GlobalGain` → `Outputgain`, `Bands.0`–`Bands.7` (`IsOn`, `Mode`, `Freq`, `Gain`, `Q`) |
+| `FilterEQ3` | `eq` (Equalizer) | `Eq` | `GainLo`/`GainMid`/`GainHi`, `FreqLo`/`FreqHi` (low shelf / peak / high shelf) |
+| `Delay`, `SimpleDelay`, `PingPongDelay`, `FilterDelay` | `delay` (Delay) | `Delay` | `DelayLine_TimeL`/`TimeL` → `DelayTimeSamples`, `Feedback` → `FeebackAmount`, `DryWet` → `wet` |
+| `AutoFilter` | `dualfilter` (Dual Filter) | `DualFilterControls` | `Cutoff` → `cut1`, `Resonance` → `res1`, `FilterType` → `filter1`, `DryWet` → `wet` |
+| `Chorus`, `Chorus2`, `Flanger`, `PhaserNew` | `flanger` (Flanger) | `Flanger` | `DelayTime`, `Lfo_Rate`, `Lfo_Amount`, `Feedback`, `DryWet` → `wet` |
+| `Redux`, `Redux2` | `bitcrush` (Bitcrush) | `bitcrushcontrols` | `BitDepth` → `levels`, `SampleRate` → `rate`, `DryWet` → `wet` |
+| `Saturator`, `Overdrive` | `slewdistortion` (Slew Distortion) | `SlewDistortionControls` | `PreDrive`/`Drive` → `drive1`, `PostClip` → `outVol1`, `DryWet` → `mix1` |
+| `StereoGain` (Utility) | `amplifier` (+ `stereoenhancer` if width != 1.0) | `AmplifierControls`, `stereoenhancercontrols` | `Gain` (dB) → `volume`, `Balance` → `pan`, `StereoWidth` → `width` |
+| `FrequencyShifter`, `Shifter` | `frequencyshifter` (FrequencyShifter) | `FrequencyShifterControls` | `Coarse` + `Fine` → `freqShift`, `DryWet` → `mix` |
+| `MultibandDynamics` | `lomm` (LOMM) | `LOMMControls` | `Amount` → `depth`, `Time` → `time`, `OutputGain` → `outVol` |
+| `Gate` | `compressor` (Compressor) | `CompressorControls` | Gate approximation (`threshold`, `ratio` 10:1, `attack`, `release`) |
+| `OriginalSimpler`, `Simpler` | `audiofileprocessor` (AudioFileProcessor) | `audiofileprocessor` | Sample resolved & staged into `resources/` (`src`, `looped`, `sframe`, `eframe`) |
+| `Operator` | `opulenz` (OpulenZ) | `opulenz` | 2-op FM synth approximation |
+| `UltraAnalog`, `InstrumentVector`, `Wavetable`, `Drift` | `tripleoscillator` (TripleOscillator) | `tripleoscillator` | Subtractive 3-oscillator synth approximation |
+| `AudioEffectGroupDevice`, `InstrumentGroupDevice` | Flattened rack traversal | — | Recursively translates nested `Branches/*/DeviceChain/*/Devices` |
+
 ### Explicit Nonfatal Diagnostics
 Missing or unsupported capabilities never silently disappear or block import when a valid project can be produced. Each emits a structured `ImportDiagnostic`:
 - **Missing or Ambiguous Assets (`MissingAsset`)**: Sample files not found on disk/archive, or multiple matching filenames inside a ZIP archive (MXM never silently guesses). Supports explicit relinking via `relinkAndRebuild()`.
 - **Unavailable Plugins (`UnavailablePlugin`)**: Third-party plugins absent from MXM's `PluginCatalog`. The track is preserved with a default fallback (`tripleoscillator` for instruments).
-- **Ableton-Specific Devices & Racks (`UnsupportedFeature`)**: Native Live devices (e.g., *Audio Effect Rack*, *Instrument Rack*, *Drum Rack*, *Simpler*, *Operator*, *Wavetable*, *EQ Eight*, *Compressor*).
+- **Translated Devices & Racks (`PartialConversion`)**: Stock Ableton devices translated to native MXM plugins and flattened Effect/Instrument Racks (noting exact DSP character may differ slightly and parallel branch mixing / macro bindings are not preserved).
+- **Truly Unsupported Devices (`UnsupportedFeature`)**: Devices without an MXM equivalent (e.g., *Drum Rack*, Max for Live `MxDevice*`, *Looper*, MIDI-only devices).
 - **Session View Clips (`UnsupportedFeature`)**: Non-empty Session View clip slots (MXM currently imports Arrangement View clips).
 - **Audio Warping (`PartialConversion`)**: Complex warp markers (`IsWarped="true"` with >2 markers); clips are imported unwarped.
 - **Automation Target Binding (`PartialConversion`)**: Keyframes are imported as unlinked automation clips pending manual target reassignment.

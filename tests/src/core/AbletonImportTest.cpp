@@ -36,7 +36,12 @@
 
 #include "AbletonImportAdapter.h"
 #include "ArchiveUtil.h"
+#include "DummyEffect.h"
+#include "Effect.h"
+#include "EffectChain.h"
 #include "Engine.h"
+#include "Instrument.h"
+#include "InstrumentTrack.h"
 #include "MidiClip.h"
 #include "NativeProjectBuilder.h"
 #include "Note.h"
@@ -484,8 +489,8 @@ private slots:
 		QVERIFY(rep.hasCompatibilityIssues());
 		QCOMPARE(rep.missingAssetCount(), 1);
 		QCOMPARE(rep.unavailablePluginCount(), 1);
-		QVERIFY(rep.unsupportedFeatureCount() >= 3); // Rack, Eq8, Session clips
-		QVERIFY(rep.partialConversionCount() >= 2); // Warping, Automation
+		QCOMPARE(rep.unsupportedFeatureCount(), 1); // Session clips only (Rack + Eq8 are now translated!)
+		QVERIFY(rep.partialConversionCount() >= 4); // Rack, Eq8, Warping, Automation
 
 		// Relink the missing sample and rebuild cleanly.
 		const QString relinkWav = tmp.filePath(QStringLiteral("relinked_kick.wav"));
@@ -589,6 +594,148 @@ private slots:
 		QTRY_COMPARE_WITH_TIMEOUT(readySpy.count(), 1, 10000);
 		QCOMPARE(song->getTempo(), 128);
 		QCOMPARE(song->tracks().size(), std::size_t{2});
+	}
+
+	void nativeDeviceTranslationAndLoadThrough()
+	{
+		QTemporaryDir tmp;
+		ProjectStoragePaths::ScopedDataRootOverride dataRoot(tmp.filePath(QStringLiteral("appdata")));
+
+		const QString samplePath = tmp.filePath(QStringLiteral("Samples/snare.wav"));
+		QVERIFY(ArchiveUtil::writeBytesAtomically(samplePath, makeMinimalWavBytes()));
+
+		QString xml;
+		xml += QStringLiteral("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+		xml += QStringLiteral("<Ableton MajorVersion=\"5\" Creator=\"Ableton Live 12.0\">\n");
+		xml += QStringLiteral("  <LiveSet>\n");
+		xml += QStringLiteral("    <Tracks>\n");
+
+		// Track 1: OriginalSimpler + all translated stock effects + AudioEffectGroupDevice rack
+		xml += QStringLiteral("      <MidiTrack Id=\"1\">\n");
+		xml += QStringLiteral("        <Name><EffectiveName Value=\"FX Showcase\"/></Name>\n");
+		xml += QStringLiteral("        <DeviceChain>\n");
+		xml += QStringLiteral("          <Mixer><Volume><Manual Value=\"1.0\"/></Volume><Speaker><Manual Value=\"true\"/></Speaker></Mixer>\n");
+		xml += QStringLiteral("          <MainSequencer><ClipTimeable><ArrangerAutomation><Events/></ArrangerAutomation></ClipTimeable></MainSequencer>\n");
+		xml += QStringLiteral("          <DeviceChain><Devices>\n");
+		xml += QStringLiteral("            <OriginalSimpler><LoopOn><Manual Value=\"true\"/></LoopOn>\n");
+		xml += QStringLiteral("              <Player><MultiSampleMap><SampleParts><MultiSamplePart>\n");
+		xml += QStringLiteral("                <SampleRef><FileRef><RelativePath Value=\"Samples/snare.wav\"/></FileRef></SampleRef>\n");
+		xml += QStringLiteral("              </MultiSamplePart></SampleParts></MultiSampleMap></Player>\n");
+		xml += QStringLiteral("            </OriginalSimpler>\n");
+		xml += QStringLiteral("            <Reverb><On><Manual Value=\"true\"/></On><DecayTime><Manual Value=\"2500\"/></DecayTime><DryWet><Manual Value=\"0.4\"/></DryWet><HiFilterFreq><Manual Value=\"8500\"/></HiFilterFreq></Reverb>\n");
+		xml += QStringLiteral("            <Compressor2><On><Manual Value=\"true\"/></On><Threshold><Manual Value=\"0.25\"/></Threshold><Ratio><Manual Value=\"4.0\"/></Ratio><Attack><Manual Value=\"12\"/></Attack><Release><Manual Value=\"120\"/></Release><Knee><Manual Value=\"6\"/></Knee><Gain><Manual Value=\"3.0\"/></Gain><DryWet><Manual Value=\"0.8\"/></DryWet></Compressor2>\n");
+		xml += QStringLiteral("            <Eq8><On><Manual Value=\"true\"/></On><GlobalGain><Manual Value=\"1.5\"/></GlobalGain>\n");
+		xml += QStringLiteral("              <Bands.0><ParameterA><IsOn><Manual Value=\"true\"/></IsOn><Mode><Manual Value=\"0\"/></Mode><Freq><Manual Value=\"80\"/></Freq><Gain><Manual Value=\"0\"/></Gain><Q><Manual Value=\"0.7\"/></Q></ParameterA></Bands.0>\n");
+		xml += QStringLiteral("              <Bands.1><ParameterA><IsOn><Manual Value=\"true\"/></IsOn><Mode><Manual Value=\"3\"/></Mode><Freq><Manual Value=\"1200\"/></Freq><Gain><Manual Value=\"3.5\"/></Gain><Q><Manual Value=\"1.2\"/></Q></ParameterA></Bands.1>\n");
+		xml += QStringLiteral("            </Eq8>\n");
+		xml += QStringLiteral("            <Delay><On><Manual Value=\"true\"/></On><DelayLine_TimeL><Manual Value=\"300\"/></DelayLine_TimeL><Feedback><Manual Value=\"0.45\"/></Feedback><DryWet><Manual Value=\"0.3\"/></DryWet></Delay>\n");
+		xml += QStringLiteral("            <AutoFilter><On><Manual Value=\"true\"/></On><Cutoff><Manual Value=\"1800\"/></Cutoff><Resonance><Manual Value=\"1.5\"/></Resonance><FilterType><Manual Value=\"0\"/></FilterType><DryWet><Manual Value=\"1.0\"/></DryWet></AutoFilter>\n");
+		xml += QStringLiteral("            <Flanger><On><Manual Value=\"true\"/></On><DelayTime><Manual Value=\"3.0\"/></DelayTime><Lfo_Rate><Manual Value=\"0.8\"/></Lfo_Rate><Feedback><Manual Value=\"0.3\"/></Feedback><DryWet><Manual Value=\"0.5\"/></DryWet></Flanger>\n");
+		xml += QStringLiteral("            <Redux2><On><Manual Value=\"true\"/></On><BitDepth><Manual Value=\"6\"/></BitDepth><SampleRate><Manual Value=\"11025\"/></SampleRate><DryWet><Manual Value=\"0.7\"/></DryWet></Redux2>\n");
+		xml += QStringLiteral("            <StereoGain><On><Manual Value=\"true\"/></On><Gain><Manual Value=\"1.25\"/></Gain><Balance><Manual Value=\"0.2\"/></Balance><StereoWidth><Manual Value=\"1.5\"/></StereoWidth></StereoGain>\n");
+		xml += QStringLiteral("            <FrequencyShifter><On><Manual Value=\"true\"/></On><Coarse><Manual Value=\"45\"/></Coarse><Fine><Manual Value=\"2.5\"/></Fine><DryWet><Manual Value=\"0.6\"/></DryWet></FrequencyShifter>\n");
+		xml += QStringLiteral("            <MultibandDynamics><On><Manual Value=\"true\"/></On><Amount><Manual Value=\"0.65\"/></Amount><Time><Manual Value=\"1.2\"/></Time><OutputGain><Manual Value=\"2.0\"/></OutputGain></MultibandDynamics>\n");
+		xml += QStringLiteral("            <Saturator><On><Manual Value=\"true\"/></On><PreDrive><Manual Value=\"9.0\"/></PreDrive><PostClip><Manual Value=\"-1.0\"/></PostClip><DryWet><Manual Value=\"0.9\"/></DryWet></Saturator>\n");
+		xml += QStringLiteral("            <AudioEffectGroupDevice><Branches><AudioEffectBranch><DeviceChain><AudioToAudioDeviceChain><Devices>\n");
+		xml += QStringLiteral("              <Reverb><On><Manual Value=\"true\"/></On><DecayTime><Manual Value=\"1200\"/></DecayTime><DryWet><Manual Value=\"0.25\"/></DryWet></Reverb>\n");
+		xml += QStringLiteral("            </Devices></AudioToAudioDeviceChain></DeviceChain></AudioEffectBranch></Branches></AudioEffectGroupDevice>\n");
+		xml += QStringLiteral("          </Devices></DeviceChain>\n");
+		xml += QStringLiteral("        </DeviceChain>\n");
+		xml += QStringLiteral("      </MidiTrack>\n");
+
+		// Track 2: Operator -> OpulenZ
+		xml += QStringLiteral("      <MidiTrack Id=\"2\">\n");
+		xml += QStringLiteral("        <Name><EffectiveName Value=\"FM Lead\"/></Name>\n");
+		xml += QStringLiteral("        <DeviceChain>\n");
+		xml += QStringLiteral("          <Mixer><Volume><Manual Value=\"1.0\"/></Volume><Speaker><Manual Value=\"true\"/></Speaker></Mixer>\n");
+		xml += QStringLiteral("          <MainSequencer><ClipTimeable><ArrangerAutomation><Events/></ArrangerAutomation></ClipTimeable></MainSequencer>\n");
+		xml += QStringLiteral("          <DeviceChain><Devices><Operator/></Devices></DeviceChain>\n");
+		xml += QStringLiteral("        </DeviceChain>\n");
+		xml += QStringLiteral("      </MidiTrack>\n");
+
+		xml += QStringLiteral("    </Tracks>\n");
+		xml += QStringLiteral("    <MainTrack><DeviceChain><Mixer><Tempo><Manual Value=\"120\"/></Tempo><Volume><Manual Value=\"1.0\"/></Volume></Mixer></DeviceChain></MainTrack>\n");
+		xml += QStringLiteral("  </LiveSet>\n");
+		xml += QStringLiteral("</Ableton>\n");
+
+		const QString alsPath = tmp.filePath(QStringLiteral("Devices.als"));
+		QVERIFY(ArchiveUtil::writeBytesAtomically(alsPath, xml.toUtf8()));
+
+		ImportReport rep = ProjectImportService::instance().prepareImport(
+			QString::fromLatin1(AbletonImportAdapter::kAdapterId), alsPath);
+		QVERIFY2(rep.ok, qPrintable(rep.fatalErrorMessage));
+		QCOMPARE(rep.unsupportedFeatureCount(), 0);
+		QVERIFY(rep.partialConversionCount() >= 14);
+		QCOMPARE(rep.assets.size(), 1);
+		QVERIFY(!rep.assets.first().missing);
+
+		// Verify generated XML contains exact MXM plugin descriptor & control tag names.
+		const QString xmlStr = QString::fromUtf8(rep.nativeProjectXml);
+		QVERIFY(xmlStr.contains(QStringLiteral("<instrument name=\"audiofileprocessor\">")));
+		QVERIFY(xmlStr.contains(QStringLiteral("<instrument name=\"opulenz\">")));
+		QVERIFY(xmlStr.contains(QStringLiteral("<ReverbSCControls ")));
+		QVERIFY(xmlStr.contains(QStringLiteral("<CompressorControls ")));
+		QVERIFY(xmlStr.contains(QStringLiteral("<Eq ")));
+		QVERIFY(xmlStr.contains(QStringLiteral("<Delay ")));
+		QVERIFY(xmlStr.contains(QStringLiteral("FeebackAmount=\"0.45\"")));
+		QVERIFY(xmlStr.contains(QStringLiteral("<DualFilterControls ")));
+		QVERIFY(xmlStr.contains(QStringLiteral("<Flanger ")));
+		QVERIFY(xmlStr.contains(QStringLiteral("<bitcrushcontrols ")));
+		QVERIFY(xmlStr.contains(QStringLiteral("<AmplifierControls ")));
+		QVERIFY(xmlStr.contains(QStringLiteral("<stereoenhancercontrols ")));
+		QVERIFY(xmlStr.contains(QStringLiteral("<FrequencyShifterControls ")));
+		QVERIFY(xmlStr.contains(QStringLiteral("<LOMMControls ")));
+		QVERIFY(xmlStr.contains(QStringLiteral("<SlewDistortionControls ")));
+
+		// Promote staged sample & load through live Song via ProjectSessionController!
+		QString managedAssetsDir;
+		QVERIFY(ProjectImportService::promoteStagedAssetsToManagedDir(
+			rep.stagingDir, QStringLiteral("Devices"), &managedAssetsDir));
+		rep.assetBaseDir = managedAssetsDir;
+		ProjectImportService::cleanupStaging(rep.stagingDir);
+
+		ProjectSessionController controller;
+		QSignalSpy readySpy(&controller, &ProjectSessionController::projectReady);
+		QSignalSpy failSpy(&controller, &ProjectSessionController::projectFailed);
+
+		controller.requestOpenForeignImport(rep);
+		QTRY_COMPARE_WITH_TIMEOUT(readySpy.count() + failSpy.count(), 1, 10000);
+		QCOMPARE(failSpy.count(), 0);
+		QCOMPARE(readySpy.count(), 1);
+
+		Song* song = Engine::getSong();
+		QVERIFY(song != nullptr);
+		QCOMPARE(song->tracks().size(), std::size_t{2});
+
+		auto* fxTrack = dynamic_cast<InstrumentTrack*>(song->tracks()[0]);
+		QVERIFY(fxTrack != nullptr);
+		QVERIFY(fxTrack->instrument() != nullptr);
+		QCOMPARE(QString::fromUtf8(fxTrack->instrument()->descriptor()->name), QStringLiteral("audiofileprocessor"));
+
+		auto* fmTrack = dynamic_cast<InstrumentTrack*>(song->tracks()[1]);
+		QVERIFY(fmTrack != nullptr);
+		QVERIFY(fmTrack->instrument() != nullptr);
+		QCOMPARE(QString::fromUtf8(fmTrack->instrument()->descriptor()->name), QStringLiteral("opulenz"));
+
+		// Expect 13 real native effects (11 stock + StereoEnhancer from StereoGain width + 1 flattened rack Reverb).
+		const auto& fxList = fxTrack->audioBusHandle()->effects()->effects();
+		QCOMPARE(fxList.size(), std::size_t{13});
+		for (Effect* eff : fxList)
+		{
+			QVERIFY2(dynamic_cast<DummyEffect*>(eff) == nullptr,
+				qPrintable(QStringLiteral("Effect '%1' fell back to DummyEffect!").arg(QString::fromUtf8(eff->descriptor()->name))));
+		}
+
+		// Save and reopen to confirm native effects survive persistence round-trip.
+		const QString mmpPath = tmp.filePath(QStringLiteral("devices_roundtrip.mmp"));
+		QVERIFY(song->saveProjectFile(mmpPath, false));
+		readySpy.clear();
+		controller.requestOpenFile(mmpPath, false, false);
+		QTRY_COMPARE_WITH_TIMEOUT(readySpy.count(), 1, 10000);
+
+		auto* reopenedTrack = dynamic_cast<InstrumentTrack*>(song->tracks()[0]);
+		QVERIFY(reopenedTrack != nullptr);
+		QCOMPARE(reopenedTrack->audioBusHandle()->effects()->effects().size(), std::size_t{13});
 	}
 
 	void extensibilityRegisterMockAdapter()

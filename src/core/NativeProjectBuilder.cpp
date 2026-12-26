@@ -106,7 +106,10 @@ void appendFxChain(
 
 		if (!eff.plugin.params.isEmpty())
 		{
-			QDomElement controlsEl = doc.createElement(QStringLiteral("controls"));
+			const QString controlsTag = eff.plugin.controlElementName.isEmpty()
+				? QStringLiteral("controls")
+				: eff.plugin.controlElementName;
+			QDomElement controlsEl = doc.createElement(controlsTag);
 			for (auto it = eff.plugin.params.constBegin(); it != eff.plugin.params.constEnd(); ++it)
 			{
 				controlsEl.setAttribute(it.key(), it.value());
@@ -332,6 +335,412 @@ std::optional<PluginCatalogEntry> NativeProjectBuilder::matchInstalledPlugin(
 	return std::nullopt;
 }
 
+NativeProjectBuilder::EffectSpec NativeProjectBuilder::makeReverbEffect(
+	float decaySeconds,
+	float wetMix,
+	float lowpassHz,
+	float outputGainDb,
+	bool enabled)
+{
+	// Map decaySeconds (~0.2..12s) smoothly onto ReverbSC size [0.25..0.99].
+	const float clampedDecay = std::clamp(std::isfinite(decaySeconds) ? decaySeconds : 1.5f, 0.05f, 20.0f);
+	const float size = std::clamp(0.25f + 0.74f * std::log10(1.0f + clampedDecay) / std::log10(13.0f), 0.0f, 1.0f);
+	const float color = std::clamp(std::isfinite(lowpassHz) ? lowpassHz : 10000.0f, 100.0f, 15000.0f);
+	const float outGain = std::clamp(std::isfinite(outputGainDb) ? outputGainDb : 0.0f, -60.0f, 15.0f);
+
+	EffectSpec spec;
+	spec.plugin.hostDescriptorName = QStringLiteral("reverbsc");
+	spec.plugin.controlElementName = QStringLiteral("ReverbSCControls");
+	spec.plugin.format = PluginFormat::Native;
+	spec.plugin.params.insert(QStringLiteral("input_gain"), QStringLiteral("0"));
+	spec.plugin.params.insert(QStringLiteral("size"), formatFloat(size));
+	spec.plugin.params.insert(QStringLiteral("color"), formatFloat(color));
+	spec.plugin.params.insert(QStringLiteral("output_gain"), formatFloat(outGain));
+	spec.enabled = enabled;
+	spec.wet = std::clamp(std::isfinite(wetMix) ? wetMix : 0.5f, 0.0f, 1.0f);
+	return spec;
+}
+
+NativeProjectBuilder::EffectSpec NativeProjectBuilder::makeCompressorEffect(
+	float thresholdDb,
+	float ratio,
+	float attackMs,
+	float releaseMs,
+	float kneeDb,
+	float makeupGainDb,
+	float wetMix,
+	bool enabled,
+	bool limiterMode)
+{
+	EffectSpec spec;
+	spec.plugin.hostDescriptorName = QStringLiteral("compressor");
+	spec.plugin.controlElementName = QStringLiteral("CompressorControls");
+	spec.plugin.format = PluginFormat::Native;
+	spec.plugin.params.insert(QStringLiteral("threshold"), formatFloat(std::clamp(thresholdDb, -60.0f, 0.0f)));
+	spec.plugin.params.insert(QStringLiteral("ratio"), formatFloat(std::clamp(ratio, 1.0f, 20.0f)));
+	spec.plugin.params.insert(QStringLiteral("attack"), formatFloat(std::clamp(attackMs, 0.005f, 250.0f)));
+	spec.plugin.params.insert(QStringLiteral("release"), formatFloat(std::clamp(releaseMs, 1.0f, 2500.0f)));
+	spec.plugin.params.insert(QStringLiteral("knee"), formatFloat(std::clamp(kneeDb, 0.0f, 96.0f)));
+	spec.plugin.params.insert(QStringLiteral("outGain"), formatFloat(std::clamp(makeupGainDb, -60.0f, 30.0f)));
+	spec.plugin.params.insert(QStringLiteral("limiter"), limiterMode ? QStringLiteral("1") : QStringLiteral("0"));
+	spec.plugin.params.insert(QStringLiteral("mix"), formatFloat(std::clamp(wetMix * 100.0f, 0.0f, 100.0f)));
+	spec.enabled = enabled;
+	spec.wet = 1.0f; // Mix handled inside CompressorControls::mix
+	return spec;
+}
+
+NativeProjectBuilder::EffectSpec NativeProjectBuilder::makeEqEffect(
+	float outputGainDb,
+	const QVector<EqBandSpec>& bands,
+	bool enabled)
+{
+	EffectSpec spec;
+	spec.plugin.hostDescriptorName = QStringLiteral("eq");
+	spec.plugin.controlElementName = QStringLiteral("Eq");
+	spec.plugin.format = PluginFormat::Native;
+	spec.plugin.params.insert(QStringLiteral("Inputgain"), QStringLiteral("0"));
+	spec.plugin.params.insert(QStringLiteral("Outputgain"), formatFloat(std::clamp(outputGainDb, -60.0f, 20.0f)));
+
+	bool hpUsed = false;
+	bool lowShelfUsed = false;
+	bool highShelfUsed = false;
+	bool lpUsed = false;
+	int peakIndex = 0;
+
+	for (const EqBandSpec& band : bands)
+	{
+		if (!band.enabled)
+		{
+			continue;
+		}
+		const float freq = std::clamp(std::isfinite(band.freqHz) ? band.freqHz : 1000.0f, 20.0f, 20000.0f);
+		const float gain = std::clamp(std::isfinite(band.gainDb) ? band.gainDb : 0.0f, -18.0f, 18.0f);
+		const float q = std::clamp(std::isfinite(band.q) ? band.q : 0.707f, 0.05f, 10.0f);
+		const float bwOct = std::clamp(1.0f / std::max(0.25f, q), 0.1f, 4.0f);
+
+		auto assignPeak = [&]() {
+			if (peakIndex >= 4)
+			{
+				return;
+			}
+			const int num = peakIndex + 1;
+			spec.plugin.params.insert(QStringLiteral("Peak%1active").arg(num), QStringLiteral("1"));
+			spec.plugin.params.insert(QStringLiteral("Peak%1freq").arg(num), formatFloat(freq));
+			spec.plugin.params.insert(QStringLiteral("Peak%1gain").arg(num), formatFloat(gain));
+			spec.plugin.params.insert(QStringLiteral("Peak%1bw").arg(num), formatFloat(bwOct));
+			++peakIndex;
+		};
+
+		switch (band.type)
+		{
+			case EqBandSpec::Type::HighPass:
+				if (!hpUsed)
+				{
+					spec.plugin.params.insert(QStringLiteral("HPactive"), QStringLiteral("1"));
+					spec.plugin.params.insert(QStringLiteral("HPfreq"), formatFloat(freq));
+					spec.plugin.params.insert(QStringLiteral("HPres"), formatFloat(std::clamp(q, 0.003f, 10.0f)));
+					spec.plugin.params.insert(QStringLiteral("HP12"), QStringLiteral("1"));
+					spec.plugin.params.insert(QStringLiteral("HP"), QStringLiteral("0"));
+					hpUsed = true;
+				}
+				break;
+			case EqBandSpec::Type::LowShelf:
+				if (!lowShelfUsed)
+				{
+					spec.plugin.params.insert(QStringLiteral("Lowshelfactive"), QStringLiteral("1"));
+					spec.plugin.params.insert(QStringLiteral("LowShelffreq"), formatFloat(freq));
+					spec.plugin.params.insert(QStringLiteral("Lowshelfgain"), formatFloat(gain));
+					spec.plugin.params.insert(QStringLiteral("LowShelfres"), formatFloat(std::clamp(q, 0.55f, 10.0f)));
+					lowShelfUsed = true;
+				}
+				else
+				{
+					assignPeak();
+				}
+				break;
+			case EqBandSpec::Type::Peak:
+				assignPeak();
+				break;
+			case EqBandSpec::Type::HighShelf:
+				if (!highShelfUsed)
+				{
+					spec.plugin.params.insert(QStringLiteral("Highshelfactive"), QStringLiteral("1"));
+					spec.plugin.params.insert(QStringLiteral("Highshelffreq"), formatFloat(freq));
+					spec.plugin.params.insert(QStringLiteral("HighShelfgain"), formatFloat(gain));
+					spec.plugin.params.insert(QStringLiteral("HighShelfres"), formatFloat(std::clamp(q, 0.55f, 10.0f)));
+					highShelfUsed = true;
+				}
+				else
+				{
+					assignPeak();
+				}
+				break;
+			case EqBandSpec::Type::LowPass:
+				if (!lpUsed)
+				{
+					spec.plugin.params.insert(QStringLiteral("LPactive"), QStringLiteral("1"));
+					spec.plugin.params.insert(QStringLiteral("LPfreq"), formatFloat(freq));
+					spec.plugin.params.insert(QStringLiteral("LPres"), formatFloat(std::clamp(q, 0.003f, 10.0f)));
+					spec.plugin.params.insert(QStringLiteral("LP12"), QStringLiteral("1"));
+					spec.plugin.params.insert(QStringLiteral("LP"), QStringLiteral("0"));
+					lpUsed = true;
+				}
+				break;
+		}
+	}
+
+	spec.enabled = enabled;
+	spec.wet = 1.0f;
+	return spec;
+}
+
+NativeProjectBuilder::EffectSpec NativeProjectBuilder::makeDelayEffect(
+	float delaySeconds,
+	float feedback,
+	float wetMix,
+	float outGainDb,
+	bool enabled)
+{
+	EffectSpec spec;
+	spec.plugin.hostDescriptorName = QStringLiteral("delay");
+	spec.plugin.controlElementName = QStringLiteral("Delay");
+	spec.plugin.format = PluginFormat::Native;
+	spec.plugin.params.insert(QStringLiteral("DelayTimeSamples"), formatFloat(std::clamp(delaySeconds, 0.01f, 5.0f)));
+	// Note: MXM DelayControls intentionally uses the historical spelling "FeebackAmount".
+	spec.plugin.params.insert(QStringLiteral("FeebackAmount"), formatFloat(std::clamp(feedback, 0.0f, 1.0f)));
+	spec.plugin.params.insert(QStringLiteral("OutGain"), formatFloat(std::clamp(outGainDb, -60.0f, 20.0f)));
+	spec.enabled = enabled;
+	spec.wet = std::clamp(wetMix, 0.0f, 1.0f);
+	return spec;
+}
+
+NativeProjectBuilder::EffectSpec NativeProjectBuilder::makeDualFilterEffect(
+	float cutoffHz,
+	float resonance,
+	int filterType,
+	float wetMix,
+	bool enabled)
+{
+	EffectSpec spec;
+	spec.plugin.hostDescriptorName = QStringLiteral("dualfilter");
+	spec.plugin.controlElementName = QStringLiteral("DualFilterControls");
+	spec.plugin.format = PluginFormat::Native;
+	spec.plugin.params.insert(QStringLiteral("enabled1"), QStringLiteral("1"));
+	spec.plugin.params.insert(QStringLiteral("filter1"), QString::number(std::clamp(filterType, 0, 21)));
+	spec.plugin.params.insert(QStringLiteral("cut1"), formatFloat(std::clamp(cutoffHz, 1.0f, 20000.0f)));
+	spec.plugin.params.insert(QStringLiteral("res1"), formatFloat(std::clamp(resonance, 0.01f, 10.0f)));
+	spec.plugin.params.insert(QStringLiteral("gain1"), QStringLiteral("100"));
+	spec.plugin.params.insert(QStringLiteral("mix"), QStringLiteral("-1")); // Filter 1 only
+	spec.plugin.params.insert(QStringLiteral("enabled2"), QStringLiteral("0"));
+	spec.enabled = enabled;
+	spec.wet = std::clamp(wetMix, 0.0f, 1.0f);
+	return spec;
+}
+
+NativeProjectBuilder::EffectSpec NativeProjectBuilder::makeFlangerEffect(
+	float delayMs,
+	float lfoFreqHz,
+	float lfoAmountSeconds,
+	float feedback,
+	float wetMix,
+	bool enabled)
+{
+	EffectSpec spec;
+	spec.plugin.hostDescriptorName = QStringLiteral("flanger");
+	spec.plugin.controlElementName = QStringLiteral("Flanger");
+	spec.plugin.format = PluginFormat::Native;
+	const float delaySec = std::clamp(delayMs / 1000.0f, 0.0001f, 0.05f);
+	spec.plugin.params.insert(QStringLiteral("DelayTimeSamples"), formatFloat(delaySec));
+	spec.plugin.params.insert(QStringLiteral("LfoFrequency"), formatFloat(std::clamp(lfoFreqHz, 0.01f, 60.0f)));
+	spec.plugin.params.insert(QStringLiteral("LfoAmount"), formatFloat(std::clamp(lfoAmountSeconds, 0.0f, 0.0025f)));
+	spec.plugin.params.insert(QStringLiteral("LfoPhase"), QStringLiteral("90"));
+	spec.plugin.params.insert(QStringLiteral("Feedback"), formatFloat(std::clamp(feedback, -1.0f, 1.0f)));
+	spec.enabled = enabled;
+	spec.wet = std::clamp(wetMix, 0.0f, 1.0f);
+	return spec;
+}
+
+NativeProjectBuilder::EffectSpec NativeProjectBuilder::makeBitcrushEffect(
+	float bitDepth,
+	float sampleRateHz,
+	float outGainDb,
+	float wetMix,
+	bool enabled)
+{
+	const float bits = std::clamp(std::isfinite(bitDepth) ? bitDepth : 8.0f, 1.0f, 16.0f);
+	const float levels = std::clamp(std::pow(2.0f, std::min(bits, 8.0f)), 1.0f, 256.0f);
+
+	EffectSpec spec;
+	spec.plugin.hostDescriptorName = QStringLiteral("bitcrush");
+	spec.plugin.controlElementName = QStringLiteral("bitcrushcontrols");
+	spec.plugin.format = PluginFormat::Native;
+	spec.plugin.params.insert(QStringLiteral("rate"), formatFloat(std::clamp(sampleRateHz, 20.0f, 44100.0f)));
+	spec.plugin.params.insert(QStringLiteral("levels"), formatFloat(levels));
+	spec.plugin.params.insert(QStringLiteral("outgain"), formatFloat(std::clamp(outGainDb, -20.0f, 20.0f)));
+	spec.plugin.params.insert(QStringLiteral("rateon"), QStringLiteral("1"));
+	spec.plugin.params.insert(QStringLiteral("depthon"), QStringLiteral("1"));
+	spec.enabled = enabled;
+	spec.wet = std::clamp(wetMix, 0.0f, 1.0f);
+	return spec;
+}
+
+NativeProjectBuilder::EffectSpec NativeProjectBuilder::makeDistortionEffect(
+	float driveDb,
+	float outGainDb,
+	float wetMix,
+	bool enabled,
+	int distType)
+{
+	EffectSpec spec;
+	spec.plugin.hostDescriptorName = QStringLiteral("slewdistortion");
+	spec.plugin.controlElementName = QStringLiteral("SlewDistortionControls");
+	spec.plugin.format = PluginFormat::Native;
+	spec.plugin.params.insert(QStringLiteral("distType1"), QString::number(std::clamp(distType, 0, 9)));
+	spec.plugin.params.insert(QStringLiteral("drive1"), formatFloat(std::clamp(driveDb, -24.0f, 24.0f)));
+	spec.plugin.params.insert(QStringLiteral("outVol1"), formatFloat(std::clamp(outGainDb, -24.0f, 24.0f)));
+	spec.plugin.params.insert(QStringLiteral("mix1"), formatFloat(std::clamp(wetMix, 0.0f, 1.0f)));
+	spec.enabled = enabled;
+	spec.wet = 1.0f;
+	return spec;
+}
+
+NativeProjectBuilder::EffectSpec NativeProjectBuilder::makeAmplifierEffect(
+	float gainDb,
+	float panNormalized,
+	bool enabled)
+{
+	const float volPercent = std::clamp(std::pow(10.0f, gainDb / 20.0f) * 100.0f, 0.0f, 200.0f);
+	const float panPercent = std::clamp(panNormalized * 100.0f, -100.0f, 100.0f);
+
+	EffectSpec spec;
+	spec.plugin.hostDescriptorName = QStringLiteral("amplifier");
+	spec.plugin.controlElementName = QStringLiteral("AmplifierControls");
+	spec.plugin.format = PluginFormat::Native;
+	spec.plugin.params.insert(QStringLiteral("volume"), formatFloat(volPercent));
+	spec.plugin.params.insert(QStringLiteral("pan"), formatFloat(panPercent));
+	spec.plugin.params.insert(QStringLiteral("left"), QStringLiteral("100"));
+	spec.plugin.params.insert(QStringLiteral("right"), QStringLiteral("100"));
+	spec.enabled = enabled;
+	spec.wet = 1.0f;
+	return spec;
+}
+
+NativeProjectBuilder::EffectSpec NativeProjectBuilder::makeStereoEnhancerEffect(
+	float widthNormalized,
+	bool enabled)
+{
+	// Ableton Utility Width [0..2] (1.0 = normal). Map excess width onto [0..180].
+	const float widthDeg = std::clamp((widthNormalized - 1.0f) * 90.0f, 0.0f, 180.0f);
+
+	EffectSpec spec;
+	spec.plugin.hostDescriptorName = QStringLiteral("stereoenhancer");
+	spec.plugin.controlElementName = QStringLiteral("stereoenhancercontrols");
+	spec.plugin.format = PluginFormat::Native;
+	spec.plugin.params.insert(QStringLiteral("width"), formatFloat(widthDeg));
+	spec.enabled = enabled;
+	spec.wet = 1.0f;
+	return spec;
+}
+
+NativeProjectBuilder::EffectSpec NativeProjectBuilder::makeFrequencyShifterEffect(
+	float shiftHz,
+	float wetMix,
+	bool enabled)
+{
+	EffectSpec spec;
+	spec.plugin.hostDescriptorName = QStringLiteral("frequencyshifter");
+	spec.plugin.controlElementName = QStringLiteral("FrequencyShifterControls");
+	spec.plugin.format = PluginFormat::Native;
+	spec.plugin.params.insert(QStringLiteral("freqShift"), formatFloat(std::clamp(shiftHz, -20000.0f, 20000.0f)));
+	spec.plugin.params.insert(QStringLiteral("mix"), formatFloat(std::clamp(wetMix, 0.0f, 1.0f)));
+	spec.enabled = enabled;
+	spec.wet = 1.0f;
+	return spec;
+}
+
+NativeProjectBuilder::EffectSpec NativeProjectBuilder::makeMultibandCompressorEffect(
+	float depthNormalized,
+	float timeNormalized,
+	float outGainDb,
+	bool enabled)
+{
+	EffectSpec spec;
+	spec.plugin.hostDescriptorName = QStringLiteral("lomm");
+	spec.plugin.controlElementName = QStringLiteral("LOMMControls");
+	spec.plugin.format = PluginFormat::Native;
+	spec.plugin.params.insert(QStringLiteral("depth"), formatFloat(std::clamp(depthNormalized, 0.0f, 1.0f)));
+	spec.plugin.params.insert(QStringLiteral("time"), formatFloat(std::clamp(timeNormalized, 0.0f, 10.0f)));
+	spec.plugin.params.insert(QStringLiteral("outVol"), formatFloat(std::clamp(outGainDb, -48.0f, 48.0f)));
+	spec.plugin.params.insert(QStringLiteral("mix"), QStringLiteral("1"));
+	spec.enabled = enabled;
+	spec.wet = 1.0f;
+	return spec;
+}
+
+NativeProjectBuilder::PluginMatch NativeProjectBuilder::makeSampleInstrument(
+	const QString& stagedSampleRelativePath,
+	bool looped,
+	float startNorm,
+	float endNorm)
+{
+	PluginMatch pm;
+	pm.hostDescriptorName = QStringLiteral("audiofileprocessor");
+	pm.controlElementName = QStringLiteral("audiofileprocessor");
+	pm.format = PluginFormat::Native;
+	pm.params.insert(QStringLiteral("src"), stagedSampleRelativePath);
+	pm.params.insert(QStringLiteral("looped"), looped ? QStringLiteral("1") : QStringLiteral("0"));
+	pm.params.insert(QStringLiteral("sframe"), formatFloat(std::clamp(startNorm, 0.0f, 0.999f)));
+	pm.params.insert(QStringLiteral("eframe"), formatFloat(std::clamp(endNorm, 0.001f, 1.0f)));
+	pm.params.insert(QStringLiteral("lframe"), formatFloat(std::clamp(startNorm, 0.0f, 0.999f)));
+	pm.params.insert(QStringLiteral("amp"), QStringLiteral("100"));
+	return pm;
+}
+
+NativeProjectBuilder::PluginMatch NativeProjectBuilder::makeFmSynthInstrument(const FmSynthSpec& spec)
+{
+	PluginMatch pm;
+	pm.hostDescriptorName = QStringLiteral("opulenz");
+	pm.controlElementName = QStringLiteral("opulenz");
+	pm.format = PluginFormat::Native;
+	pm.params.insert(QStringLiteral("op1_a"), QString::number(std::clamp(spec.op1Attack, 0, 15)));
+	pm.params.insert(QStringLiteral("op1_d"), QString::number(std::clamp(spec.op1Decay, 0, 15)));
+	pm.params.insert(QStringLiteral("op1_s"), QString::number(std::clamp(spec.op1Sustain, 0, 15)));
+	pm.params.insert(QStringLiteral("op1_r"), QString::number(std::clamp(spec.op1Release, 0, 15)));
+	pm.params.insert(QStringLiteral("op1_lvl"), QString::number(std::clamp(spec.op1Level, 0, 63)));
+	pm.params.insert(QStringLiteral("op1_mul"), QString::number(std::clamp(spec.op1Multiplier, 0, 15)));
+	pm.params.insert(QStringLiteral("op1_waveform"), QString::number(std::clamp(spec.op1Waveform, 0, 3)));
+	pm.params.insert(QStringLiteral("feedback"), QString::number(std::clamp(spec.feedback, 0, 7)));
+	pm.params.insert(QStringLiteral("op2_a"), QString::number(std::clamp(spec.op2Attack, 0, 15)));
+	pm.params.insert(QStringLiteral("op2_d"), QString::number(std::clamp(spec.op2Decay, 0, 15)));
+	pm.params.insert(QStringLiteral("op2_s"), QString::number(std::clamp(spec.op2Sustain, 0, 15)));
+	pm.params.insert(QStringLiteral("op2_r"), QString::number(std::clamp(spec.op2Release, 0, 15)));
+	pm.params.insert(QStringLiteral("op2_lvl"), QString::number(std::clamp(spec.op2Level, 0, 63)));
+	pm.params.insert(QStringLiteral("op2_mul"), QString::number(std::clamp(spec.op2Multiplier, 0, 15)));
+	pm.params.insert(QStringLiteral("op2_waveform"), QString::number(std::clamp(spec.op2Waveform, 0, 3)));
+	pm.params.insert(QStringLiteral("fm"), spec.fmMode ? QStringLiteral("1") : QStringLiteral("0"));
+	return pm;
+}
+
+NativeProjectBuilder::PluginMatch NativeProjectBuilder::makeAnalogSynthInstrument(const AnalogSynthSpec& spec)
+{
+	PluginMatch pm;
+	pm.hostDescriptorName = QStringLiteral("tripleoscillator");
+	pm.controlElementName = QStringLiteral("tripleoscillator");
+	pm.format = PluginFormat::Native;
+	pm.params.insert(QStringLiteral("wavetype0"), QString::number(std::clamp(spec.osc1Wave, 0, 7)));
+	pm.params.insert(QStringLiteral("vol0"), formatFloat(std::clamp(spec.osc1Vol, 0.0f, 200.0f)));
+	pm.params.insert(QStringLiteral("coarse0"), QString::number(std::clamp(spec.osc1Coarse, -24, 24)));
+	pm.params.insert(QStringLiteral("wavetype1"), QString::number(std::clamp(spec.osc2Wave, 0, 7)));
+	pm.params.insert(QStringLiteral("vol1"), formatFloat(std::clamp(spec.osc2Vol, 0.0f, 200.0f)));
+	pm.params.insert(QStringLiteral("coarse1"), QString::number(std::clamp(spec.osc2Coarse, -24, 24)));
+	pm.params.insert(QStringLiteral("finel1"), formatFloat(std::clamp(-spec.osc2DetuneCents, -100.0f, 100.0f)));
+	pm.params.insert(QStringLiteral("finer1"), formatFloat(std::clamp(spec.osc2DetuneCents, -100.0f, 100.0f)));
+	pm.params.insert(QStringLiteral("wavetype2"), QString::number(std::clamp(spec.osc3Wave, 0, 7)));
+	pm.params.insert(QStringLiteral("vol2"), formatFloat(std::clamp(spec.osc3Vol, 0.0f, 200.0f)));
+	pm.params.insert(QStringLiteral("coarse2"), QString::number(std::clamp(spec.osc3Coarse, -24, 24)));
+	return pm;
+}
+
 QByteArray NativeProjectBuilder::buildXml(QString* errorOut) const
 {
 	Q_UNUSED(errorOut);
@@ -432,7 +841,10 @@ QByteArray NativeProjectBuilder::buildXml(QString* errorOut) const
 
 				if (!spec.instrument->params.isEmpty())
 				{
-					QDomElement pluginDataEl = dataFile.createElement(instName);
+					const QString controlTag = spec.instrument->controlElementName.isEmpty()
+						? instName
+						: spec.instrument->controlElementName;
+					QDomElement pluginDataEl = dataFile.createElement(controlTag);
 					for (auto it = spec.instrument->params.constBegin(); it != spec.instrument->params.constEnd(); ++it)
 					{
 						pluginDataEl.setAttribute(it.key(), it.value());

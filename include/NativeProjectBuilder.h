@@ -51,8 +51,62 @@ public:
 	{
 		QString hostDescriptorName;
 		QString pluginKeyId;
+		QString controlElementName;
 		PluginFormat format = PluginFormat::Native;
 		QMap<QString, QString> params;
+	};
+
+	struct EqBandSpec
+	{
+		enum class Type
+		{
+			HighPass = 0,
+			LowShelf,
+			Peak,
+			HighShelf,
+			LowPass
+		};
+
+		Type type = Type::Peak;
+		float freqHz = 1000.0f;
+		float gainDb = 0.0f;
+		float q = 0.707f;
+		bool enabled = true;
+	};
+
+	struct FmSynthSpec
+	{
+		int op1Attack = 14;
+		int op1Decay = 14;
+		int op1Sustain = 3;
+		int op1Release = 10;
+		int op1Level = 62;
+		int op1Multiplier = 1;
+		int op1Waveform = 0;
+		int feedback = 0;
+
+		int op2Attack = 1;
+		int op2Decay = 3;
+		int op2Sustain = 14;
+		int op2Release = 12;
+		int op2Level = 63;
+		int op2Multiplier = 1;
+		int op2Waveform = 0;
+		bool fmMode = true;
+	};
+
+	struct AnalogSynthSpec
+	{
+		int osc1Wave = 2; // Saw
+		float osc1Vol = 100.0f;
+		int osc1Coarse = 0;
+		int osc2Wave = 2; // Saw
+		float osc2Vol = 50.0f;
+		int osc2Coarse = 0;
+		float osc2DetuneCents = 0.0f;
+		int osc3Wave = 0; // Sine
+		float osc3Vol = 0.0f;
+		int osc3Coarse = -12;
 	};
 
 	struct EffectSpec
@@ -194,6 +248,101 @@ public:
 		const QString& nativeUid,
 		std::optional<PluginFormat> preferredFormat,
 		Plugin::Type pluginType);
+
+	// ------------------------------------------------------------------
+	// Reusable, DAW-agnostic native MXM device factory helpers
+	// ------------------------------------------------------------------
+
+	static EffectSpec makeReverbEffect(
+		float decaySeconds,
+		float wetMix,
+		float lowpassHz,
+		float outputGainDb = 0.0f,
+		bool enabled = true);
+
+	static EffectSpec makeCompressorEffect(
+		float thresholdDb,
+		float ratio,
+		float attackMs,
+		float releaseMs,
+		float kneeDb = 6.0f,
+		float makeupGainDb = 0.0f,
+		float wetMix = 1.0f,
+		bool enabled = true,
+		bool limiterMode = false);
+
+	static EffectSpec makeEqEffect(
+		float outputGainDb,
+		const QVector<EqBandSpec>& bands,
+		bool enabled = true);
+
+	static EffectSpec makeDelayEffect(
+		float delaySeconds,
+		float feedback,
+		float wetMix,
+		float outGainDb = 0.0f,
+		bool enabled = true);
+
+	static EffectSpec makeDualFilterEffect(
+		float cutoffHz,
+		float resonance,
+		int filterType,
+		float wetMix = 1.0f,
+		bool enabled = true);
+
+	static EffectSpec makeFlangerEffect(
+		float delayMs,
+		float lfoFreqHz,
+		float lfoAmountSeconds,
+		float feedback,
+		float wetMix = 1.0f,
+		bool enabled = true);
+
+	static EffectSpec makeBitcrushEffect(
+		float bitDepth,
+		float sampleRateHz,
+		float outGainDb = 0.0f,
+		float wetMix = 1.0f,
+		bool enabled = true);
+
+	static EffectSpec makeDistortionEffect(
+		float driveDb,
+		float outGainDb = 0.0f,
+		float wetMix = 1.0f,
+		bool enabled = true,
+		int distType = 1);
+
+	static EffectSpec makeAmplifierEffect(
+		float gainDb,
+		float panNormalized = 0.0f,
+		bool enabled = true);
+
+	static EffectSpec makeStereoEnhancerEffect(
+		float widthNormalized,
+		bool enabled = true);
+
+	static EffectSpec makeFrequencyShifterEffect(
+		float shiftHz,
+		float wetMix = 1.0f,
+		bool enabled = true);
+
+	static EffectSpec makeMultibandCompressorEffect(
+		float depthNormalized,
+		float timeNormalized = 1.0f,
+		float outGainDb = 0.0f,
+		bool enabled = true);
+
+	static PluginMatch makeSampleInstrument(
+		const QString& stagedSampleRelativePath,
+		bool looped = false,
+		float startNorm = 0.0f,
+		float endNorm = 1.0f);
+
+	static PluginMatch makeFmSynthInstrument(const FmSynthSpec& spec);
+	static PluginMatch makeFmSynthInstrument() { return makeFmSynthInstrument(FmSynthSpec{}); }
+
+	static PluginMatch makeAnalogSynthInstrument(const AnalogSynthSpec& spec);
+	static PluginMatch makeAnalogSynthInstrument() { return makeAnalogSynthInstrument(AnalogSynthSpec{}); }
 
 	//! Serializes the assembled project to UTF-8 MXM DataFile XML.
 	QByteArray buildXml(QString* errorOut = nullptr) const;

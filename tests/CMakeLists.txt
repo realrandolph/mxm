@@ -92,7 +92,10 @@ foreach(MXM_TEST_SRC IN LISTS MXM_TESTS)
 		set_tests_properties(${MXM_TEST_NAME} PROPERTIES LABELS "unit;gui" ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 	endif()
 	if(MXM_TEST_NAME STREQUAL "AbletonImportTest" AND MXM_BUILD_LINUX)
-		set_tests_properties(${MXM_TEST_NAME} PROPERTIES LABELS "unit" ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+		set_target_properties(${MXM_TEST_NAME} PROPERTIES ENABLE_EXPORTS ON)
+		set_tests_properties(${MXM_TEST_NAME} PROPERTIES
+			LABELS "unit"
+			ENVIRONMENT "QT_QPA_PLATFORM=offscreen;MXM_PLUGIN_DIR=${CMAKE_BINARY_DIR}/plugins")
 	endif()
 
 	# TODO CMake 3.12: Propagate usage requirements by linking to mxmobjs
