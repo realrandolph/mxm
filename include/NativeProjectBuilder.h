@@ -54,6 +54,43 @@ public:
 		QString controlElementName;
 		PluginFormat format = PluginFormat::Native;
 		QMap<QString, QString> params;
+		QMap<QString, QString> keyAttributes; // Optional custom <key><attribute name="..." value="..."/></key>
+		QMap<int, float> ladspaPortValues;    // Optional LADSPA port<proc><id> values for "ladspacontrols"
+		bool ladspaStereoLinked = true;
+		int ladspaProcessorCount = 1;
+	};
+
+	struct LadspaPluginInfo
+	{
+		QString extensionlessFile;
+		QString pluginLabel;
+		int inputChannels = 0;
+		int outputChannels = 0;
+	};
+
+	struct PhaserSpec
+	{
+		float centerFreqHz = 1000.0f;
+		float modDepthNorm = 0.0f; // [0..1]
+		float modRateHz = 0.5f;
+		float feedback = 0.0f;
+		int stages = 4;
+		float stereoPhaseDeg = 180.0f;
+		float wetMix = 0.5f;
+		bool enabled = true;
+		bool allowLadspa = true;
+	};
+
+	struct StereoDelaySpec
+	{
+		float delayMsL = 250.0f;
+		float delayMsR = 250.0f;
+		float feedbackL = 0.35f; // [0..1]
+		float feedbackR = 0.35f; // [0..1]
+		bool crossFeedback = false;
+		float wetMix = 0.35f; // [0..1]
+		bool enabled = true;
+		bool allowLadspa = true;
 	};
 
 	struct EqBandSpec
@@ -295,6 +332,33 @@ public:
 	// ------------------------------------------------------------------
 	// Reusable, DAW-agnostic native MXM device factory helpers
 	// ------------------------------------------------------------------
+
+	//! Queries Engine::getLADSPAManager() by stable plugin label (never hardcoding
+	//! platform shared-library extensions). Returns std::nullopt if unavailable.
+	static std::optional<LadspaPluginInfo> findLadspaPluginByLabel(const QString& pluginLabel);
+
+	//! Emits a LadspaEffect spec using extension-free library name, stable label,
+	//! and LadspaControls XML (<ladspacontrols><port<proc><id> data="..."/></ladspacontrols>).
+	static EffectSpec makeLadspaEffect(
+		const QString& extensionlessFile,
+		const QString& pluginLabel,
+		const QMap<int, float>& portValues,
+		bool stereoLinked = true,
+		int processorCount = 1,
+		float wet = 1.0f,
+		bool enabled = true);
+
+	//! Prefers bundled stereo LADSPA Calf Phaser ("Phaser" in "veal") when available;
+	//! falls back to native MXM Flanger if unavailable or allowLadspa is false.
+	static EffectSpec makePhaserEffect(
+		const PhaserSpec& spec,
+		bool* usedLadspaOut = nullptr);
+
+	//! Prefers bundled stereo LADSPA TAP Stereo Echo ("tap_stereo_echo" in "tap_echo")
+	//! when available; falls back to native MXM Delay if unavailable or allowLadspa is false.
+	static EffectSpec makeStereoDelayEffect(
+		const StereoDelaySpec& spec,
+		bool* usedLadspaOut = nullptr);
 
 	static EffectSpec makeReverbEffect(
 		float decaySeconds,

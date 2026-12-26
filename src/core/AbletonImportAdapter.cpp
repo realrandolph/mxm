@@ -996,36 +996,73 @@ void inspectDeviceList(
 			|| tag == QStringLiteral("SimpleDelay") || tag == QStringLiteral("PingPongDelay")
 			|| tag == QStringLiteral("FilterDelay"))
 		{
-			float delaySec = 0.25f;
-			const bool hasCrossDelaySync = !dev.firstChildElement(QStringLiteral("SyncModeLeft")).isNull();
-			if (hasCrossDelaySync)
+			auto readDelayMs = [&](const QString& syncTag, const QString& enumTag,
+				const QString& msTag, const QStringList& altTags, float fallbackMs) -> float {
+				if (!dev.firstChildElement(syncTag).isNull())
+				{
+					if (readManualBool(dev, syncTag, false))
+					{
+						const int beatEnum = static_cast<int>(std::llround(readManualDouble(dev, enumTag, 3.0)));
+						return abletonBeatDelayToSeconds(beatEnum, projectBpm) * 1000.0f;
+					}
+					return static_cast<float>(readManualDouble(dev, msTag, fallbackMs));
+				}
+				for (const QString& alt : altTags)
+				{
+					if (!dev.firstChildElement(alt).isNull())
+					{
+						const double raw = readManualDouble(dev, alt, fallbackMs);
+						return static_cast<float>(raw > 10.0 ? raw : raw * 1000.0);
+					}
+				}
+				return fallbackMs;
+			};
+
+			const float delayMsL = readDelayMs(
+				QStringLiteral("SyncModeLeft"), QStringLiteral("BeatDelayEnumL"), QStringLiteral("MsDelayLeft"),
+				{ QStringLiteral("DelayLine_TimeL"), QStringLiteral("DelayLineL"), QStringLiteral("TimeL") },
+				250.0f);
+			const bool linked = readManualBool(dev, QStringLiteral("Linked"), false);
+			const float delayMsR = linked
+				? delayMsL
+				: readDelayMs(
+					QStringLiteral("SyncModeRight"), QStringLiteral("BeatDelayEnumR"), QStringLiteral("MsDelayRight"),
+					{ QStringLiteral("DelayLine_TimeR"), QStringLiteral("DelayLineR"), QStringLiteral("TimeR") },
+					delayMsL);
+			const float fbL = static_cast<float>(readManualDouble(dev, QStringLiteral("Feedback"), 0.35));
+			const float fbR = static_cast<float>(readManualDouble(dev, QStringLiteral("FeedbackR"), fbL));
+			const float wet = static_cast<float>(readManualDouble(dev, QStringLiteral("DryWet"), 0.35));
+			const bool isCross = (tag == QStringLiteral("CrossDelay") || tag == QStringLiteral("PingPongDelay"));
+
+			NativeProjectBuilder::StereoDelaySpec sd;
+			sd.delayMsL = delayMsL;
+			sd.delayMsR = delayMsR;
+			sd.feedbackL = fbL;
+			sd.feedbackR = fbR;
+			sd.crossFeedback = isCross;
+			sd.wetMix = wet;
+			sd.enabled = enabled;
+
+			bool usedLadspa = false;
+			matchedEffectsOut.push_back(NativeProjectBuilder::makeStereoDelayEffect(sd, &usedLadspa));
+			if (usedLadspa)
 			{
-				if (readManualBool(dev, QStringLiteral("SyncModeLeft"), false))
-				{
-					const int beatEnum = static_cast<int>(std::llround(readManualDouble(dev, QStringLiteral("BeatDelayEnumL"), 3.0)));
-					delaySec = abletonBeatDelayToSeconds(beatEnum, projectBpm);
-				}
-				else
-				{
-					const double msLeft = readManualDouble(dev, QStringLiteral("MsDelayLeft"), 250.0);
-					delaySec = static_cast<float>(msLeft / 1000.0);
-				}
+				emitPartialDeviceDiag(report, trackName, label, QStringLiteral("TAP Stereo Echo (LADSPA)"),
+					QStringLiteral("L %1 ms, R %2 ms, fb %3%, cross %4, wet %5%; note offsets/feedback filter not modeled")
+						.arg(std::llround(delayMsL))
+						.arg(std::llround(delayMsR))
+						.arg(std::llround(fbL * 100.0f))
+						.arg(isCross ? QStringLiteral("on") : QStringLiteral("off"))
+						.arg(std::llround(wet * 100.0f)));
 			}
 			else
 			{
-				double delayMs = readManualDouble(dev, QStringLiteral("DelayLine_TimeL"), -1.0);
-				if (delayMs < 0.0) { delayMs = readManualDouble(dev, QStringLiteral("DelayLineL"), -1.0); }
-				if (delayMs < 0.0) { delayMs = readManualDouble(dev, QStringLiteral("TimeL"), 250.0); }
-				delaySec = static_cast<float>(delayMs > 10.0 ? delayMs / 1000.0 : delayMs);
+				emitPartialDeviceDiag(report, trackName, label, QStringLiteral("Delay"),
+					QStringLiteral("LADSPA tap_stereo_echo unavailable; fell back to mono Delay (L %1 s, fb %2%, wet %3%)")
+						.arg(delayMsL / 1000.0f, 0, 'f', 3)
+						.arg(std::llround(fbL * 100.0f))
+						.arg(std::llround(wet * 100.0f)));
 			}
-			const float feedback = static_cast<float>(readManualDouble(dev, QStringLiteral("Feedback"), 0.35));
-			const float wet = static_cast<float>(readManualDouble(dev, QStringLiteral("DryWet"), 0.35));
-			matchedEffectsOut.push_back(NativeProjectBuilder::makeDelayEffect(delaySec, feedback, wet, 0.0f, enabled));
-			emitPartialDeviceDiag(report, trackName, label, QStringLiteral("Delay"),
-				QStringLiteral("time %1 s, fb %2%, wet %3%")
-					.arg(delaySec, 0, 'f', 3)
-					.arg(std::llround(feedback * 100.0f))
-					.arg(std::llround(wet * 100.0f)));
 			continue;
 		}
 
@@ -1055,27 +1092,55 @@ void inspectDeviceList(
 			continue;
 		}
 
-		if (tag == QStringLiteral("Chorus") || tag == QStringLiteral("Chorus2")
-			|| tag == QStringLiteral("Flanger") || tag == QStringLiteral("Phaser")
-			|| tag == QStringLiteral("PhaserNew"))
+		if (tag == QStringLiteral("Phaser") || tag == QStringLiteral("PhaserNew"))
 		{
-			const bool isPhaser = (tag == QStringLiteral("Phaser") || tag == QStringLiteral("PhaserNew"));
-			const float delayMs = isPhaser
-				? static_cast<float>(std::clamp(1000.0 / std::max(100.0, readManualDouble(dev, QStringLiteral("CenterFrequency"), 1000.0)), 0.1, 20.0))
-				: static_cast<float>(readManualDouble(dev, QStringLiteral("DelayTime"), 2.0));
+			NativeProjectBuilder::PhaserSpec ph;
+			ph.centerFreqHz = static_cast<float>(readManualDouble(dev, QStringLiteral("CenterFrequency"), 1000.0));
+			ph.modDepthNorm = static_cast<float>(readManualDouble(dev, QStringLiteral("LfoAmount"), 0.0));
+			double rateHz = readManualDouble(dev, QStringLiteral("Lfo_Rate"), -1.0);
+			if (rateHz < 0.0) { rateHz = readManualDouble(dev, QStringLiteral("LfoFrequency"), -1.0); }
+			if (rateHz < 0.0) { rateHz = readManualDouble(dev, QStringLiteral("ModRate"), 0.5); }
+			ph.modRateHz = static_cast<float>(rateHz);
+			ph.feedback = static_cast<float>(readManualDouble(dev, QStringLiteral("Feedback"), 0.0));
+			const int poles = !dev.firstChildElement(QStringLiteral("PoleCount")).isNull()
+				? static_cast<int>(std::llround(readManualDouble(dev, QStringLiteral("PoleCount"), 4.0)))
+				: static_cast<int>(std::llround(readManualDouble(dev, QStringLiteral("Poles"), 4.0)));
+			ph.stages = std::clamp(poles, 1, 12);
+			ph.stereoPhaseDeg = static_cast<float>(readManualDouble(dev, QStringLiteral("LfoPhaseOffset"), 180.0));
+			ph.wetMix = static_cast<float>(readManualDouble(dev, QStringLiteral("DryWet"), 0.5));
+			ph.enabled = enabled;
+
+			bool usedLadspa = false;
+			matchedEffectsOut.push_back(NativeProjectBuilder::makePhaserEffect(ph, &usedLadspa));
+			if (usedLadspa)
+			{
+				emitPartialDeviceDiag(report, trackName, label, QStringLiteral("Calf Phaser (LADSPA)"),
+					QStringLiteral("freq %1 Hz, stages %2, fb %3%, wet %4%; Q/SecondOrder/LFO shape may differ")
+						.arg(std::llround(ph.centerFreqHz))
+						.arg(ph.stages)
+						.arg(std::llround(ph.feedback * 100.0f))
+						.arg(std::llround(ph.wetMix * 100.0f)));
+			}
+			else
+			{
+				emitPartialDeviceDiag(report, trackName, label, QStringLiteral("Flanger"),
+					QStringLiteral("LADSPA Calf Phaser unavailable; fell back to Flanger (fb %1%, wet %2%)")
+						.arg(std::llround(ph.feedback * 100.0f))
+						.arg(std::llround(ph.wetMix * 100.0f)));
+			}
+			continue;
+		}
+
+		if (tag == QStringLiteral("Chorus") || tag == QStringLiteral("Chorus2")
+			|| tag == QStringLiteral("Flanger"))
+		{
+			const float delayMs = static_cast<float>(readManualDouble(dev, QStringLiteral("DelayTime"), 2.0));
 			const float lfoRateHz = static_cast<float>(readManualDouble(dev, QStringLiteral("Lfo_Rate"), 0.5));
-			const float lfoAmt = isPhaser
-				? static_cast<float>(std::clamp(readManualDouble(dev, QStringLiteral("LfoAmount"), 0.0) * 0.0025, 0.0, 0.0025))
-				: static_cast<float>(readManualDouble(dev, QStringLiteral("Lfo_Amount"), 0.001));
+			const float lfoAmt = static_cast<float>(readManualDouble(dev, QStringLiteral("Lfo_Amount"), 0.001));
 			const float fb = static_cast<float>(readManualDouble(dev, QStringLiteral("Feedback"), 0.2));
 			const float wet = static_cast<float>(readManualDouble(dev, QStringLiteral("DryWet"), 0.5));
 			matchedEffectsOut.push_back(NativeProjectBuilder::makeFlangerEffect(delayMs, lfoRateHz, lfoAmt, fb, wet, enabled));
-			emitPartialDeviceDiag(report, trackName, label, QStringLiteral("Flanger"),
-				isPhaser
-					? QStringLiteral("Phaser approximated as Flanger (fb %1%, wet %2%)")
-						.arg(std::llround(fb * 100.0f))
-						.arg(std::llround(wet * 100.0f))
-					: QStringLiteral("modulation mapped"));
+			emitPartialDeviceDiag(report, trackName, label, QStringLiteral("Flanger"), QStringLiteral("modulation mapped"));
 			continue;
 		}
 
@@ -1303,6 +1368,11 @@ void parseMixerSends(
 		!holder.isNull();
 		holder = holder.nextSiblingElement(QStringLiteral("TrackSendHolder")))
 	{
+		if (!readManualBool(holder, QStringLiteral("Active"), true))
+		{
+			++sendIdx;
+			continue;
+		}
 		const float amount = static_cast<float>(readManualDouble(holder, QStringLiteral("Send"), 0.0));
 		int targetCh = -1;
 		if (holder.hasAttribute(QStringLiteral("Id")))

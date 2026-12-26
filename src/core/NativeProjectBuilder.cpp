@@ -33,6 +33,8 @@
 #include <QTextStream>
 
 #include "DataFile.h"
+#include "Engine.h"
+#include "Ladspa2MXM.h"
 #include "ProjectSchema.h"
 
 namespace mxm
@@ -96,7 +98,17 @@ void appendFxChain(
 		effEl.setAttribute(QStringLiteral("gate"), QStringLiteral("0"));
 
 		QDomElement keyEl = doc.createElement(QStringLiteral("key"));
-		if (!eff.plugin.pluginKeyId.isEmpty())
+		if (!eff.plugin.keyAttributes.isEmpty())
+		{
+			for (auto it = eff.plugin.keyAttributes.constBegin(); it != eff.plugin.keyAttributes.constEnd(); ++it)
+			{
+				QDomElement attrEl = doc.createElement(QStringLiteral("attribute"));
+				attrEl.setAttribute(QStringLiteral("name"), it.key());
+				attrEl.setAttribute(QStringLiteral("value"), it.value());
+				keyEl.appendChild(attrEl);
+			}
+		}
+		else if (!eff.plugin.pluginKeyId.isEmpty())
 		{
 			QDomElement attrEl = doc.createElement(QStringLiteral("attribute"));
 			attrEl.setAttribute(QStringLiteral("name"), QStringLiteral("id"));
@@ -105,7 +117,28 @@ void appendFxChain(
 		}
 		effEl.appendChild(keyEl);
 
-		if (!eff.plugin.params.isEmpty())
+		if (!eff.plugin.ladspaPortValues.isEmpty())
+		{
+			QDomElement controlsEl = doc.createElement(QStringLiteral("ladspacontrols"));
+			const int procCount = std::max(1, eff.plugin.ladspaProcessorCount);
+			if (procCount > 1)
+			{
+				controlsEl.setAttribute(QStringLiteral("link"), eff.plugin.ladspaStereoLinked ? QStringLiteral("1") : QStringLiteral("0"));
+			}
+			controlsEl.setAttribute(QStringLiteral("ports"), QString::number(eff.plugin.ladspaPortValues.size() * procCount));
+			for (int proc = 0; proc < procCount; ++proc)
+			{
+				for (auto it = eff.plugin.ladspaPortValues.constBegin(); it != eff.plugin.ladspaPortValues.constEnd(); ++it)
+				{
+					QDomElement portEl = doc.createElement(
+						QStringLiteral("port%1%2").arg(proc).arg(it.key()));
+					portEl.setAttribute(QStringLiteral("data"), formatFloat(it.value()));
+					controlsEl.appendChild(portEl);
+				}
+			}
+			effEl.appendChild(controlsEl);
+		}
+		else if (!eff.plugin.params.isEmpty())
 		{
 			const QString controlsTag = eff.plugin.controlElementName.isEmpty()
 				? QStringLiteral("controls")
@@ -334,6 +367,162 @@ std::optional<PluginCatalogEntry> NativeProjectBuilder::matchInstalledPlugin(
 	}
 
 	return std::nullopt;
+}
+
+std::optional<NativeProjectBuilder::LadspaPluginInfo> NativeProjectBuilder::findLadspaPluginByLabel(
+	const QString& pluginLabel)
+{
+	if (pluginLabel.isEmpty())
+	{
+		return std::nullopt;
+	}
+	Ladspa2MXM* manager = Engine::getLADSPAManager();
+	if (!manager)
+	{
+		return std::nullopt;
+	}
+	const l_sortable_plugin_t effects = manager->getValidEffects();
+	for (const auto& entry : effects)
+	{
+		const ladspa_key_t& key = entry.second;
+		if (key.second != pluginLabel)
+		{
+			continue;
+		}
+		QString baseName = key.first;
+		if (baseName.endsWith(QStringLiteral(".so"), Qt::CaseInsensitive))
+		{
+			baseName.chop(3);
+		}
+		else if (baseName.endsWith(QStringLiteral(".dll"), Qt::CaseInsensitive))
+		{
+			baseName.chop(4);
+		}
+		else if (baseName.endsWith(QStringLiteral(".dylib"), Qt::CaseInsensitive))
+		{
+			baseName.chop(6);
+		}
+		const LadspaManagerDescription* desc = manager->getDescription(key);
+		LadspaPluginInfo info;
+		info.extensionlessFile = baseName;
+		info.pluginLabel = key.second;
+		info.inputChannels = desc ? desc->inputChannels : 0;
+		info.outputChannels = desc ? desc->outputChannels : 0;
+		return info;
+	}
+	return std::nullopt;
+}
+
+NativeProjectBuilder::EffectSpec NativeProjectBuilder::makeLadspaEffect(
+	const QString& extensionlessFile,
+	const QString& pluginLabel,
+	const QMap<int, float>& portValues,
+	bool stereoLinked,
+	int processorCount,
+	float wet,
+	bool enabled)
+{
+	EffectSpec spec;
+	spec.plugin.hostDescriptorName = QStringLiteral("ladspaeffect");
+	spec.plugin.controlElementName = QStringLiteral("ladspacontrols");
+	spec.plugin.format = PluginFormat::Ladspa;
+	spec.plugin.keyAttributes.insert(QStringLiteral("file"), extensionlessFile);
+	spec.plugin.keyAttributes.insert(QStringLiteral("plugin"), pluginLabel);
+	spec.plugin.ladspaPortValues = portValues;
+	spec.plugin.ladspaStereoLinked = stereoLinked;
+	spec.plugin.ladspaProcessorCount = std::max(1, processorCount);
+	spec.enabled = enabled;
+	spec.wet = std::clamp(std::isfinite(wet) ? wet : 1.0f, 0.0f, 1.0f);
+	return spec;
+}
+
+NativeProjectBuilder::EffectSpec NativeProjectBuilder::makePhaserEffect(
+	const PhaserSpec& ph,
+	bool* usedLadspaOut)
+{
+	if (ph.allowLadspa)
+	{
+		if (const auto info = findLadspaPluginByLabel(QStringLiteral("Phaser"));
+			info.has_value() && info->inputChannels == 2 && info->outputChannels == 2)
+		{
+			const float wet = std::clamp(std::isfinite(ph.wetMix) ? ph.wetMix : 0.5f, 0.0f, 1.0f);
+			const float depthCents = std::clamp(
+				(std::isfinite(ph.modDepthNorm) ? ph.modDepthNorm : 0.0f) * 10800.0f, 0.0f, 10800.0f);
+			// Verified against bundled Calf Phaser (veal / "Phaser", ID 33924, 2in/2out):
+			// 4=Center Freq, 5=Mod depth (cents), 6=Mod rate (Hz), 7=Feedback,
+			// 8=# Stages, 9=Stereo phase (deg), 10=Reset, 11=Amount (wet),
+			// 12=Dry Amount, 13=Active, 14=Input Gain, 15=Output Gain, 24=LFO.
+			QMap<int, float> ports;
+			ports.insert(4, std::clamp(std::isfinite(ph.centerFreqHz) ? ph.centerFreqHz : 1000.0f, 20.0f, 20000.0f));
+			ports.insert(5, depthCents);
+			ports.insert(6, std::clamp(std::isfinite(ph.modRateHz) ? ph.modRateHz : 0.5f, 0.01f, 20.0f));
+			ports.insert(7, std::clamp(std::isfinite(ph.feedback) ? ph.feedback : 0.0f, -0.99f, 0.99f));
+			ports.insert(8, static_cast<float>(std::clamp(ph.stages, 1, 12)));
+			ports.insert(9, std::clamp(std::isfinite(ph.stereoPhaseDeg) ? ph.stereoPhaseDeg : 180.0f, 0.0f, 360.0f));
+			ports.insert(10, 0.0f);
+			ports.insert(11, wet);
+			ports.insert(12, 1.0f - wet);
+			ports.insert(13, 1.0f);
+			ports.insert(14, 1.0f);
+			ports.insert(15, 1.0f);
+			ports.insert(24, 1.0f);
+
+			if (usedLadspaOut) { *usedLadspaOut = true; }
+			// Dry/wet mix is handled internally via Amount/Dry Amount ports.
+			return makeLadspaEffect(info->extensionlessFile, info->pluginLabel, ports, true, 1, 1.0f, ph.enabled);
+		}
+	}
+
+	if (usedLadspaOut) { *usedLadspaOut = false; }
+	const float delayMs = std::clamp(1000.0f / std::max(100.0f, ph.centerFreqHz), 0.1f, 20.0f);
+	const float lfoAmt = std::clamp(ph.modDepthNorm * 0.0025f, 0.0f, 0.0025f);
+	return makeFlangerEffect(delayMs, ph.modRateHz, lfoAmt, ph.feedback, ph.wetMix, ph.enabled);
+}
+
+NativeProjectBuilder::EffectSpec NativeProjectBuilder::makeStereoDelayEffect(
+	const StereoDelaySpec& sd,
+	bool* usedLadspaOut)
+{
+	if (sd.allowLadspa)
+	{
+		if (const auto info = findLadspaPluginByLabel(QStringLiteral("tap_stereo_echo"));
+			info.has_value() && info->inputChannels == 2 && info->outputChannels == 2)
+		{
+			auto linearToEchoDb = [](float linear) -> float {
+				if (!std::isfinite(linear) || linear <= 1e-4f)
+				{
+					return -70.0f;
+				}
+				return std::clamp(20.0f * std::log10(linear), -70.0f, 0.0f);
+			};
+			const float wet = std::clamp(std::isfinite(sd.wetMix) ? sd.wetMix : 0.35f, 0.0f, 1.0f);
+			const float echoDb = linearToEchoDb(wet);
+			const float dryDb = linearToEchoDb(1.0f - wet);
+			// Verified against bundled TAP Stereo Echo (tap_echo / "tap_stereo_echo", ID 2143, 2in/2out):
+			// 0=L Delay [ms], 1=L Feedback [%], 2=R/Haas Delay [ms], 3=R/Haas Feedback [%],
+			// 4=L Echo Level [dB], 5=R Echo Level [dB], 6=Dry Level [dB],
+			// 7=Cross Mode, 8=Haas Effect, 9=Swap Outputs.
+			QMap<int, float> ports;
+			ports.insert(0, std::clamp(std::isfinite(sd.delayMsL) ? sd.delayMsL : 250.0f, 0.0f, 2000.0f));
+			ports.insert(1, std::clamp((std::isfinite(sd.feedbackL) ? sd.feedbackL : 0.0f) * 100.0f, 0.0f, 100.0f));
+			ports.insert(2, std::clamp(std::isfinite(sd.delayMsR) ? sd.delayMsR : 250.0f, 0.0f, 2000.0f));
+			ports.insert(3, std::clamp((std::isfinite(sd.feedbackR) ? sd.feedbackR : 0.0f) * 100.0f, 0.0f, 100.0f));
+			ports.insert(4, echoDb);
+			ports.insert(5, echoDb);
+			ports.insert(6, dryDb);
+			ports.insert(7, sd.crossFeedback ? 1.0f : 0.0f);
+			ports.insert(8, 0.0f);
+			ports.insert(9, 0.0f);
+
+			if (usedLadspaOut) { *usedLadspaOut = true; }
+			// Dry/wet mix is handled internally in dB via Echo/Dry Level ports.
+			return makeLadspaEffect(info->extensionlessFile, info->pluginLabel, ports, true, 1, 1.0f, sd.enabled);
+		}
+	}
+
+	if (usedLadspaOut) { *usedLadspaOut = false; }
+	const float delaySec = std::clamp(sd.delayMsL / 1000.0f, 0.01f, 5.0f);
+	return makeDelayEffect(delaySec, sd.feedbackL, sd.wetMix, 0.0f, sd.enabled);
 }
 
 NativeProjectBuilder::EffectSpec NativeProjectBuilder::makeReverbEffect(

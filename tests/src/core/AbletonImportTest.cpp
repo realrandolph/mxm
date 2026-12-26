@@ -43,12 +43,14 @@
 #include "Instrument.h"
 #include "InstrumentTrack.h"
 #include "MidiClip.h"
+#include "Mixer.h"
 #include "NativeProjectBuilder.h"
 #include "Note.h"
 #include "ProjectImportService.h"
 #include "ProjectPackageService.h"
 #include "ProjectSessionController.h"
 #include "ProjectStoragePaths.h"
+#include "SampleTrack.h"
 #include "Song.h"
 #include "TimePos.h"
 #include "Track.h"
@@ -676,8 +678,10 @@ private slots:
 		QVERIFY(xmlStr.contains(QStringLiteral("<ReverbSCControls ")));
 		QVERIFY(xmlStr.contains(QStringLiteral("<CompressorControls ")));
 		QVERIFY(xmlStr.contains(QStringLiteral("<Eq ")));
-		QVERIFY(xmlStr.contains(QStringLiteral("<Delay ")));
-		QVERIFY(xmlStr.contains(QStringLiteral("FeebackAmount=\"0.45\"")));
+		QVERIFY(xmlStr.contains(QStringLiteral("name=\"ladspaeffect\"")));
+		QVERIFY(xmlStr.contains(QStringLiteral("value=\"tap_echo\"")));
+		QVERIFY(xmlStr.contains(QStringLiteral("value=\"tap_stereo_echo\"")));
+		QVERIFY(xmlStr.contains(QStringLiteral("<ladspacontrols ")));
 		QVERIFY(xmlStr.contains(QStringLiteral("<DualFilterControls ")));
 		QVERIFY(xmlStr.contains(QStringLiteral("<Flanger ")));
 		QVERIFY(xmlStr.contains(QStringLiteral("<bitcrushcontrols ")));
@@ -754,6 +758,10 @@ private slots:
           <Mixer>
             <Volume><Manual Value="0.9"/></Volume>
             <Speaker><Manual Value="true"/></Speaker>
+            <Sends>
+              <TrackSendHolder><Send><Manual Value="0.5"/></Send><Active Value="false"/></TrackSendHolder>
+              <TrackSendHolder><Send><Manual Value="0.5"/></Send><Active Value="false"/></TrackSendHolder>
+            </Sends>
           </Mixer>
           <DeviceChain><Devices>
             <Reverb Id="1">
@@ -779,9 +787,13 @@ private slots:
           <DeviceChain><Devices>
             <CrossDelay Id="7">
               <On><Manual Value="true"/></On>
+              <Linked><Manual Value="false"/></Linked>
               <SyncModeLeft><Manual Value="true"/></SyncModeLeft>
-              <BeatDelayEnumL><Manual Value="2"/></BeatDelayEnumL>
+              <BeatDelayEnumL><Manual Value="3"/></BeatDelayEnumL>
               <MsDelayLeft><Manual Value="22.1"/></MsDelayLeft>
+              <SyncModeRight><Manual Value="true"/></SyncModeRight>
+              <BeatDelayEnumR><Manual Value="5"/></BeatDelayEnumR>
+              <MsDelayRight><Manual Value="22.9"/></MsDelayRight>
               <Feedback><Manual Value="0.21"/></Feedback>
               <DryWet><Manual Value="1"/></DryWet>
             </CrossDelay>
@@ -797,8 +809,8 @@ private slots:
             <Pan><Manual Value="0.0"/></Pan>
             <Speaker><Manual Value="true"/></Speaker>
             <Sends>
-              <TrackSendHolder><Send><Manual Value="0.0003162277571"/></Send></TrackSendHolder>
-              <TrackSendHolder><Send><Manual Value="0.25"/></Send></TrackSendHolder>
+              <TrackSendHolder><Send><Manual Value="0.0003162277571"/></Send><Active Value="true"/></TrackSendHolder>
+              <TrackSendHolder><Send><Manual Value="0.25"/></Send><Active Value="true"/></TrackSendHolder>
             </Sends>
           </Mixer>
           <MainSequencer><Sample><ArrangerAutomation><Events/></ArrangerAutomation></Sample></MainSequencer>
@@ -825,6 +837,7 @@ private slots:
             <Phaser Id="2">
               <On><Manual Value="true"/></On>
               <CenterFrequency><Manual Value="1000"/></CenterFrequency>
+              <PoleCount><Manual Value="4"/></PoleCount>
               <Q><Manual Value="0.5"/></Q>
               <Feedback><Manual Value="0.3"/></Feedback>
               <LfoAmount><Manual Value="0.4"/></LfoAmount>
@@ -832,8 +845,11 @@ private slots:
             </Phaser>
             <CrossDelay Id="3">
               <On><Manual Value="true"/></On>
+              <Linked><Manual Value="false"/></Linked>
               <SyncModeLeft><Manual Value="false"/></SyncModeLeft>
               <MsDelayLeft><Manual Value="250"/></MsDelayLeft>
+              <SyncModeRight><Manual Value="false"/></SyncModeRight>
+              <MsDelayRight><Manual Value="375"/></MsDelayRight>
               <Feedback><Manual Value="0.4"/></Feedback>
               <DryWet><Manual Value="0.5"/></DryWet>
             </CrossDelay>
@@ -962,6 +978,7 @@ private slots:
 			return std::nullopt;
 		};
 		QCOMPARE(findSend(channels[1], 0).value_or(-1.0), 1.0);
+		QVERIFY(!findSend(channels[1], 2).has_value()); // Active="false" return-to-return send must NOT be created!
 		QCOMPARE(findSend(channels[2], 0).value_or(-1.0), 1.0);
 		QCOMPARE(findSend(channels[3], 0).value_or(-1.0), 1.0);
 		const auto sendToReverb = findSend(channels[3], 1);
@@ -971,16 +988,49 @@ private slots:
 		QVERIFY(std::abs(*sendToReverb - 0.0003162277571) < 1e-5);
 		QVERIFY(std::abs(*sendToDelay - 0.25) < 1e-5);
 
+		auto keyAttr = [](const QDomElement& effEl, const QString& attrName) -> QString {
+			const QDomElement keyEl = effEl.firstChildElement(QStringLiteral("key"));
+			for (QDomElement a = keyEl.firstChildElement(QStringLiteral("attribute"));
+				!a.isNull();
+				a = a.nextSiblingElement(QStringLiteral("attribute")))
+			{
+				if (a.attribute(QStringLiteral("name")) == attrName)
+				{
+					return a.attribute(QStringLiteral("value"));
+				}
+			}
+			return {};
+		};
+		auto ladspaPort = [](const QDomElement& effEl, const QString& portTag) -> double {
+			return effEl.firstChildElement(QStringLiteral("ladspacontrols"))
+				.firstChildElement(portTag)
+				.attribute(QStringLiteral("data"))
+				.toDouble();
+		};
+
 		// Verify Reverb Live 9 parameters (color = 1314.0647 Hz, wet ~ 0.7475).
 		const QDomElement revEff = channels[1].firstChildElement(QStringLiteral("fxchain")).firstChildElement(QStringLiteral("effect"));
 		QCOMPARE(revEff.attribute(QStringLiteral("name")), QStringLiteral("reverbsc"));
 		QVERIFY(std::abs(revEff.firstChildElement(QStringLiteral("ReverbSCControls")).attribute(QStringLiteral("color")).toDouble() - 1314.06) < 1.0);
 		QVERIFY(revEff.attribute(QStringLiteral("wet")).toDouble() > 0.7);
 
-		// Verify B-Delay CrossDelay synced BeatDelayEnumL=2 at 120 BPM = 3/16 = 0.375 s.
+		// Verify B-Delay CrossDelay synced asymmetric: BeatDelayEnumL=3 (500 ms), BeatDelayEnumR=5 (750 ms) at 120 BPM.
 		const QDomElement retDelEff = channels[2].firstChildElement(QStringLiteral("fxchain")).firstChildElement(QStringLiteral("effect"));
-		QCOMPARE(retDelEff.attribute(QStringLiteral("name")), QStringLiteral("delay"));
-		QVERIFY(std::abs(retDelEff.firstChildElement(QStringLiteral("Delay")).attribute(QStringLiteral("DelayTimeSamples")).toDouble() - 0.375) < 1e-3);
+		const bool expectTapEcho = NativeProjectBuilder::findLadspaPluginByLabel(QStringLiteral("tap_stereo_echo")).has_value();
+		const bool expectCalfPhaser = NativeProjectBuilder::findLadspaPluginByLabel(QStringLiteral("Phaser")).has_value();
+		QVERIFY2(expectTapEcho, "Bundled TAP Stereo Echo (tap_echo) must be discoverable via LADSPA_PATH!");
+		QVERIFY2(expectCalfPhaser, "Bundled Calf Phaser (veal) must be discoverable via LADSPA_PATH!");
+
+		QCOMPARE(retDelEff.attribute(QStringLiteral("name")), QStringLiteral("ladspaeffect"));
+		QCOMPARE(keyAttr(retDelEff, QStringLiteral("file")), QStringLiteral("tap_echo"));
+		QCOMPARE(keyAttr(retDelEff, QStringLiteral("plugin")), QStringLiteral("tap_stereo_echo"));
+		QVERIFY(!keyAttr(retDelEff, QStringLiteral("file")).endsWith(QStringLiteral(".so")));
+		QVERIFY(!keyAttr(retDelEff, QStringLiteral("file")).endsWith(QStringLiteral(".dll")));
+		QVERIFY(std::abs(ladspaPort(retDelEff, QStringLiteral("port00")) - 500.0) < 0.5);
+		QVERIFY(std::abs(ladspaPort(retDelEff, QStringLiteral("port02")) - 750.0) < 0.5);
+		QVERIFY(std::abs(ladspaPort(retDelEff, QStringLiteral("port01")) - 21.0) < 0.5);
+		QVERIFY(std::abs(ladspaPort(retDelEff, QStringLiteral("port03")) - 21.0) < 0.5);
+		QCOMPARE(ladspaPort(retDelEff, QStringLiteral("port07")), 1.0); // Cross Mode enabled
 
 		// Verify track FX parameters.
 		QDomNodeList fxNodes = stEl.firstChildElement(QStringLiteral("fxchain")).elementsByTagName(QStringLiteral("effect"));
@@ -1005,14 +1055,28 @@ private slots:
 		QCOMPARE(cmpCtrl.attribute(QStringLiteral("lookaheadLength")).toDouble(), 10.0);
 		QCOMPARE(cmpCtrl.attribute(QStringLiteral("mix")).toDouble(), 60.0);
 
-		// Phaser -> Flanger.
+		// Phaser -> Calf Phaser LADSPA (extension-free file="veal", plugin="Phaser").
 		const QDomElement phEff = fxNodes.at(2).toElement();
-		QCOMPARE(phEff.attribute(QStringLiteral("name")), QStringLiteral("flanger"));
+		QCOMPARE(phEff.attribute(QStringLiteral("name")), QStringLiteral("ladspaeffect"));
+		QCOMPARE(keyAttr(phEff, QStringLiteral("file")), QStringLiteral("veal"));
+		QCOMPARE(keyAttr(phEff, QStringLiteral("plugin")), QStringLiteral("Phaser"));
+		QCOMPARE(ladspaPort(phEff, QStringLiteral("port04")), 1000.0); // Center Freq
+		QVERIFY(std::abs(ladspaPort(phEff, QStringLiteral("port05")) - 4320.0) < 1.0); // 0.4 * 10800 cents
+		QVERIFY(std::abs(ladspaPort(phEff, QStringLiteral("port07")) - 0.3) < 0.01); // Feedback
+		QCOMPARE(ladspaPort(phEff, QStringLiteral("port08")), 4.0); // # Stages
+		QVERIFY(std::abs(ladspaPort(phEff, QStringLiteral("port011")) - 0.8) < 0.01); // Wet Amount
+		QVERIFY(std::abs(ladspaPort(phEff, QStringLiteral("port012")) - 0.2) < 0.01); // Dry Amount
 
-		// CrossDelay unsynced: MsDelayLeft=250 -> 0.25 s.
+		// CrossDelay unsynced asymmetric: 250 ms L / 375 ms R, fb 40%, Cross Mode=1.
 		const QDomElement delEff = fxNodes.at(3).toElement();
-		QCOMPARE(delEff.attribute(QStringLiteral("name")), QStringLiteral("delay"));
-		QVERIFY(std::abs(delEff.firstChildElement(QStringLiteral("Delay")).attribute(QStringLiteral("DelayTimeSamples")).toDouble() - 0.25) < 1e-3);
+		QCOMPARE(delEff.attribute(QStringLiteral("name")), QStringLiteral("ladspaeffect"));
+		QCOMPARE(keyAttr(delEff, QStringLiteral("file")), QStringLiteral("tap_echo"));
+		QCOMPARE(keyAttr(delEff, QStringLiteral("plugin")), QStringLiteral("tap_stereo_echo"));
+		QVERIFY(std::abs(ladspaPort(delEff, QStringLiteral("port00")) - 250.0) < 0.5);
+		QVERIFY(std::abs(ladspaPort(delEff, QStringLiteral("port02")) - 375.0) < 0.5);
+		QVERIFY(std::abs(ladspaPort(delEff, QStringLiteral("port01")) - 40.0) < 0.5);
+		QVERIFY(std::abs(ladspaPort(delEff, QStringLiteral("port03")) - 40.0) < 0.5);
+		QCOMPARE(ladspaPort(delEff, QStringLiteral("port07")), 1.0);
 
 		// MultibandDynamics -> LOMM (NOT OTT defaults!).
 		const QDomElement mbEff = fxNodes.at(4).toElement();
@@ -1037,7 +1101,7 @@ private slots:
 		QCOMPARE(mbCtrl.attribute(QStringLiteral("bRatioL")).toDouble(), 1.0);
 		QCOMPARE(mbCtrl.attribute(QStringLiteral("depth")).toDouble(), 1.0);
 
-		// Verify live loading produces zero DummyEffects on track and returns!
+		// Verify live loading produces real LadspaEffect instances (zero DummyEffects!) on track and returns!
 		ProjectSessionController controller;
 		QSignalSpy readySpy(&controller, &ProjectSessionController::projectReady);
 		QSignalSpy failSpy(&controller, &ProjectSessionController::projectFailed);
@@ -1048,6 +1112,44 @@ private slots:
 		Song* song = Engine::getSong();
 		QVERIFY(song != nullptr);
 		QCOMPARE(song->tracks().size(), std::size_t{1});
+
+		auto* mixer = Engine::mixer();
+		QVERIFY(mixer != nullptr);
+		// Check return channel 2 (B-Delay) instantiated real ladspaeffect (not DummyEffect).
+		const auto& ret2Fx = mixer->mixerChannel(2)->m_fxChain.effects();
+		QCOMPARE(ret2Fx.size(), std::size_t{1});
+		QVERIFY2(dynamic_cast<DummyEffect*>(ret2Fx[0]) == nullptr, "B-Delay TAP Stereo Echo fell back to DummyEffect!");
+		QCOMPARE(QString::fromUtf8(ret2Fx[0]->descriptor()->name), QStringLiteral("ladspaeffect"));
+		// Check track channel 3 (Live9-FX) has real ladspaeffect for Phaser & CrossDelay.
+		const auto& trackFx = mixer->mixerChannel(3)->m_fxChain.effects();
+		Q_UNUSED(trackFx);
+		auto* live9Track = dynamic_cast<SampleTrack*>(song->tracks()[0]);
+		QVERIFY(live9Track != nullptr);
+		const auto& trackEffs = live9Track->audioBusHandle()->effects()->effects();
+		QCOMPARE(trackEffs.size(), std::size_t{5});
+		for (Effect* eff : trackEffs)
+		{
+			QVERIFY2(dynamic_cast<DummyEffect*>(eff) == nullptr,
+				qPrintable(QStringLiteral("Track effect '%1' fell back to DummyEffect!").arg(QString::fromUtf8(eff->descriptor()->name))));
+		}
+		QCOMPARE(QString::fromUtf8(trackEffs[2]->descriptor()->name), QStringLiteral("ladspaeffect"));
+		QCOMPARE(QString::fromUtf8(trackEffs[3]->descriptor()->name), QStringLiteral("ladspaeffect"));
+
+		// Verify graceful fallback when LADSPA plugins are unavailable (allowLadspa=false).
+		bool phaserUsedLadspa = true;
+		NativeProjectBuilder::PhaserSpec phFallback;
+		phFallback.allowLadspa = false;
+		const auto phFallbackEff = NativeProjectBuilder::makePhaserEffect(phFallback, &phaserUsedLadspa);
+		QVERIFY(!phaserUsedLadspa);
+		QCOMPARE(phFallbackEff.plugin.hostDescriptorName, QStringLiteral("flanger"));
+
+		bool delayUsedLadspa = true;
+		NativeProjectBuilder::StereoDelaySpec sdFallback;
+		sdFallback.allowLadspa = false;
+		const auto sdFallbackEff = NativeProjectBuilder::makeStereoDelayEffect(sdFallback, &delayUsedLadspa);
+		QVERIFY(!delayUsedLadspa);
+		QCOMPARE(sdFallbackEff.plugin.hostDescriptorName, QStringLiteral("delay"));
+
 		ProjectImportService::cleanupStaging(rep.stagingDir);
 	}
 

@@ -26,7 +26,7 @@ There is no universal intermediate project format and no second persistence sche
 | Group Tracks | Nested organizational `TrackFolder` definitions (`<folders>`) |
 | MIDI Tracks & Clips | `InstrumentTrack` + `MidiClip` with `pos`, `len`, `muted`, `color`, and notes (`pos`, `len`, `key`, `vol` at 48 ticks/beat) |
 | Audio Tracks & Clips | `SampleTrack` + `SampleClip` with timing, `muted`, `color`, `sample_rate`, and staged media under `resources/` |
-| Mixer Channels & Return Tracks | Dedicated mixer channel per track (carrying linear fader volume while track `vol` stays at unity `100` to avoid double gain), Return tracks as aux channels, Master output sends (`<send channel="0" amount="1"/>` unless `AudioOut/None` / `SendsOnly`), and positional/ID return sends (`<send>`) |
+| Mixer Channels & Return Tracks | Dedicated mixer channel per track (carrying linear fader volume while track `vol` stays at unity `100` to avoid double gain), Return tracks as aux channels, Master output sends (`<send channel="0" amount="1"/>` unless `AudioOut/None` / `SendsOnly`), and active (`Active="true"`) positional/ID return sends (`<send>`); disabled sends (`Active="false"`) are ignored so inactive return-to-return slots never create spurious routes |
 | Third-Party Plugins | Matched safely against `PluginCatalog` (VST3 / VST2 / AU metadata, including `AuPluginDevice`) without loading binaries from the archive |
 | Automation Envelopes | Imported as automation clip keyframes where present |
 
@@ -40,9 +40,10 @@ Stock Ableton Live effects and instruments are translated directly into editable
 | `Compressor2`, `GlueCompressor`, `Limiter` | `compressor` (Compressor) | `CompressorControls` | `Threshold` (linear→dB on `Compressor2`, dB on `GlueCompressor`) / `Ceiling` (dB on `Limiter`), `Ratio`, `Attack` (ms), `Release` (ms), `Knee`, `Gain` → `outGain`, `GainCompensation` → `autoMakeup`, `AutoReleaseControlOnOff` → `autoRelease`, `Model` → `peakmode`, `LookAhead` → `lookahead`/`lookaheadLength`, `DryWet` → `mix` (`wet="1"`), `limiter` mode |
 | `Eq8` | `eq` (Equalizer) | `Eq` | `GlobalGain` → `Outputgain`, `Bands.0`–`Bands.7` (`IsOn`, `Mode` incl. 12/48 dB slopes, `Freq`, `Gain`, `Q` converted via RBJ octave-bandwidth formula) |
 | `FilterEQ3` | `eq` (Equalizer) | `Eq` | `GainLo`/`GainMid`/`GainHi`, `FreqLo`/`FreqHi` (low shelf / peak / high shelf) |
-| `Delay`, `CrossDelay`, `SimpleDelay`, `PingPongDelay`, `FilterDelay` | `delay` (Delay) | `Delay` | `SyncModeLeft`/`BeatDelayEnumL` (BPM-synced) or `MsDelayLeft` / `DelayLine_TimeL` / `TimeL` → `DelayTimeSamples`, `Feedback` → `FeebackAmount`, `DryWet` → `wet` |
+| `Delay`, `CrossDelay`, `SimpleDelay`, `PingPongDelay`, `FilterDelay` | `ladspaeffect` (`tap_echo`:`tap_stereo_echo`, fallback: `delay`) | `ladspacontrols` | Independent L/R delay times (ms or BPM-synced `BeatDelayEnumL`/`R`→ms), independent L/R `Feedback`→`%`, `Cross Mode` on `CrossDelay`/`PingPongDelay`, `DryWet`→dB `Echo`/`Dry Level` (`wet="1"`). Falls back to mono native `delay` with diagnostic if LADSPA plugin is unavailable |
 | `AutoFilter` | `dualfilter` (Dual Filter) | `DualFilterControls` | `Frequency` (Hz, Live 10+) or `Cutoff` (MIDI pitch→Hz, Live 9) → `cut1`, `Resonance` → `res1`, `FilterType` (incl. Notch→`4`) → `filter1`, `DryWet` → `wet` |
-| `Chorus`, `Chorus2`, `Flanger`, `Phaser`, `PhaserNew` | `flanger` (Flanger) | `Flanger` | `DelayTime`/`CenterFrequency`, `Lfo_Rate` (converted to period seconds for `FlangerEffect`), `Lfo_Amount`/`LfoAmount`, `Feedback`, `DryWet` → `wet` |
+| `Chorus`, `Chorus2`, `Flanger` | `flanger` (Flanger) | `Flanger` | `DelayTime`, `Lfo_Rate` (converted to period seconds for `FlangerEffect`), `Lfo_Amount`, `Feedback`, `DryWet` → `wet` |
+| `Phaser`, `PhaserNew` | `ladspaeffect` (`veal`:`Phaser`, fallback: `flanger`) | `ladspacontrols` | `CenterFrequency`→`Center Freq`, `LfoAmount`→`Mod depth` (cents), `Lfo_Rate`/`LfoFrequency`→`Mod rate`, `Feedback`, `PoleCount`→`# Stages`, `DryWet`→`Amount`/`Dry Amount` (`wet="1"`). Falls back to native `flanger` with diagnostic if LADSPA plugin is unavailable |
 | `Redux`, `Redux2` | `bitcrush` (Bitcrush) | `bitcrushcontrols` | `BitDepth` → `levels`, `SampleRate` → `rate`, `DryWet` → `wet` |
 | `Saturator`, `Overdrive` | `slewdistortion` (Slew Distortion) | `SlewDistortionControls` | `PreDrive`/`Drive` → `drive1`, `PostClip` → `outVol1`, `DryWet` → `mix1` (`wet="1"`) |
 | `StereoGain` (Utility) | `amplifier` (+ `stereoenhancer` if width != 1.0) | `AmplifierControls`, `stereoenhancercontrols` | `Gain` (dB) → `volume`, `Balance` → `pan`, `StereoWidth` → `width` |
@@ -53,6 +54,21 @@ Stock Ableton Live effects and instruments are translated directly into editable
 | `Operator` | `opulenz` (OpulenZ) | `opulenz` | 2-op FM synth approximation |
 | `UltraAnalog`, `InstrumentVector`, `Wavetable`, `Drift` | `tripleoscillator` (TripleOscillator) | `tripleoscillator` | Subtractive 3-oscillator synth approximation |
 | `AudioEffectGroupDevice`, `InstrumentGroupDevice` | Flattened rack traversal | — | Recursively translates nested `Branches/*/DeviceChain/*/Devices` |
+
+### Bundled LADSPA Plugin Selection & Stable Resolution
+
+For effects where bundled cross-platform LADSPA plugins provide substantially higher fidelity than existing native MXM devices, `NativeProjectBuilder` resolves plugins at runtime via `Engine::getLADSPAManager()` by **stable plugin label** (never hardcoding `.so`/`.dll`/`.dylib` extensions; `<attribute name="file" value="..."/>` stores the extension-free library basename and `LadspaSubPluginFeatures::subPluginKeyToLadspaKey` appends the platform extension).
+
+- **Phaser → Calf `Phaser` (`veal`:`Phaser`, ID `33924`)**
+  - Selected over CAPS `PhaserI`/`PhaserII` (`caps`, mono 1-in/1-out, fixed 6 stages, no center freq/dry-wet) and SWH `lfoPhaser`/`fourByFourPole` (`phasers_1217`, mono 1-in/1-out, `WANT_SWH` requires Perl).
+  - Calf `Phaser` is stereo (2-in/2-out), builds on all platforms (`WANT_CALF`), and exposes `Center Freq`, `Mod depth` (cents), `Mod rate` (Hz), `Feedback`, `# Stages` (1–12), `Stereo phase`, `Amount`, and `Dry Amount`.
+  - Limitation: Ableton `Q`, `SecondOrder`, and LFO waveform specifics have no direct Calf `Phaser` equivalent.
+- **Stereo / Cross Delay → TAP Stereo Echo (`tap_echo`:`tap_stereo_echo`, ID `2143`)**
+  - Selected over Calf `VintageDelay` (`veal`:`VintageDelay`, ID `33922`, which only offers integer beat-ratio delay lengths and a single shared `Feedback` knob).
+  - TAP Stereo Echo is stereo (2-in/2-out), builds on all platforms (`WANT_TAP`), and preserves independent L/R delay times (0–2000 ms, with BPM-synced `BeatDelayEnumL`/`R` converted precisely to ms), independent L/R feedback (0–100%), `Cross Mode` (cross/ping-pong), and independent dB echo/dry levels.
+  - Limitation: Ableton `NoteOffsetLeft`/`NoteOffsetRight` timing offsets and feedback filter/transition modes are not modeled.
+
+If a required bundled LADSPA plugin is unavailable at runtime, `NativeProjectBuilder` falls back gracefully to native MXM `flanger` or mono `delay` and emits an explicit `PartialConversion` diagnostic noting the fallback.
 
 ### Explicit Nonfatal Diagnostics
 Missing or unsupported capabilities never silently disappear or block import when a valid project can be produced. Each emits a structured `ImportDiagnostic`:

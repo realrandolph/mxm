@@ -95,7 +95,7 @@ foreach(MXM_TEST_SRC IN LISTS MXM_TESTS)
 		set_target_properties(${MXM_TEST_NAME} PROPERTIES ENABLE_EXPORTS ON)
 		set_tests_properties(${MXM_TEST_NAME} PROPERTIES
 			LABELS "unit"
-			ENVIRONMENT "QT_QPA_PLATFORM=offscreen;MXM_PLUGIN_DIR=${CMAKE_BINARY_DIR}/plugins")
+			ENVIRONMENT "QT_QPA_PLATFORM=offscreen;MXM_PLUGIN_DIR=${CMAKE_BINARY_DIR}/plugins;LADSPA_PATH=${CMAKE_BINARY_DIR}/plugins/ladspa")
 	endif()
 
 	# TODO CMake 3.12: Propagate usage requirements by linking to mxmobjs
