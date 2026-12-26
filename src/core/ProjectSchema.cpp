@@ -234,6 +234,8 @@ std::vector<SchemaElementSpec> buildElements()
 				child("ControllerRackView", 0, 1),
 				child("pianoroll", 0, 1),
 				child("automationeditor", 0, 1),
+				child("workspacelayoutpreset", 0, 1),
+				child("workspacelayoutcurrent", 0, 1),
 			},
 			{},
 			true,
@@ -982,6 +984,8 @@ std::vector<SchemaElementSpec> buildElements()
 		opaquePlugin("carlarack", "Opaque Carla rack plugin state container."),
 		opaquePlugin("carlapatchbay", "Opaque Carla patchbay plugin state container."),
 		opaquePlugin("zynaddsubfx", "Opaque ZynAddSubFX synthesizer state container."),
+		opaquePlugin("workspacelayoutpreset", "Optional explicit project workspace layout preset."),
+		opaquePlugin("workspacelayoutcurrent", "Last saved working workspace layout state."),
 		// GUI companion elements
 		{
 			QStringLiteral("ControllerRackView"),

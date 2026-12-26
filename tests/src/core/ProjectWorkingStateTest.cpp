@@ -35,6 +35,7 @@
 #include <QThread>
 
 #include "ProjectSchema.h"
+#include "ProjectStoragePaths.h"
 #include "ProjectWorkingState.h"
 
 namespace
@@ -158,7 +159,20 @@ class ProjectWorkingStateTest : public QObject
 {
 	Q_OBJECT
 
+	QTemporaryDir m_appDataRoot;
+
 private slots:
+	void initTestCase()
+	{
+		QVERIFY(m_appDataRoot.isValid());
+		mxm::ProjectStoragePaths::setDataRootOverride(m_appDataRoot.path());
+	}
+
+	void cleanupTestCase()
+	{
+		mxm::ProjectStoragePaths::setDataRootOverride({});
+	}
+
 	void continuousPersistenceAcrossReopen()
 	{
 		QTemporaryDir tmp;
@@ -292,11 +306,13 @@ private slots:
 		const auto summary = ws.computeNetChanges();
 		QVERIFY(summary.differsFromSaved);
 		QVERIFY(summary.tempoOrTimeSigChanged);
-		QVERIFY(summary.tracksAdded >= 1);
-		QVERIFY(summary.tracksRemoved >= 1);
-		QVERIFY(summary.additions >= 1);
+		// Renaming an existing track in place is a modification, not delete+add.
+		QCOMPARE(summary.tracksAdded, 0);
+		QCOMPARE(summary.tracksRemoved, 0);
+		QVERIFY(summary.tracksModified >= 1);
+		QCOMPARE(summary.additions, 0);
 		QVERIFY(summary.modifications >= 2);
-		QVERIFY(summary.deletions >= 1);
+		QCOMPARE(summary.deletions, 0);
 		QVERIFY(summary.opaquePluginChanges);
 
 		// Reverting content back to baseline reports no net changes.
@@ -539,7 +555,8 @@ private slots:
 		QCOMPARE(diff.additions, 2);
 		QCOMPARE(diff.deletions, 0);
 		QCOMPARE(diff.tracksModified, 0);
-		QVERIFY(diff.highlights.join(QLatin1Char(' ')).contains(QStringLiteral("(+2)")));
+		QVERIFY2(diff.highlights.join(QLatin1Char(' ')).contains(QStringLiteral("+2")),
+			qPrintable(diff.highlights.join(QLatin1Char(' '))));
 
 		ws.close();
 	}
@@ -607,23 +624,17 @@ private slots:
 		QVERIFY(summary.differsFromSaved);
 		QVERIFY(summary.tempoOrTimeSigChanged);
 		QCOMPARE(summary.mixerAdded, 0);
-		QCOMPARE(summary.mixerModified, 1);
+		QCOMPARE(summary.mixerModified, 2);
 		QCOMPARE(summary.mixerRemoved, 0);
 		QCOMPARE(summary.additions, 2);
-		QCOMPARE(summary.modifications, 2);
+		QCOMPARE(summary.modifications, 3);
 		QCOMPARE(summary.deletions, 0);
 		QVERIFY(!summary.highlights.isEmpty());
 		const QString joined = summary.highlights.join(QLatin1Char('\n'));
-		QVERIFY2(joined.contains(QStringLiteral("(~1)")), qPrintable(joined));
-		QVERIFY2(joined.contains(QStringLiteral("(+2)")), qPrintable(joined));
-
-		for (const QString& line : summary.highlights)
-		{
-			QVERIFY2(line.contains(QStringLiteral("(+"))
-					|| line.contains(QStringLiteral("(~"))
-					|| line.contains(QStringLiteral("(-")),
-				qPrintable(line));
-		}
+		const QString delta = QString(QChar(u'\u0394'));
+		QVERIFY2(joined.contains(delta), qPrintable(joined));
+		QVERIFY2(joined.contains(QStringLiteral("+2")), qPrintable(joined));
+		QVERIFY2(!joined.contains(QLatin1Char('~')), qPrintable(joined));
 
 		ws.close();
 	}
@@ -1028,7 +1039,7 @@ private slots:
 		const auto opaqueDiff = mxm::ProjectWorkingState::computeNetChangesBetween(baseXml, opaqueChangedXml);
 		QVERIFY(opaqueDiff.differsFromSaved);
 		QVERIFY(opaqueDiff.opaquePluginChanges);
-		QCOMPARE(opaqueDiff.tracksModified, 0);
+		QCOMPARE(opaqueDiff.tracksModified, 1);
 		QCOMPARE(opaqueDiff.additions, 0);
 		QCOMPARE(opaqueDiff.modifications, 1);
 		QCOMPARE(opaqueDiff.deletions, 0);

@@ -4,6 +4,7 @@ set(CMAKE_INCLUDE_CURRENT_DIR ON)
 set(CMAKE_AUTOMOC ON)
 
 set(MXM_TESTS
+	src/core/AbletonImportTest.cpp
 	src/core/ArrayVectorTest.cpp
 	src/core/AudioBufferTest.cpp
 	src/core/AudioChannelLayoutTest.cpp
@@ -28,7 +29,9 @@ set(MXM_TESTS
 	src/core/ProjectHistoryServiceTest.cpp
 	src/core/ProjectPackageServiceTest.cpp
 	src/core/ProjectSchemaTest.cpp
+	src/core/ProjectSemanticDiffTest.cpp
 	src/core/ProjectSessionControllerTest.cpp
+	src/core/ProjectStoragePathsTest.cpp
 	src/core/ProjectVersionTest.cpp
 	src/core/ProjectWorkingStateTest.cpp
 	src/core/RecordingSessionTest.cpp
@@ -43,6 +46,7 @@ set(MXM_TESTS
 	src/core/SurroundHrtfTest.cpp
 	src/core/TimelineTest.cpp
 	src/core/TrackOrganizationTest.cpp
+	src/core/WorkspaceLayoutTest.cpp
 	src/core/WorkstationPathsTest.cpp
 	src/gui/ModernUiLayoutTest.cpp
 	src/tracks/AutomationTrackTest.cpp
@@ -69,10 +73,19 @@ foreach(MXM_TEST_SRC IN LISTS MXM_TESTS)
 	get_filename_component(MXM_TEST_NAME ${MXM_TEST_SRC} NAME_WE)
 
 	add_executable(${MXM_TEST_NAME} ${MXM_TEST_SRC})
-	if(WIN32 AND (MXM_TEST_NAME STREQUAL "MulticoreSchedulerTest" OR MXM_TEST_NAME STREQUAL "ProjectHistoryServiceTest"))
+	if(WIN32 AND (MXM_TEST_NAME STREQUAL "MulticoreSchedulerTest" OR MXM_TEST_NAME STREQUAL "ProjectHistoryServiceTest" OR MXM_TEST_NAME STREQUAL "AbletonImportTest"))
+		set(_extra_test_args)
+		if(MXM_TEST_NAME STREQUAL "AbletonImportTest")
+			# On Windows, CMake places MODULE DLLs (veal.dll, tap_echo.dll) in
+			# CMAKE_RUNTIME_OUTPUT_DIRECTORY (plugins/) rather than plugins/ladspa/.
+			list(APPEND _extra_test_args
+				-DTEST_MXM_PLUGIN_DIR=${CMAKE_BINARY_DIR}/plugins
+				"-DTEST_LADSPA_PATHS=${CMAKE_BINARY_DIR}/plugins/ladspa|${CMAKE_BINARY_DIR}/plugins")
+		endif()
 		add_test(NAME ${MXM_TEST_NAME} COMMAND ${CMAKE_COMMAND}
 			-DTEST_EXECUTABLE=$<TARGET_FILE:${MXM_TEST_NAME}>
 			-DTEST_OUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${MXM_TEST_NAME}.txt
+			${_extra_test_args}
 			-P ${CMAKE_CURRENT_SOURCE_DIR}/RunQtTest.cmake)
 	else()
 		add_test(NAME ${MXM_TEST_NAME} COMMAND ${MXM_TEST_NAME})
@@ -84,8 +97,20 @@ foreach(MXM_TEST_SRC IN LISTS MXM_TESTS)
 	if(MXM_TEST_NAME STREQUAL "AudioPortAudioTrackInputTest")
 		set_tests_properties(${MXM_TEST_NAME} PROPERTIES LABELS "unit;audio;portaudio" TIMEOUT 60)
 	endif()
-	if(MXM_TEST_NAME STREQUAL "ModernUiLayoutTest" AND MXM_BUILD_LINUX)
+	if((MXM_TEST_NAME STREQUAL "ModernUiLayoutTest" OR MXM_TEST_NAME STREQUAL "WorkspaceLayoutTest") AND MXM_BUILD_LINUX)
 		set_tests_properties(${MXM_TEST_NAME} PROPERTIES LABELS "unit;gui" ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+	endif()
+	if(MXM_TEST_NAME STREQUAL "AbletonImportTest")
+		set_target_properties(${MXM_TEST_NAME} PROPERTIES ENABLE_EXPORTS ON)
+		set(_ableton_test_env
+			"MXM_PLUGIN_DIR=${CMAKE_BINARY_DIR}/plugins"
+			"LADSPA_PATH=${CMAKE_BINARY_DIR}/plugins/ladspa")
+		if(MXM_BUILD_LINUX)
+			list(APPEND _ableton_test_env "QT_QPA_PLATFORM=offscreen")
+		endif()
+		set_tests_properties(${MXM_TEST_NAME} PROPERTIES
+			LABELS "unit"
+			ENVIRONMENT "${_ableton_test_env}")
 	endif()
 
 	# TODO CMake 3.12: Propagate usage requirements by linking to mxmobjs
@@ -107,6 +132,15 @@ target_include_directories(StereoDelayTest PRIVATE ${CMAKE_SOURCE_DIR}/plugins/D
 target_compile_definitions(ProjectSchemaTest PRIVATE
 	MXM_GENERATED_SCHEMA_PATH="${CMAKE_BINARY_DIR}/data/schema/mxm-project-schema.json")
 add_dependencies(ProjectSchemaTest mxm-project-schema)
+
+target_compile_definitions(ProjectSemanticDiffTest PRIVATE
+	MXM_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+
+target_compile_definitions(ProjectSessionControllerTest PRIVATE
+	MXM_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+
+target_compile_definitions(WorkspaceLayoutTest PRIVATE
+	MXM_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 
 if(MXM_HAVE_OGGVORBIS)
 	target_compile_definitions(SampleDecoderChannelTest PRIVATE

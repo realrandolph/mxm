@@ -28,13 +28,17 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QSignalSpy>
+#include <QSqlDatabase>
+#include <QSqlQuery>
 #include <QTemporaryDir>
 #include <QTest>
 
 #include "Engine.h"
 #include "ConfigManager.h"
 #include "ProjectHistoryService.h"
+#include "ProjectSemanticDiff.h"
 #include "ProjectSessionController.h"
+#include "ProjectStoragePaths.h"
 #include "ProjectWorkingState.h"
 #include "Song.h"
 
@@ -99,6 +103,7 @@ class ProjectSessionControllerTest : public QObject
 	Q_OBJECT
 
 	QTemporaryDir m_testWorkingDir;
+	QTemporaryDir m_appDataRoot;
 	QString m_prevWorkingDir;
 
 private slots:
@@ -106,6 +111,8 @@ private slots:
 	{
 		QVERIFY(qobject_cast<QCoreApplication*>(QCoreApplication::instance()) != nullptr);
 		QVERIFY(m_testWorkingDir.isValid());
+		QVERIFY(m_appDataRoot.isValid());
+		mxm::ProjectStoragePaths::setDataRootOverride(m_appDataRoot.path());
 		mxm::Engine::init(true);
 		m_prevWorkingDir = mxm::ConfigManager::inst()->workingDir();
 		mxm::ConfigManager::inst()->setWorkingDir(m_testWorkingDir.path());
@@ -118,6 +125,7 @@ private slots:
 			mxm::ConfigManager::inst()->setWorkingDir(m_prevWorkingDir);
 		}
 		mxm::Engine::destroy();
+		mxm::ProjectStoragePaths::setDataRootOverride({});
 	}
 
 	void prepareCleanCanonicalFileUsesSingleReadAndStoreOpen()
@@ -453,6 +461,241 @@ private slots:
 		QVERIFY2(res.success, qPrintable(res.errorMessage));
 		QCOMPARE(res.cancelled, false);
 		QCOMPARE(res.fatalError, false);
+	}
+
+	void crunkDemoCleanOpenReopenAndNoOpSnapshot()
+	{
+#ifndef MXM_TEST_SOURCE_DIR
+		QSKIP("MXM_TEST_SOURCE_DIR not defined");
+#else
+		const QString crunkPath = QString::fromUtf8(MXM_TEST_SOURCE_DIR)
+			+ QStringLiteral("/data/projects/shorties/Crunk(Demo).mmp");
+		const QFileInfo beforeInfo(crunkPath);
+		QVERIFY2(beforeInfo.exists(), qPrintable(crunkPath));
+		const qint64 beforeSize = beforeInfo.size();
+		const qint64 beforeMtime = beforeInfo.lastModified().toMSecsSinceEpoch();
+
+		const QString storePath = mxm::ProjectWorkingState::storePathForProject(crunkPath);
+		ScopedStoreCleanup cleanup{storePath};
+		mxm::ProjectWorkingState::removeStoreFiles(storePath);
+
+		mxm::ProjectSessionController controller;
+		QSignalSpy readySpy(&controller, &mxm::ProjectSessionController::projectReady);
+		QSignalSpy failedSpy(&controller, &mxm::ProjectSessionController::projectFailed);
+
+		const quint64 gen1 = controller.requestOpenFile(crunkPath, true, false);
+		QTRY_VERIFY_WITH_TIMEOUT(readySpy.count() == 1 || failedSpy.count() == 1, 20000);
+		QCOMPARE(failedSpy.count(), 0);
+		QCOMPARE(controller.currentGeneration(), gen1);
+
+		const auto& summary1 = controller.cachedNetChanges();
+		QCOMPARE(summary1.additions, 0);
+		QCOMPARE(summary1.modifications, 0);
+		QCOMPARE(summary1.deletions, 0);
+		QCOMPARE(summary1.differsFromSaved, false);
+		QCOMPARE(summary1.pending, false);
+		QCOMPARE(controller.metadata().differsFromSaved, false);
+		if (controller.metadata().hasHistory)
+		{
+			QCOMPARE(controller.metadata().currentVersionNumber, 1);
+		}
+		QVERIFY(controller.workingState() != nullptr);
+		QCOMPARE(controller.workingState()->status().differsFromSaved, false);
+
+		// Wait beyond debounce interval and trigger a no-op full snapshot.
+		QTest::qWait(400);
+		const QByteArray noOpXml = mxm::Engine::getSong()->saveProjectToByteArray(true);
+		QVERIFY(!noOpXml.isEmpty());
+		const quint64 seq = controller.workingState()->enqueueStateUpdate(
+			noOpXml, {}, {}, controller.baselineRevision(), 1);
+		QVERIFY(controller.workingState()->waitForSequence(seq, 10000));
+		QCoreApplication::processEvents();
+
+		QCOMPARE(controller.cachedNetChanges().additions, 0);
+		QCOMPARE(controller.cachedNetChanges().modifications, 0);
+		QCOMPARE(controller.cachedNetChanges().deletions, 0);
+		QCOMPARE(controller.cachedNetChanges().differsFromSaved, false);
+		QCOMPARE(controller.workingState()->status().differsFromSaved, false);
+
+		// Source file must remain completely untouched.
+		const QFileInfo afterInfo(crunkPath);
+		QCOMPARE(afterInfo.size(), beforeSize);
+		QCOMPARE(afterInfo.lastModified().toMSecsSinceEpoch(), beforeMtime);
+
+		// Close and reopen a second time -> still v1, 0/0/0, clean.
+		controller.shutdownAsyncOrWait(true);
+
+		mxm::ProjectSessionController controller2;
+		QSignalSpy readySpy2(&controller2, &mxm::ProjectSessionController::projectReady);
+		QSignalSpy failedSpy2(&controller2, &mxm::ProjectSessionController::projectFailed);
+
+		controller2.requestOpenFile(crunkPath, true, false);
+		QTRY_VERIFY_WITH_TIMEOUT(readySpy2.count() == 1 || failedSpy2.count() == 1, 20000);
+		QCOMPARE(failedSpy2.count(), 0);
+		QCOMPARE(controller2.cachedNetChanges().additions, 0);
+		QCOMPARE(controller2.cachedNetChanges().modifications, 0);
+		QCOMPARE(controller2.cachedNetChanges().deletions, 0);
+		QCOMPARE(controller2.cachedNetChanges().differsFromSaved, false);
+		QCOMPARE(controller2.workingState()->status().differsFromSaved, false);
+		if (controller2.metadata().hasHistory)
+		{
+			QCOMPARE(controller2.metadata().currentVersionNumber, 1);
+		}
+		controller2.shutdownAsyncOrWait(true);
+#endif
+	}
+
+	void staleRevisionAndSaveFailureLifecycle()
+	{
+		mxm::ProjectSessionController controller;
+		QSignalSpy readySpy(&controller, &mxm::ProjectSessionController::projectReady);
+		controller.requestNewProject();
+		QTRY_VERIFY_WITH_TIMEOUT(readySpy.count() == 1, 10000);
+
+		const quint64 gen = controller.currentGeneration();
+		const quint64 baseRev1 = controller.baselineRevision();
+		QVERIFY(baseRev1 > 0);
+		QCOMPARE(controller.cachedNetChanges().additions, 0);
+		QCOMPARE(controller.cachedNetChanges().modifications, 0);
+		QCOMPARE(controller.cachedNetChanges().deletions, 0);
+
+		// Publish working revision 2.
+		mxm::NetChangeSummary rev2;
+		rev2.baselineRevision = baseRev1;
+		rev2.workingRevision = 2;
+		rev2.differsFromSaved = true;
+		rev2.additions = 3;
+		rev2.modifications = 1;
+		controller.updateCachedNetChanges(gen, rev2);
+		QCOMPARE(controller.cachedNetChanges().additions, 3);
+		QCOMPARE(controller.cachedNetChanges().modifications, 1);
+
+		// Stale lower workingRevision in SAME generation must be ignored.
+		mxm::NetChangeSummary staleWork;
+		staleWork.baselineRevision = baseRev1;
+		staleWork.workingRevision = 1;
+		staleWork.differsFromSaved = false;
+		staleWork.additions = 99;
+		controller.updateCachedNetChanges(gen, staleWork);
+		QCOMPARE(controller.cachedNetChanges().additions, 3);
+		QCOMPARE(controller.cachedNetChanges().modifications, 1);
+
+		// Save failure must preserve non-zero counts.
+		controller.notifySaveFailed();
+		QCOMPARE(controller.cachedNetChanges().additions, 3);
+		QCOMPARE(controller.cachedNetChanges().modifications, 1);
+		QCOMPARE(controller.cachedNetChanges().differsFromSaved, true);
+
+		// Save success resets to clean zero and increments baselineRevision.
+		const QByteArray savedXml = makeProjectXml(120, QStringLiteral("Synth"));
+		controller.notifySaveSucceeded(QString(), savedXml, 1000, controller.metadata());
+		const quint64 baseRev2 = controller.baselineRevision();
+		QVERIFY(baseRev2 > baseRev1);
+		QCOMPARE(controller.cachedNetChanges().additions, 0);
+		QCOMPARE(controller.cachedNetChanges().modifications, 0);
+		QCOMPARE(controller.cachedNetChanges().deletions, 0);
+		QCOMPARE(controller.cachedNetChanges().differsFromSaved, false);
+
+		// Stale result from previous baselineRevision in SAME generation must be ignored.
+		controller.updateCachedNetChanges(gen, rev2);
+		QCOMPARE(controller.cachedNetChanges().additions, 0);
+		QCOMPARE(controller.cachedNetChanges().differsFromSaved, false);
+
+		// In-place discard increments baselineRevision and keeps clean zero.
+		controller.notifyInPlaceDiscardSucceeded(savedXml, controller.metadata());
+		QVERIFY(controller.baselineRevision() > baseRev2);
+		QCOMPARE(controller.cachedNetChanges().differsFromSaved, false);
+
+		controller.shutdownAsyncOrWait(true);
+	}
+
+	void legacyFalseDirtyDbRepairedSafely()
+	{
+#ifndef MXM_TEST_SOURCE_DIR
+		QSKIP("MXM_TEST_SOURCE_DIR not defined");
+#else
+		const QString crunkPath = QString::fromUtf8(MXM_TEST_SOURCE_DIR)
+			+ QStringLiteral("/data/projects/shorties/Crunk(Demo).mmp");
+		QFile crunkFile(crunkPath);
+		QVERIFY(crunkFile.open(QIODevice::ReadOnly));
+		const QByteArray legacyXml = crunkFile.readAll();
+		crunkFile.close();
+		const QByteArray upgradedXml = mxm::ProjectSemanticDiff::normalizeToCurrentProjectXml(legacyXml);
+		QVERIFY(!upgradedXml.isEmpty());
+
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+		const QString fakeProject = tmp.filePath(QStringLiteral("legacy.mmp"));
+		writeRawFile(fakeProject, legacyXml);
+		const QString storePath = tmp.filePath(QStringLiteral("legacy.sqlite"));
+
+		// Seed a v1 store marked dirty_since_save = 1 with unupgraded baseline vs upgraded working XML.
+		{
+			mxm::ProjectWorkingState ws;
+			QString err;
+			QVERIFY2(ws.open(storePath, fakeProject, &err), qPrintable(err));
+			QVERIFY(ws.applyAtomicBaselineAndState(legacyXml, fakeProject, 0, upgradedXml));
+			ws.close();
+		}
+		{
+			const QString conn = QStringLiteral("mxm_test_legacy_dirty_v1");
+			{
+				QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), conn);
+				db.setDatabaseName(storePath);
+				QVERIFY(db.open());
+				QSqlQuery q(db);
+				QVERIFY(q.exec(QStringLiteral(
+					"INSERT OR REPLACE INTO meta (key, value) VALUES ('semantic_schema_version', '1');")));
+				QVERIFY(q.exec(QStringLiteral(
+					"UPDATE branch_state SET dirty_since_save = 1 WHERE branch_name = 'main';")));
+				db.close();
+			}
+			QSqlDatabase::removeDatabase(conn);
+		}
+
+		// Opening must safely repair the false-positive dirty flag to 0.
+		mxm::ProjectWorkingState reopened;
+		QString err;
+		QVERIFY2(reopened.open(storePath, fakeProject, &err), qPrintable(err));
+		QCOMPARE(reopened.status().differsFromSaved, false);
+		const auto light = mxm::ProjectWorkingState::readLightweightMetadata(storePath);
+		QCOMPARE(light.dirtySinceSave, false);
+		QCOMPARE(light.semanticSchemaVersion, mxm::ProjectSemanticDiff::kSemanticSchemaVersion);
+		reopened.close();
+#endif
+	}
+
+	void genuineDirtyRecoveryAndDeltaFormatting()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+		const QString projectPath = tmp.filePath(QStringLiteral("edited.mmp"));
+		const QByteArray baseXml = makeProjectXml(120, QStringLiteral("Bass"));
+		const QByteArray editedXml = makeProjectXml(140, QStringLiteral("Bass"));
+		writeRawFile(projectPath, baseXml);
+		const QString storePath = tmp.filePath(QStringLiteral("edited.sqlite"));
+
+		{
+			mxm::ProjectWorkingState ws;
+			QString err;
+			QVERIFY2(ws.open(storePath, projectPath, &err), qPrintable(err));
+			QVERIFY(ws.applyAtomicBaselineAndState(baseXml, projectPath, 0, editedXml));
+			QCOMPARE(ws.status().differsFromSaved, true);
+			ws.close();
+		}
+
+		// Reopen: genuine user edit must remain dirty and accurately counted.
+		mxm::ProjectWorkingState reopened;
+		QString err;
+		QVERIFY2(reopened.open(storePath, projectPath, &err), qPrintable(err));
+		QCOMPARE(reopened.status().differsFromSaved, true);
+		const mxm::NetChangeSummary diff = reopened.computeNetChanges();
+		QCOMPARE(diff.differsFromSaved, true);
+		QCOMPARE(diff.modifications, 1);
+		QCOMPARE(mxm::ProjectSemanticDiff::formatChangeCounts(diff),
+			mxm::ProjectSemanticDiff::deltaSymbol() + QLatin1Char('1'));
+		QVERIFY(!mxm::ProjectSemanticDiff::formatChangeCounts(diff).contains(QLatin1Char('~')));
+		reopened.close();
 	}
 };
 

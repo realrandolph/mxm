@@ -32,6 +32,7 @@
 #include <QSizePolicy>
 #include <QVBoxLayout>
 
+#include "ProjectSemanticDiff.h"
 #include "UiTheme.h"
 
 namespace mxm::gui
@@ -41,24 +42,6 @@ namespace
 {
 
 constexpr int kIsNewRemixRole = Qt::UserRole + 1;
-
-QString formatChangeCounts(int additions, int modifications, int deletions)
-{
-	QStringList parts;
-	if (additions > 0)
-	{
-		parts.append(QStringLiteral("+%1").arg(additions));
-	}
-	if (modifications > 0)
-	{
-		parts.append(QStringLiteral("~%1").arg(modifications));
-	}
-	if (deletions > 0)
-	{
-		parts.append(QStringLiteral("-%1").arg(deletions));
-	}
-	return parts.join(QLatin1Char(' '));
-}
 
 } // namespace
 
@@ -227,20 +210,26 @@ void ProjectContextToolbarWidget::updateContext(bool hasProject,
 	const int additions = netChanges.additions > 0 ? netChanges.additions : 0;
 	const int modifications = netChanges.modifications > 0 ? netChanges.modifications : 0;
 	const int deletions = netChanges.deletions > 0 ? netChanges.deletions : 0;
-	const bool hasCounters = (additions > 0 || modifications > 0 || deletions > 0);
-	const QString countsText = formatChangeCounts(additions, modifications, deletions);
+	const bool isPending = netChanges.pending;
+	const bool hasCounters = !isPending && (additions > 0 || modifications > 0 || deletions > 0);
+	const QString countsText = ProjectSemanticDiff::formatChangeCounts(netChanges);
+	const QString accessibleSummary = ProjectSemanticDiff::formatAccessibleChangeSummary(netChanges, isPending);
 
 	QString versionText;
 	QString tooltip;
 
 	if (!hasProject || currentVersionNumber <= 0)
 	{
-		versionText = tr("New");
+		versionText = ProjectSemanticDiff::formatVersionSummary(0, false, NetChangeSummary{}, isPending);
 		m_versionLabel->setStyleSheet(QStringLiteral("color: %1; background: transparent; border: none;")
 			.arg(theme::cssColor(theme::textSecondary())));
 
 		QStringList lines;
-		if (hasCounters)
+		if (isPending)
+		{
+			lines.append(tr("New project (calculating unsaved changes...)"));
+		}
+		else if (hasCounters)
 		{
 			lines.append(tr("New project (%1 unsaved changes)").arg(countsText));
 			for (const QString& highlight : netChanges.highlights)
@@ -266,12 +255,16 @@ void ProjectContextToolbarWidget::updateContext(bool hasProject,
 	else
 	{
 		const int versionNum = currentVersionNumber;
-		versionText = tr("v%1").arg(versionNum);
+		versionText = ProjectSemanticDiff::formatVersionSummary(versionNum, true, NetChangeSummary{}, isPending);
 		m_versionLabel->setStyleSheet(QStringLiteral("color: %1; background: transparent; border: none;")
 			.arg(theme::cssColor(theme::textPrimary())));
 
 		QStringList lines;
-		if (hasCounters)
+		if (isPending)
+		{
+			lines.append(tr("Version %1 (calculating unsaved changes...)").arg(versionNum));
+		}
+		else if (hasCounters)
 		{
 			lines.append(tr("Version %1 (%2 unsaved changes)").arg(versionNum).arg(countsText));
 			for (const QString& highlight : netChanges.highlights)
@@ -297,7 +290,7 @@ void ProjectContextToolbarWidget::updateContext(bool hasProject,
 
 	m_versionLabel->setText(versionText);
 
-	if (additions > 0)
+	if (!isPending && additions > 0)
 	{
 		m_additionsLabel->setText(QStringLiteral("+%1").arg(additions));
 		m_additionsLabel->setVisible(true);
@@ -308,9 +301,11 @@ void ProjectContextToolbarWidget::updateContext(bool hasProject,
 		m_additionsLabel->setVisible(false);
 	}
 
-	if (modifications > 0)
+	if (!isPending && modifications > 0)
 	{
-		m_modificationsLabel->setText(QStringLiteral("~%1").arg(modifications));
+		m_modificationsLabel->setText(QStringLiteral("%1%2")
+			.arg(ProjectSemanticDiff::deltaSymbol())
+			.arg(modifications));
 		m_modificationsLabel->setVisible(true);
 	}
 	else
@@ -319,7 +314,7 @@ void ProjectContextToolbarWidget::updateContext(bool hasProject,
 		m_modificationsLabel->setVisible(false);
 	}
 
-	if (deletions > 0)
+	if (!isPending && deletions > 0)
 	{
 		m_deletionsLabel->setText(QStringLiteral("-%1").arg(deletions));
 		m_deletionsLabel->setVisible(true);
@@ -331,6 +326,8 @@ void ProjectContextToolbarWidget::updateContext(bool hasProject,
 	}
 
 	m_versionButton->setToolTip(tooltip);
+	m_versionButton->setAccessibleName(
+		tr("Project Version and History: %1").arg(accessibleSummary));
 	m_versionButton->setAccessibleDescription(tooltip);
 	m_versionButton->updateGeometry();
 	if (m_versionButton->layout())

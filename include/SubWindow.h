@@ -113,6 +113,10 @@ protected:
 
 	void showEvent(QShowEvent* e) override;
 
+	void mousePressEvent(QMouseEvent* event) override;
+	void mouseMoveEvent(QMouseEvent* event) override;
+	void mouseReleaseEvent(QMouseEvent* event) override;
+
 	//! @brief Override of QMdiSubWindow's event filter.
 	//!
 	//! This is not how regular eventFilters work, it is never installed explicitly. Instead, it is installed by Qt and
@@ -140,6 +144,11 @@ private:
 	bool m_hasFocus;
 	bool m_isDetachable;
 	bool m_programmaticGeometry = false;
+	bool m_resizeSnapLeft = false;
+	bool m_resizeSnapRight = false;
+	bool m_resizeSnapTop = false;
+	bool m_resizeSnapBottom = false;
+	bool m_applyingSnap = false;
 
 	//! @brief Stores the given text into the given label.
 	//!

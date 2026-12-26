@@ -44,6 +44,7 @@
 #include <QTemporaryDir>
 #include <QToolButton>
 #include <QTreeView>
+#include <QTreeWidget>
 #include <QWidget>
 
 #include "AudioChannelLayout.h"
@@ -63,6 +64,8 @@
 #include "NeoMultiSwitch.h"
 #include "NeoSlider.h"
 #include "PluginParameterPanel.h"
+#include "ProjectImportReportDialog.h"
+#include "ProjectImportService.h"
 #include "SideBar.h"
 #include "SideBarWidget.h"
 #include "SurroundPannerWidget.h"
@@ -972,6 +975,142 @@ private slots:
 			QTest::keyClick(&sw, Qt::Key_Home);
 			QCOMPARE(model.value(), 10);
 		}
+	}
+
+	void projectImportReportDialogAccessibilityLayoutAndRelink()
+	{
+		// 1. Dynamic adapter registry lists Ableton Live with .als and .zip filter.
+		const auto adapters = ProjectImportService::instance().adapters();
+		QVERIFY(!adapters.isEmpty());
+		bool foundAbleton = false;
+		for (const auto& info : adapters)
+		{
+			if (info.id == QStringLiteral("ableton-live"))
+			{
+				foundAbleton = true;
+				QVERIFY(info.displayName.contains(QStringLiteral("Ableton"), Qt::CaseInsensitive));
+				QVERIFY(info.fileDialogFilter.contains(QStringLiteral("*.als"), Qt::CaseInsensitive));
+				QVERIFY(info.fileDialogFilter.contains(QStringLiteral("*.zip"), Qt::CaseInsensitive));
+			}
+		}
+		QVERIFY(foundAbleton);
+
+		// 2. Clean report has no compatibility issues (dialog should be skipped).
+		ImportReport cleanReport;
+		cleanReport.ok = true;
+		cleanReport.sourceDisplayName = QStringLiteral("CleanSet.als");
+		QVERIFY(!cleanReport.hasCompatibilityIssues());
+
+		// 3. Multi-category partial compatibility report.
+		ImportReport report;
+		report.ok = true;
+		report.adapterId = QStringLiteral("ableton-live");
+		report.sourceDisplayName = QStringLiteral("DemoSet.als");
+		report.sourceVersion = QStringLiteral("Ableton Live 12");
+
+		ImportAssetRequirement missingAsset;
+		missingAsset.key = QStringLiteral("asset-kick-1");
+		missingAsset.displayName = QStringLiteral("Kick.wav");
+		missingAsset.originalReference = QStringLiteral("Samples/Recorded/Kick.wav");
+		missingAsset.missing = true;
+		report.assets.push_back(missingAsset);
+
+		report.diagnostics.push_back({
+			ImportDiagnosticSeverity::Warning,
+			ImportDiagnosticCategory::MissingAsset,
+			QStringLiteral("Track 1 · Kick"),
+			QStringLiteral("Kick.wav"),
+			QStringLiteral("Referenced audio file could not be found."),
+			QStringLiteral("asset-kick-1")
+		});
+		report.diagnostics.push_back({
+			ImportDiagnosticSeverity::Warning,
+			ImportDiagnosticCategory::UnavailablePlugin,
+			QStringLiteral("Track 2 · Synth"),
+			QStringLiteral("MissingSynth (VST3)"),
+			QStringLiteral("Plugin is not installed; placeholder instrument will be used."),
+			{}
+		});
+		report.diagnostics.push_back({
+			ImportDiagnosticSeverity::Warning,
+			ImportDiagnosticCategory::UnsupportedFeature,
+			QStringLiteral("Project"),
+			QStringLiteral("Session View"),
+			QStringLiteral("Arrangement View clips are imported; Session clips are omitted."),
+			{}
+		});
+		report.diagnostics.push_back({
+			ImportDiagnosticSeverity::Warning,
+			ImportDiagnosticCategory::PartialConversion,
+			QStringLiteral("Track 1 · Clip 1"),
+			QStringLiteral("Audio Warp"),
+			QStringLiteral("Clip timing is preserved without real-time warp markers."),
+			{}
+		});
+
+		QVERIFY(report.hasCompatibilityIssues());
+
+		ProjectImportReportDialog dialog(report);
+		dialog.show();
+		QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+		QCoreApplication::processEvents();
+
+		// Key controls & accessibility metadata.
+		auto* tree = dialog.findChild<QTreeWidget*>(QStringLiteral("importReportTree"));
+		auto* importBtn = dialog.findChild<QPushButton*>(QStringLiteral("importAnywayButton"));
+		auto* cancelBtn = dialog.findChild<QPushButton*>(QStringLiteral("importCancelButton"));
+		auto* relinkBtn = dialog.findChild<QPushButton*>(QStringLiteral("relinkAssetButton"));
+
+		QVERIFY(tree != nullptr);
+		QVERIFY(importBtn != nullptr);
+		QVERIFY(cancelBtn != nullptr);
+		QVERIFY(relinkBtn != nullptr);
+
+		QVERIFY(!tree->accessibleName().isEmpty());
+		QVERIFY(!tree->toolTip().isEmpty());
+		QVERIFY(!importBtn->accessibleName().isEmpty());
+		QVERIFY(!importBtn->toolTip().isEmpty());
+		QVERIFY(!cancelBtn->accessibleName().isEmpty());
+		QVERIFY(!cancelBtn->toolTip().isEmpty());
+		QVERIFY(!relinkBtn->accessibleName().isEmpty());
+		QVERIFY(!relinkBtn->toolTip().isEmpty());
+
+		// Non-color semantic badges present in tree text.
+		QString allTreeText;
+		for (int i = 0; i < tree->topLevelItemCount(); ++i)
+		{
+			QTreeWidgetItem* group = tree->topLevelItem(i);
+			allTreeText += group->text(0) + QLatin1Char('\n');
+			for (int j = 0; j < group->childCount(); ++j)
+			{
+				allTreeText += group->child(j)->text(0) + QLatin1Char('\n');
+			}
+		}
+		QVERIFY(allTreeText.contains(QStringLiteral("MISSING")));
+		QVERIFY(allTreeText.contains(QStringLiteral("UNAVAILABLE")));
+		QVERIFY(allTreeText.contains(QStringLiteral("UNSUPPORTED")));
+		QVERIFY(allTreeText.contains(QStringLiteral("PARTIAL")));
+		QCOMPARE(tree->topLevelItemCount(), 4);
+
+		// Responsive minimum and wide workstation geometry checks.
+		for (const QSize& sz : { QSize(560, 420), QSize(1100, 760) })
+		{
+			dialog.resize(sz);
+			QCoreApplication::processEvents();
+			QVERIFY(importBtn->isVisible());
+			QVERIFY(cancelBtn->isVisible());
+			QVERIFY(dialog.rect().contains(importBtn->geometry()));
+			QVERIFY(dialog.rect().contains(cancelBtn->geometry()));
+			QVERIFY(tree->height() > 100);
+		}
+
+		// Live relink clears the resolved missing asset group.
+		QVERIFY(dialog.applyRelink(QStringLiteral("asset-kick-1"), QStringLiteral("/tmp/relinked_kick.wav")));
+		QCoreApplication::processEvents();
+		QCOMPARE(dialog.relinkedAssets().value(QStringLiteral("asset-kick-1")),
+			QStringLiteral("/tmp/relinked_kick.wav"));
+		QCOMPARE(tree->topLevelItemCount(), 3);
+		QCOMPARE(dialog.currentReport().missingAssetCount(), 0);
 	}
 };
 

@@ -34,9 +34,11 @@
 #include <QByteArray>
 #include <QObject>
 #include <QString>
+#include <QTimer>
 #include <QtGlobal>
 
 #include "ProjectHistoryService.h"
+#include "ProjectImportTypes.h"
 #include "ProjectSessionTypes.h"
 #include "ProjectWorkingState.h"
 #include "mxm_export.h"
@@ -52,7 +54,18 @@ class MXM_EXPORT ProjectSessionController : public QObject
 	Q_OBJECT
 
 public:
+	struct LiveSnapshotCapture
+	{
+		bool isIncremental = false;
+		bool hasChanges = false;
+		std::vector<WorkingEntityUpdate> entityUpdates;
+		QStringList deletedEntityKeys;
+		QByteArray fullXml;
+		QString opaqueSummary;
+	};
+
 	using HistoryRefreshCallback = std::function<void(const ProjectSessionMetadata&)>;
+	using LiveSnapshotProvider = std::function<LiveSnapshotCapture(bool allowCachedPluginState, bool hasEntities)>;
 
 	explicit ProjectSessionController(QObject* parent = nullptr);
 	~ProjectSessionController() override;
@@ -64,6 +77,8 @@ public:
 	ProjectLifecycleState state() const;
 	bool isBusy() const;
 	quint64 currentGeneration() const;
+	quint64 baselineRevision() const;
+	quint64 workingRevision() const;
 	const ProjectSessionMetadata& metadata() const;
 	const ProjectLoadPhaseTelemetry& lastTelemetry() const;
 	const NetChangeSummary& cachedNetChanges() const;
@@ -74,9 +89,21 @@ public:
 	ProjectWorkingState* workingState() const;
 	ProjectHistoryService* historyService() const;
 	void setHistoryServiceRefreshCallback(HistoryRefreshCallback callback);
+	void setLiveSnapshotProvider(LiveSnapshotProvider provider);
 
 	// Single authoritative entry point for all project transitions
 	quint64 openProject(const ProjectOpenRequest& request);
+
+	// Authoritative edit capture and transition notifications
+	void notifyProjectEdited();
+	void flushPendingEditsSync();
+	void notifySaveSucceeded(const QString& savedPath,
+		const QByteArray& savedXml,
+		qint64 savedMtimeMs,
+		const ProjectSessionMetadata& updatedMeta);
+	void notifySaveFailed();
+	void notifyInPlaceDiscardSucceeded(const QByteArray& postDiscardLiveXml,
+		const ProjectSessionMetadata& updatedMeta);
 
 	// Convenience wrappers returning the assigned generationId
 	quint64 requestNewProject();
@@ -85,6 +112,7 @@ public:
 		bool allowRecovery = true,
 		bool addToRecent = true);
 	quint64 requestOpenPackage(const QString& packagePath);
+	quint64 requestOpenForeignImport(const ImportReport& report);
 	quint64 requestResumeRecovery(const RecoverableWorkingState& recovery);
 	quint64 requestSwitchRemix(const QString& remixName,
 		const QByteArray& outgoingLiveXml = {});
@@ -146,11 +174,19 @@ private:
 	void pruneFinishedThreads();
 	void joinAllBackgroundThreads();
 	void setState(ProjectLifecycleState newState, quint64 generationId);
+	void captureAndEnqueueEdits(bool allowCachedPluginState);
+	void publishCleanSummary(quint64 generationId);
 
 	ProjectLifecycleState m_state = ProjectLifecycleState::Idle;
 	quint64 m_currentGeneration = 0;
+	quint64 m_baselineRevision = 0;
+	quint64 m_workingRevision = 0;
+	quint64 m_lastPublishedWorkingRevision = 0;
 	std::atomic<quint64> m_latestRequestedGeneration{0};
 	std::shared_ptr<std::atomic<bool>> m_activeCancelFlag;
+
+	QTimer m_editCaptureTimer;
+	bool m_suppressEditCapture = false;
 
 	std::shared_ptr<ProjectWorkingState> m_workingState;
 	std::shared_ptr<ProjectHistoryService> m_historyService;
@@ -160,6 +196,7 @@ private:
 	ProjectLoadPhaseTelemetry m_lastTelemetry;
 	NetChangeSummary m_cachedNetChanges;
 	HistoryRefreshCallback m_historyRefreshCallback;
+	LiveSnapshotProvider m_liveSnapshotProvider;
 
 	std::mutex m_threadsMutex;
 	std::vector<TrackedThread> m_backgroundThreads;

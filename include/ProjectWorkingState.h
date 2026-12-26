@@ -108,12 +108,17 @@ struct LightweightWorkingMetadata
 	qint64 updatedAtMs = 0;
 	qint64 savedBaselineMtimeMs = 0;
 	QString savedBaselineSha256;
+	QString semanticBaselineSha256;
+	int semanticSchemaVersion = 0;
 	QString workingCanonicalSha256;
 };
 
 struct NetChangeSummary
 {
 	bool differsFromSaved = false;
+	bool pending = false;
+	quint64 baselineRevision = 0;
+	quint64 workingRevision = 0;
 	int additions = 0;
 	int modifications = 0;
 	int deletions = 0;
@@ -122,14 +127,33 @@ struct NetChangeSummary
 	int tracksModified = 0;
 	int clipsChanged = 0;
 	int clipsAdded = 0;
+	int clipsModified = 0;
 	int clipsRemoved = 0;
+	int notesAdded = 0;
+	int notesModified = 0;
+	int notesRemoved = 0;
+	int automationAdded = 0;
+	int automationModified = 0;
+	int automationRemoved = 0;
 	int mixerChanges = 0;
 	int mixerAdded = 0;
 	int mixerModified = 0;
 	int mixerRemoved = 0;
+	int effectsAdded = 0;
+	int effectsModified = 0;
+	int effectsRemoved = 0;
+	int controllersAdded = 0;
+	int controllersModified = 0;
+	int controllersRemoved = 0;
+	int settingsModified = 0;
 	bool tempoOrTimeSigChanged = false;
 	bool opaquePluginChanges = false;
 	QStringList highlights;
+
+	bool hasChanges() const
+	{
+		return differsFromSaved || (additions + modifications + deletions) > 0;
+	}
 };
 
 struct SavePublicationResult
@@ -225,13 +249,20 @@ public:
 	void setSessionGeneration(quint64 generationId);
 	quint64 sessionGeneration() const;
 
+	void setBaselineRevision(quint64 baselineRevision);
+	quint64 baselineRevision() const;
+
 	quint64 enqueueStateUpdate(const QByteArray& projectXml,
 		const QByteArray& assetManifestJson = {},
-		const QString& opaqueSummary = {});
+		const QString& opaqueSummary = {},
+		quint64 baselineRevision = 0,
+		quint64 workingRevision = 0);
 
 	quint64 enqueueEntityUpdates(const std::vector<WorkingEntityUpdate>& updates,
 		const QStringList& deletedKeys = {},
-		const QString& opaqueSummary = {});
+		const QString& opaqueSummary = {},
+		quint64 baselineRevision = 0,
+		quint64 workingRevision = 0);
 
 	bool activeBranchHasEntities() const;
 
@@ -243,11 +274,13 @@ public:
 
 	bool setSavedBaseline(const QByteArray& canonicalProjectXml,
 		const QString& canonicalFilePath,
-		qint64 fileMtimeMs = 0);
+		qint64 fileMtimeMs = 0,
+		quint64 baselineRevision = 0);
 
 	bool resetToBaseline(const QByteArray& baselineXml,
 		const QString& canonicalFilePath,
-		qint64 fileMtimeMs = 0);
+		qint64 fileMtimeMs = 0,
+		quint64 baselineRevision = 0);
 
 	bool applyAtomicBaselineAndState(const QByteArray& baselineXml,
 		const QString& canonicalFilePath,
@@ -256,7 +289,8 @@ public:
 		const QString& precomputedBaselineSha = {},
 		const QString& precomputedWorkingSha = {},
 		bool* differsFromSavedOut = nullptr,
-		QString* errorOut = nullptr);
+		QString* errorOut = nullptr,
+		quint64 baselineRevision = 0);
 
 	SavePublicationResult publishToCanonicalFile(const QString& targetFilePath,
 		bool withResources = false,
@@ -307,6 +341,8 @@ private:
 		Kind kind = Kind::StateUpdate;
 		quint64 seq = 0;
 		quint64 generationId = 0;
+		quint64 baselineRevision = 0;
+		quint64 workingRevision = 0;
 		QString branchName;
 		QByteArray payloadXml;
 		QByteArray secondaryXml;
@@ -324,12 +360,15 @@ private:
 	void workerLoop(QString dbPath, QString connectionName);
 	bool applyOperationLocked(void* dbHandle,
 		const PendingOp& op,
-		const QString& baselineSha,
+		const QByteArray& baselineXml,
+		const QByteArray& currentWorkingXml,
 		void* entityCacheHandle,
 		QString* errorOut,
 		bool* computedDirtyOut = nullptr,
 		QByteArray* reassembledXmlOut = nullptr,
-		QString* computedBaselineShaOut = nullptr);
+		QString* computedBaselineShaOut = nullptr,
+		QString* computedSemanticBaselineShaOut = nullptr,
+		NetChangeSummary* computedSummaryOut = nullptr);
 	void emitStatusSnapshot();
 	void releaseProcessLock();
 	QString readMetaValue(const QString& key) const;
@@ -356,6 +395,7 @@ private:
 
 	QByteArray m_savedBaselineXml;
 	QString m_savedBaselineSha256;
+	QString m_semanticBaselineSha256;
 	QString m_savedBaselinePath;
 	qint64 m_savedBaselineMtimeMs = 0;
 	bool m_differsFromSaved = false;
@@ -365,6 +405,7 @@ private:
 	quint64 m_entityCacheEpoch = 0;
 	std::atomic<bool> m_activeBranchHasEntities{false};
 	std::atomic<quint64> m_sessionGeneration{0};
+	std::atomic<quint64> m_baselineRevision{0};
 };
 
 } // namespace mxm

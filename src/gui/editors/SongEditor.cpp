@@ -63,6 +63,7 @@
 #include "TimeLineWidget.h"
 #include "TrackView.h"
 #include "UiTheme.h"
+#include "WorkspaceLayoutController.h"
 
 namespace mxm::gui
 {
@@ -70,21 +71,40 @@ namespace mxm::gui
 namespace
 {
 
-//! Crisp procedural Neo-Machina console button for restoring the tiled workspace layout.
+//! Crisp procedural Neo-Machina console button for workspace layout actions.
 class WorkspaceLayoutButton final : public QAbstractButton
 {
 public:
-	explicit WorkspaceLayoutButton(QWidget* parent = nullptr)
-		: QAbstractButton(parent)
+	enum class Mode
 	{
-		setObjectName(QStringLiteral("resetWorkspaceLayoutButton"));
-		setText(tr("LAYOUT"));
+		RestorePreset,
+		TileOpen
+	};
+
+	explicit WorkspaceLayoutButton(Mode mode, QWidget* parent = nullptr)
+		: QAbstractButton(parent)
+		, m_mode(mode)
+	{
+		if (m_mode == Mode::RestorePreset)
+		{
+			setObjectName(QStringLiteral("restoreWorkspaceLayoutButton"));
+			setText(tr("RESTORE"));
+			setAccessibleName(tr("Restore Layout"));
+			setToolTip(tr("Restore Layout\n"
+				"Applies the saved project layout preset if one exists, otherwise the global layout preset."));
+		}
+		else
+		{
+			setObjectName(QStringLiteral("tileWorkspaceWindowsButton"));
+			setText(tr("TILE"));
+			setAccessibleName(tr("Tile Open Windows"));
+			setToolTip(tr("Tile Open Windows\n"
+				"Intelligently arranges all currently open subwindows without overwriting saved presets."));
+		}
 		setCursor(Qt::PointingHandCursor);
 		setAttribute(Qt::WA_Hover, true);
-		setFixedSize(66, 48);
-		setAccessibleName(tr("Restore default workspace layout"));
-		setToolTip(tr("Restore default workspace layout (Ctrl+Shift+0)\n"
-			"Tiles Song Editor and Mixer while keeping other open windows on top."));
+		setFocusPolicy(Qt::StrongFocus);
+		setFixedSize(64, 48);
 	}
 
 protected:
@@ -118,37 +138,57 @@ protected:
 		const QColor borderColor = focused
 			? theme::semanticColor(theme::SemanticState::Focus)
 			: ((hovered || pressed) ? theme::neonCyan() : theme::hairline());
-		p.setPen(QPen(borderColor, 1.0));
+		p.setPen(QPen(borderColor, focused ? 1.5 : 1.0));
 		p.drawRoundedRect(r, 4.0, 4.0);
 
-		// Crisp 2-pane studio layout wireframe icon (Song Editor top + Mixer bottom)
 		const qreal iw = 28.0;
 		const qreal ix = (width() - iw) * 0.5;
 		const qreal iy = 7.0;
 		const QColor frameCol = (hovered || pressed) ? theme::textPrimary() : theme::textSecondary();
 		const QColor accentCol = theme::neonCyan();
 
-		// Upper pane (Song Editor) with glowing cyan top bar
-		const QRectF topPane(ix, iy, iw, 10.0);
-		p.setPen(QPen(frameCol, 1.15));
-		p.setBrush(theme::withAlpha(accentCol, hovered ? 52 : 30));
-		p.drawRoundedRect(topPane, 1.8, 1.8);
-		p.setPen(QPen(accentCol.lighter(120), 1.4));
-		p.drawLine(QLineF(topPane.left() + 1.2, topPane.top() + 0.6, topPane.right() - 1.2, topPane.top() + 0.6));
-		p.setPen(QPen(theme::withAlpha(frameCol, 150), 1.0));
-		p.drawLine(QLineF(topPane.left() + 4.0, topPane.top() + 4.5, topPane.right() - 6.0, topPane.top() + 4.5));
-		p.drawLine(QLineF(topPane.left() + 4.0, topPane.top() + 7.2, topPane.right() - 10.0, topPane.top() + 7.2));
-
-		// Lower pane (Mixer) with mini channel ticks
-		const QRectF botPane(ix, iy + 12.0, iw, 7.0);
-		p.setPen(QPen(frameCol, 1.15));
-		p.setBrush(theme::withAlpha(frameCol, hovered ? 36 : 20));
-		p.drawRoundedRect(botPane, 1.6, 1.6);
-		p.setPen(QPen(theme::withAlpha(accentCol, hovered ? 210 : 145), 1.1));
-		for (int i = 0; i < 4; ++i)
+		if (m_mode == Mode::RestorePreset)
 		{
-			const qreal fx = botPane.left() + 5.0 + i * 6.0;
-			p.drawLine(QLineF(fx, botPane.top() + 2.0, fx, botPane.bottom() - 1.8));
+			// 2-pane saved studio layout icon (top editor + bottom mixer)
+			const QRectF topPane(ix, iy, iw, 10.0);
+			p.setPen(QPen(frameCol, 1.15));
+			p.setBrush(theme::withAlpha(accentCol, hovered ? 52 : 30));
+			p.drawRoundedRect(topPane, 1.8, 1.8);
+			p.setPen(QPen(accentCol.lighter(120), 1.4));
+			p.drawLine(QLineF(topPane.left() + 1.2, topPane.top() + 0.6, topPane.right() - 1.2, topPane.top() + 0.6));
+			p.setPen(QPen(theme::withAlpha(frameCol, 150), 1.0));
+			p.drawLine(QLineF(topPane.left() + 4.0, topPane.top() + 4.5, topPane.right() - 6.0, topPane.top() + 4.5));
+			p.drawLine(QLineF(topPane.left() + 4.0, topPane.top() + 7.2, topPane.right() - 10.0, topPane.top() + 7.2));
+
+			const QRectF botPane(ix, iy + 12.0, iw, 7.0);
+			p.setPen(QPen(frameCol, 1.15));
+			p.setBrush(theme::withAlpha(frameCol, hovered ? 36 : 20));
+			p.drawRoundedRect(botPane, 1.6, 1.6);
+			p.setPen(QPen(theme::withAlpha(accentCol, hovered ? 210 : 145), 1.1));
+			for (int i = 0; i < 4; ++i)
+			{
+				const qreal fx = botPane.left() + 5.0 + i * 6.0;
+				p.drawLine(QLineF(fx, botPane.top() + 2.0, fx, botPane.bottom() - 1.8));
+			}
+		}
+		else
+		{
+			// Multi-pane intelligent tiling wireframe icon (main editor + side column + bottom strip)
+			const QRectF mainPane(ix, iy, 19.0, 11.0);
+			const QRectF sidePane(ix + 21.0, iy, 7.0, 19.0);
+			const QRectF botPane(ix, iy + 13.0, 19.0, 6.0);
+
+			p.setPen(QPen(frameCol, 1.1));
+			p.setBrush(theme::withAlpha(accentCol, hovered ? 52 : 30));
+			p.drawRoundedRect(mainPane, 1.6, 1.6);
+
+			p.setBrush(theme::withAlpha(frameCol, hovered ? 36 : 20));
+			p.drawRoundedRect(botPane, 1.5, 1.5);
+			p.drawRoundedRect(sidePane, 1.5, 1.5);
+
+			p.setPen(QPen(accentCol.lighter(120), 1.3));
+			p.drawLine(QLineF(mainPane.left() + 1.2, mainPane.top() + 0.6, mainPane.right() - 1.2, mainPane.top() + 0.6));
+			p.drawLine(QLineF(sidePane.left() + 1.2, sidePane.top() + 0.6, sidePane.right() - 1.2, sidePane.top() + 0.6));
 		}
 
 		// Tracked cockpit micro-legend matching TIME SIG / DSP
@@ -156,6 +196,9 @@ protected:
 		p.setPen(pressed ? theme::neonCyan() : (hovered ? theme::textPrimary() : theme::textSecondary()));
 		p.drawText(QRectF(2.0, 29.0, width() - 4.0, 15.0), Qt::AlignCenter, text());
 	}
+
+private:
+	Mode m_mode;
 };
 
 } // namespace
@@ -327,10 +370,26 @@ SongEditor::SongEditor( Song * song ) :
 	mainWindow->addWidgetToToolBar(telemetryBay);
 	mainWindow->addSpacingToToolBar(8);
 
-	auto* resetLayoutBtn = new WorkspaceLayoutButton(tb);
-	connect(resetLayoutBtn, &QAbstractButton::clicked,
-		mainWindow, &MainWindow::resetDefaultWorkspaceLayout);
-	mainWindow->addWidgetToToolBar(resetLayoutBtn);
+	auto* layoutButtonsBay = new QWidget(tb);
+	auto* layoutButtonsLayout = new QHBoxLayout(layoutButtonsBay);
+	layoutButtonsLayout->setContentsMargins(0, 0, 0, 0);
+	layoutButtonsLayout->setSpacing(4);
+
+	auto* restoreLayoutBtn = new WorkspaceLayoutButton(WorkspaceLayoutButton::Mode::RestorePreset, layoutButtonsBay);
+	connect(restoreLayoutBtn, &QAbstractButton::clicked,
+		mainWindow, [mainWindow]() {
+			if (auto* ctrl = mainWindow->layoutController()) { ctrl->restorePreferredPreset(); }
+		});
+	layoutButtonsLayout->addWidget(restoreLayoutBtn);
+
+	auto* tileWindowsBtn = new WorkspaceLayoutButton(WorkspaceLayoutButton::Mode::TileOpen, layoutButtonsBay);
+	connect(tileWindowsBtn, &QAbstractButton::clicked,
+		mainWindow, [mainWindow]() {
+			if (auto* ctrl = mainWindow->layoutController()) { ctrl->tileOpenWindows(); }
+		});
+	layoutButtonsLayout->addWidget(tileWindowsBtn);
+
+	mainWindow->addWidgetToToolBar(layoutButtonsBay);
 
 	static_cast<QVBoxLayout *>( layout() )->insertWidget( 0, m_timeLine );
 
