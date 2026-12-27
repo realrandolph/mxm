@@ -22,8 +22,8 @@ it brings familiar creative tools together with modern routing and native surrou
   with VST2, VST3, LV2, LADSPA, and SoundFont2 plugins.
 - **Route creatively:** Connect mixer channels, sends, sidechains, and plugin
   I/O freely with automatic plugin delay compensation.
-- **Organize big sessions:** Collapse tracks into nested folders, visual groups,
-  and exclusive mute groups without altering mixer routing.
+- **Organize big sessions:** Collapse tracks into nested groups and exclusive
+  mute groups without altering mixer routing.
 - **Import Ableton projects:** Bring in Live `.als` sets and `.zip` folders with
   translated tracks, routing, media, and stock effects or instruments.
 - **Version with Remixes:** Keep automatic save history, branch into Project
@@ -41,12 +41,24 @@ it brings familiar creative tools together with modern routing and native surrou
 <table>
   <tr>
     <td align="center" valign="middle">
-      <img src="branding/screenshots/full-dashboard.png" alt="MXM workspace with Song-Editor and Mixer" width="540">
+      <img src="branding/screenshots/full-tiled-workspace.png" alt="Full tiled MXM workspace with Song-Editor, Mixer, and Piano Roll" width="390">
       <br>
-      <sub><em>Workspace with Song-Editor, surround Mixer, and effects chain</em></sub>
+      <sub><em>Tiled workspace with Song-Editor, surround Mixer, and Piano Roll</em></sub>
     </td>
     <td align="center" valign="middle">
-      <img src="branding/screenshots/instrument-window.png" alt="MXM TripleOscillator instrument window" width="220">
+      <img src="branding/screenshots/project-history.png" alt="MXM Project History and Remixes window" width="390">
+      <br>
+      <sub><em>Project History &amp; Remixes with live change tracking</em></sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="middle">
+      <img src="branding/screenshots/ableton-import.png" alt="MXM Ableton Live import compatibility report" width="390">
+      <br>
+      <sub><em>Ableton Live import compatibility report &amp; asset relinking</em></sub>
+    </td>
+    <td align="center" valign="middle">
+      <img src="branding/screenshots/instrument-window.png" alt="MXM TripleOscillator instrument window with spatial panning" width="240">
       <br>
       <sub><em>Redesigned instrument window with spatial panning</em></sub>
     </td>
