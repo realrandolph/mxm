@@ -659,7 +659,7 @@ private slots:
 		QCOMPARE(song->tracks().size(), std::size_t{2});
 		QCOMPARE(song->tracks()[0]->name(), QStringLiteral("Lead Synth"));
 		QCOMPARE(song->tracks()[1]->name(), QStringLiteral("Kick Loop"));
-		QVERIFY(!song->tracks()[0]->folderId().isEmpty());
+		QVERIFY(!song->tracks()[0]->groupId().isEmpty());
 		QCOMPARE(song->tracks()[0]->getClips().size(), std::size_t{1});
 		auto* midiClip = dynamic_cast<MidiClip*>(song->tracks()[0]->getClips()[0]);
 		QVERIFY(midiClip != nullptr);

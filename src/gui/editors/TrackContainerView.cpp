@@ -25,13 +25,19 @@
 #include "TrackContainerView.h"
 
 
+#include <QContextMenuEvent>
 #include <QHBoxLayout>
+#include <QInputDialog>
 #include <QLabel>
 #include <QLayout>
+#include <QMenu>
 #include <QPushButton>
 #include <QScrollBar>
+#include <QSet>
+#include <QSignalBlocker>
 #include <QWheelEvent>
 
+#include <functional>
 #include <utility>
 
 #include "TrackContainer.h"
@@ -47,6 +53,7 @@
 #include "Song.h"
 #include "StringPairDrag.h"
 #include "TrackView.h"
+#include "UiTheme.h"
 #include "GuiApplication.h"
 #include "PluginFactory.h"
 
@@ -82,6 +89,141 @@ void InstrumentLoaderThread::run()
 namespace gui
 {
 
+class TrackGroupHeaderWidget : public QWidget
+{
+public:
+	TrackGroupHeaderWidget(TrackContainer* tc, const QString& groupId, QWidget* parent = nullptr)
+		: QWidget(parent)
+		, m_tc(tc)
+		, m_groupId(groupId)
+	{
+		setObjectName(QStringLiteral("trackGroupHeader"));
+		setAttribute(Qt::WA_StyledBackground, true);
+		setFixedHeight(theme::ControlHeightDefault);
+		setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+
+		m_layout = new QHBoxLayout(this);
+		m_layout->setContentsMargins(6, 0, 8, 0);
+		m_layout->setSpacing(6);
+
+		m_toggleBtn = new QPushButton(this);
+		m_toggleBtn->setObjectName(QStringLiteral("trackGroupToggle"));
+		m_toggleBtn->setFlat(true);
+		m_toggleBtn->setCursor(Qt::PointingHandCursor);
+		connect(m_toggleBtn, &QPushButton::clicked, this, [this]()
+		{
+			if (!m_tc) { return; }
+			if (const auto* g = m_tc->findTrackGroup(m_groupId))
+			{
+				m_tc->setTrackGroupCollapsed(m_groupId, !g->collapsed);
+			}
+		});
+		m_layout->addWidget(m_toggleBtn);
+
+		m_countLabel = new QLabel(this);
+		m_countLabel->setObjectName(QStringLiteral("trackGroupCount"));
+		m_layout->addWidget(m_countLabel);
+
+		m_layout->addStretch(1);
+
+		m_muteBtn = new QPushButton(this);
+		m_muteBtn->setObjectName(QStringLiteral("btn-mute"));
+		m_muteBtn->setCheckable(true);
+		connect(m_muteBtn, &QPushButton::toggled, this, [this](bool on)
+		{
+			if (m_tc) { m_tc->setTrackGroupMuted(m_groupId, on); }
+		});
+		m_layout->addWidget(m_muteBtn);
+
+		m_soloBtn = new QPushButton(this);
+		m_soloBtn->setObjectName(QStringLiteral("btn-solo"));
+		m_soloBtn->setCheckable(true);
+		connect(m_soloBtn, &QPushButton::toggled, this, [this](bool on)
+		{
+			if (m_tc) { m_tc->setTrackGroupSolo(m_groupId, on); }
+		});
+		m_layout->addWidget(m_soloBtn);
+	}
+
+	void updateFromGroup(const TrackContainer::TrackGroup& group, int depth, int memberCount)
+	{
+		m_layout->setContentsMargins(6 + depth * 14, 0, 8, 0);
+
+		const QString glyph = group.collapsed ? QStringLiteral("▸") : QStringLiteral("▾");
+		m_toggleBtn->setText(QStringLiteral("%1 %2").arg(glyph, group.name));
+		m_toggleBtn->setToolTip(group.collapsed
+			? TrackContainer::tr("Expand group \"%1\"").arg(group.name)
+			: TrackContainer::tr("Collapse group \"%1\"").arg(group.name));
+		m_toggleBtn->setAccessibleName(TrackContainer::tr("Toggle group %1").arg(group.name));
+
+		m_countLabel->setText(QString::number(memberCount));
+		m_countLabel->setToolTip(TrackContainer::tr("%n track(s) in group \"%1\"", "", memberCount).arg(group.name));
+
+		{
+			const QSignalBlocker blockMute(m_muteBtn);
+			m_muteBtn->setChecked(group.muted);
+		}
+		m_muteBtn->setToolTip(TrackContainer::tr("Mute group \"%1\"").arg(group.name));
+		m_muteBtn->setAccessibleName(TrackContainer::tr("Mute group %1").arg(group.name));
+
+		{
+			const QSignalBlocker blockSolo(m_soloBtn);
+			m_soloBtn->setChecked(group.solo);
+		}
+		m_soloBtn->setToolTip(TrackContainer::tr("Solo group \"%1\"").arg(group.name));
+		m_soloBtn->setAccessibleName(TrackContainer::tr("Solo group %1").arg(group.name));
+
+		setToolTip(TrackContainer::tr("Track Group \"%1\" (organizational only; audio routing unchanged)").arg(group.name));
+	}
+
+protected:
+	void contextMenuEvent(QContextMenuEvent* event) override
+	{
+		if (!m_tc) { return; }
+		const auto* group = m_tc->findTrackGroup(m_groupId);
+		if (!group) { return; }
+
+		QMenu menu(this);
+		menu.addAction(TrackContainer::tr("Rename Group..."), this, [this, currentName = group->name]()
+		{
+			bool ok = false;
+			const QString name = QInputDialog::getText(
+				this, TrackContainer::tr("Rename Track Group"),
+				TrackContainer::tr("Group name:"), QLineEdit::Normal, currentName, &ok);
+			if (ok && !name.trimmed().isEmpty() && m_tc)
+			{
+				m_tc->setTrackGroupName(m_groupId, name.trimmed());
+			}
+		});
+		menu.addAction(TrackContainer::tr("New Subgroup..."), this, [this]()
+		{
+			bool ok = false;
+			const QString name = QInputDialog::getText(
+				this, TrackContainer::tr("New Subgroup"),
+				TrackContainer::tr("Subgroup name:"), QLineEdit::Normal, TrackContainer::tr("Subgroup"), &ok);
+			if (ok && !name.trimmed().isEmpty() && m_tc)
+			{
+				m_tc->createTrackGroup(name.trimmed(), m_groupId);
+			}
+		});
+		menu.addSeparator();
+		menu.addAction(TrackContainer::tr("Ungroup (Remove Group)"), this, [this]()
+		{
+			if (m_tc) { m_tc->removeTrackGroup(m_groupId); }
+		});
+		menu.exec(event->globalPos());
+	}
+
+private:
+	TrackContainer* m_tc = nullptr;
+	QString m_groupId;
+	QHBoxLayout* m_layout = nullptr;
+	QPushButton* m_toggleBtn = nullptr;
+	QLabel* m_countLabel = nullptr;
+	QPushButton* m_muteBtn = nullptr;
+	QPushButton* m_soloBtn = nullptr;
+};
+
 TrackContainerView::TrackContainerView( TrackContainer * _tc ) :
 	QWidget(),
 	ModelView( nullptr, this ),
@@ -104,14 +246,6 @@ TrackContainerView::TrackContainerView( TrackContainer * _tc ) :
 	layout->setContentsMargins(0, 0, 0, 0);
 	layout->setSpacing( 0 );
 
-	// Dynamic bar for track folders and organizational groups (hidden when empty).
-	m_orgBar = new QWidget(this);
-	m_orgBar->setObjectName(QStringLiteral("trackOrganizationBar"));
-	m_orgBarLayout = new QHBoxLayout(m_orgBar);
-	m_orgBarLayout->setContentsMargins(6, 3, 6, 3);
-	m_orgBarLayout->setSpacing(6);
-	m_orgBar->hide();
-	layout->addWidget(m_orgBar);
 	layout->addWidget( m_scrollArea );
 
 	// The widget that will contain all TrackViews
@@ -137,7 +271,6 @@ TrackContainerView::TrackContainerView( TrackContainer * _tc ) :
 			Qt::QueuedConnection );
 	connect( m_tc, &TrackContainer::organizationChanged, this, [this]()
 	{
-		refreshOrganizationBar();
 		realignTracks();
 		for (TrackView* tv : m_trackViews)
 		{
@@ -148,7 +281,7 @@ TrackContainerView::TrackContainerView( TrackContainer * _tc ) :
 			}
 		}
 	});
-	refreshOrganizationBar();
+	realignTracks();
 }
 
 
@@ -231,9 +364,6 @@ void TrackContainerView::moveTrackView( TrackView * trackView, int indexTo )
 
 	m_tc->moveTrack(trackView->getTrack(), indexTo);
 
-	m_scrollLayout->removeWidget( trackView );
-	m_scrollLayout->insertWidget( indexTo, trackView );
-
 	m_trackViews.move( indexFrom, indexTo );
 
 	realignTracks();
@@ -285,136 +415,198 @@ void TrackContainerView::scrollToTrackView( TrackView * _tv )
 
 
 
-void TrackContainerView::refreshOrganizationBar()
-{
-	if (!m_orgBar || !m_orgBarLayout || !m_tc) { return; }
-
-	while (QLayoutItem* item = m_orgBarLayout->takeAt(0))
-	{
-		if (QWidget* w = item->widget())
-		{
-			w->hide();
-			w->deleteLater();
-		}
-		delete item;
-	}
-
-	const auto& folders = m_tc->folders();
-	const auto& groups = m_tc->trackGroups();
-	if (folders.empty() && groups.empty())
-	{
-		m_orgBar->hide();
-		return;
-	}
-
-	const auto makePill = [this]()
-	{
-		auto* pill = new QWidget(m_orgBar);
-		auto* row = new QHBoxLayout(pill);
-		row->setContentsMargins(4, 1, 4, 1);
-		row->setSpacing(2);
-		m_orgBarLayout->addWidget(pill);
-		return std::pair{pill, row};
-	};
-
-	const auto addMuteSolo = [this](QHBoxLayout* row, QWidget* parent,
-		const QString& muteTip, const QString& muteName,
-		const QString& soloTip, const QString& soloName,
-		bool muted, bool solo, auto setMuted, auto setSolo)
-	{
-		auto* muteBtn = new QPushButton(QStringLiteral("M"), parent);
-		muteBtn->setObjectName(QStringLiteral("orgMuteBtn"));
-		muteBtn->setCheckable(true);
-		muteBtn->setChecked(muted);
-		muteBtn->setFixedWidth(22);
-		muteBtn->setToolTip(muteTip);
-		muteBtn->setAccessibleName(muteName);
-		connect(muteBtn, &QPushButton::toggled, this, [setMuted](bool on) { setMuted(on); });
-
-		auto* soloBtn = new QPushButton(QStringLiteral("S"), parent);
-		soloBtn->setObjectName(QStringLiteral("orgSoloBtn"));
-		soloBtn->setCheckable(true);
-		soloBtn->setChecked(solo);
-		soloBtn->setFixedWidth(22);
-		soloBtn->setToolTip(soloTip);
-		soloBtn->setAccessibleName(soloName);
-		connect(soloBtn, &QPushButton::toggled, this, [setSolo](bool on) { setSolo(on); });
-
-		row->addWidget(muteBtn);
-		row->addWidget(soloBtn);
-	};
-
-	for (const auto& folder : folders)
-	{
-		auto [pill, row] = makePill();
-		const QString fid = folder.id;
-		auto* toggleBtn = new QPushButton(
-			QStringLiteral("%1 %2").arg(folder.collapsed ? QStringLiteral("▸") : QStringLiteral("▾"), folder.name),
-			pill);
-		toggleBtn->setToolTip(folder.collapsed
-			? tr("Expand folder \"%1\"").arg(folder.name)
-			: tr("Collapse folder \"%1\"").arg(folder.name));
-		toggleBtn->setAccessibleName(tr("Toggle folder %1").arg(folder.name));
-		connect(toggleBtn, &QPushButton::clicked, this, [this, fid, collapsed = folder.collapsed]()
-		{
-			m_tc->setFolderCollapsed(fid, !collapsed);
-		});
-		row->addWidget(toggleBtn);
-		addMuteSolo(row, pill,
-			tr("Mute folder \"%1\"").arg(folder.name), tr("Mute folder %1").arg(folder.name),
-			tr("Solo folder \"%1\"").arg(folder.name), tr("Solo folder %1").arg(folder.name),
-			folder.muted, folder.solo,
-			[this, fid](bool on) { m_tc->setFolderMuted(fid, on); },
-			[this, fid](bool on) { m_tc->setFolderSolo(fid, on); });
-	}
-
-	for (const auto& group : groups)
-	{
-		auto [pill, row] = makePill();
-		const QString gid = group.id;
-		auto* lbl = new QLabel(QStringLiteral("◆ %1").arg(group.name), pill);
-		lbl->setToolTip(tr("Track Group \"%1\" (organizational only; audio routing unchanged)").arg(group.name));
-		row->addWidget(lbl);
-		addMuteSolo(row, pill,
-			tr("Mute group \"%1\"").arg(group.name), tr("Mute group %1").arg(group.name),
-			tr("Solo group \"%1\"").arg(group.name), tr("Solo group %1").arg(group.name),
-			group.muted, group.solo,
-			[this, gid](bool on) { m_tc->setTrackGroupMuted(gid, on); },
-			[this, gid](bool on) { m_tc->setTrackGroupSolo(gid, on); });
-	}
-
-	m_orgBarLayout->addStretch(1);
-	m_orgBar->show();
-}
-
 void TrackContainerView::realignTracks()
 {
-	for (const auto& trackView : m_trackViews)
+	const std::vector<TrackContainer::TrackGroup> emptyGroups;
+	const auto& groups = m_tc ? m_tc->trackGroups() : emptyGroups;
+
+	// Remove header widgets for groups that no longer exist.
+	QSet<QString> validGroupIds;
+	validGroupIds.reserve(static_cast<qsizetype>(groups.size()));
+	for (const auto& g : groups)
 	{
-		const Track* track = trackView->getTrack();
-		const bool hidden = m_tc && track && m_tc->isTrackHiddenByCollapsedFolder(track);
-		trackView->setVisible(!hidden);
-		if (!hidden)
+		validGroupIds.insert(g.id);
+	}
+	for (auto it = m_groupHeaders.begin(); it != m_groupHeaders.end(); )
+	{
+		if (!validGroupIds.contains(it.key()))
 		{
-			if (m_tc && track)
+			if (QWidget* w = it.value())
 			{
-				QStringList tags;
-				if (const auto* f = m_tc->findFolder(track->folderId()))
-				{
-					tags << tr("Folder: %1").arg(f->name);
-				}
-				if (const auto* g = m_tc->findTrackGroup(track->groupId()))
-				{
-					tags << tr("Group: %1").arg(g->name);
-				}
-				if (track->muteGroup() > 0)
-				{
-					tags << tr("Mute Group: %1").arg(track->muteGroup());
-				}
-				trackView->setToolTip(tags.join(QStringLiteral(" • ")));
+				m_scrollLayout->removeWidget(w);
+				w->hide();
+				w->setParent(nullptr);
+				w->deleteLater();
+			}
+			it = m_groupHeaders.erase(it);
+		}
+		else
+		{
+			++it;
+		}
+	}
+
+	QVector<QWidget*> desiredOrder;
+	desiredOrder.reserve(m_trackViews.size() + static_cast<qsizetype>(groups.size()));
+
+	if (groups.empty())
+	{
+		for (TrackView* trackView : m_trackViews)
+		{
+			if (!trackView) { continue; }
+			trackView->setVisible(true);
+			if (const Track* track = trackView->getTrack())
+			{
+				trackView->setToolTip(track->muteGroup() > 0
+					? tr("Mute Group: %1").arg(track->muteGroup())
+					: QString());
 			}
 			trackView->update();
+			desiredOrder.push_back(trackView);
 		}
+	}
+	else
+	{
+		QHash<QString, const TrackContainer::TrackGroup*> groupById;
+		QHash<QString, QVector<QString>> childGroupIds;
+		for (const auto& g : groups)
+		{
+			groupById.insert(g.id, &g);
+		}
+		for (const auto& g : groups)
+		{
+			const QString parentId = (!g.parentGroupId.isEmpty() && groupById.contains(g.parentGroupId))
+				? g.parentGroupId
+				: QString();
+			childGroupIds[parentId].push_back(g.id);
+		}
+
+		QHash<QString, QVector<TrackView*>> directMembers;
+		for (TrackView* tv : m_trackViews)
+		{
+			if (!tv || !tv->getTrack()) { continue; }
+			const QString& gid = tv->getTrack()->groupId();
+			if (!gid.isEmpty() && groupById.contains(gid))
+			{
+				directMembers[gid].push_back(tv);
+			}
+		}
+
+		const auto rootAncestorOf = [&](const QString& startId) -> QString
+		{
+			QString cursor = startId;
+			for (int guard = 0; guard < 16; ++guard)
+			{
+				const auto* g = groupById.value(cursor, nullptr);
+				if (!g) { return {}; }
+				if (g->parentGroupId.isEmpty() || !groupById.contains(g->parentGroupId))
+				{
+					return g->id;
+				}
+				cursor = g->parentGroupId;
+			}
+			return cursor;
+		};
+
+		std::function<int(const QString&)> countDescendants = [&](const QString& gid) -> int
+		{
+			int count = static_cast<int>(directMembers.value(gid).size());
+			for (const QString& childId : childGroupIds.value(gid))
+			{
+				count += countDescendants(childId);
+			}
+			return count;
+		};
+
+		const auto updateTrackTooltip = [this](TrackView* tv)
+		{
+			const Track* track = tv->getTrack();
+			if (!track) { return; }
+			QStringList tags;
+			if (const auto* g = m_tc ? m_tc->findTrackGroup(track->groupId()) : nullptr)
+			{
+				tags << tr("Group: %1").arg(g->name);
+			}
+			if (track->muteGroup() > 0)
+			{
+				tags << tr("Mute Group: %1").arg(track->muteGroup());
+			}
+			tv->setToolTip(tags.join(QStringLiteral(" • ")));
+		};
+
+		QSet<QString> emittedGroups;
+		std::function<void(const QString&, int, bool)> emitGroup =
+			[&](const QString& gid, int depth, bool parentHidden)
+		{
+			if (emittedGroups.contains(gid)) { return; }
+			const auto* g = groupById.value(gid, nullptr);
+			if (!g) { return; }
+			emittedGroups.insert(gid);
+
+			auto* header = static_cast<TrackGroupHeaderWidget*>(m_groupHeaders.value(gid, nullptr));
+			if (!header)
+			{
+				header = new TrackGroupHeaderWidget(m_tc, gid, m_scrollArea->widget());
+				m_groupHeaders.insert(gid, header);
+			}
+			header->updateFromGroup(*g, depth, countDescendants(gid));
+			header->setVisible(!parentHidden);
+			desiredOrder.push_back(header);
+
+			const bool childrenHidden = parentHidden || g->collapsed;
+			for (TrackView* tv : directMembers.value(gid))
+			{
+				tv->setVisible(!childrenHidden);
+				if (!childrenHidden)
+				{
+					updateTrackTooltip(tv);
+					tv->update();
+				}
+				desiredOrder.push_back(tv);
+			}
+			for (const QString& childId : childGroupIds.value(gid))
+			{
+				emitGroup(childId, depth + 1, childrenHidden);
+			}
+		};
+
+		for (TrackView* tv : m_trackViews)
+		{
+			if (!tv) { continue; }
+			const Track* track = tv->getTrack();
+			const QString gid = track ? track->groupId() : QString();
+			const QString rootId = (!gid.isEmpty() && groupById.contains(gid)) ? rootAncestorOf(gid) : QString();
+			if (rootId.isEmpty())
+			{
+				tv->setVisible(true);
+				updateTrackTooltip(tv);
+				tv->update();
+				desiredOrder.push_back(tv);
+			}
+			else if (!emittedGroups.contains(rootId))
+			{
+				emitGroup(rootId, 0, false);
+			}
+		}
+
+		// Ensure empty root groups remain visible and interactive.
+		for (const QString& rootId : childGroupIds.value(QString()))
+		{
+			if (!emittedGroups.contains(rootId))
+			{
+				emitGroup(rootId, 0, false);
+			}
+		}
+	}
+
+	// Rebuild scroll layout order cleanly without deleting live widgets.
+	while (m_scrollLayout->count() > 0)
+	{
+		delete m_scrollLayout->takeAt(0);
+	}
+	for (QWidget* w : desiredOrder)
+	{
+		m_scrollLayout->addWidget(w);
 	}
 
 	emit tracksRealigned();
@@ -460,15 +652,16 @@ const TrackView * TrackContainerView::trackViewAt( const int _y ) const
 	const int abs_y = _y + m_scrollArea->verticalScrollBar()->value();
 	int y_cnt = 0;
 
-//	debug code
-//	qDebug( "abs_y %d", abs_y );
-
-	for (const auto& trackView : m_trackViews)
+	for (int i = 0; i < m_scrollLayout->count(); ++i)
 	{
-		if (trackView->isHidden()) { continue; }
+		QWidget* w = m_scrollLayout->itemAt(i)->widget();
+		if (!w || w->isHidden()) { continue; }
 		const int y_cnt1 = y_cnt;
-		y_cnt += trackView->height();
-		if (abs_y >= y_cnt1 && abs_y < y_cnt) { return trackView; }
+		y_cnt += w->height();
+		if (abs_y >= y_cnt1 && abs_y < y_cnt)
+		{
+			return qobject_cast<const TrackView*>(w);
+		}
 	}
 	return( nullptr );
 }
@@ -660,6 +853,13 @@ unsigned int TrackContainerView::totalHeightOfTracks() const
 	{
 		if (trackView->isHidden()) { continue; }
 		heightSum += trackView->getTrack()->getHeight();
+	}
+	for (QWidget* header : m_groupHeaders)
+	{
+		if (header && !header->isHidden())
+		{
+			heightSum += header->height();
+		}
 	}
 	return heightSum;
 }

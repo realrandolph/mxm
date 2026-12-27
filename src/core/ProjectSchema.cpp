@@ -269,7 +269,7 @@ std::vector<SchemaElementSpec> buildElements()
 		{
 			QStringLiteral("folders"),
 			QStringLiteral("organization"),
-			QStringLiteral("Organizational track folders (independent of audio mixer buses)."),
+			QStringLiteral("Legacy organizational track folders (read-compat; imported as track groups)."),
 			{},
 			{ child("folder", 0, -1) },
 			{},
@@ -280,12 +280,15 @@ std::vector<SchemaElementSpec> buildElements()
 		{
 			QStringLiteral("folder"),
 			QStringLiteral("organization"),
-			QStringLiteral("Single collapsible track folder definition."),
+			QStringLiteral("Legacy collapsible track folder definition (read-compat)."),
 			{
 				attr("id", SchemaAttrType::String, true, "", {}, "Unique folder identifier"),
 				attr("name", SchemaAttrType::String, false, "Folder", {}, "Display name"),
 				attr("parent", SchemaAttrType::String, false, "", {}, "Optional parent folder identifier"),
 				attr("collapsed", SchemaAttrType::Bool, false, "0", {}, "Whether the folder is collapsed"),
+				attr("muted", SchemaAttrType::Bool, false, "0", {}, "Folder mute flag"),
+				attr("solo", SchemaAttrType::Bool, false, "0", {}, "Folder solo flag"),
+				attr("color", SchemaAttrType::Color, false, "", {}, "Optional folder color (#RRGGBB)"),
 			},
 			{},
 			{ QStringLiteral("id") },
@@ -307,10 +310,15 @@ std::vector<SchemaElementSpec> buildElements()
 		{
 			QStringLiteral("group"),
 			QStringLiteral("organization"),
-			QStringLiteral("Single track group definition."),
+			QStringLiteral("Single collapsible, nestable track group definition."),
 			{
 				attr("id", SchemaAttrType::String, true, "", {}, "Unique group identifier"),
 				attr("name", SchemaAttrType::String, false, "Group", {}, "Display name"),
+				attr("parent", SchemaAttrType::String, false, "", {}, "Optional parent group identifier"),
+				attr("collapsed", SchemaAttrType::Bool, false, "0", {}, "Whether the group is collapsed"),
+				attr("muted", SchemaAttrType::Bool, false, "0", {}, "Group mute flag"),
+				attr("solo", SchemaAttrType::Bool, false, "0", {}, "Group solo flag"),
+				attr("color", SchemaAttrType::Color, false, "", {}, "Optional group color (#RRGGBB)"),
 			},
 			{},
 			{ QStringLiteral("id") },
@@ -330,8 +338,8 @@ std::vector<SchemaElementSpec> buildElements()
 				attr("mutedBeforeSolo", SchemaAttrType::Bool, false, "0", {}, "Saved mute state prior to solo"),
 				attr("trackheight", SchemaAttrType::Integer, false, "32", {}, "Track row height in pixels"),
 				attr("color", SchemaAttrType::Color, false, "", {}, "Optional track color (#RRGGBB)"),
-				attr("folderId", SchemaAttrType::String, false, "", {}, "Optional enclosing folder id"),
-				attr("groupId", SchemaAttrType::String, false, "", {}, "Optional organizational group id"),
+				attr("folderId", SchemaAttrType::String, false, "", {}, "Deprecated legacy folder id (read-compat; mapped to groupId)"),
+				attr("groupId", SchemaAttrType::String, false, "", {}, "Optional enclosing organizational track group id"),
 				attr("muteGroup", SchemaAttrType::Integer, false, "0", {}, "Exclusive choke mute group (1-16, 0=none)"),
 			},
 			{

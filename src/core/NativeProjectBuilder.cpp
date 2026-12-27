@@ -200,21 +200,21 @@ void NativeProjectBuilder::setProjectNotes(const QString& notesHtmlOrText)
 	m_projectNotes = notesHtmlOrText;
 }
 
-QString NativeProjectBuilder::addTrackFolder(
+QString NativeProjectBuilder::addTrackGroup(
 	const QString& name,
 	const QString& colorHex,
-	const QString& parentFolderId,
+	const QString& parentGroupId,
 	bool collapsed)
 {
-	const QString folderId = QStringLiteral("folder-%1").arg(m_folders.size() + 1);
-	FolderEntry entry;
-	entry.id = folderId;
+	const QString groupId = QStringLiteral("group-%1").arg(m_groups.size() + 1);
+	GroupEntry entry;
+	entry.id = groupId;
 	entry.name = name.trimmed().isEmpty() ? QStringLiteral("Group") : name.trimmed();
 	entry.colorHex = isValidHexColor(colorHex) ? colorHex : QString();
-	entry.parentFolderId = parentFolderId;
+	entry.parentGroupId = parentGroupId;
 	entry.collapsed = collapsed;
-	m_folders.push_back(std::move(entry));
-	return folderId;
+	m_groups.push_back(std::move(entry));
+	return groupId;
 }
 
 NativeProjectBuilder::MixerChannelEntry& NativeProjectBuilder::ensureMixerChannel(int num)
@@ -1009,27 +1009,27 @@ QByteArray NativeProjectBuilder::buildXml(QString* errorOut) const
 	trackContainerEl.setAttribute(QStringLiteral("maximized"), QStringLiteral("0"));
 	trackContainerEl.setAttribute(QStringLiteral("minimized"), QStringLiteral("0"));
 
-	if (!m_folders.empty())
+	if (!m_groups.empty())
 	{
-		QDomElement foldersEl = dataFile.createElement(QStringLiteral("folders"));
-		foldersEl.setAttribute(QStringLiteral("metadata"), QStringLiteral("1"));
-		for (const FolderEntry& folder : m_folders)
+		QDomElement groupsEl = dataFile.createElement(QStringLiteral("groups"));
+		groupsEl.setAttribute(QStringLiteral("metadata"), QStringLiteral("1"));
+		for (const GroupEntry& group : m_groups)
 		{
-			QDomElement folderEl = dataFile.createElement(QStringLiteral("folder"));
-			folderEl.setAttribute(QStringLiteral("id"), folder.id);
-			folderEl.setAttribute(QStringLiteral("name"), folder.name);
-			if (!folder.parentFolderId.isEmpty())
+			QDomElement groupEl = dataFile.createElement(QStringLiteral("group"));
+			groupEl.setAttribute(QStringLiteral("id"), group.id);
+			groupEl.setAttribute(QStringLiteral("name"), group.name);
+			if (!group.parentGroupId.isEmpty())
 			{
-				folderEl.setAttribute(QStringLiteral("parent"), folder.parentFolderId);
+				groupEl.setAttribute(QStringLiteral("parent"), group.parentGroupId);
 			}
-			folderEl.setAttribute(QStringLiteral("collapsed"), folder.collapsed ? QStringLiteral("1") : QStringLiteral("0"));
-			if (isValidHexColor(folder.colorHex))
+			groupEl.setAttribute(QStringLiteral("collapsed"), group.collapsed ? QStringLiteral("1") : QStringLiteral("0"));
+			if (isValidHexColor(group.colorHex))
 			{
-				folderEl.setAttribute(QStringLiteral("color"), folder.colorHex);
+				groupEl.setAttribute(QStringLiteral("color"), group.colorHex);
 			}
-			foldersEl.appendChild(folderEl);
+			groupsEl.appendChild(groupEl);
 		}
-		trackContainerEl.appendChild(foldersEl);
+		trackContainerEl.appendChild(groupsEl);
 	}
 
 	for (const TrackRecord& rec : m_trackOrder)
@@ -1048,9 +1048,9 @@ QByteArray NativeProjectBuilder::buildXml(QString* errorOut) const
 			{
 				trackEl.setAttribute(QStringLiteral("color"), spec.colorHex);
 			}
-			if (!spec.folderId.isEmpty())
+			if (!spec.groupId.isEmpty())
 			{
-				trackEl.setAttribute(QStringLiteral("folderId"), spec.folderId);
+				trackEl.setAttribute(QStringLiteral("groupId"), spec.groupId);
 			}
 
 			QDomElement itEl = dataFile.createElement(QStringLiteral("instrumenttrack"));
@@ -1151,9 +1151,9 @@ QByteArray NativeProjectBuilder::buildXml(QString* errorOut) const
 			{
 				trackEl.setAttribute(QStringLiteral("color"), spec.colorHex);
 			}
-			if (!spec.folderId.isEmpty())
+			if (!spec.groupId.isEmpty())
 			{
-				trackEl.setAttribute(QStringLiteral("folderId"), spec.folderId);
+				trackEl.setAttribute(QStringLiteral("groupId"), spec.groupId);
 			}
 
 			QDomElement stEl = dataFile.createElement(QStringLiteral("sampletrack"));
@@ -1197,9 +1197,9 @@ QByteArray NativeProjectBuilder::buildXml(QString* errorOut) const
 			{
 				trackEl.setAttribute(QStringLiteral("color"), spec.colorHex);
 			}
-			if (!spec.folderId.isEmpty())
+			if (!spec.groupId.isEmpty())
 			{
-				trackEl.setAttribute(QStringLiteral("folderId"), spec.folderId);
+				trackEl.setAttribute(QStringLiteral("groupId"), spec.groupId);
 			}
 
 			QDomElement atEl = dataFile.createElement(QStringLiteral("automationtrack"));

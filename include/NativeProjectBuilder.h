@@ -226,7 +226,7 @@ public:
 		bool muted = false;
 		bool soloed = false;
 		int mixerChannel = 0;
-		QString folderId;
+		QString groupId;
 		std::optional<PluginMatch> instrument;
 		QVector<EffectSpec> effects;
 		QVector<MidiClipSpec> clips;
@@ -255,7 +255,7 @@ public:
 		bool muted = false;
 		bool soloed = false;
 		int mixerChannel = 0;
-		QString folderId;
+		QString groupId;
 		QVector<EffectSpec> effects;
 		QVector<SampleClipSpec> clips;
 	};
@@ -280,7 +280,7 @@ public:
 	{
 		QString name;
 		QString colorHex;
-		QString folderId;
+		QString groupId;
 		QVector<AutomationClipSpec> clips;
 	};
 
@@ -291,12 +291,12 @@ public:
 	void setMasterVolume(float volumePercent);
 	void setProjectNotes(const QString& notesHtmlOrText);
 
-	//! Adds an organizational track folder (strictly independent of mixer buses).
-	//! Returns the generated stable folder ID.
-	QString addTrackFolder(
+	//! Adds an organizational track group (strictly independent of mixer buses).
+	//! Returns the generated stable group ID.
+	QString addTrackGroup(
 		const QString& name,
 		const QString& colorHex = {},
-		const QString& parentFolderId = {},
+		const QString& parentGroupId = {},
 		bool collapsed = false);
 
 	//! Adds or updates a mixer channel (0 = Master).
@@ -455,12 +455,12 @@ public:
 	QByteArray buildXml(QString* errorOut = nullptr) const;
 
 private:
-	struct FolderEntry
+	struct GroupEntry
 	{
 		QString id;
 		QString name;
 		QString colorHex;
-		QString parentFolderId;
+		QString parentGroupId;
 		bool collapsed = false;
 	};
 
@@ -498,7 +498,7 @@ private:
 	float m_masterVolume = 100.0f;
 	QString m_projectNotes;
 
-	std::vector<FolderEntry> m_folders;
+	std::vector<GroupEntry> m_groups;
 	QMap<int, MixerChannelEntry> m_mixerChannels;
 	std::vector<MidiTrackSpec> m_midiTracks;
 	std::vector<AudioTrackSpec> m_audioTracks;

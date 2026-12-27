@@ -1399,7 +1399,7 @@ void parseMixerSends(
 void parseAutomationEnvelopes(
 	const QDomElement& trackEl,
 	const QString& trackName,
-	const QString& folderId,
+	const QString& groupId,
 	NativeProjectBuilder& builder,
 	ImportReport& report)
 {
@@ -1465,7 +1465,7 @@ void parseAutomationEnvelopes(
 	{
 		NativeProjectBuilder::AutomationTrackSpec atSpec;
 		atSpec.name = QStringLiteral("%1 Automation").arg(trackName);
-		atSpec.folderId = folderId;
+		atSpec.groupId = groupId;
 		atSpec.clips = std::move(clips);
 		builder.addAutomationTrack(atSpec);
 	}
@@ -1583,8 +1583,8 @@ bool convertLiveSetXml(
 	const QDomElement tracksEl = liveSet.firstChildElement(QStringLiteral("Tracks"));
 	if (!tracksEl.isNull())
 	{
-		// Pass 1: register GroupTrack -> TrackFolder and ReturnTrack -> auxiliary mixer channel.
-		QMap<int, QString> groupTrackIdToFolderId;
+		// Pass 1: register GroupTrack -> TrackGroup and ReturnTrack -> auxiliary mixer channel.
+		QMap<int, QString> groupTrackIdToGroupId;
 		QVector<int> returnOrderToMixerChannel;
 		QMap<int, int> returnTrackIdToMixerChannel;
 		QVector<std::pair<int, QDomElement>> returnMixers;
@@ -1599,11 +1599,11 @@ bool convertLiveSetXml(
 				const QString groupName = readTrackName(trackEl, QStringLiteral("Group"));
 				const QString colorHex = abletonColorToHex(childValue(trackEl, QStringLiteral("Color"), QStringLiteral("-1")).toInt());
 				const int parentGroupId = childValue(trackEl, QStringLiteral("TrackGroupId"), QStringLiteral("-1")).toInt();
-				const QString parentFolderId = (parentGroupId >= 0) ? groupTrackIdToFolderId.value(parentGroupId) : QString();
-				const QString folderId = builder.addTrackFolder(groupName, colorHex, parentFolderId);
+				const QString parentNativeGroupId = (parentGroupId >= 0) ? groupTrackIdToGroupId.value(parentGroupId) : QString();
+				const QString nativeGroupId = builder.addTrackGroup(groupName, colorHex, parentNativeGroupId);
 				if (trackId >= 0)
 				{
-					groupTrackIdToFolderId.insert(trackId, folderId);
+					groupTrackIdToGroupId.insert(trackId, nativeGroupId);
 				}
 			}
 			else if (tag == QStringLiteral("ReturnTrack"))
@@ -1669,7 +1669,7 @@ bool convertLiveSetXml(
 
 			const QString colorHex = abletonColorToHex(childValue(trackEl, QStringLiteral("Color"), QStringLiteral("-1")).toInt());
 			const int groupId = childValue(trackEl, QStringLiteral("TrackGroupId"), QStringLiteral("-1")).toInt();
-			const QString folderId = (groupId >= 0) ? groupTrackIdToFolderId.value(groupId) : QString();
+			const QString nativeGroupId = (groupId >= 0) ? groupTrackIdToGroupId.value(groupId) : QString();
 
 			const QDomElement dc = trackEl.firstChildElement(QStringLiteral("DeviceChain"));
 			const QDomElement mixer = dc.firstChildElement(QStringLiteral("Mixer"));
@@ -1718,7 +1718,7 @@ bool convertLiveSetXml(
 				spec.muted = !speakerOn;
 				spec.soloed = soloed;
 				spec.mixerChannel = mixerCh;
-				spec.folderId = folderId;
+				spec.groupId = nativeGroupId;
 				spec.instrument = matchedInst;
 				spec.effects = matchedEffects;
 
@@ -1789,7 +1789,7 @@ bool convertLiveSetXml(
 				spec.muted = !speakerOn;
 				spec.soloed = soloed;
 				spec.mixerChannel = mixerCh;
-				spec.folderId = folderId;
+				spec.groupId = nativeGroupId;
 				spec.effects = matchedEffects;
 
 				const QDomElement sampleEl = sampleSeq.firstChildElement(QStringLiteral("Sample"));
@@ -1855,7 +1855,7 @@ bool convertLiveSetXml(
 				builder.addAudioTrack(spec);
 			}
 
-			parseAutomationEnvelopes(trackEl, trackName, folderId, builder, report);
+			parseAutomationEnvelopes(trackEl, trackName, nativeGroupId, builder, report);
 		}
 	}
 

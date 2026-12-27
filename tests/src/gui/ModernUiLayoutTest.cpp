@@ -69,6 +69,8 @@
 #include "SideBar.h"
 #include "SideBarWidget.h"
 #include "SurroundPannerWidget.h"
+#include "TrackContainer.h"
+#include "TrackContainerView.h"
 #include "UiTheme.h"
 
 using namespace mxm;
@@ -1111,6 +1113,63 @@ private slots:
 			QStringLiteral("/tmp/relinked_kick.wav"));
 		QCOMPARE(tree->topLevelItemCount(), 3);
 		QCOMPARE(dialog.currentReport().missingAssetCount(), 0);
+	}
+
+	void inlineTrackGroupHeadersUseMuteSoloIcons()
+	{
+		class DummyContainer : public TrackContainer
+		{
+		public:
+			QString nodeName() const override { return QStringLiteral("song"); }
+		};
+
+		DummyContainer tc;
+		const QString drumsId = tc.createTrackGroup(QStringLiteral("Drums"));
+		const QString topsId = tc.createTrackGroup(QStringLiteral("Tops"), drumsId);
+		QVERIFY(!drumsId.isEmpty());
+		QVERIFY(!topsId.isEmpty());
+
+		TrackContainerView view(&tc);
+		view.realignTracks();
+
+		// Old disconnected top organization bar must not exist.
+		QVERIFY(view.findChild<QWidget*>(QStringLiteral("trackOrganizationBar")) == nullptr);
+
+		// Inline group header rows must be created inside the scroll layout.
+		const auto headers = view.findChildren<QWidget*>(QStringLiteral("trackGroupHeader"));
+		QCOMPARE(headers.size(), 2);
+
+		for (QWidget* header : headers)
+		{
+			auto* muteBtn = header->findChild<QPushButton*>(QStringLiteral("btn-mute"));
+			auto* soloBtn = header->findChild<QPushButton*>(QStringLiteral("btn-solo"));
+			auto* toggleBtn = header->findChild<QPushButton*>(QStringLiteral("trackGroupToggle"));
+			QVERIFY(muteBtn != nullptr);
+			QVERIFY(soloBtn != nullptr);
+			QVERIFY(toggleBtn != nullptr);
+
+			// Icon-only buttons matching established track mute/solo buttons.
+			QVERIFY(muteBtn->text().isEmpty());
+			QVERIFY(soloBtn->text().isEmpty());
+			QVERIFY(muteBtn->isCheckable());
+			QVERIFY(soloBtn->isCheckable());
+			QVERIFY(!muteBtn->accessibleName().isEmpty());
+			QVERIFY(!soloBtn->accessibleName().isEmpty());
+			QVERIFY(!muteBtn->toolTip().isEmpty());
+			QVERIFY(!soloBtn->toolTip().isEmpty());
+			QVERIFY(!toggleBtn->accessibleName().isEmpty());
+			QVERIFY(!toggleBtn->toolTip().isEmpty());
+		}
+
+		// Collapsing parent group hides child subgroup header row.
+		tc.setTrackGroupCollapsed(drumsId, true);
+		QCoreApplication::processEvents();
+		int visibleHeaders = 0;
+		for (QWidget* header : view.findChildren<QWidget*>(QStringLiteral("trackGroupHeader")))
+		{
+			if (!header->isHidden()) { ++visibleHeaders; }
+		}
+		QCOMPARE(visibleHeaders, 1);
 	}
 };
 
