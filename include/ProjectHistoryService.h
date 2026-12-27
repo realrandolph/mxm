@@ -56,6 +56,9 @@ struct ProjectVersionEntry
 	qint64 createdAtMs = 0;
 	bool isAutomaticCheckpoint = false;
 	bool isCurrent = false;
+	bool isBranchOrigin = false;
+	QString originRemixName;
+	int originVersionNumber = 0;
 	int assetCount = 0;
 	int missingAssetCount = 0;
 };
@@ -163,6 +166,7 @@ public:
 		QString* userErrorOut = nullptr);
 
 	std::vector<ProjectVersionEntry> listVersions(const QString& variationName = {}) const;
+	std::vector<ProjectVersionEntry> listVersionsForRemixView(const QString& variationName = {}) const;
 
 	std::optional<QByteArray> inspectVersionXml(const QString& versionId,
 		QString* userErrorOut = nullptr) const;
@@ -215,6 +219,8 @@ private:
 	QStringList listInternalBranches() const;
 	QString variationDisplayNameForBranch(const QString& branchName) const;
 	void saveVariationDisplayName(const QString& branchName, const QString& displayName) const;
+	void saveVariationOriginCommit(const QString& branchName, const QString& originCommitId) const;
+	QString readVariationOriginCommit(const QString& branchName) const;
 	QString resolveBranchForVariationName(const QString& variationName) const;
 	QString readCurrentBranch() const;
 	QString readHeadId() const;

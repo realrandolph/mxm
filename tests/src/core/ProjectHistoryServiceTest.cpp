@@ -557,6 +557,126 @@ private slots:
 		const auto vars = history.listVariations(&ws);
 		QCOMPARE(static_cast<int>(vars.size()), 3);
 	}
+
+	void remixViewOrdersOldestToNewestWithBranchOriginAnchor()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+
+		const QString projectPath = tmp.filePath(QStringLiteral("remix-order.mmp"));
+		const QByteArray mainV1Xml = makeProjectXml(120, QStringLiteral("Drums"), 1);
+		writeRawFile(projectPath, mainV1Xml);
+
+		mxm::ProjectWorkingState ws;
+		const QString storePath = mxm::ProjectWorkingState::storePathForProject(projectPath, tmp.path());
+		QString err;
+		QVERIFY2(ws.open(storePath, projectPath, &err), qPrintable(err));
+		QVERIFY(ws.setSavedBaseline(mainV1Xml, projectPath, 1000));
+
+		mxm::ProjectHistoryService history;
+		QVERIFY2(history.ensureInitialized(projectPath, mainV1Xml, &ws, &err), qPrintable(err));
+
+		const auto mainV2 = history.recordSave(makeProjectXml(121, QStringLiteral("Drums"), 2), ws, tmp.path(), QStringLiteral("Main two"));
+		QVERIFY2(mainV2.success, qPrintable(mainV2.userErrorMessage));
+		const auto mainV3 = history.recordSave(makeProjectXml(122, QStringLiteral("Drums"), 3), ws, tmp.path(), QStringLiteral("Main three"));
+		QVERIFY2(mainV3.success, qPrintable(mainV3.userErrorMessage));
+
+		// Root remix (Main) shows its own saves newest at top -> oldest at bottom, no branch origin.
+		const auto mainView = history.listVersionsForRemixView(QStringLiteral("Main"));
+		QCOMPARE(static_cast<int>(mainView.size()), 3);
+		QCOMPARE(mainView[0].versionNumber, 3);
+		QCOMPARE(mainView[1].versionNumber, 2);
+		QCOMPARE(mainView[2].versionNumber, 1);
+		for (const auto& entry : mainView)
+		{
+			QVERIFY(!entry.isBranchOrigin);
+		}
+		const QString mainV1Id = mainView[2].internalId;
+
+		// Create Remix B from Main v3 and add two saves (v2, v3).
+		const auto remixB = history.createVariation(QStringLiteral("Remix B"), ws, tmp.path());
+		QVERIFY2(remixB.success, qPrintable(remixB.userErrorMessage));
+
+		const auto remixBV1Only = history.listVersionsForRemixView(QStringLiteral("Remix B"));
+		QCOMPARE(static_cast<int>(remixBV1Only.size()), 2);
+		QCOMPARE(remixBV1Only[0].versionNumber, 1);
+		QCOMPARE(remixBV1Only[0].variationName, QStringLiteral("Remix B"));
+		QVERIFY(!remixBV1Only[0].isBranchOrigin);
+		QVERIFY(remixBV1Only[1].isBranchOrigin);
+		QCOMPARE(remixBV1Only[1].internalId, mainV3.versionId);
+		QCOMPARE(remixBV1Only[1].originRemixName, QStringLiteral("Main"));
+		QCOMPARE(remixBV1Only[1].originVersionNumber, 3);
+
+		const auto bV2 = history.recordSave(makeProjectXml(126, QStringLiteral("Bass"), 2), ws, tmp.path(), QStringLiteral("B two"));
+		QVERIFY2(bV2.success, qPrintable(bV2.userErrorMessage));
+		const auto bV3 = history.recordSave(makeProjectXml(128, QStringLiteral("Bass"), 3), ws, tmp.path(), QStringLiteral("B three"));
+		QVERIFY2(bV3.success, qPrintable(bV3.userErrorMessage));
+
+		const auto remixBView = history.listVersionsForRemixView();
+		QCOMPARE(static_cast<int>(remixBView.size()), 4);
+		// Top -> bottom: Remix B v3, Remix B v2, Remix B v1, Main v3 (branch origin)
+		QCOMPARE(remixBView[0].versionNumber, 3);
+		QCOMPARE(remixBView[0].variationName, QStringLiteral("Remix B"));
+		QVERIFY(remixBView[0].isCurrent);
+		QVERIFY(!remixBView[0].isBranchOrigin);
+
+		QCOMPARE(remixBView[1].versionNumber, 2);
+		QCOMPARE(remixBView[1].variationName, QStringLiteral("Remix B"));
+		QVERIFY(!remixBView[1].isBranchOrigin);
+
+		QCOMPARE(remixBView[2].versionNumber, 1);
+		QCOMPARE(remixBView[2].variationName, QStringLiteral("Remix B"));
+		QVERIFY(!remixBView[2].isBranchOrigin);
+
+		QVERIFY(remixBView[3].isBranchOrigin);
+		QCOMPARE(remixBView[3].internalId, mainV3.versionId);
+		QCOMPARE(remixBView[3].originRemixName, QStringLiteral("Main"));
+		QCOMPARE(remixBView[3].originVersionNumber, 3);
+
+		// Remix D branched from Remix B v3 should anchor on Remix B v3 (not Main).
+		const auto remixD = history.createVariation(QStringLiteral("Remix D"), ws, tmp.path());
+		QVERIFY2(remixD.success, qPrintable(remixD.userErrorMessage));
+		const auto dV2 = history.recordSave(makeProjectXml(134, QStringLiteral("Lead"), 2), ws, tmp.path(), QStringLiteral("D two"));
+		QVERIFY2(dV2.success, qPrintable(dV2.userErrorMessage));
+
+		const auto remixDView = history.listVersionsForRemixView(QStringLiteral("Remix D"));
+		QCOMPARE(static_cast<int>(remixDView.size()), 3);
+		QCOMPARE(remixDView[0].versionNumber, 2);
+		QCOMPARE(remixDView[1].versionNumber, 1);
+		QVERIFY(remixDView[2].isBranchOrigin);
+		QCOMPARE(remixDView[2].internalId, bV3.versionId);
+		QCOMPARE(remixDView[2].originRemixName, QStringLiteral("Remix B"));
+		QCOMPARE(remixDView[2].originVersionNumber, 3);
+
+		// Remix C branched from historical Main v1 should anchor on Main v1.
+		const auto remixC = history.createRemixFromVersion(mainV1Id, QStringLiteral("Remix C"), ws, tmp.path());
+		QVERIFY2(remixC.success, qPrintable(remixC.userErrorMessage));
+		const auto remixCView = history.listVersionsForRemixView(QStringLiteral("Remix C"));
+		QCOMPARE(static_cast<int>(remixCView.size()), 2);
+		QCOMPARE(remixCView[0].versionNumber, 1);
+		QCOMPARE(remixCView[0].variationName, QStringLiteral("Remix C"));
+		QVERIFY(remixCView[1].isBranchOrigin);
+		QCOMPARE(remixCView[1].internalId, mainV1Id);
+		QCOMPARE(remixCView[1].originRemixName, QStringLiteral("Main"));
+		QCOMPARE(remixCView[1].originVersionNumber, 1);
+
+		// Verify legacy repo fallback when mxm.variation.*.origin is absent.
+		int exitCode = -1;
+		runRawGit(history.historyRepositoryPath(),
+			{QStringLiteral("config"), QStringLiteral("--unset"), QStringLiteral("mxm.variation.variation-remix-b.origin")},
+			&exitCode);
+		QCOMPARE(exitCode, 0);
+
+		const auto fallbackBView = history.listVersionsForRemixView(QStringLiteral("Remix B"));
+		QCOMPARE(static_cast<int>(fallbackBView.size()), 4);
+		QCOMPARE(fallbackBView[0].versionNumber, 3);
+		QCOMPARE(fallbackBView[1].versionNumber, 2);
+		QCOMPARE(fallbackBView[2].versionNumber, 1);
+		QVERIFY(fallbackBView[3].isBranchOrigin);
+		QCOMPARE(fallbackBView[3].internalId, mainV3.versionId);
+		QCOMPARE(fallbackBView[3].originRemixName, QStringLiteral("Main"));
+		QCOMPARE(fallbackBView[3].originVersionNumber, 3);
+	}
 };
 
 QTEST_GUILESS_MAIN(ProjectHistoryServiceTest)

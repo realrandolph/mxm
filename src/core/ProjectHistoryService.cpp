@@ -1026,6 +1026,61 @@ void ProjectHistoryService::saveVariationDisplayName(const QString& branchName, 
 	}
 }
 
+void ProjectHistoryService::saveVariationOriginCommit(const QString& branchName, const QString& originCommitId) const
+{
+	const QString trimmed = originCommitId.trimmed();
+	if (branchName.trimmed().isEmpty() || trimmed.isEmpty())
+	{
+		return;
+	}
+	QString diag;
+	GitRepoPtr repo = openRepo(m_repoPath, &diag);
+	if (!repo)
+	{
+		m_lastDeveloperDiagnostic = diag;
+		return;
+	}
+	GitConfigPtr cfg = openLocalConfig(repo.get(), &diag);
+	if (!cfg)
+	{
+		m_lastDeveloperDiagnostic = diag;
+		return;
+	}
+	const QByteArray keyUtf8 = QStringLiteral("mxm.variation.%1.origin")
+		.arg(sanitizeConfigKeySegment(branchName)).toUtf8();
+	const QByteArray valUtf8 = trimmed.toUtf8();
+	if (git_config_set_string(cfg.get(), keyUtf8.constData(), valUtf8.constData()) != 0)
+	{
+		m_lastDeveloperDiagnostic = lastGitErrorMessage();
+	}
+}
+
+QString ProjectHistoryService::readVariationOriginCommit(const QString& branchName) const
+{
+	if (branchName.trimmed().isEmpty())
+	{
+		return {};
+	}
+	GitRepoPtr repo = openRepo(m_repoPath);
+	if (!repo)
+	{
+		return {};
+	}
+	GitConfigPtr cfg = openLocalConfig(repo.get());
+	if (!cfg)
+	{
+		return {};
+	}
+	const QByteArray keyUtf8 = QStringLiteral("mxm.variation.%1.origin")
+		.arg(sanitizeConfigKeySegment(branchName)).toUtf8();
+	GitBufGuard buf;
+	if (git_config_get_string_buf(&buf.buf, cfg.get(), keyUtf8.constData()) == 0 && buf.buf.ptr)
+	{
+		return QString::fromUtf8(buf.buf.ptr, static_cast<qsizetype>(buf.buf.size)).trimmed();
+	}
+	return {};
+}
+
 QString ProjectHistoryService::resolveBranchForVariationName(const QString& variationName) const
 {
 	const QString trimmed = variationName.trimmed();
@@ -2038,6 +2093,101 @@ bool ProjectHistoryService::updateVersionMetadata(const QString& versionId,
 	return true;
 }
 
+namespace
+{
+
+ProjectVersionEntry buildVersionEntryFromCommit(git_repository* repo,
+	git_commit* commit,
+	const git_oid& oid,
+	const QString& displayVarName,
+	git_config* localCfg,
+	const QString& headId,
+	int sequenceNumber,
+	QString* rawMetaVariationNameOut = nullptr)
+{
+	ProjectVersionEntry entry;
+	entry.internalId = oidToHex(oid);
+	entry.sequenceNumber = sequenceNumber;
+	entry.createdAtMs = static_cast<qint64>(git_commit_time(commit)) * 1000LL;
+	const char* summary = git_commit_summary(commit);
+	entry.label = summary ? QString::fromUtf8(summary).trimmed() : QString();
+	entry.variationName = displayVarName;
+	entry.isCurrent = (!headId.isEmpty() && entry.internalId == headId);
+
+	if (rawMetaVariationNameOut)
+	{
+		rawMetaVariationNameOut->clear();
+	}
+
+	const auto metaBytes = readBlobFromCommit(repo, commit, kVersionMetaFileName);
+	if (metaBytes.has_value())
+	{
+		const ParsedVersionMeta meta = parseVersionMetaJson(*metaBytes);
+		if (meta.valid)
+		{
+			entry.label = meta.label;
+			entry.description = meta.description;
+			if (!meta.variationName.isEmpty())
+			{
+				entry.variationName = meta.variationName;
+				if (rawMetaVariationNameOut)
+				{
+					*rawMetaVariationNameOut = meta.variationName;
+				}
+			}
+			if (meta.createdAtMs > 0)
+			{
+				entry.createdAtMs = meta.createdAtMs;
+			}
+			entry.isAutomaticCheckpoint = meta.isAutoCheckpoint;
+			entry.versionNumber = meta.versionNumber >= 1 ? meta.versionNumber : 1;
+			entry.isVersionBump = meta.isVersionBump;
+			entry.versionTitle = meta.versionTitle;
+		}
+	}
+
+	if (localCfg)
+	{
+		const QByteArray nameKey = QStringLiteral("mxm.save.%1.name").arg(entry.internalId).toUtf8();
+		GitBufGuard nameBuf;
+		if (git_config_get_string_buf(&nameBuf.buf, localCfg, nameKey.constData()) == 0 && nameBuf.buf.ptr)
+		{
+			entry.label = QString::fromUtf8(nameBuf.buf.ptr, static_cast<qsizetype>(nameBuf.buf.size)).trimmed();
+		}
+
+		const QByteArray descKey = QStringLiteral("mxm.save.%1.desc").arg(entry.internalId).toUtf8();
+		GitBufGuard descBuf;
+		if (git_config_get_string_buf(&descBuf.buf, localCfg, descKey.constData()) == 0 && descBuf.buf.ptr)
+		{
+			entry.description = QString::fromUtf8(descBuf.buf.ptr, static_cast<qsizetype>(descBuf.buf.size)).trimmed();
+		}
+	}
+
+	if (entry.versionNumber < 1)
+	{
+		entry.versionNumber = 1;
+	}
+	if (entry.versionTitle.isEmpty())
+	{
+		entry.versionTitle = QStringLiteral("Version %1").arg(entry.versionNumber);
+	}
+
+	const auto manifestBytes = readBlobFromCommit(repo, commit, kAssetManifestFileName);
+	if (manifestBytes.has_value())
+	{
+		const auto manifest = AssetManifest::fromJson(*manifestBytes);
+		if (manifest.has_value())
+		{
+			entry.assetCount = static_cast<int>(manifest->entries.size());
+			entry.missingAssetCount = manifest->missingCount();
+		}
+	}
+
+	return entry;
+}
+
+} // namespace
+
 std::vector<ProjectVersionEntry> ProjectHistoryService::listVersions(const QString& variationName) const
 {
 	std::vector<ProjectVersionEntry> entries;
@@ -2108,77 +2258,121 @@ std::vector<ProjectVersionEntry> ProjectHistoryService::listVersions(const QStri
 			continue;
 		}
 		GitCommitPtr commit(rawCommit);
+		entries.push_back(buildVersionEntryFromCommit(
+			repo.get(),
+			commit.get(),
+			oids[static_cast<std::size_t>(i)],
+			displayVarName,
+			localCfg.get(),
+			headId,
+			totalCount - i));
+	}
 
-		ProjectVersionEntry entry;
-		entry.internalId = oidToHex(oids[static_cast<std::size_t>(i)]);
-		entry.sequenceNumber = totalCount - i;
-		entry.createdAtMs = static_cast<qint64>(git_commit_time(commit.get())) * 1000LL;
-		const char* summary = git_commit_summary(commit.get());
-		entry.label = summary ? QString::fromUtf8(summary).trimmed() : QString();
-		entry.variationName = displayVarName;
-		entry.isCurrent = (!headId.isEmpty() && entry.internalId == headId);
+	return entries;
+}
 
-		const auto metaBytes = readBlobFromCommit(repo.get(), commit.get(), kVersionMetaFileName);
-		if (metaBytes.has_value())
+std::vector<ProjectVersionEntry> ProjectHistoryService::listVersionsForRemixView(const QString& variationName) const
+{
+	std::vector<ProjectVersionEntry> entries;
+	if (!m_initialized)
+	{
+		return entries;
+	}
+
+	QString targetBranch;
+	if (!variationName.trimmed().isEmpty())
+	{
+		targetBranch = resolveBranchForVariationName(variationName);
+		if (!branchExists(targetBranch))
 		{
-			const ParsedVersionMeta meta = parseVersionMetaJson(*metaBytes);
-			if (meta.valid)
-			{
-				entry.label = meta.label;
-				entry.description = meta.description;
-				if (!meta.variationName.isEmpty())
-				{
-					entry.variationName = meta.variationName;
-				}
-				if (meta.createdAtMs > 0)
-				{
-					entry.createdAtMs = meta.createdAtMs;
-				}
-				entry.isAutomaticCheckpoint = meta.isAutoCheckpoint;
-				entry.versionNumber = meta.versionNumber >= 1 ? meta.versionNumber : 1;
-				entry.isVersionBump = meta.isVersionBump;
-				entry.versionTitle = meta.versionTitle;
-			}
+			return entries;
+		}
+	}
+	else
+	{
+		targetBranch = readCurrentBranch();
+		if (targetBranch.isEmpty())
+		{
+			targetBranch = QString::fromLatin1(kMainBranch);
+		}
+	}
+
+	GitRepoPtr repo = openRepo(m_repoPath);
+	if (!repo)
+	{
+		return entries;
+	}
+
+	GitCommitPtr current = lookupBranchTipCommit(repo.get(), targetBranch);
+	if (!current)
+	{
+		return entries;
+	}
+
+	const QString headId = readHeadId();
+	const QString displayVarName = variationDisplayNameForBranch(targetBranch);
+	const QString originCommitId = readVariationOriginCommit(targetBranch);
+	GitConfigPtr localCfg = openLocalConfig(repo.get());
+
+	// Walk first-parent history from newest to oldest so ordering is strictly
+	// chronological along this remix even when multiple saves share a timestamp.
+	// Stop at the single branch-origin commit (if any) rather than mixing in
+	// earlier ancestor commits from the parent remix.
+	while (current)
+	{
+		const git_oid* oid = git_commit_id(current.get());
+		if (!oid)
+		{
+			break;
 		}
 
-		if (localCfg)
-		{
-			const QByteArray nameKey = QStringLiteral("mxm.save.%1.name").arg(entry.internalId).toUtf8();
-			GitBufGuard nameBuf;
-			if (git_config_get_string_buf(&nameBuf.buf, localCfg.get(), nameKey.constData()) == 0 && nameBuf.buf.ptr)
-			{
-				entry.label = QString::fromUtf8(nameBuf.buf.ptr, static_cast<qsizetype>(nameBuf.buf.size)).trimmed();
-			}
+		QString rawMetaVarName;
+		ProjectVersionEntry entry = buildVersionEntryFromCommit(
+			repo.get(),
+			current.get(),
+			*oid,
+			displayVarName,
+			localCfg.get(),
+			headId,
+			0,
+			&rawMetaVarName);
 
-			const QByteArray descKey = QStringLiteral("mxm.save.%1.desc").arg(entry.internalId).toUtf8();
-			GitBufGuard descBuf;
-			if (git_config_get_string_buf(&descBuf.buf, localCfg.get(), descKey.constData()) == 0 && descBuf.buf.ptr)
-			{
-				entry.description = QString::fromUtf8(descBuf.buf.ptr, static_cast<qsizetype>(descBuf.buf.size)).trimmed();
-			}
-		}
+		const bool matchesRecordedOrigin = !originCommitId.isEmpty()
+			&& entry.internalId.compare(originCommitId, Qt::CaseInsensitive) == 0;
+		const bool matchesParentByMeta = originCommitId.isEmpty()
+			&& !rawMetaVarName.isEmpty()
+			&& rawMetaVarName.compare(displayVarName, Qt::CaseInsensitive) != 0;
 
-		if (entry.versionNumber < 1)
+		if (matchesRecordedOrigin || matchesParentByMeta)
 		{
-			entry.versionNumber = 1;
-		}
-		if (entry.versionTitle.isEmpty())
-		{
-			entry.versionTitle = QStringLiteral("Version %1").arg(entry.versionNumber);
-		}
-
-		const auto manifestBytes = readBlobFromCommit(repo.get(), commit.get(), kAssetManifestFileName);
-		if (manifestBytes.has_value())
-		{
-			const auto manifest = AssetManifest::fromJson(*manifestBytes);
-			if (manifest.has_value())
-			{
-				entry.assetCount = static_cast<int>(manifest->entries.size());
-				entry.missingAssetCount = manifest->missingCount();
-			}
+			entry.isBranchOrigin = true;
+			entry.originRemixName = rawMetaVarName.isEmpty() ? entry.variationName : rawMetaVarName;
+			entry.originVersionNumber = entry.versionNumber;
+			entries.push_back(std::move(entry));
+			break;
 		}
 
 		entries.push_back(std::move(entry));
+
+		if (git_commit_parentcount(current.get()) == 0)
+		{
+			break;
+		}
+		git_commit* rawParent = nullptr;
+		if (git_commit_parent(&rawParent, current.get(), 0) != 0)
+		{
+			break;
+		}
+		current.reset(rawParent);
+	}
+
+	// Assign sequence numbers to this remix's own commits (newest highest, oldest 1;
+	// branch-origin anchor stays 0).
+	const bool hasOrigin = !entries.empty() && entries.back().isBranchOrigin;
+	const int ownCount = static_cast<int>(entries.size()) - (hasOrigin ? 1 : 0);
+	for (int i = 0; i < ownCount; ++i)
+	{
+		entries[static_cast<std::size_t>(i)].sequenceNumber = ownCount - i;
 	}
 
 	return entries;
@@ -2498,6 +2692,10 @@ HistoryOperationResult ProjectHistoryService::createVariation(const QString& var
 	}
 
 	saveVariationDisplayName(newBranch, trimmed);
+	if (const git_oid* headOid = git_commit_id(headCommit.get()))
+	{
+		saveVariationOriginCommit(newBranch, oidToHex(*headOid));
+	}
 
 	const QString resolvedProjectDir = projectDir.isEmpty()
 		? QFileInfo(m_projectFilePath).absolutePath()
@@ -2694,6 +2892,10 @@ HistoryOperationResult ProjectHistoryService::createRemixFromVersion(const QStri
 	}
 
 	saveVariationDisplayName(newBranch, trimmed);
+	if (const git_oid* baseOid = git_commit_id(baseCommit.get()))
+	{
+		saveVariationOriginCommit(newBranch, oidToHex(*baseOid));
+	}
 
 	const QString resolvedProjectDir = projectDir.isEmpty()
 		? QFileInfo(m_projectFilePath).absolutePath()

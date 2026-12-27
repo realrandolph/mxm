@@ -180,7 +180,7 @@ ProjectHistoryDialog::ProjectHistoryDialog(ProjectWorkingState* workingState,
 	});
 	m_savesList->setAccessibleName(tr("Saved versions list"));
 	m_savesList->setToolTip(tr(
-		"Saved versions for the selected remix. Double-click to edit name and notes, or right-click for more actions."));
+		"Saved versions for the selected remix (newest at top, oldest at bottom). Double-click to edit name and notes, or right-click for more actions."));
 	m_savesList->setSelectionBehavior(QAbstractItemView::SelectRows);
 	m_savesList->setSelectionMode(QAbstractItemView::SingleSelection);
 	m_savesList->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -445,51 +445,77 @@ void ProjectHistoryDialog::populateSaveList()
 		return;
 	}
 
-	m_versions = historyService().listVersions();
+	// Display this remix's saves newest at top -> oldest at bottom,
+	// anchored at the very bottom by the single save it branched from (if any).
+	m_versions = historyService().listVersionsForRemixView();
 	if (m_versions.empty())
 	{
 		return;
 	}
 
-	std::sort(m_versions.begin(), m_versions.end(),
-		[](const ProjectVersionEntry& a, const ProjectVersionEntry& b)
-		{
-			if (a.versionNumber != b.versionNumber)
-			{
-				return a.versionNumber > b.versionNumber;
-			}
-			if (a.createdAtMs != b.createdAtMs)
-			{
-				return a.createdAtMs > b.createdAtMs;
-			}
-			return a.sequenceNumber > b.sequenceNumber;
-		});
-
 	const QFont monoFont = theme::tabularMonoFont(theme::FontSizeCaption);
 	const QColor selectionColor = theme::semanticColor(theme::SemanticState::Selection);
+	const QColor secondaryColor = theme::textSecondary();
 
 	for (const ProjectVersionEntry& entry : m_versions)
 	{
-		const int versionNum = std::max(1, entry.versionNumber);
+		const int rawVersionNum = (entry.isBranchOrigin && entry.originVersionNumber > 0)
+			? entry.originVersionNumber
+			: entry.versionNumber;
+		const int versionNum = std::max(1, rawVersionNum);
 		QString versionText = tr("v%1").arg(versionNum);
 		if (entry.isCurrent)
 		{
 			versionText = QStringLiteral("▸ %1").arg(versionText);
 		}
 
+		QString nameText = displayNameForEntry(entry);
+		if (entry.isBranchOrigin)
+		{
+			const QString originRemix = entry.originRemixName.trimmed().isEmpty()
+				? entry.variationName.trimmed()
+				: entry.originRemixName.trimmed();
+			const QString branchLabel = originRemix.isEmpty()
+				? tr("↳ Branched from previous remix")
+				: tr("↳ Branched from %1").arg(originRemix);
+			nameText = nameText.isEmpty()
+				? branchLabel
+				: tr("%1 — %2").arg(branchLabel, nameText);
+		}
+
 		auto* item = new QTreeWidgetItem(m_savesList);
 		item->setText(ColVersion, versionText);
-		item->setText(ColName, displayNameForEntry(entry));
+		item->setText(ColName, nameText);
 		item->setText(ColNotes, entry.description.trimmed());
 		item->setText(ColSaved, formatTimestamp(entry.createdAtMs));
 		item->setData(ColVersion, Qt::UserRole, entry.internalId);
 
 		QFont verFont = monoFont;
-		verFont.setBold(entry.isCurrent);
+		verFont.setBold(entry.isCurrent && !entry.isBranchOrigin);
+		verFont.setItalic(entry.isBranchOrigin);
 		item->setFont(ColVersion, verFont);
 		item->setFont(ColSaved, monoFont);
 
-		if (entry.isCurrent)
+		if (entry.isBranchOrigin)
+		{
+			QFont nameFont = item->font(ColName);
+			nameFont.setItalic(true);
+			item->setFont(ColName, nameFont);
+			for (int col = 0; col < ColSaveCount; ++col)
+			{
+				item->setForeground(col, secondaryColor);
+			}
+			const QString originRemix = entry.originRemixName.trimmed().isEmpty()
+				? tr("previous remix")
+				: entry.originRemixName.trimmed();
+			item->setToolTip(ColVersion, tr("Origin version (%1 v%2) that this remix branched from.")
+				.arg(originRemix)
+				.arg(versionNum));
+			item->setToolTip(ColName, tr("This remix branched from %1 v%2.")
+				.arg(originRemix)
+				.arg(versionNum));
+		}
+		else if (entry.isCurrent)
 		{
 			item->setForeground(ColVersion, selectionColor);
 		}
