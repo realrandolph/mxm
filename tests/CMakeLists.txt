@@ -73,7 +73,7 @@ foreach(MXM_TEST_SRC IN LISTS MXM_TESTS)
 	get_filename_component(MXM_TEST_NAME ${MXM_TEST_SRC} NAME_WE)
 
 	add_executable(${MXM_TEST_NAME} ${MXM_TEST_SRC})
-	if(WIN32 AND (MXM_TEST_NAME STREQUAL "MulticoreSchedulerTest" OR MXM_TEST_NAME STREQUAL "ProjectHistoryServiceTest" OR MXM_TEST_NAME STREQUAL "AbletonImportTest"))
+	if(WIN32 AND (MXM_TEST_NAME STREQUAL "MulticoreSchedulerTest" OR MXM_TEST_NAME STREQUAL "ProjectHistoryServiceTest" OR MXM_TEST_NAME STREQUAL "ProjectWorkingStateTest" OR MXM_TEST_NAME STREQUAL "AbletonImportTest"))
 		set(_extra_test_args)
 		if(MXM_TEST_NAME STREQUAL "AbletonImportTest")
 			# On Windows, CMake places MODULE DLLs (veal.dll, tap_echo.dll) in
