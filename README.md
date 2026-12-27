@@ -31,7 +31,7 @@ it brings familiar creative tools together with modern routing and native surrou
 - **Always-on recovery:** Background saving resumes your last working state
   after restarts or crashes—with no nagging popup prompts.
 - **Share anywhere:** Bundle projects, samples, and history into one `.mxmp`
-  file, or export stereo and surround WAV, FLAC, and MIDI.
+  file, or export stereo and surround WAV, FLAC, MP3, and MIDI.
 - **Tailored workspace layouts:** Save global and per-project arrangements,
   resume your last layout, and tile or edge-snap open editors.
 
