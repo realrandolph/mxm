@@ -195,11 +195,31 @@ void TrackContainer::saveSettings( QDomDocument & _doc, QDomElement & _this )
 			el.setAttribute("collapsed", group.collapsed ? 1 : 0);
 		});
 
-	// save settings of each track
+	// save settings of each track (lightweight organization-only stubs for
+	// undo/redo journal snapshots so toggling group controls never stalls audio
+	// or re-serializes every clip and plugin blob in the song).
+	const bool journalSnapshot = _this.parentNode().nodeName() == QLatin1String("journaldata");
 	m_tracksMutex.lockForRead();
 	for (const auto& track : m_tracks)
 	{
-		track->saveState(_doc, _this);
+		if (journalSnapshot)
+		{
+			QDomElement trackStub = _doc.createElement(QStringLiteral("track"));
+			if (!track->groupId().isEmpty())
+			{
+				trackStub.setAttribute(QStringLiteral("groupId"), track->groupId());
+			}
+			const int mg = track->muteGroup();
+			if (mg > 0)
+			{
+				trackStub.setAttribute(QStringLiteral("muteGroup"), mg);
+			}
+			_this.appendChild(trackStub);
+		}
+		else
+		{
+			track->saveState(_doc, _this);
+		}
 	}
 	m_tracksMutex.unlock();
 }
@@ -412,7 +432,6 @@ template <typename Entry, typename Class>
 bool TrackContainer::setOrganizationFlag(std::vector<Entry>& entries, const QString& id,
 	bool Class::*member, bool value)
 {
-	const auto guard = AudioEngine::modelChangesGuard();
 	Entry* entry = findOrganizationEntry(entries, id);
 	if (!entry) { return false; }
 	if ((*entry).*member == value) { return true; }
@@ -423,7 +442,6 @@ bool TrackContainer::setOrganizationFlag(std::vector<Entry>& entries, const QStr
 template <typename Entry>
 bool TrackContainer::setOrganizationName(std::vector<Entry>& entries, const QString& id, const QString& name)
 {
-	const auto guard = AudioEngine::modelChangesGuard();
 	Entry* entry = findOrganizationEntry(entries, id);
 	const QString trimmed = name.trimmed();
 	if (!entry || trimmed.isEmpty()) { return false; }
@@ -436,7 +454,6 @@ template <typename Entry, typename Init>
 QString TrackContainer::createOrganizationEntry(std::vector<Entry>& entries, const QString& prefix,
 	const QString& defaultName, const QString& name, const QString& explicitId, Init&& init)
 {
-	const auto guard = AudioEngine::modelChangesGuard();
 	const QString id = (!explicitId.isEmpty() && !findOrganizationEntry(entries, explicitId))
 		? explicitId : allocateUniqueOrganizationId(entries, m_tracks, prefix);
 	Entry entry;
@@ -451,7 +468,6 @@ QString TrackContainer::createOrganizationEntry(std::vector<Entry>& entries, con
 template <typename Entry, typename OnRemoved>
 bool TrackContainer::removeOrganizationEntry(std::vector<Entry>& entries, const QString& id, OnRemoved&& onRemoved)
 {
-	const auto guard = AudioEngine::modelChangesGuard();
 	const auto it = std::find_if(entries.begin(), entries.end(),
 		[&](const Entry& entry) { return entry.id == id; });
 	if (it == entries.end()) { return false; }
@@ -467,8 +483,14 @@ bool TrackContainer::removeOrganizationEntry(std::vector<Entry>& entries, const 
 template <typename Fn>
 void TrackContainer::commitOrganizationChange(Fn&& mutate)
 {
+	// Capture the lightweight undo checkpoint, notify Song, and emit UI updates
+	// strictly OUTSIDE AudioEngine::modelChangesGuard() so muting/soloing or
+	// editing groups never blocks the real-time audio rendering thread.
 	addJournalCheckPoint();
-	mutate();
+	{
+		const auto guard = AudioEngine::modelChangesGuard();
+		mutate();
+	}
 	if (auto* song = Engine::getSong()) { song->setModified(); }
 	emit organizationChanged();
 }
@@ -520,7 +542,6 @@ bool TrackContainer::setTrackGroupName(const QString& groupId, const QString& na
 
 bool TrackContainer::setTrackGroupParent(const QString& groupId, const QString& parentGroupId)
 {
-	const auto guard = AudioEngine::modelChangesGuard();
 	TrackGroup* group = findOrganizationEntry(m_trackGroups, groupId);
 	if (!group) { return false; }
 	if (!parentGroupId.isEmpty() && (!findTrackGroup(parentGroupId)

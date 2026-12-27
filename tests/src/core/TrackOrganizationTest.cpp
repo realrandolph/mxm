@@ -302,6 +302,35 @@ private slots:
 		QVERIFY(!tc.findTrackGroup(gid)->collapsed);
 		QVERIFY(!journal->canUndo());
 	}
+
+	void groupMuteSoloUndoRedoUsesLightweightSnapshot()
+	{
+		DummyContainer tc;
+		DummyTrack t1(&tc, QStringLiteral("Kick"));
+		const QString gid = tc.createTrackGroup(QStringLiteral("Drums"));
+		t1.setGroupId(gid);
+
+		ProjectJournal* journal = Engine::projectJournal();
+		QVERIFY(journal != nullptr);
+		journal->clearJournal();
+
+		QVERIFY(tc.setTrackGroupMuted(gid, true));
+		QVERIFY(tc.findTrackGroup(gid)->muted);
+		QVERIFY(tc.isTrackEffectivelyMuted(&t1));
+		QVERIFY(journal->canUndo());
+
+		journal->undo();
+		QVERIFY(tc.findTrackGroup(gid) != nullptr);
+		QVERIFY(!tc.findTrackGroup(gid)->muted);
+		QVERIFY(!tc.isTrackEffectivelyMuted(&t1));
+		QCOMPARE(t1.groupId(), gid);
+
+		journal->redo();
+		QVERIFY(tc.findTrackGroup(gid) != nullptr);
+		QVERIFY(tc.findTrackGroup(gid)->muted);
+		QVERIFY(tc.isTrackEffectivelyMuted(&t1));
+		QCOMPARE(t1.groupId(), gid);
+	}
 };
 
 QTEST_GUILESS_MAIN(TrackOrganizationTest)
