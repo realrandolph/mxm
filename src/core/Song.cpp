@@ -1991,6 +1991,10 @@ bool isTransientGuiAttr(const QString& tagName, const QString& attrName, const Q
 	{
 		return true;
 	}
+	if (tagName == QLatin1String("group") && attrName == QLatin1String("collapsed"))
+	{
+		return true;
+	}
 	if (tagName == QLatin1String("mixer")
 		|| tagName == QLatin1String("trackcontainer")
 		|| tagName == QLatin1String("patternstore")

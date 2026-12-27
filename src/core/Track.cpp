@@ -564,6 +564,12 @@ void Track::loadOrganizationSettings(const QDomElement& element)
 	{
 		groupId = element.attribute("folderId");
 	}
+	// Drop dangling group IDs referencing nonexistent groups so creating a new
+	// group can never silently adopt orphaned tracks.
+	if (!groupId.isEmpty() && m_trackContainer && !m_trackContainer->findTrackGroup(groupId))
+	{
+		groupId.clear();
+	}
 	m_groupId = groupId;
 	m_muteGroup.store(std::clamp(element.attribute("muteGroup", "0").toInt(), 0, MaxMuteGroups),
 		std::memory_order_relaxed);

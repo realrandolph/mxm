@@ -22,9 +22,12 @@
  */
 
 #include <QDomDocument>
+#include <QTextStream>
 #include <QtTest>
 
+#include "DataFile.h"
 #include "Engine.h"
+#include "ProjectJournal.h"
 #include "Track.h"
 #include "TrackContainer.h"
 
@@ -180,9 +183,12 @@ private slots:
 		doc.appendChild(root);
 		src.saveSettings(doc, root);
 
-		// Verify save emits ONLY <groups>, never legacy <folders>.
+		// Verify save emits ONLY <groups>, never legacy <folders>, and never marks
+		// <groups> with metadata="1" (which DataFile::cleanMetaNodes strips).
 		QVERIFY(root.firstChildElement(QStringLiteral("folders")).isNull());
-		QVERIFY(!root.firstChildElement(QStringLiteral("groups")).isNull());
+		const QDomElement groupsEl = root.firstChildElement(QStringLiteral("groups"));
+		QVERIFY(!groupsEl.isNull());
+		QVERIFY(!groupsEl.hasAttribute(QStringLiteral("metadata")));
 
 		DummyContainer dst;
 		dst.loadSettings(root);
@@ -227,6 +233,74 @@ private slots:
 		QVERIFY(trackDoc.setContent(QStringLiteral("<track type=\"4\" name=\"Legacy Kick\" folderId=\"f-drums\"/>")));
 		legacyTrack.loadSettings(trackDoc.documentElement());
 		QCOMPARE(legacyTrack.groupId(), QStringLiteral("f-drums"));
+	}
+
+	void groupsSurviveDataFileCleanMetaNodesAndDropDanglingIds()
+	{
+		DataFile dataFile(DataFile::Type::SongProject);
+		QDomElement tcEl = dataFile.createElement(QStringLiteral("trackcontainer"));
+		tcEl.setAttribute(QStringLiteral("type"), QStringLiteral("song"));
+		dataFile.content().appendChild(tcEl);
+
+		DummyContainer src;
+		const QString rootGroup = src.createTrackGroup(QStringLiteral("Drums"));
+		const QString subGroup = src.createTrackGroup(QStringLiteral("Hats"), rootGroup);
+		src.saveSettings(dataFile, tcEl);
+
+		// Simulate DataFile::write() which invokes cleanMetaNodes().
+		QString written;
+		QTextStream stream(&written);
+		dataFile.write(stream);
+
+		QDomDocument parsed;
+		QVERIFY(static_cast<bool>(parsed.setContent(written)));
+		const QDomElement parsedTc = parsed.documentElement()
+			.firstChildElement(QStringLiteral("song"))
+			.firstChildElement(QStringLiteral("trackcontainer"));
+		QVERIFY(!parsedTc.isNull());
+		QVERIFY(!parsedTc.firstChildElement(QStringLiteral("groups")).isNull());
+
+		DummyContainer reloaded;
+		reloaded.loadSettings(parsedTc);
+		QVERIFY(reloaded.findTrackGroup(rootGroup) != nullptr);
+		QVERIFY(reloaded.findTrackGroup(subGroup) != nullptr);
+		QCOMPARE(reloaded.findTrackGroup(subGroup)->parentGroupId, rootGroup);
+
+		// Dangling groupId referencing nonexistent group must be cleared on load.
+		DummyTrack orphanTrack(&reloaded, QStringLiteral("Orphan"));
+		QDomDocument orphanDoc;
+		QVERIFY(static_cast<bool>(orphanDoc.setContent(
+			QStringLiteral("<track type=\"4\" name=\"Orphan\" groupId=\"group-99\"/>"))));
+		orphanTrack.loadSettings(orphanDoc.documentElement());
+		QVERIFY(orphanTrack.groupId().isEmpty());
+
+		// In-memory collision guard: createTrackGroup() must skip IDs held by tracks.
+		DummyContainer collisionTc;
+		DummyTrack held(&collisionTc, QStringLiteral("Held"));
+		held.setGroupId(QStringLiteral("group-1"));
+		const QString freshId = collisionTc.createTrackGroup(QStringLiteral("Fresh"));
+		QVERIFY(freshId != QStringLiteral("group-1"));
+		QVERIFY(!collisionTc.isTrackInGroup(&held, freshId));
+	}
+
+	void collapseToggleDoesNotCreateUndoCheckpoint()
+	{
+		DummyContainer tc;
+		const QString gid = tc.createTrackGroup(QStringLiteral("Synth"));
+		QVERIFY(!gid.isEmpty());
+
+		ProjectJournal* journal = Engine::projectJournal();
+		QVERIFY(journal != nullptr);
+		journal->clearJournal();
+		QVERIFY(!journal->canUndo());
+
+		QVERIFY(tc.setTrackGroupCollapsed(gid, true));
+		QVERIFY(tc.findTrackGroup(gid)->collapsed);
+		QVERIFY(!journal->canUndo());
+
+		QVERIFY(tc.setTrackGroupCollapsed(gid, false));
+		QVERIFY(!tc.findTrackGroup(gid)->collapsed);
+		QVERIFY(!journal->canUndo());
 	}
 };
 
