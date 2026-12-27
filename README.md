@@ -8,43 +8,51 @@ MXM is a free, open-source music production workstation for composing, recording
 mixing, and sharing your music. An improved and modernized fork of [LMMS](https://lmms.io/),
 it brings familiar creative tools together with modern routing and native surround sound.
 
-## Screenshots
-
-<div align="center">
-  <img src="branding/screenshots/full-dashboard.png" alt="MXM workspace with Song-Editor and Mixer" width="800">
-  <br>
-  <em>The MXM workspace with Song-Editor, surround-capable Mixer, and effects chain.</em>
-</div>
-
-<br>
-
-<div align="center">
-  <img src="branding/screenshots/instrument-window.png" alt="MXM TripleOscillator instrument window" width="260">
-  <br>
-  <em>The redesigned instrument window with integrated spatial panning.</em>
-</div>
-
 ## Make music with MXM
 
 - **Compose and arrange:** Create melodies, beats, patterns, and automation with
   the Piano Roll, Pattern Editor, and Song Editor.
-- **Record audio and MIDI:** Capture performances directly into your project,
+- **Expressive note tools:** Lock notes to scales, quantize with swing, humanize
+  timing, refine articulation, and draw smooth expression ramps.
+- **Record audio and MIDI:** Capture performances directly into your project
   with input monitoring and flexible recording start options.
-- **Mix in native surround:** Work with layouts including 5.1 and 7.1, listen on
-  headphones with HRTF binaural monitoring, and export a binaural stereo master.
-- **Shape your sound:** Use the included synthesizers and effects, or expand your
-  palette with VST2, VST3, LV2, and LADSPA plugins and SoundFont2 instruments.
-- **Route creatively:** Connect mixer channels and plugin inputs and outputs,
-  including sidechains, with automatic plugin delay compensation.
-- **Share your music:** Export stereo or multichannel audio, including WAV and
-  FLAC, and import or export MIDI files.
-- **Version with Remixes:** Automatically keep a self-contained save history
-  for every project, branch creative ideas into Project Remixes with live
-  change tracking, and discard unsaved edits without leaving your active remix.
-- **Work worry-free and collaborate easily:** Continuous background working-state
-  persistence automatically resumes right where you left off across restarts or
-  crashes, and single-file `.mxmp` packages bundle your project, assets, and
-  history for easy sharing.
+- **Mix in native surround:** Work in stereo, 5.1, 7.1, or 7.1.2 overhead
+  layouts with HRTF headphone monitoring and binaural export.
+- **Shape your sound:** Use built-in synths and effects, or expand your palette
+  with VST2, VST3, LV2, LADSPA, and SoundFont2 plugins.
+- **Route creatively:** Connect mixer channels, sends, sidechains, and plugin
+  I/O freely with automatic plugin delay compensation.
+- **Organize big sessions:** Collapse tracks into nested folders, visual groups,
+  and exclusive mute groups without altering mixer routing.
+- **Import Ableton projects:** Bring in Live `.als` sets and `.zip` folders with
+  translated tracks, routing, media, and stock effects or instruments.
+- **Version with Remixes:** Keep automatic save history, branch into Project
+  Remixes with live change counters, and discard edits safely.
+- **Always-on recovery:** Background saving resumes your last working state
+  after restarts or crashes—with no nagging popup prompts.
+- **Share anywhere:** Bundle projects, samples, and history into one `.mxmp`
+  file, or export stereo and surround WAV, FLAC, and MIDI.
+- **Tailored workspace layouts:** Save global and per-project arrangements,
+  resume your last layout, and tile or edge-snap open editors.
+
+## Screenshots
+
+<div align="center">
+<table>
+  <tr>
+    <td align="center" valign="middle">
+      <img src="branding/screenshots/full-dashboard.png" alt="MXM workspace with Song-Editor and Mixer" width="540">
+      <br>
+      <sub><em>Workspace with Song-Editor, surround Mixer, and effects chain</em></sub>
+    </td>
+    <td align="center" valign="middle">
+      <img src="branding/screenshots/instrument-window.png" alt="MXM TripleOscillator instrument window" width="220">
+      <br>
+      <sub><em>Redesigned instrument window with spatial panning</em></sub>
+    </td>
+  </tr>
+</table>
+</div>
 
 ## Installation
 
