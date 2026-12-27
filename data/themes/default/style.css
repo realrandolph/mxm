@@ -158,9 +158,10 @@ QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus, QTextEdi
 }
 
 #trackGroupHeader {
-	background-color: #151b26;
-	border-left: 2px solid #2ee6d6;
-	border-bottom: 1px solid #242e3e;
+	background-color: #192230;
+	border-top: 1px solid #2ee6d6;
+	border-left: 3px solid #2ee6d6;
+	border-bottom: 1px solid #243447;
 }
 
 #trackGroupHeader QPushButton#trackGroupToggle {
@@ -178,7 +179,7 @@ QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus, QTextEdi
 }
 
 #trackGroupHeader QLabel#trackGroupCount {
-	color: #8f9db2;
+	color: #9aa6b8;
 	font-size: 10px;
 }
 
@@ -553,7 +554,7 @@ QPushButton#btn-mute,
 QPushButton#btn-mute-inv,
 QPushButton#btn-mute-inv:checked,
 QPushButton#btn-solo,
-mxm--gui--TrackOperationsWidget QPushButton {
+QPushButton#btn-track-ops {
 	padding: 2px;
 	min-height: 16px;
 	max-height: 16px;
@@ -577,7 +578,7 @@ QPushButton#btn-stepper-right,
 QPushButton#btn-mute,
 QPushButton#btn-mute-inv:checked,
 QPushButton#btn-solo,
-mxm--gui--TrackOperationsWidget QPushButton {
+QPushButton#btn-track-ops {
 	border: 1px solid #283344;
 	border-radius: 3px;
 	background-color: #161c26;
@@ -586,11 +587,11 @@ mxm--gui--TrackOperationsWidget QPushButton {
 QPushButton#btn-stepper-down::menu-indicator,
 QPushButton#btn-stepper-left::menu-indicator,
 QPushButton#btn-stepper-right::menu-indicator,
-mxm--gui--TrackOperationsWidget QPushButton::menu-indicator {
+QPushButton#btn-track-ops::menu-indicator {
 	image: none;
 }
 
-mxm--gui--TrackOperationsWidget QPushButton {
+QPushButton#btn-track-ops {
 	image: url("resources:gear.svg");
 }
 
@@ -620,7 +621,7 @@ QPushButton#btn-stepper-left:hover,
 QPushButton#btn-stepper-right:hover,
 QPushButton#btn-mute:hover,
 QPushButton#btn-solo:hover,
-mxm--gui--TrackOperationsWidget QPushButton:hover {
+QPushButton#btn-track-ops:hover {
 	background-color: #242f42;
 	border-color: #415575;
 }
@@ -628,7 +629,7 @@ mxm--gui--TrackOperationsWidget QPushButton:hover {
 QPushButton#btn-stepper-down:pressed,
 QPushButton#btn-stepper-left:pressed,
 QPushButton#btn-stepper-right:pressed,
-mxm--gui--TrackOperationsWidget QPushButton:pressed {
+QPushButton#btn-track-ops:pressed {
 	background-color: #10151f;
 	border-color: #2ee6d6;
 }

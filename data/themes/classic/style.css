@@ -379,7 +379,7 @@ QPushButton#btn-mute,
 QPushButton#btn-mute-inv,
 QPushButton#btn-mute-inv:checked,
 QPushButton#btn-solo,
-mxm--gui--TrackOperationsWidget QPushButton {
+QPushButton#btn-track-ops {
 	padding: 2;
 	min-height: 14;
 	max-height: 14;
@@ -404,7 +404,7 @@ QPushButton#btn-stepper-right,
 QPushButton#btn-mute,
 QPushButton#btn-mute-inv:checked,
 QPushButton#btn-solo,
-mxm--gui--TrackOperationsWidget QPushButton {
+QPushButton#btn-track-ops {
 	border: 1 solid #12161d;
 	border-top: 1 solid #191d24;
 	border-bottom: 1 solid #0c1016;
@@ -415,11 +415,11 @@ mxm--gui--TrackOperationsWidget QPushButton {
 QPushButton#btn-stepper-down::menu-indicator,
 QPushButton#btn-stepper-left::menu-indicator,
 QPushButton#btn-stepper-right::menu-indicator,
-mxm--gui--TrackOperationsWidget QPushButton::menu-indicator {
+QPushButton#btn-track-ops::menu-indicator {
 	image: none;
 }
 
-mxm--gui--TrackOperationsWidget QPushButton {
+QPushButton#btn-track-ops {
 	image: url("resources:gear.svg");
 }
 
@@ -449,14 +449,14 @@ QPushButton#btn-stepper-left:hover,
 QPushButton#btn-stepper-right:hover,
 QPushButton#btn-mute:hover,
 QPushButton#btn-solo:hover,
-mxm--gui--TrackOperationsWidget QPushButton:hover {
+QPushButton#btn-track-ops:hover {
 	background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 rgba(255, 255, 255, 25%), stop:0.1 rgba(255, 255, 255, 7%), stop:0.9 transparent, stop:1 rgba(0, 0, 0, 35%));
 }
 
 QPushButton#btn-stepper-down:pressed,
 QPushButton#btn-stepper-left:pressed,
 QPushButton#btn-stepper-right:pressed,
-mxm--gui--TrackOperationsWidget QPushButton:pressed {
+QPushButton#btn-track-ops:pressed {
 	background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 rgba(0, 0, 0, 25%), stop:0.1 transparent, stop:0.8 rgba(0, 0, 0, 15%), stop:1 rgba(0, 0, 0, 35%));
 }
 

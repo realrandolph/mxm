@@ -29,7 +29,9 @@
 #include "KeyboardShortcuts.h"
 #include "StringPairDrag.h"
 #include "Track.h"
+#include "TrackContainer.h"
 #include "TrackView.h"
+#include "UiTheme.h"
 
 #include <QPainter>
 #include <QPixmap>
@@ -122,6 +124,27 @@ void TrackGrip::paintEvent(QPaintEvent*)
 	// Paint the pixmap
 	auto r = rect().marginsRemoved(QMargins(c_margin, c_margin, c_margin, c_margin));
 	p.drawTiledPixmap(r, m_isGrabbed ? *s_grabbedPixmap : *s_releasedPixmap);
+
+	// Draw continuous vertical group rail(s) along the left edge so membership
+	// inside a Track Group is unmistakable without shifting timeline alignment.
+	if (Track* track = m_trackView->getTrack())
+	{
+		if (TrackContainer* tc = track->trackContainer())
+		{
+			if (!track->groupId().isEmpty() && tc->findTrackGroup(track->groupId()))
+			{
+				const int depth = tc->groupDepthById(track->groupId());
+				const QColor outerRail = theme::semanticColor(theme::SemanticState::Selection);
+				p.fillRect(0, 0, 3, height(), outerRail);
+				if (depth >= 1)
+				{
+					QColor innerRail = outerRail;
+					innerRail.setAlpha(180);
+					p.fillRect(5, 0, 2, height(), innerRail);
+				}
+			}
+		}
+	}
 }
 
 } // namespace mxm::gui

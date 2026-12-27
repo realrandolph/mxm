@@ -26,15 +26,19 @@
 
 
 #include <QContextMenuEvent>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QHBoxLayout>
-#include <QInputDialog>
 #include <QLabel>
 #include <QLayout>
+#include <QLineEdit>
 #include <QMenu>
+#include <QPainter>
 #include <QPushButton>
 #include <QScrollBar>
 #include <QSet>
 #include <QSignalBlocker>
+#include <QVBoxLayout>
 #include <QWheelEvent>
 
 #include <functional>
@@ -52,6 +56,9 @@
 #include "ProjectSessionController.h"
 #include "Song.h"
 #include "StringPairDrag.h"
+#include "Track.h"
+#include "TrackGrip.h"
+#include "TrackOperationsWidget.h"
 #include "TrackView.h"
 #include "UiTheme.h"
 #include "GuiApplication.h"
@@ -147,7 +154,8 @@ public:
 
 	void updateFromGroup(const TrackContainer::TrackGroup& group, int depth, int memberCount)
 	{
-		m_layout->setContentsMargins(6 + depth * 14, 0, 8, 0);
+		m_depth = depth;
+		m_layout->setContentsMargins(8 + depth * 12, 0, 8, 0);
 
 		const QString glyph = group.collapsed ? QStringLiteral("▸") : QStringLiteral("▾");
 		m_toggleBtn->setText(QStringLiteral("%1 %2").arg(glyph, group.name));
@@ -156,7 +164,7 @@ public:
 			: TrackContainer::tr("Collapse group \"%1\"").arg(group.name));
 		m_toggleBtn->setAccessibleName(TrackContainer::tr("Toggle group %1").arg(group.name));
 
-		m_countLabel->setText(QString::number(memberCount));
+		m_countLabel->setText(TrackContainer::tr("%n track(s)", "", memberCount));
 		m_countLabel->setToolTip(TrackContainer::tr("%n track(s) in group \"%1\"", "", memberCount).arg(group.name));
 
 		{
@@ -174,9 +182,28 @@ public:
 		m_soloBtn->setAccessibleName(TrackContainer::tr("Solo group %1").arg(group.name));
 
 		setToolTip(TrackContainer::tr("Track Group \"%1\" (organizational only; audio routing unchanged)").arg(group.name));
+		update();
 	}
 
 protected:
+	void paintEvent(QPaintEvent* event) override
+	{
+		QWidget::paintEvent(event);
+		if (m_depth <= 0)
+		{
+			return;
+		}
+		QPainter p(this);
+		const QColor outerRail = theme::semanticColor(theme::SemanticState::Selection);
+		p.fillRect(0, 0, 3, height(), outerRail);
+		if (m_depth >= 1)
+		{
+			QColor innerRail = outerRail;
+			innerRail.setAlpha(180);
+			p.fillRect(5, 0, 2, height(), innerRail);
+		}
+	}
+
 	void contextMenuEvent(QContextMenuEvent* event) override
 	{
 		if (!m_tc) { return; }
@@ -186,24 +213,32 @@ protected:
 		QMenu menu(this);
 		menu.addAction(TrackContainer::tr("Rename Group..."), this, [this, currentName = group->name]()
 		{
-			bool ok = false;
-			const QString name = QInputDialog::getText(
-				this, TrackContainer::tr("Rename Track Group"),
-				TrackContainer::tr("Group name:"), QLineEdit::Normal, currentName, &ok);
-			if (ok && !name.trimmed().isEmpty() && m_tc)
+			const QString name = TrackContainerView::promptGroupName(
+				window(),
+				TrackContainer::tr("Rename Track Group"),
+				TrackContainer::tr("Group name:"),
+				currentName,
+				TrackContainer::tr("Rename"),
+				TrackContainer::tr("Save the new name for this track group"),
+				TrackContainer::tr("Cancel without renaming"));
+			if (!name.isEmpty() && m_tc)
 			{
-				m_tc->setTrackGroupName(m_groupId, name.trimmed());
+				m_tc->setTrackGroupName(m_groupId, name);
 			}
 		});
 		menu.addAction(TrackContainer::tr("New Subgroup..."), this, [this]()
 		{
-			bool ok = false;
-			const QString name = QInputDialog::getText(
-				this, TrackContainer::tr("New Subgroup"),
-				TrackContainer::tr("Subgroup name:"), QLineEdit::Normal, TrackContainer::tr("Subgroup"), &ok);
-			if (ok && !name.trimmed().isEmpty() && m_tc)
+			const QString name = TrackContainerView::promptGroupName(
+				window(),
+				TrackContainer::tr("New Subgroup"),
+				TrackContainer::tr("Subgroup name:"),
+				TrackContainer::tr("Subgroup"),
+				TrackContainer::tr("Create"),
+				TrackContainer::tr("Create the new subgroup inside this group"),
+				TrackContainer::tr("Cancel without creating a subgroup"));
+			if (!name.isEmpty() && m_tc)
 			{
-				m_tc->createTrackGroup(name.trimmed(), m_groupId);
+				m_tc->createTrackGroup(name, m_groupId);
 			}
 		});
 		menu.addSeparator();
@@ -217,12 +252,110 @@ protected:
 private:
 	TrackContainer* m_tc = nullptr;
 	QString m_groupId;
+	int m_depth = 0;
 	QHBoxLayout* m_layout = nullptr;
 	QPushButton* m_toggleBtn = nullptr;
 	QLabel* m_countLabel = nullptr;
 	QPushButton* m_muteBtn = nullptr;
 	QPushButton* m_soloBtn = nullptr;
 };
+
+class TrackGroupFooterWidget : public QWidget
+{
+public:
+	explicit TrackGroupFooterWidget(QWidget* parent = nullptr)
+		: QWidget(parent)
+	{
+		setObjectName(QStringLiteral("trackGroupFooter"));
+		setAttribute(Qt::WA_NoSystemBackground, false);
+		setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+		setFixedHeight(8);
+	}
+
+	void setDepth(int depth)
+	{
+		m_depth = depth;
+		setFixedHeight(depth == 0 ? 8 : 5);
+		update();
+	}
+
+protected:
+	void paintEvent(QPaintEvent*) override
+	{
+		QPainter p(this);
+		const QColor outerRail = theme::semanticColor(theme::SemanticState::Selection);
+		if (m_depth == 0)
+		{
+			// Outer group closing bracket: vertical rail down into full-width bottom rule,
+			// followed by a clean dark gap below to separate from subsequent tracks/groups.
+			p.fillRect(0, 0, 3, 4, outerRail);
+			p.fillRect(0, 3, width(), 1, outerRail);
+		}
+		else
+		{
+			// Nested subgroup closing bracket: keep outer group rail running continuously.
+			p.fillRect(0, 0, 3, height(), outerRail);
+			QColor innerRail = outerRail;
+			innerRail.setAlpha(180);
+			p.fillRect(5, 0, 2, 3, innerRail);
+			p.fillRect(5, 2, width() - 5, 1, innerRail);
+		}
+	}
+
+private:
+	int m_depth = 0;
+};
+
+QString TrackContainerView::promptGroupName(QWidget* parent,
+	const QString& title,
+	const QString& label,
+	const QString& defaultName,
+	const QString& okText,
+	const QString& okTooltip,
+	const QString& cancelTooltip)
+{
+	QDialog dialog(parent ? parent->window() : nullptr);
+	dialog.setWindowTitle(title);
+	dialog.setAccessibleName(title);
+	dialog.setMinimumWidth(320);
+
+	auto* layout = new QVBoxLayout(&dialog);
+	layout->setContentsMargins(theme::SpaceLG, theme::SpaceLG, theme::SpaceLG, theme::SpaceLG);
+	layout->setSpacing(theme::SpaceSM);
+
+	auto* nameLabel = new QLabel(label, &dialog);
+	layout->addWidget(nameLabel);
+
+	auto* nameEdit = new QLineEdit(defaultName, &dialog);
+	nameEdit->setAccessibleName(label);
+	nameEdit->selectAll();
+	layout->addWidget(nameEdit);
+
+	auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+	if (QPushButton* okBtn = buttons->button(QDialogButtonBox::Ok))
+	{
+		okBtn->setText(okText);
+		okBtn->setToolTip(okTooltip);
+		okBtn->setAccessibleName(okText);
+		okBtn->setDefault(true);
+	}
+	if (QPushButton* cancelBtn = buttons->button(QDialogButtonBox::Cancel))
+	{
+		cancelBtn->setText(tr("Cancel"));
+		cancelBtn->setToolTip(cancelTooltip);
+		cancelBtn->setAccessibleName(tr("Cancel"));
+	}
+	QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+	QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+	layout->addWidget(buttons);
+
+	nameEdit->setFocus();
+	if (dialog.exec() != QDialog::Accepted)
+	{
+		return {};
+	}
+	return nameEdit->text().trimmed();
+}
 
 TrackContainerView::TrackContainerView( TrackContainer * _tc ) :
 	QWidget(),
@@ -445,6 +578,24 @@ void TrackContainerView::realignTracks()
 			++it;
 		}
 	}
+	for (auto it = m_groupFooters.begin(); it != m_groupFooters.end(); )
+	{
+		if (!validGroupIds.contains(it.key()))
+		{
+			if (QWidget* w = it.value())
+			{
+				m_scrollLayout->removeWidget(w);
+				w->hide();
+				w->setParent(nullptr);
+				w->deleteLater();
+			}
+			it = m_groupFooters.erase(it);
+		}
+		else
+		{
+			++it;
+		}
+	}
 
 	QVector<QWidget*> desiredOrder;
 	desiredOrder.reserve(m_trackViews.size() + static_cast<qsizetype>(groups.size()));
@@ -462,6 +613,10 @@ void TrackContainerView::realignTracks()
 					: QString());
 			}
 			trackView->update();
+			if (TrackGrip* grip = trackView->getTrackOperationsWidget()->getTrackGrip())
+			{
+				grip->update();
+			}
 			desiredOrder.push_back(trackView);
 		}
 	}
@@ -561,6 +716,10 @@ void TrackContainerView::realignTracks()
 				{
 					updateTrackTooltip(tv);
 					tv->update();
+					if (TrackGrip* grip = tv->getTrackOperationsWidget()->getTrackGrip())
+					{
+						grip->update();
+					}
 				}
 				desiredOrder.push_back(tv);
 			}
@@ -568,6 +727,16 @@ void TrackContainerView::realignTracks()
 			{
 				emitGroup(childId, depth + 1, childrenHidden);
 			}
+
+			auto* footer = static_cast<TrackGroupFooterWidget*>(m_groupFooters.value(gid, nullptr));
+			if (!footer)
+			{
+				footer = new TrackGroupFooterWidget(m_scrollArea->widget());
+				m_groupFooters.insert(gid, footer);
+			}
+			footer->setDepth(depth);
+			footer->setVisible(!childrenHidden);
+			desiredOrder.push_back(footer);
 		};
 
 		for (TrackView* tv : m_trackViews)
@@ -581,6 +750,10 @@ void TrackContainerView::realignTracks()
 				tv->setVisible(true);
 				updateTrackTooltip(tv);
 				tv->update();
+				if (TrackGrip* grip = tv->getTrackOperationsWidget()->getTrackGrip())
+				{
+					grip->update();
+				}
 				desiredOrder.push_back(tv);
 			}
 			else if (!emittedGroups.contains(rootId))

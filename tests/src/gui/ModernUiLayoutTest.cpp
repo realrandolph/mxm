@@ -1161,7 +1161,10 @@ private slots:
 			QVERIFY(!toggleBtn->toolTip().isEmpty());
 		}
 
-		// Collapsing parent group hides child subgroup header row.
+		// Collapsing parent group hides child subgroup header row and footers.
+		const auto footers = view.findChildren<QWidget*>(QStringLiteral("trackGroupFooter"));
+		QCOMPARE(footers.size(), 2);
+
 		tc.setTrackGroupCollapsed(drumsId, true);
 		QCoreApplication::processEvents();
 		int visibleHeaders = 0;
@@ -1170,6 +1173,13 @@ private slots:
 			if (!header->isHidden()) { ++visibleHeaders; }
 		}
 		QCOMPARE(visibleHeaders, 1);
+
+		int visibleFooters = 0;
+		for (QWidget* footer : view.findChildren<QWidget*>(QStringLiteral("trackGroupFooter")))
+		{
+			if (!footer->isHidden()) { ++visibleFooters; }
+		}
+		QCOMPARE(visibleFooters, 0);
 	}
 };
 

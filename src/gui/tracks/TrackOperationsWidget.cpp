@@ -25,8 +25,6 @@
 #include "TrackOperationsWidget.h"
 
 #include <QHBoxLayout>
-#include <QInputDialog>
-#include <QLineEdit>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
@@ -82,6 +80,7 @@ TrackOperationsWidget::TrackOperationsWidget(TrackView* parent)
 	operationsLayout->setSpacing(2);
 
 	m_trackOps = new QPushButton(operationsWidget);
+	m_trackOps->setObjectName(QStringLiteral("btn-track-ops"));
 	m_trackOps->setFocusPolicy( Qt::NoFocus );
 	m_trackOps->setMenu( toMenu );
 	m_trackOps->setToolTip(tr("Actions"));
@@ -269,11 +268,16 @@ void TrackOperationsWidget::updateMenu()
 		const QString currentGroupId = track->groupId();
 		groupMenu->addAction(tr("New Group..."), this, [this, tc, track]()
 		{
-			bool ok = false;
-			const QString name = QInputDialog::getText(
-				this, tr("New Track Group"), tr("Group name:"), QLineEdit::Normal, tr("Group"), &ok);
-			if (!ok || name.trimmed().isEmpty()) { return; }
-			const QString id = tc->createTrackGroup(name.trimmed());
+			const QString name = TrackContainerView::promptGroupName(
+				window(),
+				tr("New Track Group"),
+				tr("Group name:"),
+				tr("Group"),
+				tr("Create"),
+				tr("Create the new track group and add this track to it"),
+				tr("Cancel without creating a group"));
+			if (name.isEmpty()) { return; }
+			const QString id = tc->createTrackGroup(name);
 			track->saveJournallingState(false);
 			track->setGroupId(id);
 			track->restoreJournallingState();
@@ -282,11 +286,16 @@ void TrackOperationsWidget::updateMenu()
 		{
 			groupMenu->addAction(tr("New Subgroup..."), this, [this, tc, track, currentGroupId]()
 			{
-				bool ok = false;
-				const QString name = QInputDialog::getText(
-					this, tr("New Subgroup"), tr("Subgroup name:"), QLineEdit::Normal, tr("Subgroup"), &ok);
-				if (!ok || name.trimmed().isEmpty()) { return; }
-				const QString id = tc->createTrackGroup(name.trimmed(), currentGroupId);
+				const QString name = TrackContainerView::promptGroupName(
+					window(),
+					tr("New Subgroup"),
+					tr("Subgroup name:"),
+					tr("Subgroup"),
+					tr("Create"),
+					tr("Create the new subgroup inside the current group"),
+					tr("Cancel without creating a subgroup"));
+				if (name.isEmpty()) { return; }
+				const QString id = tc->createTrackGroup(name, currentGroupId);
 				track->saveJournallingState(false);
 				track->setGroupId(id);
 				track->restoreJournallingState();

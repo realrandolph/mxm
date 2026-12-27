@@ -152,6 +152,14 @@ public:
 
 	RubberBand *rubberBand() const;
 
+	static QString promptGroupName(QWidget* parent,
+		const QString& title,
+		const QString& label,
+		const QString& defaultName,
+		const QString& okText,
+		const QString& okTooltip,
+		const QString& cancelTooltip);
+
 public slots:
 	void realignTracks();
 	mxm::gui::TrackView * createTrackView( mxm::Track * _t );
@@ -195,6 +203,7 @@ private:
 	scrollArea * m_scrollArea;
 	QVBoxLayout * m_scrollLayout;
 	QHash<QString, QWidget*> m_groupHeaders;
+	QHash<QString, QWidget*> m_groupFooters;
 
 	float m_ppb;
 
