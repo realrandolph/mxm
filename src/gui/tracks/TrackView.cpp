@@ -47,6 +47,7 @@
 #include "Track.h"
 #include "TrackGrip.h"
 #include "TrackContainerView.h"
+#include "UiTheme.h"
 #include "ClipView.h"
 
 
@@ -63,8 +64,9 @@ TrackView::TrackView(Track* track, TrackContainerView* tcv)
 	, m_trackContentWidget(this)
 {
 	setAutoFillBackground( true );
+	setMouseTracking( true );
 	QPalette pal;
-	pal.setColor( backgroundRole(), QColor( 32, 36, 40 ) );
+	pal.setColor( backgroundRole(), theme::chassisBg() );
 	setPalette( pal );
 
 	m_trackSettingsWidget.setAutoFillBackground( true );
@@ -266,7 +268,9 @@ void TrackView::mousePressEvent( QMouseEvent * me )
 	}
 	else if( me->button() == Qt::LeftButton )
 	{
-		if( me->modifiers() & Qt::ShiftModifier )
+		constexpr int resizeEdgePx = 4;
+		const bool onBottomEdge = pos.y() >= height() - resizeEdgePx;
+		if( (me->modifiers() & Qt::ShiftModifier) || onBottomEdge )
 		{
 			m_action = Action::Resize;
 			QCursor::setPos(mapToGlobal(QPoint(pos.x(), height())));
@@ -323,6 +327,18 @@ void TrackView::mouseMoveEvent( QMouseEvent * me )
 	else if( m_action == Action::Resize )
 	{
 		resizeToHeight(pos.y());
+	}
+	else
+	{
+		constexpr int resizeEdgePx = 4;
+		if (pos.x() <= widgetTotal && pos.y() >= height() - resizeEdgePx)
+		{
+			setCursor(Qt::SizeVerCursor);
+		}
+		else
+		{
+			unsetCursor();
+		}
 	}
 
 	if( height() < DEFAULT_TRACK_HEIGHT )

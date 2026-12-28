@@ -55,8 +55,8 @@ TrackOperationsWidget::TrackOperationsWidget(TrackView* parent)
 	: QWidget(parent)
 	, m_trackView(parent)
 {
-	setToolTip(tr("Press <%1> while clicking on move-grip "
-				"to begin a new drag'n'drop action." ).arg(UI_CTRL_KEY) );
+	setToolTip(tr("Drag the grip to reorder tracks. Hold <%1> and drag to duplicate.")
+				.arg(UI_CTRL_KEY));
 
 	auto toMenu = new QMenu(this);
 	connect( toMenu, SIGNAL(aboutToShow()), this, SLOT(updateMenu()));
@@ -81,7 +81,7 @@ TrackOperationsWidget::TrackOperationsWidget(TrackView* parent)
 
 	m_trackOps = new QPushButton(operationsWidget);
 	m_trackOps->setObjectName(QStringLiteral("btn-track-ops"));
-	m_trackOps->setFocusPolicy( Qt::NoFocus );
+	m_trackOps->setFocusPolicy( Qt::StrongFocus );
 	m_trackOps->setMenu( toMenu );
 	m_trackOps->setToolTip(tr("Actions"));
 	m_trackOps->setAccessibleName(tr("Track actions"));

@@ -25,25 +25,102 @@
 #include "PatternEditor.h"
 
 #include <QAction>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QPushButton>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 #include "ClipView.h"
 #include "ComboBox.h"
 #include "DataFile.h"
 #include "embed.h"
+#include "GuiApplication.h"
 #include "MainWindow.h"
 #include "PatternStore.h"
 #include "PatternTrack.h"
+#include "SideBar.h"
 #include "Song.h"
 #include "StringPairDrag.h"
 #include "TimeLineWidget.h"
 #include "TrackView.h"
+#include "UiTheme.h"
 
 #include "MidiClip.h"
 
 
 namespace mxm::gui
 {
+
+namespace
+{
+
+void openSideBarTab(MainWindow* mainWindow, const QString& tabLabel)
+{
+	if (!mainWindow) { return; }
+	auto* sideBar = mainWindow->findChild<SideBar*>();
+	if (!sideBar) { return; }
+	const auto buttons = sideBar->findChildren<QToolButton*>(QString(), Qt::FindDirectChildrenOnly);
+	for (QToolButton* btn : buttons)
+	{
+		if (btn && (btn->accessibleName() == tabLabel || btn->text() == tabLabel))
+		{
+			if (!btn->isChecked())
+			{
+				btn->click();
+			}
+			return;
+		}
+	}
+}
+
+QPushButton* makeInlineAddButton(const QString& text, const QString& tooltip, const QString& accessibleName, QWidget* parent)
+{
+	auto* btn = new QPushButton(text, parent);
+	btn->setCursor(Qt::PointingHandCursor);
+	btn->setFixedHeight(theme::ControlHeightCompact);
+	btn->setToolTip(tooltip);
+	btn->setAccessibleName(accessibleName);
+	btn->setStyleSheet(QStringLiteral(
+		"QPushButton { background: %1; color: %2; border: 1px solid %3; border-radius: 3px;"
+		" padding: 0 8px; font-size: 11px; }"
+		"QPushButton:hover { background: %4; border-color: %5; color: %6; }"
+		"QPushButton:focus { border-color: %7; }")
+		.arg(theme::surfaceBg().name(),
+			theme::textSecondary().name(),
+			theme::hairline().name(),
+			theme::hoverBg().name(),
+			theme::neonCyan().name(),
+			theme::textPrimary().name(),
+			theme::semanticColor(theme::SemanticState::Focus).name()));
+	return btn;
+}
+
+QPushButton* makeEmptyStateButton(const QString& text, const QString& tooltip, bool primary, QWidget* parent)
+{
+	auto* btn = new QPushButton(text, parent);
+	btn->setCursor(Qt::PointingHandCursor);
+	btn->setFixedHeight(30);
+	btn->setToolTip(tooltip);
+	btn->setAccessibleName(text);
+	const QColor border = primary ? theme::neonCyan() : theme::hairlineBright();
+	const QColor bg = primary ? theme::withAlpha(theme::neonCyan(), 36) : theme::surfaceBg();
+	btn->setStyleSheet(QStringLiteral(
+		"QPushButton { background: %1; color: %2; border: 1px solid %3; border-radius: 4px;"
+		" padding: 0 14px; font-size: 12px; font-weight: %4; }"
+		"QPushButton:hover { background: %5; border-color: %6; }"
+		"QPushButton:focus { border-color: %7; }")
+		.arg(bg.name(QColor::HexArgb),
+			theme::textPrimary().name(),
+			border.name(),
+			primary ? QStringLiteral("600") : QStringLiteral("500"),
+			theme::hoverBg().name(),
+			theme::neonCyan().name(),
+			theme::semanticColor(theme::SemanticState::Focus).name()));
+	return btn;
+}
+
+} // namespace
 
 
 PatternEditor::PatternEditor(PatternStore* ps) :
@@ -65,6 +142,90 @@ PatternEditor::PatternEditor(PatternStore* ps) :
 
 	connect(m_ps, &PatternStore::trackUpdated,
 		this, &PatternEditor::updateMaxSteps);
+
+	// Actionable empty state and compact single-row inline add-track bar inside scroll content
+	if (QWidget* scrollContent = contentWidget()->widget())
+	{
+		MainWindow* mainWindow = getGUI() ? getGUI()->mainWindow() : nullptr;
+
+		auto* emptyState = new QWidget(scrollContent);
+		emptyState->setObjectName(QStringLiteral("trackContainerEmptyState"));
+		auto* emptyLayout = new QVBoxLayout(emptyState);
+		emptyLayout->setContentsMargins(24, 30, 24, 30);
+		emptyLayout->setSpacing(theme::SpaceMD);
+		emptyLayout->setAlignment(Qt::AlignCenter);
+
+		auto* title = new QLabel(tr("No tracks in this pattern yet"), emptyState);
+		title->setAlignment(Qt::AlignCenter);
+		QFont titleFont = title->font();
+		titleFont.setPointSize(theme::FontSizeTitle);
+		titleFont.setWeight(QFont::DemiBold);
+		title->setFont(titleFont);
+		title->setStyleSheet(QStringLiteral("color: %1;").arg(theme::textPrimary().name()));
+		emptyLayout->addWidget(title);
+
+		auto* subtitle = new QLabel(tr("Add an instrument, sample, or pattern track to start sequencing steps."), emptyState);
+		subtitle->setAlignment(Qt::AlignCenter);
+		subtitle->setWordWrap(true);
+		subtitle->setStyleSheet(QStringLiteral("color: %1;").arg(theme::textSecondary().name()));
+		emptyLayout->addWidget(subtitle);
+
+		auto* btnRow = new QHBoxLayout();
+		btnRow->setSpacing(theme::SpaceSM);
+		btnRow->setAlignment(Qt::AlignCenter);
+
+		auto* addInstrumentEmpty = makeEmptyStateButton(tr("Add Instrument"),
+			tr("Open the Instrument Plugins browser tab to add a synth or drum instrument"), true, emptyState);
+		connect(addInstrumentEmpty, &QPushButton::clicked, this, [mainWindow]() {
+			openSideBarTab(mainWindow, tr("Instrument Plugins"));
+		});
+		btnRow->addWidget(addInstrumentEmpty);
+
+		auto* addSampleEmpty = makeEmptyStateButton(tr("Add Sample"),
+			tr("Add an audio sample track to the pattern editor"), false, emptyState);
+		connect(addSampleEmpty, &QPushButton::clicked, this, &PatternEditor::addSampleTrack);
+		btnRow->addWidget(addSampleEmpty);
+
+		auto* addPatternEmpty = makeEmptyStateButton(tr("Add Pattern"),
+			tr("Create a new pattern track in the song"), false, emptyState);
+		connect(addPatternEmpty, &QPushButton::clicked, Engine::getSong(), &Song::addPatternTrack);
+		btnRow->addWidget(addPatternEmpty);
+
+		emptyLayout->addLayout(btnRow);
+
+		auto* inlineAddBar = new QWidget(scrollContent);
+		inlineAddBar->setObjectName(QStringLiteral("trackContainerInlineAddBar"));
+		inlineAddBar->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+		auto* inlineLayout = new QHBoxLayout(inlineAddBar);
+		inlineLayout->setContentsMargins(8, 6, 8, 6);
+		inlineLayout->setSpacing(theme::SpaceSM);
+
+		auto* inlineInstrument = makeInlineAddButton(tr("+ Instrument"),
+			tr("Open the Instrument Plugins browser tab"), tr("Add Instrument track"), inlineAddBar);
+		connect(inlineInstrument, &QPushButton::clicked, this, [mainWindow]() {
+			openSideBarTab(mainWindow, tr("Instrument Plugins"));
+		});
+		inlineLayout->addWidget(inlineInstrument);
+
+		auto* inlineSample = makeInlineAddButton(tr("+ Sample"),
+			tr("Add an audio sample track to all patterns"), tr("Add Sample track"), inlineAddBar);
+		connect(inlineSample, &QPushButton::clicked, this, &PatternEditor::addSampleTrack);
+		inlineLayout->addWidget(inlineSample);
+
+		auto* inlinePattern = makeInlineAddButton(tr("+ Pattern"),
+			tr("Create a new pattern"), tr("Add Pattern"), inlineAddBar);
+		connect(inlinePattern, &QPushButton::clicked, Engine::getSong(), &Song::addPatternTrack);
+		inlineLayout->addWidget(inlinePattern);
+
+		auto* inlineAutomation = makeInlineAddButton(tr("+ Automation"),
+			tr("Add an automation track to all patterns"), tr("Add Automation track"), inlineAddBar);
+		connect(inlineAutomation, &QPushButton::clicked, this, &PatternEditor::addAutomationTrack);
+		inlineLayout->addWidget(inlineAutomation);
+
+		inlineLayout->addStretch(1);
+
+		realignTracks();
+	}
 
 	setFocusPolicy(Qt::StrongFocus);
 	setFocus();
@@ -305,24 +466,43 @@ PatternEditorWindow::PatternEditorWindow(PatternStore* ps) :
 	// Pattern selector
 	DropToolBar* patternSelectionToolBar = addDropToolBarToTop(tr("Pattern selector"));
 
-	m_patternComboBox = new ComboBox(m_toolBar);
+	auto* patternSelectorWidget = new QWidget(m_toolBar);
+	auto* patternSelectorLayout = new QVBoxLayout(patternSelectorWidget);
+	patternSelectorLayout->setContentsMargins(2, 0, 2, 0);
+	patternSelectorLayout->setSpacing(1);
+
+	auto* patternMicroLabel = new QLabel(tr("PATTERN"), patternSelectorWidget);
+	patternMicroLabel->setFont(theme::microLegendFont(patternMicroLabel->font(), theme::FontSizeMicro, true));
+	patternMicroLabel->setStyleSheet(QStringLiteral("color: %1;").arg(theme::textSecondary().name()));
+	patternSelectorLayout->addWidget(patternMicroLabel);
+
+	m_patternComboBox = new ComboBox(patternSelectorWidget);
 	m_patternComboBox->setFixedSize(200, ComboBox::DEFAULT_HEIGHT);
 	m_patternComboBox->setModel(&ps->m_patternComboBoxModel);
+	m_patternComboBox->setToolTip(tr("Select the active pattern to edit (+/- keys to cycle)"));
+	m_patternComboBox->setAccessibleName(tr("Active pattern selector"));
+	patternSelectorLayout->addWidget(m_patternComboBox);
 
-	patternSelectionToolBar->addWidget(m_patternComboBox);
+	patternSelectionToolBar->addWidget(patternSelectorWidget);
 
 
 	// Track actions
 	DropToolBar *trackAndStepActionsToolBar = addDropToolBarToTop(tr("Track and step actions"));
 
+	auto* addInstrumentAction = new QAction(embed::getIconPixmap("instrument_track"), tr("+ Instrument"), this);
+	addInstrumentAction->setToolTip(tr("Open the Instrument Plugins browser tab to add an instrument track"));
+	connect(addInstrumentAction, &QAction::triggered, this, []() {
+		openSideBarTab(getGUI() ? getGUI()->mainWindow() : nullptr, tr("Instrument Plugins"));
+	});
+	trackAndStepActionsToolBar->addAction(addInstrumentAction);
 
 	trackAndStepActionsToolBar->addAction(embed::getIconPixmap("add_pattern_track"), tr("New pattern"),
 						Engine::getSong(), SLOT(addPatternTrack()));
 	trackAndStepActionsToolBar->addAction(embed::getIconPixmap("clone_pattern_track_clip"), tr("Clone pattern"),
 						m_editor, SLOT(cloneClip()));
-	trackAndStepActionsToolBar->addAction(embed::getIconPixmap("add_sample_track"),	tr("Add sample-track"),
+	trackAndStepActionsToolBar->addAction(embed::getIconPixmap("add_sample_track"),	tr("Add sample track"),
 						m_editor, SLOT(addSampleTrack()));
-	trackAndStepActionsToolBar->addAction(embed::getIconPixmap("add_automation"), tr("Add automation-track"),
+	trackAndStepActionsToolBar->addAction(embed::getIconPixmap("add_automation"), tr("Add automation track"),
 						m_editor, SLOT(addAutomationTrack()));
 
 	auto stretch = new QWidget(m_toolBar);
@@ -330,13 +510,33 @@ PatternEditorWindow::PatternEditorWindow(PatternStore* ps) :
 	trackAndStepActionsToolBar->addWidget(stretch);
 
 
-	// Step actions
-	trackAndStepActionsToolBar->addAction(embed::getIconPixmap("step_btn_remove"), tr("Remove steps"),
-						m_editor, SLOT(removeSteps()));
-	trackAndStepActionsToolBar->addAction(embed::getIconPixmap("step_btn_add"), tr("Add steps"),
-						m_editor, SLOT(addSteps()));
-	trackAndStepActionsToolBar->addAction( embed::getIconPixmap("step_btn_duplicate"), tr("Clone Steps"),
-						m_editor, SLOT(cloneSteps()));
+	// Step actions (apply to all instrument tracks in the active pattern)
+	QAction* removeStepsAction = trackAndStepActionsToolBar->addAction(
+		embed::getIconPixmap("step_btn_remove"), tr("Remove steps"),
+		m_editor, SLOT(removeSteps()));
+	removeStepsAction->setToolTip(tr("Remove steps from all tracks in the active pattern"));
+	if (auto* btn = trackAndStepActionsToolBar->widgetForAction(removeStepsAction))
+	{
+		btn->setAccessibleName(tr("Remove steps from all tracks in pattern"));
+	}
+
+	QAction* addStepsAction = trackAndStepActionsToolBar->addAction(
+		embed::getIconPixmap("step_btn_add"), tr("Add steps"),
+		m_editor, SLOT(addSteps()));
+	addStepsAction->setToolTip(tr("Add steps to all tracks in the active pattern"));
+	if (auto* btn = trackAndStepActionsToolBar->widgetForAction(addStepsAction))
+	{
+		btn->setAccessibleName(tr("Add steps to all tracks in pattern"));
+	}
+
+	QAction* cloneStepsAction = trackAndStepActionsToolBar->addAction(
+		embed::getIconPixmap("step_btn_duplicate"), tr("Clone steps"),
+		m_editor, SLOT(cloneSteps()));
+	cloneStepsAction->setToolTip(tr("Clone and double steps on all tracks in the active pattern"));
+	if (auto* btn = trackAndStepActionsToolBar->widgetForAction(cloneStepsAction))
+	{
+		btn->setAccessibleName(tr("Clone steps on all tracks in pattern"));
+	}
 
 	connect(&ps->m_patternComboBoxModel, SIGNAL(dataChanged()),
 			m_editor, SLOT(updatePosition()));

@@ -56,7 +56,6 @@ namespace mxm::gui
 SubWindow::SubWindow(QWidget* parent, Qt::WindowFlags windowFlags)
 	: QMdiSubWindow{parent, windowFlags}
 	, m_buttonSize{20, 20}
-	, m_titleBarHeight{titleBarHeight()}
 	, m_hasFocus{false}
 	, m_isDetachable{true}
 {
@@ -107,40 +106,26 @@ void SubWindow::paintEvent(QPaintEvent*)
 	QPainter p(this);
 	p.setRenderHint(QPainter::Antialiasing, true);
 
-	const QRect titleRect(0, 0, width(), m_titleBarHeight);
+	const int titleH = titleBarHeight();
+	const QRect titleRect(0, 0, width(), titleH);
 	const bool isActive = (windowState() & Qt::WindowActive) != 0;
+	const QColor focusColor = theme::semanticColor(theme::SemanticState::Focus);
 
 	// Matte obsidian titlebar header
 	p.fillRect(titleRect, isActive ? activeColor() : QBrush(theme::chassisBg()));
 
 	if (isActive)
 	{
-		// Subtle ambient neon wash under top edge
-		QLinearGradient wash(0, 0, 0, m_titleBarHeight);
-		wash.setColorAt(0.0, theme::withAlpha(theme::neonCyan(), 34));
-		wash.setColorAt(0.6, Qt::transparent);
-		p.fillRect(titleRect, wash);
-
-		// Glowing cyber-neon top edge strip (Cyan -> Violet -> Magenta) + downward light spill
-		QLinearGradient edgeGrad(0, 0, width(), 0);
-		edgeGrad.setColorAt(0.0, theme::neonCyan().lighter(120));
-		edgeGrad.setColorAt(0.7, theme::synthViolet().lighter(115));
-		edgeGrad.setColorAt(1.0, theme::neonMagenta().lighter(115));
-		p.fillRect(QRectF(0, 0, width(), 2.0), edgeGrad);
-
-		QLinearGradient spillGrad(0, 2, 0, 12);
-		spillGrad.setColorAt(0.0, theme::withAlpha(theme::neonCyan(), 58));
-		spillGrad.setColorAt(0.5, theme::withAlpha(theme::neonCyan(), 18));
-		spillGrad.setColorAt(1.0, Qt::transparent);
-		p.fillRect(QRectF(1, 2, width() - 2, 10), spillGrad);
+		// Crisp 2px Neo-Machina focus rule along top edge
+		p.fillRect(QRectF(0, 0, width(), 2.0), focusColor);
 	}
 
 	// Bottom separator below titlebar
-	p.setPen(isActive ? theme::withAlpha(theme::neonCyan(), 110) : theme::hairline());
-	p.drawLine(0, m_titleBarHeight - 1, width() - 1, m_titleBarHeight - 1);
+	p.setPen(isActive ? theme::withAlpha(focusColor, 110) : theme::hairline());
+	p.drawLine(0, titleH - 1, width() - 1, titleH - 1);
 
-	// Outer crisp hairline frame with luminous active cyan edge
-	p.setPen(isActive ? theme::withAlpha(theme::neonCyan(), 175) : borderColor());
+	// Outer crisp hairline frame with focus edge when active
+	p.setPen(isActive ? theme::withAlpha(focusColor, 175) : borderColor());
 	p.drawLine(0, height() - 1, width() - 1, height() - 1);
 	p.drawLine(0, isActive ? 2 : 0, 0, height() - 1);
 	p.drawLine(width() - 1, isActive ? 2 : 0, width() - 1, height() - 1);
@@ -153,7 +138,7 @@ void SubWindow::paintEvent(QPaintEvent*)
 	if (widget())
 	{
 		constexpr int iconDim = 16;
-		const int iconY = (m_titleBarHeight - iconDim) / 2;
+		const int iconY = (titleH - iconDim) / 2;
 		const QPixmap winIcon = widget()->windowIcon().pixmap(QSize(iconDim, iconDim));
 		p.drawPixmap(6, iconY, iconDim, iconDim, winIcon);
 	}
@@ -164,24 +149,19 @@ void SubWindow::paintEvent(QPaintEvent*)
 
 void SubWindow::changeEvent( QEvent *event )
 {
-	Qt::WindowStates oldState = Qt::WindowNoState;
-	if (event->type() == QEvent::WindowStateChange)
-	{
-		oldState = static_cast<QWindowStateChangeEvent*>(event)->oldState();
-	}
-
 	QMdiSubWindow::changeEvent( event );
 
-	if( event->type() == QEvent::WindowTitleChange )
+	if (event->type() == QEvent::WindowTitleChange
+		|| event->type() == QEvent::StyleChange
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+		|| event->type() == QEvent::DevicePixelRatioChange
+#endif
+		|| event->type() == QEvent::FontChange)
 	{
 		adjustTitleBar();
-	}
-	else if (event->type() == QEvent::WindowStateChange)
-	{
-		const auto stateMask = Qt::WindowMinimized | Qt::WindowMaximized | Qt::WindowFullScreen;
-		if ((windowState() & stateMask) != (oldState & stateMask))
+		if (event->type() != QEvent::WindowTitleChange)
 		{
-			notifyUserGeometryChanged();
+			update();
 		}
 	}
 }
@@ -210,8 +190,9 @@ void SubWindow::setVisible(bool visible)
 
 void SubWindow::showEvent(QShowEvent* e)
 {
+	QMdiSubWindow::showEvent(e);
 	if (ConfigManager::inst()->value("ui", "detachbehavior", "show") == "detached") { detach(); }
-	if (isDetached())
+	if (isDetached() && widget())
 	{
 		widget()->setWindowState((widget()->windowState() & ~Qt::WindowMinimized) | Qt::WindowActive);
 	}
@@ -223,6 +204,8 @@ void SubWindow::mousePressEvent(QMouseEvent* event)
 	m_resizeSnapRight = false;
 	m_resizeSnapTop = false;
 	m_resizeSnapBottom = false;
+	m_resizeSnapSiblings.clear();
+	m_resizeSnapViewportSize = QSize();
 
 	if (event->button() == Qt::LeftButton && !isDetached() && isNormalWindowState())
 	{
@@ -232,6 +215,18 @@ void SubWindow::mousePressEvent(QMouseEvent* event)
 		m_resizeSnapRight = (p.x() >= width() - margin);
 		m_resizeSnapTop = (p.y() <= margin);
 		m_resizeSnapBottom = (p.y() >= height() - margin);
+
+		const bool anyEdge = m_resizeSnapLeft || m_resizeSnapRight || m_resizeSnapTop || m_resizeSnapBottom;
+		if (anyEdge && mdiArea() && mdiArea()->viewport())
+		{
+			m_resizeSnapViewportSize = mdiArea()->viewport()->size();
+			for (QMdiSubWindow* other : mdiArea()->subWindowList())
+			{
+				if (other == this || !other->isVisible()) { continue; }
+				if (auto* sub = qobject_cast<SubWindow*>(other); sub && sub->isDetached()) { continue; }
+				m_resizeSnapSiblings.append(other->geometry());
+			}
+		}
 	}
 
 	QMdiSubWindow::mousePressEvent(event);
@@ -244,16 +239,8 @@ void SubWindow::mouseMoveEvent(QMouseEvent* event)
 	const bool anyEdge = m_resizeSnapLeft || m_resizeSnapRight || m_resizeSnapTop || m_resizeSnapBottom;
 	if (!m_applyingSnap && anyEdge && !isDetached() && !isMaximized()
 		&& !(event->modifiers() & Qt::AltModifier)
-		&& mdiArea() && mdiArea()->viewport())
+		&& m_resizeSnapViewportSize.isValid())
 	{
-		QVector<QRect> siblings;
-		for (QMdiSubWindow* other : mdiArea()->subWindowList())
-		{
-			if (other == this || !other->isVisible()) { continue; }
-			if (auto* sub = qobject_cast<SubWindow*>(other); sub && sub->isDetached()) { continue; }
-			siblings.append(other->geometry());
-		}
-
 		WorkspaceTiler::ResizeSnapOptions opts;
 		opts.snapThresholdPx = 12;
 		opts.snapLeft = m_resizeSnapLeft;
@@ -264,8 +251,8 @@ void SubWindow::mouseMoveEvent(QMouseEvent* event)
 		const QRect proposed = geometry();
 		const QRect snapped = WorkspaceTiler::snapResizeRect(
 			proposed,
-			mdiArea()->viewport()->size(),
-			siblings,
+			m_resizeSnapViewportSize,
+			m_resizeSnapSiblings,
 			minimumSize(),
 			maximumSize(),
 			opts);
@@ -285,6 +272,8 @@ void SubWindow::mouseReleaseEvent(QMouseEvent* event)
 	m_resizeSnapRight = false;
 	m_resizeSnapTop = false;
 	m_resizeSnapBottom = false;
+	m_resizeSnapSiblings.clear();
+	m_resizeSnapViewportSize = QSize();
 	QMdiSubWindow::mouseReleaseEvent(event);
 }
 
@@ -418,28 +407,18 @@ void SubWindow::updateTitleBar()
 
 void SubWindow::setProgrammaticGeometry(const QRect& rect)
 {
-	m_programmaticGeometry = true;
 	setGeometry(rect);
 	m_trackedNormalGeom = geometry();
-	m_programmaticGeometry = false;
 }
 
 void SubWindow::setProgrammaticWindowState(Qt::WindowStates state)
 {
-	const bool wasProgrammatic = m_programmaticGeometry;
-	m_programmaticGeometry = true;
 	setWindowState(state);
-	m_programmaticGeometry = wasProgrammatic;
 }
 
 bool SubWindow::isNormalWindowState() const
 {
 	return !isMaximized() && !isMinimized() && !isFullScreen();
-}
-
-void SubWindow::notifyUserGeometryChanged()
-{
-	if (!m_programmaticGeometry && isVisible()) { emit userGeometryChanged(); }
 }
 
 void SubWindow::moveEvent(QMoveEvent* event)
@@ -448,7 +427,6 @@ void SubWindow::moveEvent(QMoveEvent* event)
 	if (isNormalWindowState())
 	{
 		m_trackedNormalGeom.moveTopLeft(event->pos());
-		notifyUserGeometryChanged();
 	}
 }
 
@@ -472,10 +450,11 @@ void SubWindow::adjustTitleBar()
 	m_windowTitle->show();
 	m_closeBtn->show();
 
+	const int titleH = titleBarHeight();
 	const int rightSpace = 4;
 	const int buttonGap = 2;
 	const int menuButtonSpace = 28;
-	const int buttonY = std::max(2, (m_titleBarHeight - m_buttonSize.height()) / 2);
+	const int buttonY = std::max(2, (titleH - m_buttonSize.height()) / 2);
 
 	auto buttonPos = QPoint{width() - rightSpace - m_buttonSize.width(), buttonY};
 	const auto buttonStep = QPoint{m_buttonSize.width() + buttonGap, 0};
@@ -522,7 +501,7 @@ void SubWindow::adjustTitleBar()
 	{
 		const int availTitleW = std::max(24, width() - menuButtonSpace - buttonBarWidth - 8);
 		m_windowTitle->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-		m_windowTitle->setFixedSize(isMinimized() ? 120 : availTitleW, m_titleBarHeight - 2);
+		m_windowTitle->setFixedSize(isMinimized() ? 120 : availTitleW, titleH - 2);
 		m_windowTitle->move(menuButtonSpace, 1);
 
 		elideText(m_windowTitle, widget()->windowTitle());
@@ -561,7 +540,6 @@ void SubWindow::resizeEvent( QResizeEvent * event )
 	if (isNormalWindowState())
 	{
 		m_trackedNormalGeom.setSize(event->size());
-		notifyUserGeometryChanged();
 	}
 }
 

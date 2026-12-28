@@ -33,6 +33,8 @@
 #include "TrackView.h"
 #include "UiTheme.h"
 
+#include <algorithm>
+
 #include <QPainter>
 #include <QPixmap>
 #include <QMouseEvent>
@@ -133,14 +135,17 @@ void TrackGrip::paintEvent(QPaintEvent*)
 		{
 			if (!track->groupId().isEmpty() && tc->findTrackGroup(track->groupId()))
 			{
-				const int depth = tc->groupDepthById(track->groupId());
-				const QColor outerRail = theme::semanticColor(theme::SemanticState::Selection);
-				p.fillRect(0, 0, 3, height(), outerRail);
-				if (depth >= 1)
+				const int railCount = std::clamp(tc->groupDepthById(track->groupId()) + 1, 1, 3);
+				const QColor baseRail = theme::semanticColor(theme::SemanticState::Selection);
+				constexpr int alphas[3] = {255, 185, 125};
+				for (int i = 0; i < railCount; ++i)
 				{
-					QColor innerRail = outerRail;
-					innerRail.setAlpha(180);
-					p.fillRect(5, 0, 2, height(), innerRail);
+					QColor rail = baseRail;
+					rail.setAlpha(alphas[i]);
+					const int x = (i == 0) ? 0 : 1 + i * 3;
+					const int w = (i == 0) ? 3 : 2;
+					if (x + w > width()) { break; }
+					p.fillRect(x, 0, w, height(), rail);
 				}
 			}
 		}

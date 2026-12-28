@@ -25,7 +25,9 @@
 #include "MainWindow.h"
 
 #include <algorithm>
+#include <mutex>
 #include <thread>
+#include <vector>
 
 #include <QAction>
 #include <QApplication>
@@ -34,7 +36,6 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QFile>
-#include <QGraphicsOpacityEffect>
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QKeyEvent>
@@ -47,7 +48,6 @@
 #include <QDomDocument>
 #include <QDomElement>
 #include <QFileInfo>
-#include <QHashFunctions>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMdiArea>
@@ -91,6 +91,7 @@
 #include "ProjectPackageService.h"
 #include "ProjectPortabilityDialog.h"
 #include "ProjectSemanticDiff.h"
+#include "ProjectStoragePaths.h"
 #include "ProjectWorkingState.h"
 #include "WorkspaceLayoutController.h"
 #include "PluginBrowser.h"
@@ -221,6 +222,162 @@ namespace gui
 namespace
 {
 
+struct TrackedImportThread
+{
+	std::thread thread;
+	std::shared_ptr<std::atomic<bool>> done;
+};
+
+struct ImportThreadRegistry
+{
+	std::mutex mutex;
+	std::vector<TrackedImportThread> threads;
+};
+
+ImportThreadRegistry& importThreadRegistry()
+{
+	static ImportThreadRegistry registry;
+	return registry;
+}
+
+void reapFinishedImportThreads()
+{
+	std::vector<std::thread> toJoin;
+	{
+		auto& reg = importThreadRegistry();
+		std::lock_guard<std::mutex> lock(reg.mutex);
+		auto it = reg.threads.begin();
+		while (it != reg.threads.end())
+		{
+			if (it->done && it->done->load(std::memory_order_acquire))
+			{
+				if (it->thread.joinable())
+				{
+					toJoin.push_back(std::move(it->thread));
+				}
+				it = reg.threads.erase(it);
+			}
+			else
+			{
+				++it;
+			}
+		}
+	}
+	for (auto& t : toJoin)
+	{
+		if (t.joinable()) { t.join(); }
+	}
+}
+
+void joinAllImportThreads()
+{
+	std::vector<std::thread> toJoin;
+	{
+		auto& reg = importThreadRegistry();
+		std::lock_guard<std::mutex> lock(reg.mutex);
+		for (auto& entry : reg.threads)
+		{
+			if (entry.thread.joinable())
+			{
+				toJoin.push_back(std::move(entry.thread));
+			}
+		}
+		reg.threads.clear();
+	}
+	for (auto& t : toJoin)
+	{
+		if (t.joinable()) { t.join(); }
+	}
+}
+
+enum class MetronomeVisualState
+{
+	Off = 0,
+	Armed = 1,
+	PulseBeat = 2,
+	PulseDownbeat = 3
+};
+
+void updateMetronomeButtonVisual(ToolButton* button)
+{
+	if (!button) { return; }
+	Song* song = Engine::getSong();
+	const bool active = song && song->metronome().active();
+	if (button->isChecked() != active)
+	{
+		button->setChecked(active);
+	}
+
+	MetronomeVisualState state = MetronomeVisualState::Off;
+	if (active)
+	{
+		state = MetronomeVisualState::Armed;
+		if (song->isPlaying())
+		{
+			const int beatsPerBar = std::max(1, song->getTimeSigModel().getNumerator());
+			const int ticksPerBeat = std::max(1, song->ticksPerBar() / beatsPerBar);
+			const int tickInBeat = song->getTicks();
+			const int pulseWindow = std::max(1, ticksPerBeat / 4);
+			if (tickInBeat >= 0 && tickInBeat < pulseWindow)
+			{
+				state = (song->getBeat() == 0)
+					? MetronomeVisualState::PulseDownbeat
+					: MetronomeVisualState::PulseBeat;
+			}
+		}
+	}
+
+	const int stateVal = static_cast<int>(state);
+	if (button->property("metronomeVisualState").isValid()
+		&& button->property("metronomeVisualState").toInt() == stateVal)
+	{
+		return;
+	}
+	button->setProperty("metronomeVisualState", stateVal);
+
+	QColor border = theme::hairline();
+	QColor bg = theme::recessedBg();
+	switch (state)
+	{
+	case MetronomeVisualState::Off:
+		border = theme::hairline();
+		bg = theme::recessedBg();
+		break;
+	case MetronomeVisualState::Armed:
+		border = theme::semanticColor(theme::SemanticState::Selection);
+		bg = theme::withAlpha(theme::semanticColor(theme::SemanticState::Selection), 28);
+		break;
+	case MetronomeVisualState::PulseBeat:
+		border = theme::semanticColor(theme::SemanticState::Active);
+		bg = theme::withAlpha(theme::semanticColor(theme::SemanticState::Active), 64);
+		break;
+	case MetronomeVisualState::PulseDownbeat:
+		border = theme::semanticColor(theme::SemanticState::Warning);
+		bg = theme::withAlpha(theme::semanticColor(theme::SemanticState::Warning), 84);
+		break;
+	}
+
+	button->setStyleSheet(QStringLiteral(
+		"QToolButton#metronomeToggleButton {"
+		"  background: %1;"
+		"  border: 1px solid %2;"
+		"  border-radius: 3px;"
+		"  padding: 4px;"
+		"}"
+		"QToolButton#metronomeToggleButton:hover {"
+		"  background: %3;"
+		"  border-color: %4;"
+		"}"
+		"QToolButton#metronomeToggleButton:focus {"
+		"  border-color: %5;"
+		"}")
+		.arg(theme::cssColor(bg),
+			theme::cssColor(border),
+			theme::cssColor(theme::surfaceBg()),
+			theme::cssColor(theme::hairlineBright()),
+			theme::cssColor(theme::semanticColor(theme::SemanticState::Focus))));
+}
+
 SubWindow* subWindowFor(QWidget* w)
 {
 	if (auto* win = qobject_cast<SubWindow*>(w)) { return win; }
@@ -256,10 +413,10 @@ constexpr WindowTool kWindowTools[] = {
 	{"mixer", "mixer", QT_TRANSLATE_NOOP("mxm::gui::MainWindow", "Mixer"),
 		QT_TRANSLATE_NOOP("mxm::gui::MainWindow", "Mixer"),
 		"1toggleMixerWin()", Qt::Key_5, 5},
-	{"controller", "controller", QT_TRANSLATE_NOOP("mxm::gui::MainWindow", "Show/hide controller rack"),
+	{"controller", "controller", QT_TRANSLATE_NOOP("mxm::gui::MainWindow", "Controller Rack"),
 		QT_TRANSLATE_NOOP("mxm::gui::MainWindow", "Controller Rack"),
 		"1toggleControllerRack()", Qt::Key_6, 6},
-	{"project_notes", "project_notes", QT_TRANSLATE_NOOP("mxm::gui::MainWindow", "Show/hide project notes"),
+	{"project_notes", "project_notes", QT_TRANSLATE_NOOP("mxm::gui::MainWindow", "Project Notes"),
 		QT_TRANSLATE_NOOP("mxm::gui::MainWindow", "Project Notes"),
 		"1toggleProjectNotesWin()", Qt::Key_7, 7},
 };
@@ -351,11 +508,6 @@ MainWindow::MainWindow() :
 			}
 			if (!dirty.fullSnapshotRequired && !dirty.entityKeys.isEmpty() && hasEntities)
 			{
-#if QT_VERSION < QT_VERSION_CHECK(6, 6, 0)
-				qSetGlobalQHashSeed(0);
-#else
-				QHashSeed::setDeterministicGlobalSeed();
-#endif
 				std::vector<WorkingEntityUpdate> updates;
 				updates.reserve(static_cast<std::size_t>(dirty.entityKeys.size()));
 				bool allCaptured = true;
@@ -372,11 +524,6 @@ MainWindow::MainWindow() :
 						updates.push_back(std::move(upd));
 					}
 				}
-#if QT_VERSION < QT_VERSION_CHECK(6, 6, 0)
-				qSetGlobalQHashSeed(-1);
-#else
-				QHashSeed::resetRandomGlobalSeed();
-#endif
 				if (allCaptured && !updates.empty())
 				{
 					capture.isIncremental = true;
@@ -397,8 +544,17 @@ MainWindow::MainWindow() :
 		});
 	connect(m_sessionController, &ProjectSessionController::metadataChanged, this,
 		[this](const ProjectSessionMetadata& meta) {
+			const bool changed = (m_cachedHasHistory != meta.hasHistory)
+				|| (m_cachedActiveRemix != (meta.activeRemix.isEmpty() ? tr("Main") : meta.activeRemix))
+				|| (m_cachedRemixNames != (meta.remixNames.isEmpty()
+					? QStringList{ meta.activeRemix.isEmpty() ? tr("Main") : meta.activeRemix }
+					: meta.remixNames))
+				|| (m_cachedVersionNumber != (meta.hasHistory ? std::max(1, meta.currentVersionNumber) : 0));
 			applySessionMetadata(meta);
-			refreshProjectContextToolbar();
+			if (changed)
+			{
+				refreshProjectContextToolbar();
+			}
 		});
 	connect(m_sessionController, &ProjectSessionController::netChangesReady, this,
 		[this](quint64 gen, const NetChangeSummary&) {
@@ -579,6 +735,9 @@ MainWindow::MainWindow() :
 	connect(Engine::getSong(), &Song::recordingStateChanged, this, &MainWindow::updateRecordingStatus);
 	connect(this, &MainWindow::periodicUpdate, this, &MainWindow::updateRecordingStatus);
 	connect(this, &MainWindow::periodicUpdate, this, &MainWindow::updateWindowToolButtons);
+	connect(this, &MainWindow::periodicUpdate, this, [this] {
+		updateMetronomeButtonVisual(m_metronomeToggle);
+	});
 
 	m_stopRecordingAction = new QAction(tr("Stop recording"), this);
 	m_stopRecordingAction->setObjectName(QStringLiteral("stopRecordingAction"));
@@ -613,6 +772,7 @@ MainWindow::~MainWindow()
 		m_activeImportCancelFlag->store(true, std::memory_order_relaxed);
 		m_activeImportCancelFlag.reset();
 	}
+	joinAllImportThreads();
 	finishLoadProgressUi();
 	for( PluginView *view : m_tools )
 	{
@@ -758,30 +918,62 @@ void MainWindow::finalize()
 	project_open_recent->setPopupMode(ToolButton::InstantPopup);
 	auto project_save = makeTool("project_save", tr("Save current project"), SLOT(saveProject()));
 	auto project_export = makeTool("project_export", tr("Export current project"), SLOT(onExportProject()));
-	m_metronomeToggle = makeTool("metronome", tr("Metronome"), SLOT(onToggleMetronome()));
+	m_metronomeToggle = makeTool("metronome", tr("Metronome (Click Track)"), SLOT(onToggleMetronome()));
+	m_metronomeToggle->setObjectName(QStringLiteral("metronomeToggleButton"));
+	m_metronomeToggle->setAccessibleName(tr("Metronome"));
 	m_metronomeToggle->setCheckable(true);
-	m_metronomeToggle->setChecked(Engine::getSong()->metronome().active());
+	m_metronomeToggle->setFixedSize(32, 32);
+	updateMetronomeButtonVisual(m_metronomeToggle);
 
 	m_toolBarLayout->setColumnMinimumWidth(0, 5);
 	int toolbarCol = 1;
 	for (ToolButton* button : {project_new, project_new_from_template, project_open,
-			project_open_recent, project_save, project_export, m_metronomeToggle})
+			project_open_recent, project_save, project_export})
 	{
 		m_toolBarLayout->addWidget(button, 0, toolbarCol++);
 	}
 
 	// window-toolbar
+	const QString windowButtonStyle = QStringLiteral(
+		"QToolButton {"
+		"  background: transparent;"
+		"  border: 1px solid %1;"
+		"  border-radius: 3px;"
+		"  padding: 2px;"
+		"}"
+		"QToolButton:hover {"
+		"  background: %2;"
+		"  border-color: %3;"
+		"}"
+		"QToolButton:focus {"
+		"  border-color: %4;"
+		"}"
+		"QToolButton:checked {"
+		"  background: %5;"
+		"  border: 1px solid %6;"
+		"}"
+		"QToolButton:hover:checked {"
+		"  background: %7;"
+		"  border-color: %4;"
+		"}")
+		.arg(theme::cssColor(theme::hairline()),
+			theme::cssColor(theme::surfaceBg()),
+			theme::cssColor(theme::hairlineBright()),
+			theme::cssColor(theme::semanticColor(theme::SemanticState::Focus)),
+			theme::cssColor(theme::withAlpha(theme::semanticColor(theme::SemanticState::Selection), 34)),
+			theme::cssColor(theme::semanticColor(theme::SemanticState::Selection)),
+			theme::cssColor(theme::withAlpha(theme::semanticColor(theme::SemanticState::Selection), 54)));
+
 	toolbarCol = 1;
 	std::size_t winBtnIdx = 0;
 	for (const auto& tool : kWindowTools)
 	{
 		const QString label = QCoreApplication::translate(kMainWindowContext, tool.toolbarLabel);
 		auto* button = makeTool(tool.icon, label + QString(" (Ctrl+%1)").arg(toolbarCol), tool.slot);
+		button->setAccessibleName(label);
 		button->setShortcut(keySequence(Qt::CTRL, tool.key));
 		button->setCheckable(true);
-		auto* opacity = new QGraphicsOpacityEffect(button);
-		opacity->setOpacity(0.5);
-		button->setGraphicsEffect(opacity);
+		button->setStyleSheet(windowButtonStyle);
 		if (winBtnIdx < m_windowToolButtons.size())
 		{
 			m_windowToolButtons[winBtnIdx++] = button;
@@ -881,6 +1073,16 @@ int MainWindow::addWidgetToToolBar( QWidget * _w, int _row, int _col )
 	{
 		m_toolBarLayout->addWidget( _w, _row, col );
 	}
+
+	// Place the metronome toggle right beside the transport clock bay (TEMPO | TIME | TIME SIG)
+	// without requiring SongEditor to manage MainWindow's metronome control.
+	if (m_metronomeToggle
+		&& m_toolBarLayout->indexOf(m_metronomeToggle) == -1
+		&& _w && _w->objectName() == QLatin1String("consoleBay"))
+	{
+		m_toolBarLayout->addWidget(m_metronomeToggle, 0, col + 1, 2, 1, Qt::AlignVCenter);
+	}
+
 	return( col );
 }
 
@@ -1291,14 +1493,6 @@ void MainWindow::updateWindowToolButtons()
 		{
 			button->setChecked(isOpen);
 		}
-		if (auto* opacity = qobject_cast<QGraphicsOpacityEffect*>(button->graphicsEffect()))
-		{
-			const qreal targetOpacity = isOpen ? 1.0 : 0.5;
-			if (!qFuzzyCompare(opacity->opacity(), targetOpacity))
-			{
-				opacity->setOpacity(targetOpacity);
-			}
-		}
 	}
 }
 
@@ -1506,6 +1700,7 @@ void MainWindow::updateConfig( QAction * _who )
 void MainWindow::onToggleMetronome()
 {
 	Engine::getSong()->metronome().setActive(m_metronomeToggle->isChecked());
+	updateMetronomeButtonVisual(m_metronomeToggle);
 }
 
 
@@ -1599,11 +1794,6 @@ void MainWindow::closeEvent( QCloseEvent * _ce )
 			&& !dirty.entityKeys.isEmpty()
 			&& ws->activeBranchHasEntities())
 		{
-#if QT_VERSION < QT_VERSION_CHECK(6, 6, 0)
-			qSetGlobalQHashSeed(0);
-#else
-			QHashSeed::setDeterministicGlobalSeed();
-#endif
 			std::vector<WorkingEntityUpdate> updates;
 			updates.reserve(static_cast<std::size_t>(dirty.entityKeys.size()));
 			bool allCaptured = true;
@@ -1620,11 +1810,6 @@ void MainWindow::closeEvent( QCloseEvent * _ce )
 					updates.push_back(std::move(upd));
 				}
 			}
-#if QT_VERSION < QT_VERSION_CHECK(6, 6, 0)
-			qSetGlobalQHashSeed(-1);
-#else
-			QHashSeed::resetRandomGlobalSeed();
-#endif
 			if (allCaptured && !updates.empty())
 			{
 				const quint64 seq = ws->enqueueEntityUpdates(updates);
@@ -2077,7 +2262,9 @@ void MainWindow::handleSaveResult(QString const & filename, bool songSavedSucces
 				}
 			}
 
-			if (!ws->isOpen() || ws->canonicalProjectPath() != info.absoluteFilePath())
+			if (!ws->isOpen()
+				|| ProjectStoragePaths::normalizeProjectPathKey(ws->canonicalProjectPath())
+					!= ProjectStoragePaths::normalizeProjectPathKey(info.absoluteFilePath()))
 			{
 				QString openErr;
 				const QString storePath = ProjectWorkingState::storePathForProject(filename);
@@ -2744,8 +2931,10 @@ void MainWindow::importForeignProject(const QString& adapterId)
 		true);
 	m_loadProgressDelayTimer.start();
 
+	reapFinishedImportThreads();
+	auto doneFlag = std::make_shared<std::atomic<bool>>(false);
 	QPointer<MainWindow> self(this);
-	std::thread([self, adapterId, sourcePath, options, cancelFlag]() mutable {
+	std::thread worker([self, adapterId, sourcePath, options, cancelFlag, doneFlag]() mutable {
 		ProjectLoadCallbacks callbacks;
 		callbacks.isCancelled = [cancelFlag]() {
 			return cancelFlag->load(std::memory_order_relaxed);
@@ -2755,8 +2944,9 @@ void MainWindow::importForeignProject(const QString& adapterId)
 			{
 				return;
 			}
-			QMetaObject::invokeMethod(self.data(), [self, label] {
-				if (self && self->m_activeImportCancelFlag)
+			QMetaObject::invokeMethod(self.data(), [self, cancelFlag, label] {
+				if (self && self->m_activeImportCancelFlag == cancelFlag
+					&& !cancelFlag->load(std::memory_order_relaxed))
 				{
 					self->updateLoadProgressDialog(
 						0, ProjectLifecycleState::Preparing, 0, 0, label, true);
@@ -2768,8 +2958,9 @@ void MainWindow::importForeignProject(const QString& adapterId)
 			{
 				return;
 			}
-			QMetaObject::invokeMethod(self.data(), [self, current, total, label] {
-				if (self && self->m_activeImportCancelFlag)
+			QMetaObject::invokeMethod(self.data(), [self, cancelFlag, current, total, label] {
+				if (self && self->m_activeImportCancelFlag == cancelFlag
+					&& !cancelFlag->load(std::memory_order_relaxed))
 				{
 					self->updateLoadProgressDialog(
 						0, ProjectLifecycleState::Preparing, current, total, label, true);
@@ -2783,6 +2974,7 @@ void MainWindow::importForeignProject(const QString& adapterId)
 		if (!self)
 		{
 			ProjectImportService::cleanupStaging(report.stagingDir);
+			doneFlag->store(true, std::memory_order_release);
 			return;
 		}
 
@@ -2872,7 +3064,14 @@ void MainWindow::importForeignProject(const QString& adapterId)
 				self->m_sessionController->requestOpenForeignImport(report);
 			}
 		}, Qt::QueuedConnection);
-	}).detach();
+
+		doneFlag->store(true, std::memory_order_release);
+	});
+	{
+		auto& reg = importThreadRegistry();
+		std::lock_guard<std::mutex> lock(reg.mutex);
+		reg.threads.push_back(TrackedImportThread{std::move(worker), doneFlag});
+	}
 }
 
 MainWindow::MovableQMdiArea::MovableQMdiArea(QWidget* parent) :

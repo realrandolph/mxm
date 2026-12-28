@@ -56,6 +56,7 @@ ProjectContextToolbarWidget::ProjectContextToolbarWidget(QWidget* parent)
 	rootLayout->setSpacing(2);
 
 	auto* legend = new QLabel(tr("Project Remixes"), this);
+	legend->setObjectName(QStringLiteral("projectRemixLegend"));
 	legend->setFont(theme::microLegendFont(font(), theme::FontSizeMicro, true));
 	legend->setStyleSheet(QStringLiteral("color: %1;").arg(theme::cssColor(theme::textSecondary())));
 	rootLayout->addWidget(legend);
@@ -86,33 +87,6 @@ ProjectContextToolbarWidget::ProjectContextToolbarWidget(QWidget* parent)
 	m_versionButton->setMinimumWidth(52);
 	m_versionButton->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
 	m_versionButton->setAccessibleName(tr("Project Version and History"));
-	m_versionButton->setStyleSheet(QStringLiteral(
-		"QPushButton#projectVersionButton {"
-		"  background: %1;"
-		"  border: 1px solid %2;"
-		"  border-radius: 3px;"
-		"  padding: 0px;"
-		"}"
-		"QPushButton#projectVersionButton:hover {"
-		"  background: %3;"
-		"  border-color: %4;"
-		"}"
-		"QPushButton#projectVersionButton:focus {"
-		"  border-color: %5;"
-		"}"
-		"QPushButton#projectVersionButton:checked {"
-		"  border: 1px solid #4df7e8;"
-		"  background: qradialgradient(cx:0.5, cy:0.5, radius:0.85, fx:0.5, fy:0.5, stop:0 rgba(46, 230, 214, 108), stop:0.65 rgba(46, 230, 214, 48), stop:1 rgba(18, 110, 115, 32));"
-		"}"
-		"QPushButton#projectVersionButton:hover:checked {"
-		"  border: 1px solid #7ffdf4;"
-		"  background: qradialgradient(cx:0.5, cy:0.5, radius:0.85, fx:0.5, fy:0.5, stop:0 rgba(78, 246, 232, 138), stop:0.65 rgba(46, 230, 214, 68), stop:1 rgba(24, 130, 135, 42));"
-		"}")
-		.arg(theme::cssColor(theme::recessedBg()),
-			theme::cssColor(theme::hairline()),
-			theme::cssColor(theme::surfaceBg()),
-			theme::cssColor(theme::hairlineBright()),
-			theme::cssColor(theme::semanticColor(theme::SemanticState::Focus))));
 
 	auto* buttonLayout = new QHBoxLayout(m_versionButton);
 	buttonLayout->setContentsMargins(8, 1, 8, 1);
@@ -175,37 +149,121 @@ void ProjectContextToolbarWidget::updateContext(bool hasProject,
 	int currentVersionNumber,
 	const NetChangeSummary& netChanges)
 {
-	m_hasProject = hasProject;
+	const bool isSaved = hasProject && currentVersionNumber > 0;
+	m_hasProject = isSaved;
 	m_activeRemix = activeRemix.trimmed().isEmpty()
 		? tr("Main")
 		: activeRemix.trimmed();
 
-	m_remixCombo->blockSignals(true);
-	m_remixCombo->clear();
-
-	QStringList entries = remixes;
-	if (entries.isEmpty())
+	if (auto* legend = findChild<QLabel*>(QStringLiteral("projectRemixLegend")))
 	{
-		entries.append(m_activeRemix);
+		legend->setVisible(isSaved);
 	}
-	int activeIndex = 0;
-	for (int i = 0; i < entries.size(); ++i)
+	m_remixCombo->setVisible(isSaved);
+
+	if (isSaved)
 	{
-		const QString& name = entries[i];
-		m_remixCombo->addItem(name, name);
-		m_remixCombo->setItemData(i, false, kIsNewRemixRole);
-		if (name.compare(m_activeRemix, Qt::CaseInsensitive) == 0)
+		QStringList entries = remixes;
+		if (entries.isEmpty())
 		{
-			activeIndex = i;
+			entries.append(m_activeRemix);
+		}
+
+		// Only rebuild the combo box when the remix entries actually changed
+		// so periodic counter updates never flicker or disrupt an open popup.
+		QStringList currentEntries;
+		for (int i = 0; i < m_remixCombo->count(); ++i)
+		{
+			if (m_remixCombo->itemData(i, kIsNewRemixRole).toBool())
+			{
+				continue;
+			}
+			const QString data = m_remixCombo->itemData(i, Qt::UserRole).toString();
+			if (!data.isEmpty())
+			{
+				currentEntries.append(data);
+			}
+		}
+
+		int activeIndex = 0;
+		for (int i = 0; i < entries.size(); ++i)
+		{
+			if (entries[i].compare(m_activeRemix, Qt::CaseInsensitive) == 0)
+			{
+				activeIndex = i;
+				break;
+			}
+		}
+
+		if (currentEntries != entries || m_remixCombo->count() == 0)
+		{
+			const QSignalBlocker blocker(m_remixCombo);
+			m_remixCombo->clear();
+			for (int i = 0; i < entries.size(); ++i)
+			{
+				const QString& name = entries[i];
+				m_remixCombo->addItem(name, name);
+				m_remixCombo->setItemData(i, false, kIsNewRemixRole);
+			}
+			m_remixCombo->insertSeparator(m_remixCombo->count());
+			const int newIdx = m_remixCombo->count();
+			m_remixCombo->addItem(tr("New Remix..."));
+			m_remixCombo->setItemData(newIdx, true, kIsNewRemixRole);
+			m_remixCombo->setCurrentIndex(activeIndex);
+			m_remixCombo->setEnabled(true);
+		}
+		else if (m_remixCombo->currentIndex() != activeIndex)
+		{
+			const QSignalBlocker blocker(m_remixCombo);
+			m_remixCombo->setCurrentIndex(activeIndex);
 		}
 	}
-	m_remixCombo->insertSeparator(m_remixCombo->count());
-	const int newIdx = m_remixCombo->count();
-	m_remixCombo->addItem(tr("New Remix..."));
-	m_remixCombo->setItemData(newIdx, true, kIsNewRemixRole);
-	m_remixCombo->setCurrentIndex(activeIndex);
-	m_remixCombo->setEnabled(true);
-	m_remixCombo->blockSignals(false);
+
+	const int styleMode = isSaved ? 1 : 0;
+	if (!m_versionButton->property("neoStyleMode").isValid()
+		|| m_versionButton->property("neoStyleMode").toInt() != styleMode)
+	{
+		m_versionButton->setProperty("neoStyleMode", styleMode);
+		const QColor sel = theme::semanticColor(theme::SemanticState::Selection);
+		const QColor focus = theme::semanticColor(theme::SemanticState::Focus);
+		const QString radius = isSaved ? QStringLiteral("3px") : QStringLiteral("0px");
+		const QString borderColor = theme::cssColor(isSaved ? theme::hairline() : theme::hairlineBright());
+		m_versionButton->setStyleSheet(QStringLiteral(
+			"QPushButton#projectVersionButton {"
+			"  background: %1;"
+			"  border: 1px solid %2;"
+			"  border-radius: %3;"
+			"  padding: 0px;"
+			"}"
+			"QPushButton#projectVersionButton:hover {"
+			"  background: %4;"
+			"  border-color: %5;"
+			"}"
+			"QPushButton#projectVersionButton:focus {"
+			"  border-color: %6;"
+			"}"
+			"QPushButton#projectVersionButton:checked {"
+			"  border: 1px solid %7;"
+			"  background: %8;"
+			"}"
+			"QPushButton#projectVersionButton:hover:checked {"
+			"  border: 1px solid %6;"
+			"  background: %9;"
+			"}")
+			.arg(theme::cssColor(theme::recessedBg()),
+				borderColor,
+				radius,
+				theme::cssColor(theme::surfaceBg()),
+				theme::cssColor(theme::hairlineBright()),
+				theme::cssColor(focus),
+				theme::cssColor(sel),
+				theme::cssColor(theme::withAlpha(sel, 38)),
+				theme::cssColor(theme::withAlpha(sel, 56))));
+
+		m_versionLabel->setStyleSheet(QStringLiteral(
+			"color: %1; background: transparent; border: none; padding: 0px; margin: 0px;")
+			.arg(theme::cssColor(isSaved ? theme::textPrimary() : theme::textSecondary())));
+	}
 
 	const int additions = netChanges.additions > 0 ? netChanges.additions : 0;
 	const int modifications = netChanges.modifications > 0 ? netChanges.modifications : 0;
@@ -218,11 +276,9 @@ void ProjectContextToolbarWidget::updateContext(bool hasProject,
 	QString versionText;
 	QString tooltip;
 
-	if (!hasProject || currentVersionNumber <= 0)
+	if (!isSaved)
 	{
-		versionText = ProjectSemanticDiff::formatVersionSummary(0, false, NetChangeSummary{}, isPending);
-		m_versionLabel->setStyleSheet(QStringLiteral("color: %1; background: transparent; border: none;")
-			.arg(theme::cssColor(theme::textSecondary())));
+		versionText = tr("Unsaved · History");
 
 		QStringList lines;
 		if (isPending)
@@ -256,8 +312,6 @@ void ProjectContextToolbarWidget::updateContext(bool hasProject,
 	{
 		const int versionNum = currentVersionNumber;
 		versionText = ProjectSemanticDiff::formatVersionSummary(versionNum, true, NetChangeSummary{}, isPending);
-		m_versionLabel->setStyleSheet(QStringLiteral("color: %1; background: transparent; border: none;")
-			.arg(theme::cssColor(theme::textPrimary())));
 
 		QStringList lines;
 		if (isPending)

@@ -51,6 +51,9 @@ namespace mxm::gui
 namespace
 {
 
+constexpr int kMinViewportReadyWidth = 320;
+constexpr int kMinViewportReadyHeight = 240;
+
 SubWindow* subWindowForWidget(QWidget* widget)
 {
 	if (!widget) { return nullptr; }
@@ -177,7 +180,7 @@ QSize WorkspaceLayoutController::usableViewportSize() const
 bool WorkspaceLayoutController::isViewportReady() const
 {
 	const QSize vp = usableViewportSize();
-	return vp.width() >= 320 && vp.height() >= 240;
+	return vp.width() >= kMinViewportReadyWidth && vp.height() >= kMinViewportReadyHeight;
 }
 
 bool WorkspaceLayoutController::hasProjectLayoutPreset() const
@@ -228,7 +231,9 @@ WorkspaceLayoutSnapshot WorkspaceLayoutController::captureCurrentLayout() const
 		entry.detached = win->isDetached();
 		entry.zOrder = zMap.value(win, 0);
 
-		const QRect normalGeom = win->getTrueNormalGeometry();
+		const QRect normalGeom = (entry.detached && win->widget())
+			? win->widget()->geometry()
+			: win->getTrueNormalGeometry();
 		WorkspaceLayoutSnapshot::setRelativeGeometry(entry, normalGeom, effectiveVp);
 		snapshot.windows.append(entry);
 
@@ -263,7 +268,7 @@ void WorkspaceLayoutController::applySnapshotNow(const WorkspaceLayoutSnapshot& 
 	}
 
 	const QSize vp = usableViewportSize();
-	if (vp.width() < 200 || vp.height() < 150)
+	if (vp.width() < kMinViewportReadyWidth || vp.height() < kMinViewportReadyHeight)
 	{
 		m_pendingSnapshot = snapshot;
 		return;
@@ -293,22 +298,39 @@ void WorkspaceLayoutController::applySnapshotNow(const WorkspaceLayoutSnapshot& 
 		const QSize minSize = minimumContentSizeFor(win, role);
 		const QRect targetRect = WorkspaceLayoutSnapshot::resolveWindowRect(entry, vp, minSize);
 
-		// Restore detached state only when not conflicting with current MDI state.
-		if (!win->isDetached())
+		if (entry.detached || win->isDetached())
 		{
-			// Always clear maximized/minimized before setting normal geometry.
-			auto baseState = win->windowState() & ~(Qt::WindowMaximized | Qt::WindowMinimized);
-			win->setProgrammaticWindowState(baseState);
-			win->setProgrammaticGeometry(targetRect);
+			// Leave detached top-level windows untouched (avoid calling setVisible/raise
+			// on a hidden MDI wrapper).
+			if (win->isDetached() && win->widget())
+			{
+				win->widget()->setVisible(entry.visible);
+				if (entry.visible && !entry.minimized)
+				{
+					win->widget()->raise();
+				}
+			}
+			continue;
+		}
 
-			if (entry.maximized)
-			{
-				win->setProgrammaticWindowState(baseState | Qt::WindowMaximized);
-			}
-			else if (entry.minimized)
-			{
-				win->setProgrammaticWindowState(baseState | Qt::WindowMinimized);
-			}
+		// Always clear maximized/minimized before setting normal geometry.
+		auto baseState = win->windowState() & ~(Qt::WindowMaximized | Qt::WindowMinimized);
+		win->setProgrammaticWindowState(baseState);
+		win->setProgrammaticGeometry(targetRect);
+
+		if (entry.maximized)
+		{
+			win->setProgrammaticWindowState(baseState | Qt::WindowMaximized);
+		}
+		else if (entry.minimized)
+		{
+			win->setProgrammaticWindowState(baseState | Qt::WindowMinimized);
+		}
+
+		if (entry.visible && entry.minimized)
+		{
+			// Keep minimized state intact; avoid setVisible(true) which can un-minimize on some platforms.
+			continue;
 		}
 
 		win->setVisible(entry.visible);
@@ -322,7 +344,7 @@ void WorkspaceLayoutController::applySnapshotNow(const WorkspaceLayoutSnapshot& 
 	if (!snapshot.activeWindowId.isEmpty())
 	{
 		if (SubWindow* activeWin = byId.value(snapshot.activeWindowId, nullptr);
-			activeWin && activeWin->isVisible())
+			activeWin && !activeWin->isDetached() && activeWin->isVisible() && !activeWin->isMinimized())
 		{
 			m_mainWindow->workspace()->setActiveSubWindow(activeWin);
 		}
@@ -401,7 +423,11 @@ void WorkspaceLayoutController::tileOpenWindows()
 	for (const auto& binding : bindings)
 	{
 		SubWindow* win = binding.window;
-		if (!win || !win->isVisible()) { continue; }
+		if (!win) { continue; }
+		const bool isOpen = win->isDetached()
+			? (win->widget() && win->widget()->isVisible())
+			: win->isVisible();
+		if (!isOpen) { continue; }
 
 		byId.insert(binding.id, win);
 		WorkspaceTiler::TileWindowSpec spec;

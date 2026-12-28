@@ -41,6 +41,7 @@
 #include <QVBoxLayout>
 #include <QWheelEvent>
 
+#include <algorithm>
 #include <functional>
 #include <utility>
 
@@ -129,9 +130,16 @@ public:
 
 		m_countLabel = new QLabel(this);
 		m_countLabel->setObjectName(QStringLiteral("trackGroupCount"));
+		m_countLabel->setFont(theme::tabularMonoFont(theme::FontSizeCaption));
 		m_layout->addWidget(m_countLabel);
 
 		m_layout->addStretch(1);
+
+		m_stateBadge = new QLabel(this);
+		m_stateBadge->setObjectName(QStringLiteral("trackGroupStateBadge"));
+		m_stateBadge->setFont(theme::microLegendFont(font(), theme::FontSizeMicro, true));
+		m_stateBadge->hide();
+		m_layout->addWidget(m_stateBadge);
 
 		m_muteBtn = new QPushButton(this);
 		m_muteBtn->setObjectName(QStringLiteral("btn-mute"));
@@ -150,6 +158,19 @@ public:
 			if (m_tc) { m_tc->setTrackGroupSolo(m_groupId, on); }
 		});
 		m_layout->addWidget(m_soloBtn);
+
+		m_menuBtn = new QPushButton(QStringLiteral("⋯"), this);
+		m_menuBtn->setObjectName(QStringLiteral("trackGroupMenuBtn"));
+		m_menuBtn->setFlat(true);
+		m_menuBtn->setCursor(Qt::PointingHandCursor);
+		m_menuBtn->setFixedSize(theme::ControlHeightCompact, theme::ControlHeightCompact);
+		m_menuBtn->setToolTip(TrackContainer::tr("Group actions (Rename, New Subgroup, Ungroup)"));
+		m_menuBtn->setAccessibleName(TrackContainer::tr("Group actions menu"));
+		connect(m_menuBtn, &QPushButton::clicked, this, [this]()
+		{
+			showGroupMenu(m_menuBtn->mapToGlobal(QPoint(0, m_menuBtn->height())));
+		});
+		m_layout->addWidget(m_menuBtn);
 	}
 
 	void updateFromGroup(const TrackContainer::TrackGroup& group, int depth, int memberCount)
@@ -181,6 +202,41 @@ public:
 		m_soloBtn->setToolTip(TrackContainer::tr("Solo group \"%1\"").arg(group.name));
 		m_soloBtn->setAccessibleName(TrackContainer::tr("Solo group %1").arg(group.name));
 
+		m_menuBtn->setAccessibleName(TrackContainer::tr("Group actions menu for %1").arg(group.name));
+
+		// Non-color state badge for muted / soloed groups
+		if (group.muted && group.solo)
+		{
+			m_stateBadge->setText(TrackContainer::tr("MUTE · SOLO"));
+			m_stateBadge->setStyleSheet(QStringLiteral(
+				"QLabel { color: %1; border: 1px solid %1; border-radius: 2px; padding: 0 4px; }")
+				.arg(theme::semanticColor(theme::SemanticState::Muted).name()));
+			m_stateBadge->setAccessibleName(TrackContainer::tr("Group is muted and soloed"));
+			m_stateBadge->show();
+		}
+		else if (group.muted)
+		{
+			m_stateBadge->setText(TrackContainer::tr("MUTE"));
+			m_stateBadge->setStyleSheet(QStringLiteral(
+				"QLabel { color: %1; border: 1px solid %1; border-radius: 2px; padding: 0 4px; }")
+				.arg(theme::semanticColor(theme::SemanticState::Muted).name()));
+			m_stateBadge->setAccessibleName(TrackContainer::tr("Group is muted"));
+			m_stateBadge->show();
+		}
+		else if (group.solo)
+		{
+			m_stateBadge->setText(TrackContainer::tr("SOLO"));
+			m_stateBadge->setStyleSheet(QStringLiteral(
+				"QLabel { color: %1; border: 1px solid %1; border-radius: 2px; padding: 0 4px; }")
+				.arg(theme::semanticColor(theme::SemanticState::Active).name()));
+			m_stateBadge->setAccessibleName(TrackContainer::tr("Group is soloed"));
+			m_stateBadge->show();
+		}
+		else
+		{
+			m_stateBadge->hide();
+		}
+
 		setToolTip(TrackContainer::tr("Track Group \"%1\" (organizational only; audio routing unchanged)").arg(group.name));
 		update();
 	}
@@ -189,22 +245,27 @@ protected:
 	void paintEvent(QPaintEvent* event) override
 	{
 		QWidget::paintEvent(event);
-		if (m_depth <= 0)
-		{
-			return;
-		}
 		QPainter p(this);
-		const QColor outerRail = theme::semanticColor(theme::SemanticState::Selection);
-		p.fillRect(0, 0, 3, height(), outerRail);
-		if (m_depth >= 1)
+		const int railCount = std::clamp(m_depth + 1, 1, 3);
+		const QColor baseRail = theme::semanticColor(theme::SemanticState::Selection);
+		constexpr int alphas[3] = {255, 185, 125};
+		for (int i = 0; i < railCount; ++i)
 		{
-			QColor innerRail = outerRail;
-			innerRail.setAlpha(180);
-			p.fillRect(5, 0, 2, height(), innerRail);
+			QColor rail = baseRail;
+			rail.setAlpha(alphas[i]);
+			const int x = (i == 0) ? 0 : 1 + i * 3;
+			const int w = (i == 0) ? 3 : 2;
+			p.fillRect(x, 0, w, height(), rail);
 		}
 	}
 
 	void contextMenuEvent(QContextMenuEvent* event) override
+	{
+		showGroupMenu(event->globalPos());
+	}
+
+private:
+	void showGroupMenu(const QPoint& globalPos)
 	{
 		if (!m_tc) { return; }
 		const auto* group = m_tc->findTrackGroup(m_groupId);
@@ -246,18 +307,19 @@ protected:
 		{
 			if (m_tc) { m_tc->removeTrackGroup(m_groupId); }
 		});
-		menu.exec(event->globalPos());
+		menu.exec(globalPos);
 	}
 
-private:
 	TrackContainer* m_tc = nullptr;
 	QString m_groupId;
 	int m_depth = 0;
 	QHBoxLayout* m_layout = nullptr;
 	QPushButton* m_toggleBtn = nullptr;
 	QLabel* m_countLabel = nullptr;
+	QLabel* m_stateBadge = nullptr;
 	QPushButton* m_muteBtn = nullptr;
 	QPushButton* m_soloBtn = nullptr;
+	QPushButton* m_menuBtn = nullptr;
 };
 
 class TrackGroupFooterWidget : public QWidget
@@ -772,14 +834,54 @@ void TrackContainerView::realignTracks()
 		}
 	}
 
-	// Rebuild scroll layout order cleanly without deleting live widgets.
-	while (m_scrollLayout->count() > 0)
+	// Preserve optional editor-provided empty state and inline add-track bar directly beneath tracks.
+	const bool isEmpty = m_trackViews.isEmpty() && groups.empty();
+	if (QWidget* scrollContent = m_scrollArea->widget())
 	{
-		delete m_scrollLayout->takeAt(0);
+		if (auto* emptyState = scrollContent->findChild<QWidget*>(
+				QStringLiteral("trackContainerEmptyState"), Qt::FindDirectChildrenOnly))
+		{
+			emptyState->setVisible(isEmpty);
+			if (isEmpty)
+			{
+				desiredOrder.push_back(emptyState);
+			}
+		}
+		if (auto* inlineAddBar = scrollContent->findChild<QWidget*>(
+				QStringLiteral("trackContainerInlineAddBar"), Qt::FindDirectChildrenOnly))
+		{
+			inlineAddBar->setVisible(!isEmpty);
+			if (!isEmpty)
+			{
+				desiredOrder.push_back(inlineAddBar);
+			}
+		}
 	}
-	for (QWidget* w : desiredOrder)
+
+	// Only tear down and rebuild m_scrollLayout when the widget order actually changed.
+	bool orderChanged = (m_scrollLayout->count() != desiredOrder.size());
+	if (!orderChanged)
 	{
-		m_scrollLayout->addWidget(w);
+		for (int i = 0; i < desiredOrder.size(); ++i)
+		{
+			if (m_scrollLayout->itemAt(i)->widget() != desiredOrder.at(i))
+			{
+				orderChanged = true;
+				break;
+			}
+		}
+	}
+
+	if (orderChanged)
+	{
+		while (m_scrollLayout->count() > 0)
+		{
+			delete m_scrollLayout->takeAt(0);
+		}
+		for (QWidget* w : desiredOrder)
+		{
+			m_scrollLayout->addWidget(w);
+		}
 	}
 
 	emit tracksRealigned();
@@ -1032,6 +1134,13 @@ unsigned int TrackContainerView::totalHeightOfTracks() const
 		if (header && !header->isHidden())
 		{
 			heightSum += header->height();
+		}
+	}
+	for (QWidget* footer : m_groupFooters)
+	{
+		if (footer && !footer->isHidden())
+		{
+			heightSum += footer->height();
 		}
 	}
 	return heightSum;

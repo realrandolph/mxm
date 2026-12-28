@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 
 #include <QAbstractButton>
 #include <QAction>
@@ -33,7 +34,9 @@
 #include <QLabel>
 #include <QMdiArea>
 #include <QMdiSubWindow>
+#include <QMetaObject>
 #include <QPainter>
+#include <QPushButton>
 #include <QScrollBar>
 #include <QSlider>
 #include <QStyle>
@@ -54,10 +57,13 @@
 #include "LcdSpinBox.h"
 #include "MainWindow.h"
 #include "MeterDialog.h"
+#include "mxm_math.h"
 #include "Oscilloscope.h"
 #include "PianoRoll.h"
 #include "PositionLine.h"
 #include "ProjectSessionController.h"
+#include "SideBar.h"
+#include "TemplatesMenu.h"
 #include "TextFloat.h"
 #include "TimeDisplayWidget.h"
 #include "TimeLineWidget.h"
@@ -70,6 +76,94 @@ namespace mxm::gui
 
 namespace
 {
+
+void openSideBarTab(MainWindow* mainWindow, const QString& tabLabel)
+{
+	if (!mainWindow) { return; }
+	auto* sideBar = mainWindow->findChild<SideBar*>();
+	if (!sideBar) { return; }
+	const auto buttons = sideBar->findChildren<QToolButton*>(QString(), Qt::FindDirectChildrenOnly);
+	for (QToolButton* btn : buttons)
+	{
+		if (btn && (btn->accessibleName() == tabLabel || btn->text() == tabLabel))
+		{
+			if (!btn->isChecked())
+			{
+				btn->click();
+			}
+			return;
+		}
+	}
+}
+
+QString formatMasterVolumeDb(int percentVal)
+{
+	if (percentVal <= 0)
+	{
+		return QStringLiteral("-∞ dB");
+	}
+	const float db = safeAmpToDbfs(static_cast<float>(percentVal) / 100.0f);
+	if (std::abs(db) < 0.05f)
+	{
+		return QStringLiteral("0.0 dB");
+	}
+	return QStringLiteral("%1%2 dB").arg(db > 0.0f ? QStringLiteral("+") : QString()).arg(db, 0, 'f', 1);
+}
+
+QString formatMasterPitchSt(int semitones)
+{
+	if (semitones > 0)
+	{
+		return QStringLiteral("+%1 st").arg(semitones);
+	}
+	return QStringLiteral("%1 st").arg(semitones);
+}
+
+QPushButton* makeInlineAddButton(const QString& text, const QString& tooltip, const QString& accessibleName, QWidget* parent)
+{
+	auto* btn = new QPushButton(text, parent);
+	btn->setCursor(Qt::PointingHandCursor);
+	btn->setFixedHeight(theme::ControlHeightCompact);
+	btn->setToolTip(tooltip);
+	btn->setAccessibleName(accessibleName);
+	btn->setStyleSheet(QStringLiteral(
+		"QPushButton { background: %1; color: %2; border: 1px solid %3; border-radius: 3px;"
+		" padding: 0 8px; font-size: 11px; }"
+		"QPushButton:hover { background: %4; border-color: %5; color: %6; }"
+		"QPushButton:focus { border-color: %7; }")
+		.arg(theme::surfaceBg().name(),
+			theme::textSecondary().name(),
+			theme::hairline().name(),
+			theme::hoverBg().name(),
+			theme::neonCyan().name(),
+			theme::textPrimary().name(),
+			theme::semanticColor(theme::SemanticState::Focus).name()));
+	return btn;
+}
+
+QPushButton* makeEmptyStateButton(const QString& text, const QString& tooltip, bool primary, QWidget* parent)
+{
+	auto* btn = new QPushButton(text, parent);
+	btn->setCursor(Qt::PointingHandCursor);
+	btn->setFixedHeight(30);
+	btn->setToolTip(tooltip);
+	btn->setAccessibleName(text);
+	const QColor border = primary ? theme::neonCyan() : theme::hairlineBright();
+	const QColor bg = primary ? theme::withAlpha(theme::neonCyan(), 36) : theme::surfaceBg();
+	btn->setStyleSheet(QStringLiteral(
+		"QPushButton { background: %1; color: %2; border: 1px solid %3; border-radius: 4px;"
+		" padding: 0 14px; font-size: 12px; font-weight: %4; }"
+		"QPushButton:hover { background: %5; border-color: %6; }"
+		"QPushButton:focus { border-color: %7; }")
+		.arg(bg.name(QColor::HexArgb),
+			theme::textPrimary().name(),
+			border.name(),
+			primary ? QStringLiteral("600") : QStringLiteral("500"),
+			theme::hoverBg().name(),
+			theme::neonCyan().name(),
+			theme::semanticColor(theme::SemanticState::Focus).name()));
+	return btn;
+}
 
 //! Crisp procedural Neo-Machina console button for workspace layout actions.
 class WorkspaceLayoutButton final : public QAbstractButton
@@ -318,43 +412,111 @@ SongEditor::SongEditor( Song * song ) :
 	mainWindow->addWidgetToToolBar(clockBay);
 	mainWindow->addSpacingToToolBar(10);
 
-	auto addMasterControl = [&](const char* icon, const QString& title, IntModel* model, int tickInterval,
+	// Subtle beat-synced visual metronome pulse on the transport clock bay when playing with metronome active
+	connect(mainWindow, &MainWindow::periodicUpdate, clockBay, [this, clockBay]()
+	{
+		if (!m_song) { return; }
+		const bool active = m_song->isPlaying() && m_song->metronome().active();
+		int pulseState = 0; // 0 = off, 1 = upbeat, 2 = downbeat
+		if (active)
+		{
+			const int ticksPerBar = std::max(1, TimePos::ticksPerBar());
+			const int beatsPerBar = std::max(1, m_song->getTimeSigModel().getNumerator());
+			const int ticksPerBeat = std::max(1, ticksPerBar / beatsPerBar);
+			const int pos = std::max(0, static_cast<int>(m_song->getPlayPos(Song::PlayMode::Song).getTicks()));
+			const int barTick = pos % ticksPerBar;
+			const int beatIndex = barTick / ticksPerBeat;
+			const int beatTick = barTick % ticksPerBeat;
+			if (beatTick < std::max(1, ticksPerBeat / 5))
+			{
+				pulseState = (beatIndex == 0) ? 2 : 1;
+			}
+		}
+		if (clockBay->property("metronomePulse").toInt() != pulseState)
+		{
+			clockBay->setProperty("metronomePulse", pulseState);
+			if (pulseState == 2)
+			{
+				clockBay->setStyleSheet(QStringLiteral(
+					"QFrame#consoleBay { border: 1px solid %1; }")
+					.arg(theme::withAlpha(theme::neonCyan(), 190).name(QColor::HexArgb)));
+			}
+			else if (pulseState == 1)
+			{
+				clockBay->setStyleSheet(QStringLiteral(
+					"QFrame#consoleBay { border: 1px solid %1; }")
+					.arg(theme::withAlpha(theme::neonCyan(), 105).name(QColor::HexArgb)));
+			}
+			else
+			{
+				clockBay->setStyleSheet(QString());
+			}
+		}
+	});
+
+	auto addMasterControl = [&](const char* icon, const QString& microText, const QString& title, IntModel* model, int tickInterval,
 		void (SongEditor::* valueSlot)(int), void (SongEditor::* pressSlot)(),
 		void (SongEditor::* moveSlot)(int), void (SongEditor::* releaseSlot)(),
-		AutomatableSlider*& slider, TextFloat*& status) {
-		auto* label = new QLabel(tb);
-		label->setPixmap(embed::getIconPixmap(icon));
-		slider = new AutomatableSlider(tb, title);
+		AutomatableSlider*& slider, TextFloat*& status,
+		const std::function<QString(int)>& formatValue) {
+		auto* container = new QWidget(tb);
+		auto* col = new QVBoxLayout(container);
+		col->setContentsMargins(0, 0, 0, 0);
+		col->setSpacing(1);
+
+		auto* microLabel = new QLabel(microText, container);
+		microLabel->setFont(theme::microLegendFont(microLabel->font(), theme::FontSizeMicro, true));
+		microLabel->setAlignment(Qt::AlignCenter);
+		microLabel->setStyleSheet(QStringLiteral("color: %1;").arg(theme::textSecondary().name()));
+		col->addWidget(microLabel);
+
+		auto* row = new QHBoxLayout();
+		row->setContentsMargins(0, 0, 0, 0);
+		row->setSpacing(2);
+
+		auto* iconLabel = new QLabel(container);
+		iconLabel->setPixmap(embed::getIconPixmap(icon));
+		iconLabel->setAlignment(Qt::AlignCenter);
+
+		slider = new AutomatableSlider(container, title);
 		slider->setModel(model);
 		slider->setOrientation(Qt::Vertical);
 		slider->setPageStep(1);
 		slider->setTickPosition(QSlider::TicksLeft);
 		slider->setFixedWidth(26);
-		slider->setMinimumHeight(48);
+		slider->setMinimumHeight(40);
 		slider->setTickInterval(tickInterval);
-		slider->setToolTip(title);
+		slider->setAccessibleName(title);
+		slider->setToolTip(QStringLiteral("%1 (%2)").arg(title, formatValue(model->value())));
 		connect(slider, &AutomatableSlider::logicValueChanged, this, valueSlot);
+		connect(slider, &AutomatableSlider::logicValueChanged, slider, [slider, title, formatValue](int val) {
+			slider->setToolTip(QStringLiteral("%1 (%2)").arg(title, formatValue(val)));
+		});
 		connect(slider, &QAbstractSlider::sliderPressed, this, pressSlot);
 		connect(slider, &AutomatableSlider::logicSliderMoved, this, moveSlot);
 		connect(slider, &QAbstractSlider::sliderReleased, this, releaseSlot);
-		mainWindow->addWidgetToToolBar(label);
-		mainWindow->addWidgetToToolBar(slider);
+
+		row->addWidget(iconLabel, 0, Qt::AlignVCenter);
+		row->addWidget(slider, 0, Qt::AlignVCenter);
+		col->addLayout(row);
+
+		mainWindow->addWidgetToToolBar(container);
 		status = new TextFloat;
 		status->setTitle(title);
 		status->setPixmap(embed::getIconPixmap(icon));
 	};
 
-	addMasterControl("master_volume", tr("Master volume"), &m_song->m_masterVolumeModel, 50,
+	addMasterControl("master_volume", tr("MASTER"), tr("Master volume"), &m_song->m_masterVolumeModel, 50,
 		&SongEditor::setMasterVolume, &SongEditor::showMasterVolumeFloat,
 		&SongEditor::updateMasterVolumeFloat, &SongEditor::hideMasterVolumeFloat,
-		m_masterVolumeSlider, m_mvsStatus);
+		m_masterVolumeSlider, m_mvsStatus, formatMasterVolumeDb);
 
 	mainWindow->addSpacingToToolBar(10);
 
-	addMasterControl("master_pitch", tr("Global transposition"), &m_song->m_masterPitchModel, 12,
+	addMasterControl("master_pitch", tr("PITCH"), tr("Global transposition"), &m_song->m_masterPitchModel, 12,
 		&SongEditor::setMasterPitch, &SongEditor::showMasterPitchFloat,
 		&SongEditor::updateMasterPitchFloat, &SongEditor::hideMasterPitchFloat,
-		m_masterPitchSlider, m_mpsStatus);
+		m_masterPitchSlider, m_mpsStatus, formatMasterPitchSt);
 
 	mainWindow->addSpacingToToolBar(10);
 
@@ -376,6 +538,33 @@ SongEditor::SongEditor( Song * song ) :
 	layoutButtonsLayout->setSpacing(4);
 
 	auto* restoreLayoutBtn = new WorkspaceLayoutButton(WorkspaceLayoutButton::Mode::RestorePreset, layoutButtonsBay);
+	auto updateRestoreTooltip = [restoreLayoutBtn, mainWindow]()
+	{
+		const bool hasProject = mainWindow->layoutController()
+			&& mainWindow->layoutController()->hasProjectLayoutPreset();
+		if (hasProject)
+		{
+			restoreLayoutBtn->setToolTip(tr("Restore Layout (Project Preset)\n"
+				"Applies this project's saved layout preset."));
+			restoreLayoutBtn->setAccessibleName(tr("Restore Project Layout Preset"));
+		}
+		else
+		{
+			restoreLayoutBtn->setToolTip(tr("Restore Layout (Global Preset)\n"
+				"No project preset is saved; applies the global workstation layout preset."));
+			restoreLayoutBtn->setAccessibleName(tr("Restore Global Layout Preset"));
+		}
+	};
+	updateRestoreTooltip();
+	if (auto* ctrl = mainWindow->layoutController())
+	{
+		connect(ctrl, &WorkspaceLayoutController::layoutStateChanged, restoreLayoutBtn, updateRestoreTooltip);
+	}
+	if (auto* sessionCtrl = mainWindow->sessionController())
+	{
+		connect(sessionCtrl, &ProjectSessionController::projectReady, restoreLayoutBtn,
+			[updateRestoreTooltip](const ProjectTransitionResult&) { updateRestoreTooltip(); });
+	}
 	connect(restoreLayoutBtn, &QAbstractButton::clicked,
 		mainWindow, [mainWindow]() {
 			if (auto* ctrl = mainWindow->layoutController()) { ctrl->restorePreferredPreset(); }
@@ -433,6 +622,102 @@ SongEditor::SongEditor( Song * song ) :
 		}
 	}
 	m_snappingModel->setInitValue(ConfigManager::inst()->value("ui", "songeditorsnap", QString::number(m_snappingModel->findText( "1/4 Bar" ))).toInt());
+
+	// Actionable empty state and compact single-row inline add-track bar inside scroll content
+	if (QWidget* scrollContent = contentWidget()->widget())
+	{
+		auto* emptyState = new QWidget(scrollContent);
+		emptyState->setObjectName(QStringLiteral("trackContainerEmptyState"));
+		auto* emptyLayout = new QVBoxLayout(emptyState);
+		emptyLayout->setContentsMargins(24, 36, 24, 36);
+		emptyLayout->setSpacing(theme::SpaceMD);
+		emptyLayout->setAlignment(Qt::AlignCenter);
+
+		auto* title = new QLabel(tr("No tracks in this project yet"), emptyState);
+		title->setAlignment(Qt::AlignCenter);
+		QFont titleFont = title->font();
+		titleFont.setPointSize(theme::FontSizeTitle);
+		titleFont.setWeight(QFont::DemiBold);
+		title->setFont(titleFont);
+		title->setStyleSheet(QStringLiteral("color: %1;").arg(theme::textPrimary().name()));
+		emptyLayout->addWidget(title);
+
+		auto* subtitle = new QLabel(tr("Start by adding an instrument, creating a pattern beat, importing media, or opening a template."), emptyState);
+		subtitle->setAlignment(Qt::AlignCenter);
+		subtitle->setWordWrap(true);
+		subtitle->setStyleSheet(QStringLiteral("color: %1;").arg(theme::textSecondary().name()));
+		emptyLayout->addWidget(subtitle);
+
+		auto* btnRow = new QHBoxLayout();
+		btnRow->setSpacing(theme::SpaceSM);
+		btnRow->setAlignment(Qt::AlignCenter);
+
+		auto* addInstrumentEmpty = makeEmptyStateButton(tr("Add Instrument"),
+			tr("Open the Instrument Plugins browser tab to add a synth or sampler"), true, emptyState);
+		connect(addInstrumentEmpty, &QPushButton::clicked, this, [mainWindow]() {
+			openSideBarTab(mainWindow, tr("Instrument Plugins"));
+		});
+		btnRow->addWidget(addInstrumentEmpty);
+
+		auto* startBeatEmpty = makeEmptyStateButton(tr("Start a Beat"),
+			tr("Create a new pattern track to start programming drums or loops"), false, emptyState);
+		connect(startBeatEmpty, &QPushButton::clicked, m_song, &Song::addPatternTrack);
+		btnRow->addWidget(startBeatEmpty);
+
+		auto* importEmpty = makeEmptyStateButton(tr("Import Audio / MIDI"),
+			tr("Import a MIDI file or supported project into this song"), false, emptyState);
+		connect(importEmpty, &QPushButton::clicked, this, [mainWindow]() {
+			if (mainWindow)
+			{
+				QMetaObject::invokeMethod(mainWindow, "onImportProject", Qt::DirectConnection);
+			}
+		});
+		btnRow->addWidget(importEmpty);
+
+		auto* templateEmpty = makeEmptyStateButton(tr("Open Template"),
+			tr("Browse starter project templates"), false, emptyState);
+		connect(templateEmpty, &QPushButton::clicked, templateEmpty, [templateEmpty]() {
+			TemplatesMenu menu(templateEmpty);
+			menu.exec(templateEmpty->mapToGlobal(QPoint(0, templateEmpty->height())));
+		});
+		btnRow->addWidget(templateEmpty);
+
+		emptyLayout->addLayout(btnRow);
+
+		// Compact single-row inline add-track bar directly below defined tracks
+		auto* inlineAddBar = new QWidget(scrollContent);
+		inlineAddBar->setObjectName(QStringLiteral("trackContainerInlineAddBar"));
+		inlineAddBar->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+		auto* inlineLayout = new QHBoxLayout(inlineAddBar);
+		inlineLayout->setContentsMargins(8, 6, 8, 6);
+		inlineLayout->setSpacing(theme::SpaceSM);
+
+		auto* inlineInstrument = makeInlineAddButton(tr("+ Instrument"),
+			tr("Open the Instrument Plugins browser tab"), tr("Add Instrument track"), inlineAddBar);
+		connect(inlineInstrument, &QPushButton::clicked, this, [mainWindow]() {
+			openSideBarTab(mainWindow, tr("Instrument Plugins"));
+		});
+		inlineLayout->addWidget(inlineInstrument);
+
+		auto* inlineSample = makeInlineAddButton(tr("+ Sample"),
+			tr("Add an audio sample track to the song"), tr("Add Sample track"), inlineAddBar);
+		connect(inlineSample, &QPushButton::clicked, m_song, &Song::addSampleTrack);
+		inlineLayout->addWidget(inlineSample);
+
+		auto* inlinePattern = makeInlineAddButton(tr("+ Pattern"),
+			tr("Add a pattern track to the song"), tr("Add Pattern track"), inlineAddBar);
+		connect(inlinePattern, &QPushButton::clicked, m_song, &Song::addPatternTrack);
+		inlineLayout->addWidget(inlinePattern);
+
+		auto* inlineAutomation = makeInlineAddButton(tr("+ Automation"),
+			tr("Add an automation track to the song"), tr("Add Automation track"), inlineAddBar);
+		connect(inlineAutomation, &QPushButton::clicked, m_song, &Song::addAutomationTrack);
+		inlineLayout->addWidget(inlineAutomation);
+
+		inlineLayout->addStretch(1);
+
+		realignTracks();
+	}
 
 	setFocusPolicy( Qt::StrongFocus );
 	setFocus();
@@ -790,7 +1075,7 @@ void SongEditor::showMasterVolumeFloat( void )
 
 void SongEditor::updateMasterVolumeFloat( int new_val )
 {
-	m_mvsStatus->setText(tr("Value: %1%").arg(new_val));
+	m_mvsStatus->setText(tr("Value: %1").arg(formatMasterVolumeDb(new_val)));
 }
 
 
@@ -825,8 +1110,7 @@ void SongEditor::showMasterPitchFloat( void )
 
 void SongEditor::updateMasterPitchFloat( int new_val )
 {
-	m_mpsStatus->setText( tr( "Value: %1 keys").arg( new_val ) );
-
+	m_mpsStatus->setText(tr("Value: %1").arg(formatMasterPitchSt(new_val)));
 }
 
 
@@ -1037,7 +1321,7 @@ SongEditorWindow::SongEditorWindow(Song* song) :
 	m_editor(new SongEditor(song)),
 	m_snapSizeLabel( new QLabel( m_toolBar ) )
 {
-	setWindowTitle( tr( "Song-Editor" ) );
+	setWindowTitle( tr( "Song Editor" ) );
 	setWindowIcon( embed::getIconPixmap( "songeditor" ) );
 
 	setCentralWidget(m_editor);
@@ -1110,21 +1394,28 @@ SongEditorWindow::SongEditorWindow(Song* song) :
 		connect(action, SIGNAL(triggered()), receiver, slot);
 	};
 	DropToolBar *trackActionsToolBar = addDropToolBarToTop(tr("Track actions"));
-	addSongAction(trackActionsToolBar, "add_pattern_track", tr("Add pattern-track"), m_editor->m_song, SLOT(addPatternTrack()));
-	addSongAction(trackActionsToolBar, "add_sample_track", tr("Add sample-track"), m_editor->m_song, SLOT(addSampleTrack()));
-	addSongAction(trackActionsToolBar, "add_automation", tr("Add automation-track"), m_editor->m_song, SLOT(addAutomationTrack()));
+	auto* addInstrumentAction = new QAction(embed::getIconPixmap("instrument_track"), tr("+ Instrument"), this);
+	addInstrumentAction->setToolTip(tr("Open the Instrument Plugins browser tab to add an instrument track"));
+	connect(addInstrumentAction, &QAction::triggered, this, []() {
+		openSideBarTab(getGUI() ? getGUI()->mainWindow() : nullptr, tr("Instrument Plugins"));
+	});
+	trackActionsToolBar->addAction(addInstrumentAction);
+	addSongAction(trackActionsToolBar, "add_pattern_track", tr("Add pattern track"), m_editor->m_song, SLOT(addPatternTrack()));
+	addSongAction(trackActionsToolBar, "add_sample_track", tr("Add sample track"), m_editor->m_song, SLOT(addSampleTrack()));
+	addSongAction(trackActionsToolBar, "add_automation", tr("Add automation track"), m_editor->m_song, SLOT(addAutomationTrack()));
 
 	// Edit actions
 	DropToolBar *editActionsToolBar = addDropToolBarToTop(tr("Edit actions"));
 	m_editModeGroup = new ActionGroup(this);
-	const struct EditModeAction { const char* icon; QString text; SongEditor::EditMode mode; } editModeActions[] = {
-		{"edit_draw", tr("Draw mode"), SongEditor::EditMode::Draw},
-		{"edit_knife", tr("Knife mode (split clips)"), SongEditor::EditMode::Knife},
-		{"edit_select", tr("Edit mode (select and move)"), SongEditor::EditMode::Select},
+	const struct EditModeAction { const char* icon; QString text; QString toolTip; SongEditor::EditMode mode; } editModeActions[] = {
+		{"edit_draw", tr("Draw mode"), tr("Draw mode — click or drag to create and move clips"), SongEditor::EditMode::Draw},
+		{"edit_knife", tr("Knife mode"), tr("Knife mode — click a clip to split it at the cursor"), SongEditor::EditMode::Knife},
+		{"edit_select", tr("Select mode"), tr("Select mode — drag a box to select clips (Ctrl+A select all, Del delete, Esc clear)"), SongEditor::EditMode::Select},
 	};
 	for (const auto& item : editModeActions)
 	{
 		auto* action = m_editModeGroup->addAction(embed::getIconPixmap(item.icon), item.text);
+		action->setToolTip(item.toolTip);
 		if (item.mode == SongEditor::EditMode::Draw) { action->setChecked(true); }
 		connect(action, &QAction::triggered, m_editor, [editor = m_editor, mode = item.mode] {
 			editor->setEditMode(mode);
@@ -1181,6 +1472,7 @@ SongEditorWindow::SongEditorWindow(Song* song) :
 
 	m_setProportionalSnapAction = new QAction(embed::getIconPixmap("proportional_snap"),
 											 tr("Toggle proportional snap on/off"), this);
+	m_setProportionalSnapAction->setToolTip(tr("Proportional Snap — automatically scales grid snap divisions as you zoom in or out"));
 	m_setProportionalSnapAction->setCheckable(true);
 	m_setProportionalSnapAction->setChecked(false);
 	connect(m_setProportionalSnapAction, SIGNAL(triggered()), m_editor, SLOT(toggleProportionalSnap()));

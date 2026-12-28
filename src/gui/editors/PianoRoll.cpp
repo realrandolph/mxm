@@ -49,6 +49,7 @@
 #include <QStyleOption>
 #include <QTimer>
 #include <QToolButton>
+#include <QToolTip>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -81,6 +82,7 @@
 #include "StepRecorderWidget.h"
 #include "TextFloat.h"
 #include "TimeLineWidget.h"
+#include "UiTheme.h"
 #include "FileDialog.h"
 
 
@@ -459,6 +461,79 @@ PianoRoll::PianoRoll() :
 	m_selectAutoScrollTimer = new QTimer(this);
 	m_selectAutoScrollTimer->setInterval(25);
 	connect(m_selectAutoScrollTimer, &QTimer::timeout, this, &PianoRoll::stepSelectAutoScroll);
+
+	// Actionable empty state shown when no MIDI clip is open
+	auto* emptyState = new QWidget(this);
+	emptyState->setObjectName(QStringLiteral("pianoRollEmptyState"));
+	emptyState->setAttribute(Qt::WA_StyledBackground, false);
+	auto* emptyLayout = new QVBoxLayout(emptyState);
+	emptyLayout->setContentsMargins(16, 16, 16, 16);
+	emptyLayout->setSpacing(10);
+	emptyLayout->setAlignment(Qt::AlignCenter);
+
+	auto* emptyIcon = new QLabel(emptyState);
+	emptyIcon->setPixmap(embed::getIconPixmap("pr_no_clip"));
+	emptyIcon->setAlignment(Qt::AlignCenter);
+	emptyLayout->addWidget(emptyIcon);
+
+	auto* emptyText = new QLabel(
+		tr("Double-click an instrument clip in Song Editor to open it here, or:"),
+		emptyState);
+	emptyText->setAlignment(Qt::AlignCenter);
+	emptyText->setWordWrap(true);
+	emptyLayout->addWidget(emptyText);
+
+	auto* emptyBtnRow = new QHBoxLayout();
+	emptyBtnRow->setSpacing(8);
+	emptyBtnRow->setAlignment(Qt::AlignCenter);
+
+	auto* createClipBtn = new QPushButton(tr("Create Clip"), emptyState);
+	createClipBtn->setToolTip(tr("Create a new MIDI clip on the first instrument track"));
+	createClipBtn->setAccessibleName(tr("Create MIDI clip"));
+	connect(createClipBtn, &QPushButton::clicked, this, [this]() {
+		InstrumentTrack* firstTrack = nullptr;
+		for (auto* track : Engine::getSong()->tracks())
+		{
+			if (track->type() == Track::Type::Instrument)
+			{
+				firstTrack = static_cast<InstrumentTrack*>(track);
+				break;
+			}
+		}
+		if (!firstTrack)
+		{
+			QMessageBox::information(this, tr("No instrument track"),
+				tr("Add an instrument track in the Song Editor before creating a clip."));
+			return;
+		}
+		auto* clip = new MidiClip(firstTrack);
+		Engine::getSong()->setModified();
+		if (auto* prWin = qobject_cast<PianoRollWindow*>(window()))
+		{
+			prWin->setCurrentMidiClip(clip);
+		}
+		else
+		{
+			setCurrentMidiClip(clip);
+		}
+		getGUI()->songEditor()->update();
+	});
+	emptyBtnRow->addWidget(createClipBtn);
+
+	auto* importMidiBtn = new QPushButton(tr("Import MIDI"), emptyState);
+	importMidiBtn->setToolTip(tr("Import a clip file (.xpt, .xptz) into the Piano Roll"));
+	importMidiBtn->setAccessibleName(tr("Import MIDI clip"));
+	connect(importMidiBtn, &QPushButton::clicked, this, [this]() {
+		if (auto* prWin = qobject_cast<PianoRollWindow*>(window()))
+		{
+			QMetaObject::invokeMethod(prWin, "importMidiClip");
+		}
+	});
+	emptyBtnRow->addWidget(importMidiBtn);
+
+	emptyLayout->addLayout(emptyBtnRow);
+	emptyState->adjustSize();
+	emptyState->setVisible(!hasValidMidiClip());
 }
 
 
@@ -3125,6 +3200,14 @@ void PianoRoll::mouseMoveEvent( QMouseEvent * me )
 			setCursor( Qt::ArrowCursor );
 		}
 	}
+	else if (pos.x() < m_whiteKeyWidth && pos.y() > keyAreaBottom() && pos.y() < noteEditBottom())
+	{
+		setCursor(Qt::PointingHandCursor);
+		QToolTip::showText(me->globalPosition().toPoint(),
+			tr("Click to cycle expression lane, right-click for menu.\n"
+				"Shift+drag in the lane to draw a linear ramp."),
+			this);
+	}
 	else
 	{
 		setCursor( Qt::ArrowCursor );
@@ -3626,15 +3709,6 @@ void PianoRoll::paintEvent(QPaintEvent * pe )
 
 	if (!hasValidMidiClip())
 	{
-		const auto icon = embed::getIconPixmap("pr_no_clip");
-		const int x = (width() - icon.width()) / 2;
-		const int y = (height() - icon.height()) / 2;
-		p.drawPixmap(x, y, icon);
-
-		p.setPen(QApplication::palette().color(QPalette::Active, QPalette::Text));
-		QRect textRect(0, y + icon.height() + 5, width(), 30);
-		p.drawText(textRect, Qt::AlignHCenter | Qt::AlignTop,
-			tr("Double-click on an instrument clip in Song Editor to open it here"));
 		return;
 	}
 
@@ -3919,14 +3993,14 @@ void PianoRoll::paintEvent(QPaintEvent * pe )
 	p.fillRect( QRect( 0, keyAreaBottom(),
 			m_whiteKeyWidth, noteEditBottom() - keyAreaBottom()), bgColor);
 
-	// display note editing info
+	// display note editing info with subtle dropdown chevron cue
 	f.setBold(false);
 	p.setFont(adjustedToPixelSize(f, SMALL_FONT_SIZE));
 	p.setPen(m_noteModeColor);
-	p.drawText( QRect( 0, keyAreaBottom(),
-					  m_whiteKeyWidth, noteEditBottom() - keyAreaBottom()),
-			   Qt::AlignCenter | Qt::TextWordWrap,
-			   m_nemStr.at(static_cast<int>(m_noteEditMode)) + ":" );
+	const QRect modeLabelRect(0, keyAreaBottom(), m_whiteKeyWidth, noteEditBottom() - keyAreaBottom());
+	p.drawText(modeLabelRect.adjusted(2, 0, -2, -10),
+		Qt::AlignCenter | Qt::TextWordWrap,
+		m_nemStr.at(static_cast<int>(m_noteEditMode)) + QStringLiteral(" \u25BE"));
 
 	// set clipping area, because we are not allowed to paint over
 	// keyboard...
@@ -4268,6 +4342,14 @@ void PianoRoll::resizeEvent(QResizeEvent* re)
 	updatePositionLineHeight();
 	updateScrollbars();
 	m_timeLine->setFixedWidth(width());
+	if (auto* emptyState = findChild<QWidget*>(QStringLiteral("pianoRollEmptyState")))
+	{
+		const QSize s = emptyState->sizeHint().expandedTo(QSize(320, 140));
+		emptyState->setGeometry(
+			(width() - s.width()) / 2,
+			(height() - s.height()) / 2,
+			s.width(), s.height());
+	}
 	update();
 }
 
@@ -5532,9 +5614,42 @@ PianoRollWindow::PianoRollWindow() :
 	m_scaleLockButton = new QPushButton(tr("Lock"), m_toolBar);
 	m_scaleLockButton->setCheckable(true);
 	m_scaleLockButton->setFixedHeight(ComboBox::DEFAULT_HEIGHT);
-	m_scaleLockButton->setToolTip(tr("Lock drawn notes to the active scale"));
 	m_scaleLockButton->setAccessibleName(tr("Scale lock"));
-	connect(m_scaleLockButton, &QPushButton::toggled, m_editor, &PianoRoll::setScaleLock);
+	auto updateScaleLockUi = [this]() {
+		const bool hasScale = m_editor->m_scaleModel.value() > 0;
+		m_scaleLockButton->setEnabled(hasScale);
+		const bool active = hasScale && m_scaleLockButton->isChecked();
+		m_editor->setScaleLock(active);
+		m_scaleLockButton->setText(active ? tr("Lock ON") : tr("Lock"));
+		if (!hasScale)
+		{
+			m_scaleLockButton->setToolTip(tr("Select a scale first to enable scale lock"));
+			m_scaleLockButton->setStyleSheet(QString());
+		}
+		else if (active)
+		{
+			const QColor activeColor = theme::semanticColor(theme::SemanticState::Active);
+			m_scaleLockButton->setToolTip(tr("Scale lock: ON — drawn notes snap to the active scale"));
+			m_scaleLockButton->setStyleSheet(QStringLiteral(
+				"QPushButton { background: %1; color: %2; border: 1px solid %3; "
+				"border-radius: 3px; padding: 0px 6px; font-weight: bold; }")
+				.arg(theme::cssColor(theme::withAlpha(activeColor, 45)),
+					theme::cssColor(theme::textPrimary()),
+					theme::cssColor(activeColor)));
+		}
+		else
+		{
+			m_scaleLockButton->setToolTip(tr("Lock drawn notes to the active scale"));
+			m_scaleLockButton->setStyleSheet(QString());
+		}
+	};
+	connect(m_scaleLockButton, &QPushButton::toggled, this, [updateScaleLockUi](bool) {
+		updateScaleLockUi();
+	});
+	connect(&m_editor->m_scaleModel, &ComboBoxModel::dataChanged, this, [updateScaleLockUi]() {
+		updateScaleLockUi();
+	});
+	updateScaleLockUi();
 
 	// -- Clear ghost MIDI clip button
 	m_clearGhostButton = new QPushButton( m_toolBar );
@@ -5755,6 +5870,7 @@ void PianoRollWindow::saveSettings( QDomDocument & doc, QDomElement & de )
 	de.setAttribute("key", m_editor->m_keyModel.value());
 	de.setAttribute("chord", m_editor->m_chordModel.value());
 	de.setAttribute("scale", m_editor->m_scaleModel.value());
+	de.setAttribute("scalelock", m_scaleLockButton->isChecked() ? 1 : 0);
 
 	MainWindow::saveWidgetState( this, de );
 }
@@ -5774,6 +5890,7 @@ void PianoRollWindow::loadSettings( const QDomElement & de )
 	m_editor->m_keyModel.setInitValue(de.attribute("key").toInt());
 	m_editor->m_chordModel.setInitValue(de.attribute("chord").toInt());
 	m_editor->m_scaleModel.setInitValue(de.attribute("scale").toInt());
+	m_scaleLockButton->setChecked(de.attribute("scalelock").toInt() != 0);
 	m_editor->loadMarkedSemiTones(de.firstChildElement("markedSemiTones"));
 
 	// update margins here because we're later in the startup process
@@ -5858,8 +5975,12 @@ void PianoRollWindow::showEvent(QShowEvent*)
 
 void PianoRollWindow::updateAfterMidiClipChange()
 {
-	setEnabled(m_editor->hasValidMidiClip());
-	m_editor->m_timeLine->setVisible(m_editor->hasValidMidiClip());
+	const bool hasClip = m_editor->hasValidMidiClip();
+	m_editor->m_timeLine->setVisible(hasClip);
+	if (auto* emptyState = m_editor->findChild<QWidget*>(QStringLiteral("pianoRollEmptyState")))
+	{
+		emptyState->setVisible(!hasClip);
+	}
 
 	clipRenamed();
 	updateStepRecordingIcon(); //MIDI clip change turn step recording OFF - update icon accordingly
@@ -5939,8 +6060,8 @@ void PianoRollWindow::exportMidiClip()
 
 void PianoRollWindow::importMidiClip()
 {
-	// Overwrite confirmation.
-	if (!m_editor->m_midiClip->empty() &&
+	// Overwrite confirmation when importing into an existing non-empty clip.
+	if (m_editor->hasValidMidiClip() && !m_editor->m_midiClip->empty() &&
 		QMessageBox::warning(
 			nullptr,
 			tr("Import clip."),
@@ -5966,6 +6087,26 @@ void PianoRollWindow::importMidiClip()
 		if (dataFile.head().isNull())
 		{
 			return;
+		}
+
+		if (!m_editor->hasValidMidiClip())
+		{
+			InstrumentTrack* firstTrack = nullptr;
+			for (auto* track : Engine::getSong()->tracks())
+			{
+				if (track->type() == Track::Type::Instrument)
+				{
+					firstTrack = static_cast<InstrumentTrack*>(track);
+					break;
+				}
+			}
+			if (!firstTrack)
+			{
+				QMessageBox::information(this, tr("No instrument track"),
+					tr("Add an instrument track in the Song Editor before importing a clip."));
+				return;
+			}
+			setCurrentMidiClip(new MidiClip(firstTrack));
 		}
 
 		TimePos pos = m_editor->m_midiClip->startPosition(); // Backup position in timeline.
