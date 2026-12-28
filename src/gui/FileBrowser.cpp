@@ -41,7 +41,9 @@
 #include <QMessageBox>
 #include <QProgressBar>
 #include <QScrollBar>
+#include <QSignalBlocker>
 #include <QSlider>
+#include <QTimer>
 #include <QToolButton>
 #include <QWidgetAction>
 #include <QPushButton>
@@ -295,6 +297,7 @@ FileBrowser::FileBrowser(Type type, const QString& directories, const QString& f
 	previewToggleBtn->setIcon(embed::getIconPixmap("play"));
 	previewToggleBtn->setIconSize(QSize(14, 14));
 	previewToggleBtn->setCheckable(true);
+	previewToggleBtn->setFocusPolicy(Qt::NoFocus);
 	previewToggleBtn->setFixedSize(22, 22);
 	previewToggleBtn->setCursor(Qt::PointingHandCursor);
 	previewToggleBtn->setToolTip(tr("Preview or stop the selected sound (Space)"));
@@ -326,7 +329,13 @@ FileBrowser::FileBrowser(Type type, const QString& directories, const QString& f
 	auto activeTree = [this]() -> FileBrowserTreeWidget* {
 		return m_searchTreeWidget->isVisible() ? m_searchTreeWidget : m_fileBrowserTreeWidget;
 	};
-	auto updatePreviewLabel = [previewNameLabel, previewToggleBtn](QTreeWidgetItem* current) {
+	auto setPreviewButtonPlaying = [previewToggleBtn](bool playing) {
+		const QSignalBlocker blocker(previewToggleBtn);
+		previewToggleBtn->setChecked(playing);
+		previewToggleBtn->setIcon(embed::getIconPixmap(playing ? "stop" : "play"));
+	};
+	auto updatePreviewLabel = [previewNameLabel, previewToggleBtn, activeTree, setPreviewButtonPlaying](
+		QTreeWidgetItem* current) {
 		auto* file = dynamic_cast<FileItem*>(current);
 		if (file)
 		{
@@ -335,13 +344,13 @@ FileBrowser::FileBrowser(Type type, const QString& directories, const QString& f
 				std::max(80, previewNameLabel->width())));
 			previewNameLabel->setToolTip(file->fullName());
 			previewToggleBtn->setEnabled(true);
+			setPreviewButtonPlaying(activeTree()->isPreviewPlaying());
 		}
 		else
 		{
 			previewNameLabel->setText(tr("Select a sound to preview"));
 			previewNameLabel->setToolTip(QString());
-			previewToggleBtn->setChecked(false);
-			previewToggleBtn->setIcon(embed::getIconPixmap("play"));
+			setPreviewButtonPlaying(false);
 			previewToggleBtn->setEnabled(false);
 		}
 	};
@@ -356,26 +365,41 @@ FileBrowser::FileBrowser(Type type, const QString& directories, const QString& f
 			updatePreviewLabel(current);
 		});
 
-	connect(previewToggleBtn, &QToolButton::clicked, this, [activeTree, previewToggleBtn](bool checked) {
-		FileBrowserTreeWidget* tree = activeTree();
-		if (!tree || !dynamic_cast<FileItem*>(tree->currentItem()))
+	auto onPreviewStateChanged = [activeTree, setPreviewButtonPlaying](
+		FileBrowserTreeWidget* source, bool playing) {
+		if (source == activeTree())
 		{
-			previewToggleBtn->setChecked(false);
-			previewToggleBtn->setIcon(embed::getIconPixmap("play"));
-			return;
+			setPreviewButtonPlaying(playing);
 		}
-		previewToggleBtn->setIcon(embed::getIconPixmap(checked ? "stop" : "play"));
-		if (checked)
-		{
-			QKeyEvent press(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier);
-			QApplication::sendEvent(tree, &press);
-		}
-		else
-		{
-			QKeyEvent release(QEvent::KeyRelease, Qt::Key_Space, Qt::NoModifier);
-			QApplication::sendEvent(tree, &release);
-		}
-	});
+	};
+	connect(m_fileBrowserTreeWidget, &FileBrowserTreeWidget::previewStateChanged, this,
+		[this, onPreviewStateChanged](bool playing) {
+			onPreviewStateChanged(m_fileBrowserTreeWidget, playing);
+		});
+	connect(m_searchTreeWidget, &FileBrowserTreeWidget::previewStateChanged, this,
+		[this, onPreviewStateChanged](bool playing) {
+			onPreviewStateChanged(m_searchTreeWidget, playing);
+		});
+
+	connect(previewToggleBtn, &QToolButton::clicked, this,
+		[activeTree, setPreviewButtonPlaying](bool checked) {
+			FileBrowserTreeWidget* tree = activeTree();
+			auto* file = tree ? dynamic_cast<FileItem*>(tree->currentItem()) : nullptr;
+			if (!file)
+			{
+				setPreviewButtonPlaying(false);
+				return;
+			}
+			if (checked)
+			{
+				tree->previewFileItem(file);
+			}
+			else
+			{
+				tree->stopPreview();
+			}
+			setPreviewButtonPlaying(tree->isPreviewPlaying());
+		});
 
 	addContentWidget(previewBar);
 
@@ -882,7 +906,8 @@ FileBrowserTreeWidget::FileBrowserTreeWidget(QWidget * parent ) :
 	QTreeWidget( parent ),
 	m_mousePressed( false ),
 	m_pressPos(),
-	m_previewPlayHandle( nullptr )
+	m_previewPlayHandle( nullptr ),
+	m_previewPollTimer( new QTimer(this) )
 {
 	setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
 	setHorizontalScrollMode(ScrollPerPixel);
@@ -892,6 +917,31 @@ FileBrowserTreeWidget::FileBrowserTreeWidget(QWidget * parent ) :
 	setColumnCount( 1 );
 	headerItem()->setHidden( true );
 	setSortingEnabled( false );
+
+	m_previewPollTimer->setInterval(100);
+	connect(m_previewPollTimer, &QTimer::timeout, this, [this]() {
+		bool shouldStop = false;
+		{
+			QMutexLocker previewLocker(&m_pphMutex);
+			if (m_previewPlayHandle == nullptr)
+			{
+				m_previewPollTimer->stop();
+				return;
+			}
+			if (auto* sph = dynamic_cast<SamplePlayHandle*>(m_previewPlayHandle))
+			{
+				shouldStop = sph->framesDone() >= sph->totalFrames();
+			}
+			else
+			{
+				shouldStop = m_previewPlayHandle->isFinished();
+			}
+		}
+		if (shouldStop)
+		{
+			stopPreview();
+		}
+	});
 
 	connect( this, SIGNAL(itemDoubleClicked(QTreeWidgetItem*,int)),
 			SLOT(activateListItem(QTreeWidgetItem*,int)));
@@ -1203,67 +1253,79 @@ void FileBrowserTreeWidget::mousePressEvent(QMouseEvent * me )
 
 void FileBrowserTreeWidget::previewFileItem(FileItem* file)
 {	// TODO: We should do this work outside the event thread
-	// Lock the preview mutex
-	QMutexLocker previewLocker(&m_pphMutex);
-	// If something is already playing, stop it before we continue
-	stopPreview();
-
-	PlayHandle* newPPH = nullptr;
-	const QString fileName = file->fullName();
-	const QString ext = file->extension();
-
-	// In special case of sample-files we do not care about
-	// handling() rather than directly creating a SamplePlayHandle
-	if (file->type() == FileItem::FileType::Sample)
+	bool started = false;
 	{
-		TextFloat * tf = TextFloat::displayMessage(
-			tr("Loading sample"),
-			tr("Please wait, loading sample for preview..."),
-			embed::getIconPixmap("sample_file", 24, 24), 0);
-		// TODO: this can be removed once we do this outside the event thread
-		qApp->processEvents(QEventLoop::ExcludeUserInputEvents);
-		if (auto buffer = SampleBuffer::fromFile(fileName))
+		// Lock the preview mutex
+		QMutexLocker previewLocker(&m_pphMutex);
+		// If something is already playing, stop it before we continue
+		stopPreview();
+
+		PlayHandle* newPPH = nullptr;
+		const QString fileName = file->fullName();
+		const QString ext = file->extension();
+
+		// In special case of sample-files we do not care about
+		// handling() rather than directly creating a SamplePlayHandle
+		if (file->type() == FileItem::FileType::Sample)
 		{
-			auto* sample = new mxm::Sample{std::move(buffer)};
-			sample->setAmplification(g_previewVolume.load(std::memory_order_relaxed));
-			auto s = new SamplePlayHandle(sample);
-			s->setDoneMayReturnTrue(false);
-			newPPH = s;
+			TextFloat * tf = TextFloat::displayMessage(
+				tr("Loading sample"),
+				tr("Please wait, loading sample for preview..."),
+				embed::getIconPixmap("sample_file", 24, 24), 0);
+			// TODO: this can be removed once we do this outside the event thread
+			qApp->processEvents(QEventLoop::ExcludeUserInputEvents);
+			if (auto buffer = SampleBuffer::fromFile(fileName))
+			{
+				auto* sample = new mxm::Sample{std::move(buffer)};
+				sample->setAmplification(g_previewVolume.load(std::memory_order_relaxed));
+				auto s = new SamplePlayHandle(sample);
+				s->setDoneMayReturnTrue(false);
+				newPPH = s;
+			}
+			delete tf;
 		}
-		delete tf;
-	}
-	else if (
-		(ext == "xiz" || ext == "sf2" || ext == "sf3" ||
-		 ext == "gig" || ext == "pat")
-		&& !getPluginFactory()->pluginSupportingExtension(ext).isNull())
-	{
-		const bool isPlugin = file->handling() == FileItem::FileHandling::LoadByPlugin;
-		newPPH = new PresetPreviewPlayHandle(fileName, isPlugin);
-	}
-	else if (file->type() != FileItem::FileType::VstPlugin && file->isTrack())
-	{
-		DataFile dataFile(fileName);
-		if (dataFile.validate(ext))
+		else if (
+			(ext == "xiz" || ext == "sf2" || ext == "sf3" ||
+			 ext == "gig" || ext == "pat")
+			&& !getPluginFactory()->pluginSupportingExtension(ext).isNull())
 		{
 			const bool isPlugin = file->handling() == FileItem::FileHandling::LoadByPlugin;
-			newPPH = new PresetPreviewPlayHandle(fileName, isPlugin, &dataFile);
+			newPPH = new PresetPreviewPlayHandle(fileName, isPlugin);
 		}
-		else
+		else if (file->type() != FileItem::FileType::VstPlugin && file->isTrack())
 		{
-			QMessageBox::warning(0, tr ("Error"),
-				tr("%1 does not appear to be a valid %2 file")
-				.arg(fileName, ext),
-				QMessageBox::Ok, QMessageBox::NoButton);
+			DataFile dataFile(fileName);
+			if (dataFile.validate(ext))
+			{
+				const bool isPlugin = file->handling() == FileItem::FileHandling::LoadByPlugin;
+				newPPH = new PresetPreviewPlayHandle(fileName, isPlugin, &dataFile);
+			}
+			else
+			{
+				QMessageBox::warning(0, tr ("Error"),
+					tr("%1 does not appear to be a valid %2 file")
+					.arg(fileName, ext),
+					QMessageBox::Ok, QMessageBox::NoButton);
+			}
+		}
+
+		if (newPPH != nullptr)
+		{
+			if (Engine::audioEngine()->addPlayHandle(newPPH))
+			{
+				m_previewPlayHandle = newPPH;
+				m_previewPollTimer->start();
+				started = true;
+			}
+			else
+			{
+				m_previewPlayHandle = nullptr;
+			}
 		}
 	}
-
-	if (newPPH != nullptr)
+	if (started)
 	{
-		if (Engine::audioEngine()->addPlayHandle(newPPH))
-		{
-			m_previewPlayHandle = newPPH;
-		}
-		else { m_previewPlayHandle = nullptr; }
+		emit previewStateChanged(true);
 	}
 }
 
@@ -1272,12 +1334,30 @@ void FileBrowserTreeWidget::previewFileItem(FileItem* file)
 
 void FileBrowserTreeWidget::stopPreview()
 {
-	QMutexLocker previewLocker(&m_pphMutex);
-	if (m_previewPlayHandle != nullptr)
+	bool stopped = false;
 	{
-		Engine::audioEngine()->removePlayHandle(m_previewPlayHandle);
-		m_previewPlayHandle = nullptr;
+		QMutexLocker previewLocker(&m_pphMutex);
+		m_previewPollTimer->stop();
+		if (m_previewPlayHandle != nullptr)
+		{
+			Engine::audioEngine()->removePlayHandle(m_previewPlayHandle);
+			m_previewPlayHandle = nullptr;
+			stopped = true;
+		}
 	}
+	if (stopped)
+	{
+		emit previewStateChanged(false);
+	}
+}
+
+
+
+
+bool FileBrowserTreeWidget::isPreviewPlaying() const
+{
+	QMutexLocker previewLocker(&m_pphMutex);
+	return m_previewPlayHandle != nullptr;
 }
 
 
