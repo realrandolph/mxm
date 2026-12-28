@@ -1309,53 +1309,39 @@ void PluginBrowser::onFilterChanged( const QString & filter )
 					|| descWidget->toolTip().contains(filter, Qt::CaseInsensitive));
 			const bool matchedByInstrument = ancestorMatches || instMatches;
 
-			bool anyChildMatches = false;
-			for (int childIndex = 0; childIndex < item->childCount(); ++childIndex)
+			auto filterBankNode = [&](auto&& filterSelf, QTreeWidgetItem* node,
+				bool parentMatched) -> bool
 			{
-				QTreeWidgetItem* child = item->child(childIndex);
 				if (auto* presetWidget = qobject_cast<PresetItemWidget*>(
-					m_descTree->itemWidget(child, 0)))
+					m_descTree->itemWidget(node, 0)))
 				{
 					const bool presetMatches = !filter.isEmpty()
 						&& presetWidget->name().contains(filter, Qt::CaseInsensitive);
-					anyChildMatches |= presetMatches;
-					child->setHidden(!filter.isEmpty() && !presetMatches && !matchedByInstrument);
-					continue;
+					node->setHidden(!filter.isEmpty() && !presetMatches && !parentMatched);
+					return presetMatches;
 				}
 
-				// Bank folder node containing PresetItemWidget children
 				const bool bankNameMatches = !filter.isEmpty()
-					&& child->text(0).contains(filter, Qt::CaseInsensitive);
-				const bool matchedByBank = matchedByInstrument || bankNameMatches;
+					&& node->text(0).contains(filter, Qt::CaseInsensitive);
+				const bool matchedByBank = parentMatched || bankNameMatches;
 
-				bool anyPresetInBankMatches = false;
-				for (int grandIndex = 0; grandIndex < child->childCount(); ++grandIndex)
+				bool anyDescendantMatched = false;
+				for (int i = 0; i < node->childCount(); ++i)
 				{
-					QTreeWidgetItem* grandChild = child->child(grandIndex);
-					if (auto* presetWidget = qobject_cast<PresetItemWidget*>(
-						m_descTree->itemWidget(grandChild, 0)))
-					{
-						const bool presetMatches = !filter.isEmpty()
-							&& presetWidget->name().contains(filter, Qt::CaseInsensitive);
-						anyPresetInBankMatches |= presetMatches;
-						grandChild->setHidden(!filter.isEmpty() && !presetMatches && !matchedByBank);
-					}
+					anyDescendantMatched |= filterSelf(filterSelf, node->child(i), matchedByBank);
 				}
 
-				const bool bankVisible = filter.isEmpty() || matchedByBank || anyPresetInBankMatches;
-				child->setHidden(!bankVisible);
-				if (!filter.isEmpty() && (bankNameMatches || anyPresetInBankMatches))
-				{
-					child->setExpanded(true);
-				}
-				else if (filter.isEmpty())
-				{
-					child->setExpanded(false);
-				}
-				if (!filter.isEmpty() && (bankNameMatches || anyPresetInBankMatches))
-				{
-					anyChildMatches = true;
-				}
+				const bool bankVisible = filter.isEmpty() || matchedByBank || anyDescendantMatched;
+				node->setHidden(!bankVisible);
+				node->setExpanded(!filter.isEmpty() && (bankNameMatches || anyDescendantMatched));
+				return bankNameMatches || anyDescendantMatched;
+			};
+
+			bool anyChildMatches = false;
+			for (int childIndex = 0; childIndex < item->childCount(); ++childIndex)
+			{
+				anyChildMatches |= filterBankNode(
+					filterBankNode, item->child(childIndex), matchedByInstrument);
 			}
 
 			const bool visible = filter.isEmpty() || matchedByInstrument || anyChildMatches;
@@ -1501,41 +1487,49 @@ void PluginBrowser::addPlugins()
 			item->setExpanded(false);
 
 			const QPixmap folderIcon = embed::getIconPixmap("folder");
-			int i = 0;
-			while (i < matches.size())
+			QHash<QString, QTreeWidgetItem*> bankNodes;
+			QHash<QTreeWidgetItem*, int> bankPresetCounts;
+
+			for (const PresetEntry* preset : matches)
 			{
-				const QString bank = matches[i]->bank;
-				int end = i + 1;
-				while (end < matches.size()
-					&& matches[end]->bank.compare(bank, Qt::CaseInsensitive) == 0)
-				{
-					++end;
-				}
-
 				QTreeWidgetItem* parentItem = item;
-				if (!bank.isEmpty())
+				if (!preset->bank.isEmpty())
 				{
-					const int count = end - i;
-					auto* bankItem = new QTreeWidgetItem(item);
-					bankItem->setText(0, bank);
-					bankItem->setIcon(0, folderIcon);
-					bankItem->setChildIndicatorPolicy(QTreeWidgetItem::ShowIndicator);
-					bankItem->setExpanded(false);
-					bankItem->setToolTip(0, tr("%1 (%2 presets)").arg(bank).arg(count));
-					parentItem = bankItem;
+					const QStringList bankParts = preset->bank.split(
+						QStringLiteral(" / "), Qt::SkipEmptyParts);
+					QString pathKey;
+					for (const QString& part : bankParts)
+					{
+						if (!pathKey.isEmpty()) { pathKey.append(QLatin1Char('/')); }
+						pathKey.append(part.toLower());
+
+						QTreeWidgetItem* bankItem = bankNodes.value(pathKey, nullptr);
+						if (!bankItem)
+						{
+							bankItem = new QTreeWidgetItem(parentItem);
+							bankItem->setText(0, part);
+							bankItem->setIcon(0, folderIcon);
+							bankItem->setChildIndicatorPolicy(QTreeWidgetItem::ShowIndicator);
+							bankItem->setExpanded(false);
+							bankNodes.insert(pathKey, bankItem);
+						}
+						bankPresetCounts[bankItem] += 1;
+						parentItem = bankItem;
+					}
 				}
 
-				for (int j = i; j < end; ++j)
-				{
-					const PresetEntry* preset = matches[j];
-					auto* presetItem = new QTreeWidgetItem(parentItem);
-					presetItem->setData(0, Qt::UserRole, preset->filePath);
-					presetItem->setData(0, Qt::UserRole + 1, preset->name);
-					m_descTree->setItemWidget(presetItem, 0,
-						new PresetItemWidget(preset->name, preset->filePath,
-							preset->kind, key, this, m_descTree));
-				}
-				i = end;
+				auto* presetItem = new QTreeWidgetItem(parentItem);
+				presetItem->setData(0, Qt::UserRole, preset->filePath);
+				presetItem->setData(0, Qt::UserRole + 1, preset->name);
+				m_descTree->setItemWidget(presetItem, 0,
+					new PresetItemWidget(preset->name, preset->filePath,
+						preset->kind, key, this, m_descTree));
+			}
+
+			for (auto it = bankPresetCounts.cbegin(); it != bankPresetCounts.cend(); ++it)
+			{
+				QTreeWidgetItem* bankItem = it.key();
+				bankItem->setToolTip(0, tr("%1 (%2 presets)").arg(bankItem->text(0)).arg(it.value()));
 			}
 		}
 	};
@@ -1685,7 +1679,6 @@ void PluginDescWidget::mouseReleaseEvent(QMouseEvent* _me)
 {
 	m_mousePressed = false;
 	m_dragStarted = false;
-	if (m_browser) { m_browser->stopPreview(); }
 	QWidget::mouseReleaseEvent(_me);
 }
 
@@ -1813,6 +1806,10 @@ void PresetItemWidget::mousePressEvent(QMouseEvent* event)
 			{
 				m_browser->previewPreset(m_filePath, m_kind, m_pluginKey);
 			}
+			else
+			{
+				m_browser->stopPreview();
+			}
 		}
 	}
 	QWidget::mousePressEvent(event);
@@ -1840,7 +1837,6 @@ void PresetItemWidget::mouseReleaseEvent(QMouseEvent* event)
 {
 	m_mousePressed = false;
 	m_dragStarted = false;
-	if (m_browser) { m_browser->stopPreview(); }
 	QWidget::mouseReleaseEvent(event);
 }
 

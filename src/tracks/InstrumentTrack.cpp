@@ -1003,7 +1003,21 @@ void InstrumentTrack::loadTrackSpecificSettings( const QDomElement & thisElement
 {
 	// don't delete instrument in preview mode if it's the same
 	// we can't do this for other situations due to some issues with linked models
-	bool reuseInstrument = m_previewMode && m_instrument && m_instrument->nodeName() == getSavedInstrumentName(thisElement);
+	const QDomElement instElement = thisElement.firstChildElement("instrument");
+	const QString savedName = instElement.attribute("name");
+	bool reuseInstrument = m_previewMode && m_instrument
+		&& !savedName.isEmpty()
+		&& m_instrument->nodeName() == savedName;
+	if (reuseInstrument && m_instrument->descriptor()
+		&& m_instrument->descriptor()->subPluginFeatures != nullptr)
+	{
+		const Plugin::Descriptor::SubPluginFeatures::Key savedKey(
+			instElement.elementsByTagName("key").item(0).toElement());
+		const auto& currentKey = m_instrument->key();
+		reuseInstrument = !savedKey.attributes.isEmpty()
+			&& savedKey.attributes == currentKey.attributes
+			&& (savedKey.name.isEmpty() || savedKey.name == currentKey.name);
+	}
 	// remove the InstrumentPlayHandle if and only if we need to delete the instrument
 	silenceAllNotes(!reuseInstrument);
 

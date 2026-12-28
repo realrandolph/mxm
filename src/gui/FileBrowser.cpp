@@ -407,7 +407,11 @@ FileBrowser::FileBrowser(Type type, const QString& directories, const QString& f
 	}
 
 	// Subtle discoverability hint
-	auto* hintLabel = new QLabel(tr("Click to preview · Drag to track · Double-click to add"), contentParent());
+	auto* hintLabel = new QLabel(
+		m_libraryCategory == LibraryCategory::Projects
+			? tr("Double-click to open project")
+			: tr("Click to preview · Drag to track · Double-click to add"),
+		contentParent());
 	hintLabel->setObjectName(QStringLiteral("browserFooterHint"));
 	QFont hintFont = hintLabel->font();
 	hintFont.setPixelSize(theme::FontSizeMicro + 1);
