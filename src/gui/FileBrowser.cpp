@@ -277,131 +277,134 @@ FileBrowser::FileBrowser(Type type, const QString& directories, const QString& f
 	m_searchIndicator->hide();
 	addContentWidget(m_searchIndicator);
 
-	// Compact bottom preview bar for discoverable auditioning
-	auto* previewBar = new QFrame(contentParent());
-	previewBar->setObjectName(QStringLiteral("browserPreviewBar"));
-	previewBar->setStyleSheet(QStringLiteral(
-		"QFrame#browserPreviewBar {"
-		"  background: %1;"
-		"  border: 1px solid %2;"
-		"  border-radius: 3px;"
-		"}")
-		.arg(theme::cssColor(theme::recessedBg()),
-			theme::cssColor(theme::hairline())));
-	auto* previewLayout = new QHBoxLayout(previewBar);
-	previewLayout->setContentsMargins(theme::SpaceXS, 3, theme::SpaceXS, 3);
-	previewLayout->setSpacing(theme::SpaceXS);
+	if (m_libraryCategory != LibraryCategory::Projects)
+	{
+		// Compact bottom preview bar for discoverable auditioning
+		auto* previewBar = new QFrame(contentParent());
+		previewBar->setObjectName(QStringLiteral("browserPreviewBar"));
+		previewBar->setStyleSheet(QStringLiteral(
+			"QFrame#browserPreviewBar {"
+			"  background: %1;"
+			"  border: 1px solid %2;"
+			"  border-radius: 3px;"
+			"}")
+			.arg(theme::cssColor(theme::recessedBg()),
+				theme::cssColor(theme::hairline())));
+		auto* previewLayout = new QHBoxLayout(previewBar);
+		previewLayout->setContentsMargins(theme::SpaceXS, 3, theme::SpaceXS, 3);
+		previewLayout->setSpacing(theme::SpaceXS);
 
-	auto* previewToggleBtn = new QToolButton(previewBar);
-	previewToggleBtn->setObjectName(QStringLiteral("browserPreviewToggleButton"));
-	previewToggleBtn->setIcon(embed::getIconPixmap("play"));
-	previewToggleBtn->setIconSize(QSize(14, 14));
-	previewToggleBtn->setCheckable(true);
-	previewToggleBtn->setFocusPolicy(Qt::NoFocus);
-	previewToggleBtn->setFixedSize(22, 22);
-	previewToggleBtn->setCursor(Qt::PointingHandCursor);
-	previewToggleBtn->setToolTip(tr("Preview or stop the selected sound (Space)"));
-	previewToggleBtn->setAccessibleName(tr("Preview selected sound"));
-	previewLayout->addWidget(previewToggleBtn);
+		auto* previewToggleBtn = new QToolButton(previewBar);
+		previewToggleBtn->setObjectName(QStringLiteral("browserPreviewToggleButton"));
+		previewToggleBtn->setIcon(embed::getIconPixmap("play"));
+		previewToggleBtn->setIconSize(QSize(14, 14));
+		previewToggleBtn->setCheckable(true);
+		previewToggleBtn->setFocusPolicy(Qt::NoFocus);
+		previewToggleBtn->setFixedSize(22, 22);
+		previewToggleBtn->setCursor(Qt::PointingHandCursor);
+		previewToggleBtn->setToolTip(tr("Preview or stop the selected sound (Space)"));
+		previewToggleBtn->setAccessibleName(tr("Preview selected sound"));
+		previewLayout->addWidget(previewToggleBtn);
 
-	auto* previewNameLabel = new QLabel(tr("Select a sound to preview"), previewBar);
-	previewNameLabel->setFont(theme::tabularMonoFont(theme::FontSizeMicro, false));
-	previewNameLabel->setStyleSheet(QStringLiteral(
-		"color: %1; background: transparent; border: none;")
-		.arg(theme::cssColor(theme::textSecondary())));
-	previewNameLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-	previewLayout->addWidget(previewNameLabel, 1);
+		auto* previewNameLabel = new QLabel(tr("Select a sound to preview"), previewBar);
+		previewNameLabel->setFont(theme::tabularMonoFont(theme::FontSizeMicro, false));
+		previewNameLabel->setStyleSheet(QStringLiteral(
+			"color: %1; background: transparent; border: none;")
+			.arg(theme::cssColor(theme::textSecondary())));
+		previewNameLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+		previewLayout->addWidget(previewNameLabel, 1);
 
-	auto* previewVolSlider = new QSlider(Qt::Horizontal, previewBar);
-	previewVolSlider->setObjectName(QStringLiteral("browserPreviewVolumeSlider"));
-	previewVolSlider->setRange(0, 100);
-	previewVolSlider->setValue(static_cast<int>(g_previewVolume.load(std::memory_order_relaxed) * 100.0f));
-	previewVolSlider->setFixedWidth(56);
-	previewVolSlider->setToolTip(tr("Preview volume"));
-	previewVolSlider->setAccessibleName(tr("Preview volume"));
-	previewLayout->addWidget(previewVolSlider);
+		auto* previewVolSlider = new QSlider(Qt::Horizontal, previewBar);
+		previewVolSlider->setObjectName(QStringLiteral("browserPreviewVolumeSlider"));
+		previewVolSlider->setRange(0, 100);
+		previewVolSlider->setValue(static_cast<int>(g_previewVolume.load(std::memory_order_relaxed) * 100.0f));
+		previewVolSlider->setFixedWidth(56);
+		previewVolSlider->setToolTip(tr("Preview volume"));
+		previewVolSlider->setAccessibleName(tr("Preview volume"));
+		previewLayout->addWidget(previewVolSlider);
 
-	connect(previewVolSlider, &QSlider::valueChanged, this, [previewVolSlider](int value) {
-		g_previewVolume.store(static_cast<float>(value) / 100.0f, std::memory_order_relaxed);
-		previewVolSlider->setToolTip(tr("Preview volume: %1%").arg(value));
-	});
-
-	auto activeTree = [this]() -> FileBrowserTreeWidget* {
-		return m_searchTreeWidget->isVisible() ? m_searchTreeWidget : m_fileBrowserTreeWidget;
-	};
-	auto setPreviewButtonPlaying = [previewToggleBtn](bool playing) {
-		const QSignalBlocker blocker(previewToggleBtn);
-		previewToggleBtn->setChecked(playing);
-		previewToggleBtn->setIcon(embed::getIconPixmap(playing ? "stop" : "play"));
-	};
-	auto updatePreviewLabel = [previewNameLabel, previewToggleBtn, activeTree, setPreviewButtonPlaying](
-		QTreeWidgetItem* current) {
-		auto* file = dynamic_cast<FileItem*>(current);
-		if (file)
-		{
-			const QFontMetrics fm(previewNameLabel->font());
-			previewNameLabel->setText(fm.elidedText(file->text(0), Qt::ElideMiddle,
-				std::max(80, previewNameLabel->width())));
-			previewNameLabel->setToolTip(file->fullName());
-			previewToggleBtn->setEnabled(true);
-			setPreviewButtonPlaying(activeTree()->isPreviewPlaying());
-		}
-		else
-		{
-			previewNameLabel->setText(tr("Select a sound to preview"));
-			previewNameLabel->setToolTip(QString());
-			setPreviewButtonPlaying(false);
-			previewToggleBtn->setEnabled(false);
-		}
-	};
-	previewToggleBtn->setEnabled(false);
-
-	connect(m_fileBrowserTreeWidget, &QTreeWidget::currentItemChanged, this,
-		[updatePreviewLabel](QTreeWidgetItem* current, QTreeWidgetItem*) {
-			updatePreviewLabel(current);
-		});
-	connect(m_searchTreeWidget, &QTreeWidget::currentItemChanged, this,
-		[updatePreviewLabel](QTreeWidgetItem* current, QTreeWidgetItem*) {
-			updatePreviewLabel(current);
+		connect(previewVolSlider, &QSlider::valueChanged, this, [previewVolSlider](int value) {
+			g_previewVolume.store(static_cast<float>(value) / 100.0f, std::memory_order_relaxed);
+			previewVolSlider->setToolTip(tr("Preview volume: %1%").arg(value));
 		});
 
-	auto onPreviewStateChanged = [activeTree, setPreviewButtonPlaying](
-		FileBrowserTreeWidget* source, bool playing) {
-		if (source == activeTree())
-		{
-			setPreviewButtonPlaying(playing);
-		}
-	};
-	connect(m_fileBrowserTreeWidget, &FileBrowserTreeWidget::previewStateChanged, this,
-		[this, onPreviewStateChanged](bool playing) {
-			onPreviewStateChanged(m_fileBrowserTreeWidget, playing);
-		});
-	connect(m_searchTreeWidget, &FileBrowserTreeWidget::previewStateChanged, this,
-		[this, onPreviewStateChanged](bool playing) {
-			onPreviewStateChanged(m_searchTreeWidget, playing);
-		});
-
-	connect(previewToggleBtn, &QToolButton::clicked, this,
-		[activeTree, setPreviewButtonPlaying](bool checked) {
-			FileBrowserTreeWidget* tree = activeTree();
-			auto* file = tree ? dynamic_cast<FileItem*>(tree->currentItem()) : nullptr;
-			if (!file)
+		auto activeTree = [this]() -> FileBrowserTreeWidget* {
+			return m_searchTreeWidget->isVisible() ? m_searchTreeWidget : m_fileBrowserTreeWidget;
+		};
+		auto setPreviewButtonPlaying = [previewToggleBtn](bool playing) {
+			const QSignalBlocker blocker(previewToggleBtn);
+			previewToggleBtn->setChecked(playing);
+			previewToggleBtn->setIcon(embed::getIconPixmap(playing ? "stop" : "play"));
+		};
+		auto updatePreviewLabel = [previewNameLabel, previewToggleBtn, activeTree, setPreviewButtonPlaying](
+			QTreeWidgetItem* current) {
+			auto* file = dynamic_cast<FileItem*>(current);
+			if (file)
 			{
-				setPreviewButtonPlaying(false);
-				return;
-			}
-			if (checked)
-			{
-				tree->previewFileItem(file);
+				const QFontMetrics fm(previewNameLabel->font());
+				previewNameLabel->setText(fm.elidedText(file->text(0), Qt::ElideMiddle,
+					std::max(80, previewNameLabel->width())));
+				previewNameLabel->setToolTip(file->fullName());
+				previewToggleBtn->setEnabled(true);
+				setPreviewButtonPlaying(activeTree()->isPreviewPlaying());
 			}
 			else
 			{
-				tree->stopPreview();
+				previewNameLabel->setText(tr("Select a sound to preview"));
+				previewNameLabel->setToolTip(QString());
+				setPreviewButtonPlaying(false);
+				previewToggleBtn->setEnabled(false);
 			}
-			setPreviewButtonPlaying(tree->isPreviewPlaying());
-		});
+		};
+		previewToggleBtn->setEnabled(false);
 
-	addContentWidget(previewBar);
+		connect(m_fileBrowserTreeWidget, &QTreeWidget::currentItemChanged, this,
+			[updatePreviewLabel](QTreeWidgetItem* current, QTreeWidgetItem*) {
+				updatePreviewLabel(current);
+			});
+		connect(m_searchTreeWidget, &QTreeWidget::currentItemChanged, this,
+			[updatePreviewLabel](QTreeWidgetItem* current, QTreeWidgetItem*) {
+				updatePreviewLabel(current);
+			});
+
+		auto onPreviewStateChanged = [activeTree, setPreviewButtonPlaying](
+			FileBrowserTreeWidget* source, bool playing) {
+			if (source == activeTree())
+			{
+				setPreviewButtonPlaying(playing);
+			}
+		};
+		connect(m_fileBrowserTreeWidget, &FileBrowserTreeWidget::previewStateChanged, this,
+			[this, onPreviewStateChanged](bool playing) {
+				onPreviewStateChanged(m_fileBrowserTreeWidget, playing);
+			});
+		connect(m_searchTreeWidget, &FileBrowserTreeWidget::previewStateChanged, this,
+			[this, onPreviewStateChanged](bool playing) {
+				onPreviewStateChanged(m_searchTreeWidget, playing);
+			});
+
+		connect(previewToggleBtn, &QToolButton::clicked, this,
+			[activeTree, setPreviewButtonPlaying](bool checked) {
+				FileBrowserTreeWidget* tree = activeTree();
+				auto* file = tree ? dynamic_cast<FileItem*>(tree->currentItem()) : nullptr;
+				if (!file)
+				{
+					setPreviewButtonPlaying(false);
+					return;
+				}
+				if (checked)
+				{
+					tree->previewFileItem(file);
+				}
+				else
+				{
+					tree->stopPreview();
+				}
+				setPreviewButtonPlaying(tree->isPreviewPlaying());
+			});
+
+		addContentWidget(previewBar);
+	}
 
 	// Subtle discoverability hint
 	auto* hintLabel = new QLabel(tr("Click to preview · Drag to track · Double-click to add"), contentParent());
