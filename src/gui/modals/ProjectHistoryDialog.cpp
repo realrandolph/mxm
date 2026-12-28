@@ -515,7 +515,6 @@ void ProjectHistoryDialog::populateSaveList()
 
 	const QFont monoFont = theme::tabularMonoFont(theme::FontSizeCaption);
 	const QColor selectionColor = theme::semanticColor(theme::SemanticState::Selection);
-	const QColor secondaryColor = theme::textSecondary();
 
 	for (const ProjectVersionEntry& entry : m_versions)
 	{
