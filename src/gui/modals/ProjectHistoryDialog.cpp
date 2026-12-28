@@ -43,6 +43,8 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QShowEvent>
+#include <QSplitter>
+#include <QStackedWidget>
 #include <QTableWidget>
 #include <QTableWidgetItem>
 #include <QTreeWidget>
@@ -209,7 +211,41 @@ ProjectHistoryDialog::ProjectHistoryDialog(ProjectWorkingState* workingState,
 	connect(m_savesList, &QTreeWidget::customContextMenuRequested,
 		this, &ProjectHistoryDialog::onListContextMenuRequested);
 
-	rootLayout->addWidget(m_savesList, 2);
+	auto* listStack = new QStackedWidget(this);
+	listStack->setObjectName(QStringLiteral("historyListStack"));
+	listStack->addWidget(m_savesList);
+
+	auto* emptyState = new QWidget(this);
+	emptyState->setObjectName(QStringLiteral("historyEmptyState"));
+	emptyState->setStyleSheet(QStringLiteral(
+		"QWidget#historyEmptyState { background-color: %1; border: 1px solid %2; border-radius: 3px; }")
+		.arg(theme::cssColor(theme::recessedBg()), theme::cssColor(theme::hairline())));
+	auto* emptyLayout = new QVBoxLayout(emptyState);
+	emptyLayout->setContentsMargins(theme::SpaceLG, theme::SpaceLG, theme::SpaceLG, theme::SpaceLG);
+	emptyLayout->setSpacing(theme::SpaceSM);
+	emptyLayout->addStretch(1);
+
+	auto* emptyTitle = new QLabel(tr("No saved history yet"), emptyState);
+	emptyTitle->setAlignment(Qt::AlignCenter);
+	QFont emptyTitleFont = font();
+	emptyTitleFont.setPixelSize(theme::FontSizeTitle);
+	emptyTitleFont.setBold(true);
+	emptyTitle->setFont(emptyTitleFont);
+	emptyTitle->setStyleSheet(QStringLiteral("color: %1;").arg(theme::cssColor(theme::textPrimary())));
+	emptyLayout->addWidget(emptyTitle);
+
+	auto* emptyBody = new QLabel(
+		tr("Save this project to a file to start tracking versions, notes, and alternate remixes."),
+		emptyState);
+	emptyBody->setAlignment(Qt::AlignCenter);
+	emptyBody->setWordWrap(true);
+	emptyBody->setStyleSheet(QStringLiteral("color: %1; font-size: %2px;")
+		.arg(theme::cssColor(theme::textSecondary()))
+		.arg(theme::FontSizeCaption));
+	emptyLayout->addWidget(emptyBody);
+	emptyLayout->addStretch(1);
+
+	listStack->addWidget(emptyState);
 
 	// Concise musical comparison panel (shown only when comparing)
 	m_comparePanel = new QWidget(this);
@@ -218,11 +254,23 @@ ProjectHistoryDialog::ProjectHistoryDialog(ProjectWorkingState* workingState,
 	compareLayout->setContentsMargins(0, theme::SpaceXS, 0, 0);
 	compareLayout->setSpacing(theme::SpaceXS);
 
+	auto* compareHeaderLayout = new QHBoxLayout();
+	compareHeaderLayout->setSpacing(theme::SpaceSM);
+
 	m_compareSummaryLabel = new QLabel(this);
 	m_compareSummaryLabel->setAccessibleName(tr("Comparison summary"));
 	m_compareSummaryLabel->setStyleSheet(QStringLiteral("color: %1; font-weight: bold;")
 		.arg(theme::cssColor(theme::textPrimary())));
-	compareLayout->addWidget(m_compareSummaryLabel);
+	compareHeaderLayout->addWidget(m_compareSummaryLabel, 1);
+
+	auto* hideCompareBtn = new QPushButton(tr("Hide ×"), this);
+	hideCompareBtn->setProperty("role", QStringLiteral("quiet"));
+	hideCompareBtn->setAccessibleName(tr("Hide comparison panel"));
+	hideCompareBtn->setToolTip(tr("Close the comparison panel."));
+	connect(hideCompareBtn, &QPushButton::clicked, m_comparePanel, &QWidget::hide);
+	compareHeaderLayout->addWidget(hideCompareBtn);
+
+	compareLayout->addLayout(compareHeaderLayout);
 
 	m_compareTable = new QTableWidget(0, ColDiffCount, this);
 	m_compareTable->setHorizontalHeaderLabels({
@@ -237,17 +285,23 @@ ProjectHistoryDialog::ProjectHistoryDialog(ProjectWorkingState* workingState,
 	m_compareTable->horizontalHeader()->setSectionResizeMode(ColCategory, QHeaderView::ResizeToContents);
 	m_compareTable->horizontalHeader()->setSectionResizeMode(ColSubject, QHeaderView::ResizeToContents);
 	m_compareTable->horizontalHeader()->setSectionResizeMode(ColChange, QHeaderView::Stretch);
-	m_compareTable->setMaximumHeight(165);
 	compareLayout->addWidget(m_compareTable);
 
 	m_comparePanel->setVisible(false);
-	rootLayout->addWidget(m_comparePanel, 1);
+
+	auto* contentSplitter = new QSplitter(Qt::Vertical, this);
+	contentSplitter->setChildrenCollapsible(false);
+	contentSplitter->addWidget(listStack);
+	contentSplitter->addWidget(m_comparePanel);
+	contentSplitter->setStretchFactor(0, 2);
+	contentSplitter->setStretchFactor(1, 1);
+	rootLayout->addWidget(contentSplitter, 1);
 
 	// Clean bottom action bar
 	auto* actionsLayout = new QHBoxLayout();
 	actionsLayout->setSpacing(theme::SpaceSM);
 
-	m_editMetadataButton = new QPushButton(tr("Edit Name & Notes..."), this);
+	m_editMetadataButton = new QPushButton(tr("Edit Name && Notes..."), this);
 	m_editMetadataButton->setToolTip(tr("Add or update an optional name and notes for the selected save."));
 	m_editMetadataButton->setAccessibleName(tr("Edit Name and Notes"));
 	connect(m_editMetadataButton, &QPushButton::clicked,
@@ -262,6 +316,7 @@ ProjectHistoryDialog::ProjectHistoryDialog(ProjectWorkingState* workingState,
 	actionsLayout->addWidget(m_compareButton);
 
 	m_restoreButton = new QPushButton(tr("Restore"), this);
+	m_restoreButton->setProperty("role", QStringLiteral("primary"));
 	m_restoreButton->setToolTip(tr(
 		"Restore the selected save into your working project. A safety checkpoint is saved first and your project file is not overwritten until you Save."));
 	m_restoreButton->setAccessibleName(tr("Restore selected save"));
@@ -388,6 +443,11 @@ void ProjectHistoryDialog::refreshAll()
 	m_headerBar->setEnabled(ready);
 	m_savesList->setEnabled(ready);
 
+	if (auto* stack = findChild<QStackedWidget*>(QStringLiteral("historyListStack")))
+	{
+		stack->setCurrentIndex(ready ? 0 : 1);
+	}
+
 	if (ready)
 	{
 		const int versionNum = std::max(1, historyService().currentVersionNumber());
@@ -498,22 +558,25 @@ void ProjectHistoryDialog::populateSaveList()
 
 		if (entry.isBranchOrigin)
 		{
+			const QColor originTextColor = theme::blendColor(theme::textSecondary(), theme::textPrimary(), 0.25);
 			QFont nameFont = item->font(ColName);
 			nameFont.setItalic(true);
 			item->setFont(ColName, nameFont);
 			for (int col = 0; col < ColSaveCount; ++col)
 			{
-				item->setForeground(col, secondaryColor);
+				item->setForeground(col, originTextColor);
 			}
 			const QString originRemix = entry.originRemixName.trimmed().isEmpty()
 				? tr("previous remix")
 				: entry.originRemixName.trimmed();
-			item->setToolTip(ColVersion, tr("Origin version (%1 v%2) that this remix branched from.")
+			const QString originTip = tr(
+				"Origin version (%1 v%2) that this remix branched from. "
+				"Editing its name or notes updates that original save in %1.")
 				.arg(originRemix)
-				.arg(versionNum));
-			item->setToolTip(ColName, tr("This remix branched from %1 v%2.")
-				.arg(originRemix)
-				.arg(versionNum));
+				.arg(versionNum);
+			item->setToolTip(ColVersion, originTip);
+			item->setToolTip(ColName, originTip);
+			item->setToolTip(ColNotes, originTip);
 		}
 		else if (entry.isCurrent)
 		{
@@ -895,7 +958,7 @@ void ProjectHistoryDialog::onListContextMenuRequested(const QPoint& pos)
 	QMenu menu(this);
 	QAction* restoreAction = menu.addAction(tr("Restore This Version"));
 	QAction* compareAction = menu.addAction(tr("Compare with Current"));
-	QAction* editAction = menu.addAction(tr("Edit Name & Notes..."));
+	QAction* editAction = menu.addAction(tr("Edit Name && Notes..."));
 	menu.addSeparator();
 	QAction* newRemixAction = menu.addAction(tr("Create New Remix from This Save..."));
 

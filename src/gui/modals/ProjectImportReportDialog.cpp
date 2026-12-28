@@ -24,14 +24,17 @@
 #include "ProjectImportReportDialog.h"
 
 #include <QAbstractItemView>
+#include <QDirIterator>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QSet>
+#include <QStyle>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
 #include <QVBoxLayout>
@@ -106,60 +109,32 @@ ProjectImportReportDialog::ProjectImportReportDialog(const ImportReport& report,
 	setMinimumSize(560, 420);
 	resize(780, 520);
 
-	// Neo-Machina matte obsidian/gunmetal dialog styling with crisp focus frames.
+	// Inherit global Neo-Machina QDialog/QHeaderView/QPushButton styles from style.css.
+	// Only keep report-specific rules derived from semantic theme tokens.
+	const QString selectionRgba = theme::cssColor(
+		theme::withAlpha(theme::semanticColor(theme::SemanticState::Selection), 42));
 	const QString focusHex = theme::cssColor(theme::semanticColor(theme::SemanticState::Focus));
-	const QString accentHex = theme::cssColor(theme::semanticColor(theme::SemanticState::Selection));
 	const QString warnHex = theme::cssColor(theme::semanticColor(theme::SemanticState::Warning));
 	setStyleSheet(QStringLiteral(
-		"QDialog#importReportDialog { background-color: %1; color: %2; }"
 		"QTreeWidget#importReportTree {"
-		"  background-color: %3;"
-		"  alternate-background-color: %4;"
-		"  border: 1px solid %5;"
-		"  border-radius: 3px;"
-		"  color: %2;"
-		"  selection-background-color: rgba(46, 230, 214, 42);"
+		"  selection-background-color: %1;"
 		"  selection-color: %2;"
 		"}"
-		"QTreeWidget#importReportTree:focus { border: 1px solid %6; }"
-		"QHeaderView::section {"
-		"  background-color: %4;"
-		"  color: %7;"
-		"  border: none;"
-		"  border-bottom: 1px solid %5;"
-		"  padding: 5px 8px;"
+		"QTreeWidget#importReportTree:focus { border: 1px solid %3; }"
+		"QPushButton#importAnywayButton[role=\"warning\"] {"
+		"  border-color: %4;"
 		"  font-weight: bold;"
 		"}"
-		"QPushButton {"
-		"  background-color: %4;"
-		"  color: %2;"
-		"  border: 1px solid %5;"
-		"  border-radius: 3px;"
-		"  padding: 5px 12px;"
-		"}"
-		"QPushButton:hover { background-color: %8; border-color: %9; }"
-		"QPushButton:focus { border: 1px solid %6; }"
-		"QPushButton#importAnywayButton {"
-		"  border-color: %10;"
-		"  font-weight: bold;"
-		"}"
-		"QPushButton#importAnywayButton:hover { background-color: %8; border-color: %11; }"
+		"QPushButton#importAnywayButton[role=\"warning\"]:hover { border-color: %3; }"
 		"QPushButton#relinkAssetButton {"
 		"  padding: 2px 8px;"
 		"  font-size: 11px;"
 		"}"
 	).arg(
-		theme::cssColor(theme::chassisBg()),
+		selectionRgba,
 		theme::cssColor(theme::textPrimary()),
-		theme::cssColor(theme::recessedBg()),
-		theme::cssColor(theme::surfaceBg()),
-		theme::cssColor(theme::hairline()),
 		focusHex,
-		theme::cssColor(theme::textSecondary()),
-		theme::cssColor(theme::hoverBg()),
-		accentHex,
-		warnHex,
-		focusHex));
+		warnHex));
 
 	auto* rootLayout = new QVBoxLayout(this);
 	rootLayout->setContentsMargins(theme::SpaceLG, theme::SpaceLG, theme::SpaceLG, theme::SpaceLG);
@@ -217,6 +192,27 @@ ProjectImportReportDialog::ProjectImportReportDialog(const ImportReport& report,
 		.arg(theme::FontSizeCaption));
 	rootLayout->addWidget(subtitle);
 
+	// Lightweight filter & expand/collapse toolbar
+	auto* toolsLayout = new QHBoxLayout();
+	toolsLayout->setSpacing(theme::SpaceSM);
+
+	auto* filterEdit = new QLineEdit(this);
+	filterEdit->setObjectName(QStringLiteral("importFilterEdit"));
+	filterEdit->setPlaceholderText(tr("Filter items, locations, or details..."));
+	filterEdit->setClearButtonEnabled(true);
+	filterEdit->setAccessibleName(tr("Filter compatibility diagnostics"));
+	filterEdit->setToolTip(tr("Type to filter compatibility issues by item name, location, or detail."));
+	toolsLayout->addWidget(filterEdit, 1);
+
+	auto* expandToggleBtn = new QPushButton(tr("Collapse All"), this);
+	expandToggleBtn->setObjectName(QStringLiteral("importExpandToggleBtn"));
+	expandToggleBtn->setProperty("role", QStringLiteral("quiet"));
+	expandToggleBtn->setAccessibleName(tr("Collapse or expand all diagnostic groups"));
+	expandToggleBtn->setToolTip(tr("Toggle expanding or collapsing all diagnostic groups."));
+	toolsLayout->addWidget(expandToggleBtn);
+
+	rootLayout->addLayout(toolsLayout);
+
 	// Grouped expandable compatibility tree
 	m_tree = new QTreeWidget(this);
 	m_tree->setObjectName(QStringLiteral("importReportTree"));
@@ -238,19 +234,77 @@ ProjectImportReportDialog::ProjectImportReportDialog(const ImportReport& report,
 	m_tree->setEditTriggers(QAbstractItemView::NoEditTriggers);
 
 	auto* header = m_tree->header();
+	header->setMinimumSectionSize(90);
 	header->setSectionResizeMode(ColItem, QHeaderView::Interactive);
 	header->setSectionResizeMode(ColLocation, QHeaderView::Interactive);
 	header->setSectionResizeMode(ColDetail, QHeaderView::Stretch);
 	header->setSectionResizeMode(ColAction, QHeaderView::ResizeToContents);
-	header->resizeSection(ColItem, 230);
-	header->resizeSection(ColLocation, 140);
+	header->resizeSection(ColItem, 180);
+	header->resizeSection(ColLocation, 120);
 	header->setStretchLastSection(false);
 
 	rootLayout->addWidget(m_tree, 1);
 
+	auto applyFilter = [this](const QString& query) {
+		const QString needle = query.trimmed();
+		for (int i = 0; i < m_tree->topLevelItemCount(); ++i)
+		{
+			auto* group = m_tree->topLevelItem(i);
+			int visibleChildren = 0;
+			for (int j = 0; j < group->childCount(); ++j)
+			{
+				auto* child = group->child(j);
+				const bool match = needle.isEmpty()
+					|| child->text(ColItem).contains(needle, Qt::CaseInsensitive)
+					|| child->text(ColLocation).contains(needle, Qt::CaseInsensitive)
+					|| child->text(ColDetail).contains(needle, Qt::CaseInsensitive);
+				child->setHidden(!match);
+				if (match)
+				{
+					++visibleChildren;
+				}
+			}
+			group->setHidden(!needle.isEmpty() && visibleChildren == 0);
+			if (!needle.isEmpty() && visibleChildren > 0)
+			{
+				group->setExpanded(true);
+			}
+		}
+	};
+	connect(filterEdit, &QLineEdit::textChanged, this, applyFilter);
+
+	connect(expandToggleBtn, &QPushButton::clicked, this, [this, expandToggleBtn] {
+		bool anyExpanded = false;
+		for (int i = 0; i < m_tree->topLevelItemCount(); ++i)
+		{
+			if (m_tree->topLevelItem(i)->isExpanded())
+			{
+				anyExpanded = true;
+				break;
+			}
+		}
+		if (anyExpanded)
+		{
+			m_tree->collapseAll();
+			expandToggleBtn->setText(tr("Expand All"));
+		}
+		else
+		{
+			m_tree->expandAll();
+			expandToggleBtn->setText(tr("Collapse All"));
+		}
+	});
+
 	// Footer actions
 	auto* footerLayout = new QHBoxLayout();
 	footerLayout->setSpacing(theme::SpaceSM);
+
+	auto* locateFolderBtn = new QPushButton(tr("Locate Folder..."), this);
+	locateFolderBtn->setObjectName(QStringLiteral("importLocateFolderButton"));
+	locateFolderBtn->setAccessibleName(tr("Locate folder to batch relink missing assets"));
+	locateFolderBtn->setToolTip(tr("Scan a folder to automatically match and relink missing assets by filename."));
+	footerLayout->addWidget(locateFolderBtn);
+
 	footerLayout->addStretch(1);
 
 	m_cancelButton = new QPushButton(tr("Cancel"), this);
@@ -267,6 +321,66 @@ ProjectImportReportDialog::ProjectImportReportDialog(const ImportReport& report,
 	footerLayout->addWidget(m_importButton);
 
 	rootLayout->addLayout(footerLayout);
+
+	connect(locateFolderBtn, &QPushButton::clicked, this, [this] {
+		const QString startDir = m_report.sourcePath.isEmpty()
+			? QString()
+			: QFileInfo(m_report.sourcePath).absolutePath();
+		const QString folder = QFileDialog::getExistingDirectory(
+			this,
+			tr("Locate Folder Containing Missing Assets"),
+			startDir);
+		if (folder.isEmpty())
+		{
+			return;
+		}
+
+		// Index all files under the chosen folder by lowercase basename.
+		QHash<QString, QString> filesByName;
+		QDirIterator it(folder, QDir::Files, QDirIterator::Subdirectories);
+		while (it.hasNext())
+		{
+			const QString path = it.next();
+			const QString base = QFileInfo(path).fileName().toLower();
+			if (!filesByName.contains(base))
+			{
+				filesByName.insert(base, path);
+			}
+		}
+
+		// Collect matching missing assets before mutating m_report via applyRelink.
+		QList<QPair<QString, QString>> matches;
+		for (const auto& asset : m_report.assets)
+		{
+			if (!asset.missing && !asset.ambiguous)
+			{
+				continue;
+			}
+			const QString base = QFileInfo(
+				asset.originalReference.isEmpty() ? asset.displayName : asset.originalReference)
+				.fileName().toLower();
+			if (!base.isEmpty() && filesByName.contains(base))
+			{
+				matches.append({asset.key, filesByName.value(base)});
+			}
+		}
+
+		int relinkedCount = 0;
+		for (const auto& pair : matches)
+		{
+			if (applyRelink(pair.first, pair.second))
+			{
+				++relinkedCount;
+			}
+		}
+
+		QMessageBox::information(
+			this,
+			tr("Folder Scan Complete"),
+			relinkedCount > 0
+				? tr("Relinked %1 missing asset(s) from the selected folder.").arg(relinkedCount)
+				: tr("No missing assets matched filenames in the selected folder."));
+	});
 
 	connect(m_cancelButton, &QPushButton::clicked, this, &QDialog::reject);
 	connect(m_importButton, &QPushButton::clicked, this, &QDialog::accept);
@@ -446,7 +560,33 @@ void ProjectImportReportDialog::populateSummary()
 	{
 		parts.append(tr("%1 Errors").arg(fatalCount));
 	}
+	const int totalIssues = missingCount + pluginCount + unsupportedCount + partialCount + fatalCount;
 	m_countsLabel->setText(parts.isEmpty() ? tr("0 Issues") : parts.join(QStringLiteral("  ·  ")));
+
+	if (m_importButton)
+	{
+		if (totalIssues == 0 && !m_report.fatalError)
+		{
+			m_importButton->setText(tr("Import Project"));
+			m_importButton->setAccessibleName(tr("Import Project"));
+			m_importButton->setProperty("role", QStringLiteral("primary"));
+			m_importButton->setToolTip(tr("All reported issues are resolved. Import as a native MXM project."));
+		}
+		else
+		{
+			m_importButton->setText(tr("Import Anyway"));
+			m_importButton->setAccessibleName(tr("Import Anyway"));
+			m_importButton->setProperty("role", QStringLiteral("warning"));
+			m_importButton->setToolTip(tr("Proceed with the import. Unsupported portions will be omitted and a native MXM project will be created."));
+		}
+		m_importButton->style()->unpolish(m_importButton);
+		m_importButton->style()->polish(m_importButton);
+	}
+
+	if (auto* locateFolderBtn = findChild<QPushButton*>(QStringLiteral("importLocateFolderButton")))
+	{
+		locateFolderBtn->setVisible(missingCount > 0);
+	}
 }
 
 void ProjectImportReportDialog::populateTree()
@@ -469,6 +609,7 @@ void ProjectImportReportDialog::populateTree()
 	}
 
 	QSet<QString> representedMissingAssetKeys;
+	bool anyRelinkAction = false;
 
 	for (const ImportDiagnosticCategory cat : order)
 	{
@@ -513,8 +654,9 @@ void ProjectImportReportDialog::populateTree()
 		groupItem->setFirstColumnSpanned(true);
 		groupItem->setExpanded(true);
 
-		auto addRelinkButton = [this](QTreeWidgetItem* item, const QString& assetKey, const QString& displayName)
+		auto addRelinkButton = [this, &anyRelinkAction](QTreeWidgetItem* item, const QString& assetKey, const QString& displayName)
 		{
+			anyRelinkAction = true;
 			auto* relinkBtn = new QPushButton(tr("Locate / Relink..."), m_tree);
 			relinkBtn->setObjectName(QStringLiteral("relinkAssetButton"));
 			relinkBtn->setAccessibleName(displayName.isEmpty()
@@ -531,13 +673,13 @@ void ProjectImportReportDialog::populateTree()
 		{
 			auto* child = new QTreeWidgetItem(groupItem);
 			const QString itemLabel = d.capabilityOrDependency.isEmpty()
-				? badge
-				: QStringLiteral("%1 %2").arg(badge, d.capabilityOrDependency);
+				? categoryTitle(cat)
+				: d.capabilityOrDependency;
 			child->setText(ColItem, itemLabel);
-			child->setForeground(ColItem, accent);
+			child->setForeground(ColItem, theme::textPrimary());
 			child->setText(ColLocation, d.location.isEmpty() ? tr("Project") : d.location);
 			child->setText(ColDetail, d.detail);
-			child->setToolTip(ColItem, d.capabilityOrDependency);
+			child->setToolTip(ColItem, itemLabel);
 			child->setToolTip(ColLocation, d.location);
 			child->setToolTip(ColDetail, d.detail);
 
@@ -557,8 +699,8 @@ void ProjectImportReportDialog::populateTree()
 			const QString label = !a.displayName.isEmpty()
 				? a.displayName
 				: QFileInfo(a.originalReference).fileName();
-			child->setText(ColItem, QStringLiteral("%1 %2").arg(badge, label));
-			child->setForeground(ColItem, accent);
+			child->setText(ColItem, label);
+			child->setForeground(ColItem, theme::textPrimary());
 			child->setText(ColLocation, a.originalReference);
 			child->setText(ColDetail, a.ambiguous
 				? tr("Multiple matching files were found. Relink to choose the intended file.")
@@ -569,7 +711,19 @@ void ProjectImportReportDialog::populateTree()
 		}
 	}
 
+	m_tree->setColumnHidden(ColAction, !anyRelinkAction);
 	m_tree->expandAll();
+	if (auto* filterEdit = findChild<QLineEdit*>(QStringLiteral("importFilterEdit")))
+	{
+		if (!filterEdit->text().isEmpty())
+		{
+			emit filterEdit->textChanged(filterEdit->text());
+		}
+	}
+	if (auto* expandToggleBtn = findChild<QPushButton*>(QStringLiteral("importExpandToggleBtn")))
+	{
+		expandToggleBtn->setText(tr("Collapse All"));
+	}
 }
 
 } // namespace mxm::gui

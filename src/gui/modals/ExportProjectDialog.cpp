@@ -31,6 +31,7 @@
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QLabel>
+#include <QLineEdit>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QSpinBox>
@@ -40,6 +41,7 @@
 #include "Mixer.h"
 #include "ProjectRenderer.h"
 #include "Song.h"
+#include "UiTheme.h"
 
 namespace mxm::gui {
 
@@ -62,7 +64,7 @@ ExportProjectDialog::ExportProjectDialog(const QString& path, Mode mode, QWidget
 	, m_bitRateComboBox(new QComboBox())
 	, m_bitDepthLabel(new QLabel(tr("Bit depth:")))
 	, m_bitDepthComboBox(new QComboBox())
-	, m_stereoModeLabel(new QLabel(("Stereo mode:")))
+	, m_stereoModeLabel(new QLabel(tr("Stereo mode:")))
 	, m_stereoModeComboBox(new QComboBox())
 	, m_compressionLevelLabel(new QLabel(tr("Compression level:")))
 	, m_compressionLevelComboBox(new QComboBox())
@@ -73,13 +75,32 @@ ExportProjectDialog::ExportProjectDialog(const QString& path, Mode mode, QWidget
 	, m_hrtfBinauralBox(new QCheckBox(tr("Mastered stereo (HRTF binaural)")))
 	, m_loopRepeatLabel(new QLabel(tr("Render looped section:")))
 	, m_loopRepeatBox(new QSpinBox())
-	, m_startButton(new QPushButton(tr("Start")))
+	, m_startButton(new QPushButton(mode == Mode::ExportTracks ? tr("Export Stems") : tr("Export Audio")))
 	, m_cancelButton(new QPushButton(tr("Cancel")))
 	, m_progressBar(new QProgressBar())
 	, m_path(path)
 	, m_mode(mode)
 {
-	setWindowTitle(tr("Export project"));
+	setWindowTitle(m_mode == Mode::ExportTracks ? tr("Export Tracks / Stems") : tr("Export Audio"));
+	setAccessibleName(windowTitle());
+	setMinimumWidth(460);
+
+	m_fileFormatComboBox->setAccessibleName(tr("File format"));
+	m_sampleRateComboBox->setAccessibleName(tr("Sampling rate"));
+	m_bitRateComboBox->setAccessibleName(tr("Bit rate"));
+	m_bitDepthComboBox->setAccessibleName(tr("Bit depth"));
+	m_stereoModeComboBox->setAccessibleName(tr("Stereo mode"));
+	m_compressionLevelComboBox->setAccessibleName(tr("Compression level"));
+	m_exportAsLoopBox->setAccessibleName(tr("Export as loop"));
+	m_exportBetweenLoopMarkersBox->setAccessibleName(tr("Export between loop markers"));
+	m_hrtfBinauralBox->setAccessibleName(tr("Mastered stereo HRTF binaural"));
+	m_loopRepeatBox->setAccessibleName(tr("Loop repeat count"));
+	m_startButton->setAccessibleName(m_startButton->text());
+	m_startButton->setProperty("role", QStringLiteral("primary"));
+	m_startButton->setDefault(true);
+	m_cancelButton->setAccessibleName(tr("Cancel export"));
+	m_progressBar->setAccessibleName(tr("Export progress"));
+	m_progressBar->setProperty("role", QStringLiteral("modal"));
 
 	for (const auto& device : ProjectRenderer::fileEncodeDevices)
 	{
@@ -89,14 +110,13 @@ ExportProjectDialog::ExportProjectDialog(const QString& path, Mode mode, QWidget
 
 	for (const auto& sampleRate : SUPPORTED_SAMPLERATES)
 	{
-		const auto str = tr("%1 %2").arg(QString::number(sampleRate), "Hz");
-		m_sampleRateComboBox->addItem(str, sampleRate);
+		const auto khz = QString::number(static_cast<double>(sampleRate) / 1000.0, 'g', 4);
+		m_sampleRateComboBox->addItem(tr("%1 kHz").arg(khz), sampleRate);
 	}
 
 	for (const auto& bitRate : SUPPORTED_BITRATES)
 	{
-		const auto str = tr("%1 %2").arg(QString::number(bitRate), "KBit/s");
-		m_bitRateComboBox->addItem(str, bitRate);
+		m_bitRateComboBox->addItem(tr("%1 kbps").arg(QString::number(bitRate)), bitRate);
 	}
 
 	for (auto i = 0; i < static_cast<int>(OutputSettings::BitDepth::Count); ++i)
@@ -104,13 +124,13 @@ ExportProjectDialog::ExportProjectDialog(const QString& path, Mode mode, QWidget
 		switch (static_cast<OutputSettings::BitDepth>(i))
 		{
 		case OutputSettings::BitDepth::Depth16Bit:
-			m_bitDepthComboBox->addItem(tr("16 Bit integer"), i);
+			m_bitDepthComboBox->addItem(tr("16-bit"), i);
 			break;
 		case OutputSettings::BitDepth::Depth24Bit:
-			m_bitDepthComboBox->addItem(tr("24 Bit integer"), i);
+			m_bitDepthComboBox->addItem(tr("24-bit"), i);
 			break;
 		case OutputSettings::BitDepth::Depth32Bit:
-			m_bitDepthComboBox->addItem(tr("32 Bit float"), i);
+			m_bitDepthComboBox->addItem(tr("32-bit float"), i);
 			break;
 		default:
 			assert(false && "invalid or unsupported bit depth");
@@ -155,9 +175,39 @@ ExportProjectDialog::ExportProjectDialog(const QString& path, Mode mode, QWidget
 	}
 
 
+	auto* destLabel = new QLabel(tr("Destination:"), this);
+	destLabel->setFont(theme::microLegendFont(font(), theme::FontSizeMicro, true));
+	destLabel->setStyleSheet(QStringLiteral("color: %1;").arg(theme::cssColor(theme::textSecondary())));
+	auto* destPathEdit = new QLineEdit(QDir::toNativeSeparators(m_path), this);
+	destPathEdit->setObjectName(QStringLiteral("exportDestinationPath"));
+	destPathEdit->setReadOnly(true);
+	destPathEdit->setAccessibleName(tr("Output destination path"));
+	destPathEdit->setToolTip(QDir::toNativeSeparators(m_path));
+	destPathEdit->setFont(theme::tabularMonoFont(theme::FontSizeCaption));
+	destPathEdit->setStyleSheet(QStringLiteral("color: %1; background-color: %2; border: 1px solid %3; border-radius: 3px; padding: 4px 7px;")
+		.arg(theme::cssColor(theme::textPrimary()),
+			theme::cssColor(theme::recessedBg()),
+			theme::cssColor(theme::hairline())));
+
+	auto* destLayout = new QVBoxLayout();
+	destLayout->setSpacing(theme::SpaceXS);
+	destLayout->addWidget(destLabel);
+	destLayout->addWidget(destPathEdit);
+
 	auto loopRepeatLayout = new QHBoxLayout{};
+	loopRepeatLayout->setSpacing(theme::SpaceSM);
 	loopRepeatLayout->addWidget(m_loopRepeatLabel);
 	loopRepeatLayout->addWidget(m_loopRepeatBox);
+	loopRepeatLayout->addStretch(1);
+
+	auto updateLoopRepeatEnabled = [this] {
+		const bool enabled = m_exportAsLoopBox->isChecked() || m_exportBetweenLoopMarkersBox->isChecked();
+		m_loopRepeatLabel->setEnabled(enabled);
+		m_loopRepeatBox->setEnabled(enabled);
+	};
+	connect(m_exportAsLoopBox, &QCheckBox::toggled, this, updateLoopRepeatEnabled);
+	connect(m_exportBetweenLoopMarkersBox, &QCheckBox::toggled, this, updateLoopRepeatEnabled);
+	updateLoopRepeatEnabled();
 
 	const auto masterLayout = Engine::mixer() ? Engine::mixer()->masterLayout() : AudioChannelLayout::stereo();
 	const bool masterIsSurround = masterLayout.channels() > DEFAULT_CHANNELS;
@@ -170,24 +220,32 @@ ExportProjectDialog::ExportProjectDialog(const QString& path, Mode mode, QWidget
 
 	auto exportSettingsGroupBox = new QGroupBox(tr("Export settings"));
 	auto exportSettingsLayout = new QVBoxLayout{exportSettingsGroupBox};
+	exportSettingsLayout->setContentsMargins(theme::SpaceMD, theme::SpaceMD, theme::SpaceMD, theme::SpaceMD);
+	exportSettingsLayout->setSpacing(theme::SpaceSM);
 	exportSettingsLayout->addWidget(m_exportAsLoopBox);
 	exportSettingsLayout->addWidget(m_exportBetweenLoopMarkersBox);
 	exportSettingsLayout->addWidget(m_hrtfBinauralBox);
 	exportSettingsLayout->addLayout(loopRepeatLayout);
 
+	m_fileFormatSettingsLayout->setContentsMargins(theme::SpaceMD, theme::SpaceMD, theme::SpaceMD, theme::SpaceMD);
+	m_fileFormatSettingsLayout->setSpacing(theme::SpaceSM);
 	m_fileFormatSettingsLayout->addRow(m_fileFormatLabel, m_fileFormatComboBox);
 
 	auto startCancelButtonsLayout = new QHBoxLayout{};
+	startCancelButtonsLayout->setSpacing(theme::SpaceSM);
 	startCancelButtonsLayout->addStretch();
-	startCancelButtonsLayout->addWidget(m_startButton);
 	startCancelButtonsLayout->addWidget(m_cancelButton);
+	startCancelButtonsLayout->addWidget(m_startButton);
 
 	auto mainLayout = new QVBoxLayout(this);
+	mainLayout->setContentsMargins(theme::SpaceLG, theme::SpaceLG, theme::SpaceLG, theme::SpaceLG);
+	mainLayout->setSpacing(theme::SpaceMD);
+	mainLayout->addLayout(destLayout);
 	mainLayout->addWidget(exportSettingsGroupBox);
 	mainLayout->addWidget(m_fileFormatSettingsGroupBox);
 	mainLayout->addStretch();
-	mainLayout->addLayout(startCancelButtonsLayout);
 	mainLayout->addWidget(m_progressBar);
+	mainLayout->addLayout(startCancelButtonsLayout);
 
 	m_progressBar->setValue(0);
 	m_loopRepeatBox->setRange(1, maxLoopRepeat);
@@ -220,6 +278,12 @@ void ExportProjectDialog::onFileFormatChanged(int index)
 		const auto extension
 			= ProjectRenderer::getFileExtensionFromFormat(static_cast<ProjectRenderer::ExportFileFormat>(index));
 		m_path = fileInfo.path() + QDir::separator() + fileInfo.completeBaseName() + extension;
+		if (auto* destEdit = findChild<QLineEdit*>(QStringLiteral("exportDestinationPath")))
+		{
+			const QString nativePath = QDir::toNativeSeparators(m_path);
+			destEdit->setText(nativePath);
+			destEdit->setToolTip(nativePath);
+		}
 	}
 
 	// Remove and detach all rows after the file format row
