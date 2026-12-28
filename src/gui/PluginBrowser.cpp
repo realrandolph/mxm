@@ -36,6 +36,7 @@
 #include <QDomElement>
 #include <QFile>
 #include <QFileInfo>
+#include <QFrame>
 #include <QHash>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -50,8 +51,11 @@
 #include <QPainter>
 #include <QPushButton>
 #include <QSet>
+#include <QSignalBlocker>
+#include <QSlider>
 #include <QStyleOption>
 #include <QTableWidget>
+#include <QToolButton>
 #include <QTreeWidget>
 #include <QtEndian>
 #include <QVBoxLayout>
@@ -86,6 +90,7 @@ struct PresetEntry
 {
 	PresetItemWidget::Kind kind = PresetItemWidget::Kind::Xpf;
 	QString name;
+	QString bank;
 	QString filePath;
 	QString instrumentName;
 	QString subKeyCid;
@@ -110,21 +115,27 @@ QString normalizeFileStemOrPath(const QString& path)
 	return QFileInfo(path.trimmed()).fileName().toLower();
 }
 
-QString formatPresetDisplayName(const QString& rootDir, const QString& filePath)
+QString extractPresetBank(const QString& rootDir, const QString& filePath,
+	const QString& skipFolder = QString())
 {
 	const QFileInfo fi(filePath);
-	const QString base = fi.completeBaseName();
 	const QString relDir = QDir(rootDir).relativeFilePath(fi.absolutePath());
 	if (relDir.isEmpty() || relDir == QLatin1String(".") || relDir.startsWith(QLatin1String("..")))
 	{
-		return base;
+		return {};
 	}
-	const QString parentName = fi.dir().dirName();
-	if (parentName.isEmpty() || parentName == QLatin1String("."))
+	QStringList parts = relDir.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+	if (!parts.isEmpty() && !skipFolder.isEmpty()
+		&& parts.first().compare(skipFolder, Qt::CaseInsensitive) == 0)
 	{
-		return base;
+		parts.removeFirst();
 	}
-	return QStringLiteral("%1 / %2").arg(parentName, base);
+	if (!parts.isEmpty()
+		&& parts.first().compare(QLatin1String("Presets"), Qt::CaseInsensitive) == 0)
+	{
+		parts.removeFirst();
+	}
+	return parts.join(QStringLiteral(" / "));
 }
 
 //! Fast, zero-dependency 48-byte header parser for Steinberg `.vstpreset` files.
@@ -239,8 +250,10 @@ void sortPresetList(QVector<PresetEntry>& list)
 {
 	std::sort(list.begin(), list.end(), [](const PresetEntry& a, const PresetEntry& b)
 	{
-		const int cmp = QString::compare(a.name, b.name, Qt::CaseInsensitive);
-		return cmp != 0 ? cmp < 0 : QString::compare(a.filePath, b.filePath, Qt::CaseInsensitive) < 0;
+		const int bankCmp = QString::compare(a.bank, b.bank, Qt::CaseInsensitive);
+		if (bankCmp != 0) { return bankCmp < 0; }
+		const int nameCmp = QString::compare(a.name, b.name, Qt::CaseInsensitive);
+		return nameCmp != 0 ? nameCmp < 0 : QString::compare(a.filePath, b.filePath, Qt::CaseInsensitive) < 0;
 	});
 }
 
@@ -445,6 +458,7 @@ PresetIndex scanAllPresets()
 					PresetEntry entry = readPresetEntry(filePath);
 					entry.kind = PresetItemWidget::Kind::Xpf;
 					if (entry.instrumentName.isEmpty()) { continue; }
+					entry.bank = extractPresetBank(rootPath, filePath, entry.instrumentName);
 					index.byInstrument[entry.instrumentName].push_back(std::move(entry));
 				}
 				else if (suffix == QLatin1String("xiz"))
@@ -452,8 +466,9 @@ PresetIndex scanAllPresets()
 					PresetEntry entry;
 					entry.kind = PresetItemWidget::Kind::Xiz;
 					entry.filePath = filePath;
-					entry.name = formatPresetDisplayName(rootPath, filePath);
+					entry.name = QFileInfo(filePath).completeBaseName();
 					entry.instrumentName = QStringLiteral("zynaddsubfx");
+					entry.bank = extractPresetBank(rootPath, filePath, entry.instrumentName);
 					index.byInstrument[entry.instrumentName].push_back(std::move(entry));
 				}
 				else if (suffix == QLatin1String("fxp") || suffix == QLatin1String("fxb"))
@@ -461,7 +476,8 @@ PresetIndex scanAllPresets()
 					PresetEntry entry;
 					entry.kind = PresetItemWidget::Kind::FxpPatch;
 					entry.filePath = filePath;
-					entry.name = formatPresetDisplayName(rootPath, filePath);
+					entry.name = QFileInfo(filePath).completeBaseName();
+					entry.bank = extractPresetBank(rootPath, filePath);
 					entry.targetDisplayName = QFileInfo(filePath).dir().dirName().toLower();
 					index.genericFxp.push_back(std::move(entry));
 				}
@@ -498,7 +514,8 @@ PresetIndex scanAllPresets()
 				PresetEntry entry;
 				entry.kind = PresetItemWidget::Kind::Vst3Preset;
 				entry.filePath = filePath;
-				entry.name = formatPresetDisplayName(rootPath, filePath);
+				entry.name = QFileInfo(filePath).completeBaseName();
+				entry.bank = extractPresetBank(rootPath, filePath);
 				entry.subKeyCid = cid;
 				index.byVst3Cid[cid].push_back(std::move(entry));
 			}
@@ -531,7 +548,8 @@ PresetIndex scanAllPresets()
 				PresetEntry entry;
 				entry.kind = PresetItemWidget::Kind::FxpPatch;
 				entry.filePath = filePath;
-				entry.name = formatPresetDisplayName(rootPath, filePath);
+				entry.name = QFileInfo(filePath).completeBaseName();
+				entry.bank = extractPresetBank(rootPath, filePath, QStringLiteral("surge xt"));
 				entry.targetDisplayName = QStringLiteral("surge xt");
 				index.byDisplayNameSubstring[entry.targetDisplayName].push_back(std::move(entry));
 			}
@@ -567,17 +585,11 @@ PresetIndex scanAllPresets()
 				const QString pluginFolder = parts.first().trimmed().toLower();
 				if (pluginFolder.size() < 3) { continue; }
 
-				const QFileInfo fi(filePath);
-				const QString parentName = fi.dir().dirName();
-				const QString base = fi.completeBaseName();
-				const bool showParent = !parentName.isEmpty()
-					&& parentName.compare(parts.first(), Qt::CaseInsensitive) != 0
-					&& parentName.compare(QStringLiteral("Presets"), Qt::CaseInsensitive) != 0;
-
 				PresetEntry entry;
 				entry.kind = PresetItemWidget::Kind::GenericVendorPreset;
 				entry.filePath = filePath;
-				entry.name = showParent ? QStringLiteral("%1 / %2").arg(parentName, base) : base;
+				entry.name = QFileInfo(filePath).completeBaseName();
+				entry.bank = extractPresetBank(rootPath, filePath, parts.first());
 				entry.targetDisplayName = pluginFolder;
 				index.byDisplayNameSubstring[pluginFolder].push_back(std::move(entry));
 			}
@@ -604,9 +616,8 @@ PresetIndex scanAllPresets()
 bool canPreviewInstrumentKey(const Plugin::Descriptor::SubPluginFeatures::Key& key)
 {
 	if (!key.desc || !key.desc->name) { return false; }
-	// External/remote or sub-plugin instruments (VST2, VST3, LV2, Carla) may block
-	// or require out-of-process hosting, so skip single-click preview safely.
-	if (key.desc->subPluginFeatures != nullptr) { return false; }
+	// Skip remote/external-process plugin hosts; allow native and in-process
+	// sub-plugin instruments (VST3, LV2).
 	const QLatin1String name(key.desc->name);
 	if (name == QLatin1String("vestige")
 		|| name == QLatin1String("carlapatchbay")
@@ -886,10 +897,84 @@ PluginBrowser::PluginBrowser( QWidget * _parent ) :
 				tr("Scanning (%1/%2): %3").arg(current).arg(total).arg(stage));
 		});
 
+	// Compact bottom preview bar matching FileBrowser
+	auto* previewBar = new QFrame(m_view);
+	previewBar->setObjectName(QStringLiteral("browserPreviewBar"));
+	previewBar->setStyleSheet(QStringLiteral(
+		"QFrame#browserPreviewBar {"
+		"  background: %1;"
+		"  border: 1px solid %2;"
+		"  border-radius: 3px;"
+		"}")
+		.arg(theme::cssColor(theme::recessedBg()),
+			theme::cssColor(theme::hairline())));
+	auto* previewLayout = new QHBoxLayout(previewBar);
+	previewLayout->setContentsMargins(theme::SpaceXS, 3, theme::SpaceXS, 3);
+	previewLayout->setSpacing(theme::SpaceXS);
+
+	m_previewToggleBtn = new QToolButton(previewBar);
+	m_previewToggleBtn->setObjectName(QStringLiteral("pluginBrowserPreviewToggleButton"));
+	m_previewToggleBtn->setIcon(embed::getIconPixmap("play"));
+	m_previewToggleBtn->setIconSize(QSize(14, 14));
+	m_previewToggleBtn->setCheckable(true);
+	m_previewToggleBtn->setFocusPolicy(Qt::NoFocus);
+	m_previewToggleBtn->setFixedSize(22, 22);
+	m_previewToggleBtn->setCursor(Qt::PointingHandCursor);
+	m_previewToggleBtn->setToolTip(tr("Preview or stop the selected instrument or preset"));
+	m_previewToggleBtn->setAccessibleName(tr("Preview selected instrument or preset"));
+	m_previewToggleBtn->setEnabled(false);
+	previewLayout->addWidget(m_previewToggleBtn);
+
+	m_previewNameLabel = new QLabel(tr("Select an instrument or preset to preview"), previewBar);
+	m_previewNameLabel->setFont(theme::tabularMonoFont(theme::FontSizeMicro, false));
+	m_previewNameLabel->setStyleSheet(QStringLiteral(
+		"color: %1; background: transparent; border: none;")
+		.arg(theme::cssColor(theme::textSecondary())));
+	m_previewNameLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+	previewLayout->addWidget(m_previewNameLabel, 1);
+
+	m_previewVolSlider = new QSlider(Qt::Horizontal, previewBar);
+	m_previewVolSlider->setObjectName(QStringLiteral("pluginBrowserPreviewVolumeSlider"));
+	m_previewVolSlider->setRange(0, 100);
+	m_previewVolSlider->setValue(static_cast<int>(m_previewVolume * 100.0f));
+	m_previewVolSlider->setFixedWidth(56);
+	m_previewVolSlider->setToolTip(tr("Preview volume"));
+	m_previewVolSlider->setAccessibleName(tr("Preview volume"));
+	previewLayout->addWidget(m_previewVolSlider);
+
+	connect(m_previewVolSlider, &QSlider::valueChanged, this, [this](int value) {
+		m_previewVolume = static_cast<float>(value) / 100.0f;
+		PresetPreviewPlayHandle::setPreviewVolume(m_previewVolume);
+		m_previewVolSlider->setToolTip(tr("Preview volume: %1%").arg(value));
+	});
+
+	connect(m_previewToggleBtn, &QToolButton::toggled, this, [this](bool checked) {
+		if (!checked)
+		{
+			stopPreview();
+			return;
+		}
+		if (!m_selectedPreview.canPreview)
+		{
+			setPreviewButtonPlaying(false);
+			return;
+		}
+		if (m_selectedPreview.type == SelectedPreview::Type::Instrument)
+		{
+			previewInstrument(m_selectedPreview.pluginKey);
+		}
+		else if (m_selectedPreview.type == SelectedPreview::Type::Preset)
+		{
+			previewPreset(m_selectedPreview.filePath, m_selectedPreview.presetKind,
+				m_selectedPreview.pluginKey);
+		}
+	});
+
 	view_layout->addWidget( hint );
 	view_layout->addWidget( m_searchBar );
 	view_layout->addWidget( m_statusLabel );
 	view_layout->addWidget( m_descTree );
+	view_layout->addWidget( previewBar );
 }
 
 void PluginBrowser::showDiagnosticsDialog(QWidget* parent)
@@ -903,7 +988,15 @@ void PluginBrowser::previewInstrument(const Plugin::Descriptor::SubPluginFeature
 	stopPreview();
 	if (!canPreviewInstrumentKey(key)) { return; }
 
+	PresetPreviewPlayHandle::setPreviewVolume(m_previewVolume);
 	const QString instName = QString::fromUtf8(key.desc->name);
+	if (key.desc->subPluginFeatures != nullptr)
+	{
+		auto* handle = new PresetPreviewPlayHandle(instName, key);
+		startPreviewHandle(handle);
+		return;
+	}
+
 	DataFile dataFile(DataFile::Type::InstrumentTrackSettings);
 	QDomElement trackEl = dataFile.createElement(QStringLiteral("instrumenttrack"));
 	QDomElement instEl = dataFile.createElement(QStringLiteral("instrument"));
@@ -917,50 +1010,151 @@ void PluginBrowser::previewInstrument(const Plugin::Descriptor::SubPluginFeature
 
 void PluginBrowser::previewPreset(const QString& presetFilePath)
 {
+	if (presetFilePath.isEmpty())
+	{
+		stopPreview();
+		return;
+	}
+	if (presetFilePath.endsWith(QLatin1String(".xiz"), Qt::CaseInsensitive))
+	{
+		previewPreset(presetFilePath, PresetItemWidget::Kind::Xiz, {});
+		return;
+	}
+	if (presetFilePath.endsWith(QLatin1String(".xpf"), Qt::CaseInsensitive))
+	{
+		previewPreset(presetFilePath, PresetItemWidget::Kind::Xpf, {});
+		return;
+	}
+	stopPreview();
+}
+
+void PluginBrowser::previewPreset(const QString& presetFilePath, PresetItemWidget::Kind kind,
+	const Plugin::Descriptor::SubPluginFeatures::Key& key)
+{
 	stopPreview();
 	if (presetFilePath.isEmpty()) { return; }
 
-	if (presetFilePath.endsWith(QLatin1String(".xiz"), Qt::CaseInsensitive))
+	PresetPreviewPlayHandle::setPreviewVolume(m_previewVolume);
+	switch (kind)
+	{
+	case PresetItemWidget::Kind::Xpf:
+	{
+		DataFile dataFile(presetFilePath);
+		if (!dataFile.validate(QStringLiteral("xpf"))) { return; }
+		auto* handle = new PresetPreviewPlayHandle(presetFilePath, false, &dataFile);
+		startPreviewHandle(handle);
+		return;
+	}
+	case PresetItemWidget::Kind::Xiz:
 	{
 		auto* handle = new PresetPreviewPlayHandle(presetFilePath, true);
 		startPreviewHandle(handle);
 		return;
 	}
-
-	if (!presetFilePath.endsWith(QLatin1String(".xpf"), Qt::CaseInsensitive))
+	case PresetItemWidget::Kind::Vst3Preset:
 	{
+		if (!canPreviewInstrumentKey(key)) { return; }
+		auto* handle = new PresetPreviewPlayHandle(
+			QString::fromUtf8(key.desc->name), key, presetFilePath);
+		startPreviewHandle(handle);
+		return;
+	}
+	case PresetItemWidget::Kind::FxpPatch:
+	case PresetItemWidget::Kind::GenericVendorPreset:
+		return;
+	}
+}
+
+void PluginBrowser::selectPreviewInstrument(const Plugin::Descriptor::SubPluginFeatures::Key& key)
+{
+	m_selectedPreview.type = SelectedPreview::Type::Instrument;
+	m_selectedPreview.displayName = key.displayName();
+	m_selectedPreview.filePath.clear();
+	m_selectedPreview.presetKind = PresetItemWidget::Kind::Xpf;
+	m_selectedPreview.pluginKey = key;
+	m_selectedPreview.canPreview = canPreviewInstrumentKey(key);
+	updatePreviewBar();
+}
+
+void PluginBrowser::selectPreviewPreset(const QString& name, const QString& filePath,
+	PresetItemWidget::Kind kind, const Plugin::Descriptor::SubPluginFeatures::Key& key)
+{
+	m_selectedPreview.type = SelectedPreview::Type::Preset;
+	m_selectedPreview.displayName = name;
+	m_selectedPreview.filePath = filePath;
+	m_selectedPreview.presetKind = kind;
+	m_selectedPreview.pluginKey = key;
+	m_selectedPreview.canPreview =
+		kind == PresetItemWidget::Kind::Xpf
+		|| kind == PresetItemWidget::Kind::Xiz
+		|| (kind == PresetItemWidget::Kind::Vst3Preset && canPreviewInstrumentKey(key));
+	updatePreviewBar();
+}
+
+void PluginBrowser::updatePreviewBar()
+{
+	if (!m_previewNameLabel || !m_previewToggleBtn) { return; }
+	if (m_selectedPreview.type == SelectedPreview::Type::None)
+	{
+		m_previewNameLabel->setText(tr("Select an instrument or preset to preview"));
+		m_previewNameLabel->setToolTip(QString());
+		setPreviewButtonPlaying(false);
+		m_previewToggleBtn->setEnabled(false);
 		return;
 	}
 
-	DataFile dataFile(presetFilePath);
-	if (!dataFile.validate(QStringLiteral("xpf"))) { return; }
+	const QFontMetrics fm(m_previewNameLabel->font());
+	m_previewNameLabel->setText(fm.elidedText(m_selectedPreview.displayName, Qt::ElideMiddle,
+		std::max(80, m_previewNameLabel->width())));
+	m_previewNameLabel->setToolTip(m_selectedPreview.filePath.isEmpty()
+		? m_selectedPreview.displayName
+		: m_selectedPreview.filePath);
+	m_previewToggleBtn->setEnabled(m_selectedPreview.canPreview);
+	if (!m_selectedPreview.canPreview)
+	{
+		setPreviewButtonPlaying(false);
+	}
+}
 
-	auto* handle = new PresetPreviewPlayHandle(presetFilePath, false, &dataFile);
-	startPreviewHandle(handle);
+void PluginBrowser::setPreviewButtonPlaying(bool playing)
+{
+	if (!m_previewToggleBtn) { return; }
+	const QSignalBlocker blocker(m_previewToggleBtn);
+	m_previewToggleBtn->setChecked(playing);
+	m_previewToggleBtn->setIcon(embed::getIconPixmap(playing ? "stop" : "play"));
 }
 
 void PluginBrowser::startPreviewHandle(PlayHandle* handle)
 {
 	if (!handle) { return; }
-	QMutexLocker locker(&m_previewMutex);
-	if (Engine::audioEngine()->addPlayHandle(handle))
+	PresetPreviewPlayHandle::setPreviewVolume(m_previewVolume);
+	bool started = false;
 	{
-		m_previewPlayHandle = handle;
+		QMutexLocker locker(&m_previewMutex);
+		if (Engine::audioEngine()->addPlayHandle(handle))
+		{
+			m_previewPlayHandle = handle;
+			started = true;
+		}
+		else
+		{
+			m_previewPlayHandle = nullptr;
+		}
 	}
-	else
-	{
-		m_previewPlayHandle = nullptr;
-	}
+	setPreviewButtonPlaying(started);
 }
 
 void PluginBrowser::stopPreview()
 {
-	QMutexLocker locker(&m_previewMutex);
-	if (m_previewPlayHandle != nullptr)
 	{
-		Engine::audioEngine()->removePlayHandle(m_previewPlayHandle);
-		m_previewPlayHandle = nullptr;
+		QMutexLocker locker(&m_previewMutex);
+		if (m_previewPlayHandle != nullptr)
+		{
+			Engine::audioEngine()->removePlayHandle(m_previewPlayHandle);
+			m_previewPlayHandle = nullptr;
+		}
 	}
+	setPreviewButtonPlaying(false);
 }
 
 void PluginBrowser::hideEvent(QHideEvent* event)
@@ -1110,15 +1304,12 @@ void PluginBrowser::onFilterChanged( const QString & filter )
 
 		if (auto* descWidget = qobject_cast<PluginDescWidget*>(widget))
 		{
-			const bool selfMatches = filter.isEmpty() || ancestorMatches
-				|| descWidget->name().contains(filter, Qt::CaseInsensitive)
-				|| descWidget->toolTip().contains(filter, Qt::CaseInsensitive);
-			const bool matchedByInstrument = ancestorMatches
-				|| (!filter.isEmpty()
-					&& (descWidget->name().contains(filter, Qt::CaseInsensitive)
-						|| descWidget->toolTip().contains(filter, Qt::CaseInsensitive)));
+			const bool instMatches = !filter.isEmpty()
+				&& (descWidget->name().contains(filter, Qt::CaseInsensitive)
+					|| descWidget->toolTip().contains(filter, Qt::CaseInsensitive));
+			const bool matchedByInstrument = ancestorMatches || instMatches;
 
-			bool anyPresetNameMatches = false;
+			bool anyChildMatches = false;
 			for (int childIndex = 0; childIndex < item->childCount(); ++childIndex)
 			{
 				QTreeWidgetItem* child = item->child(childIndex);
@@ -1127,14 +1318,49 @@ void PluginBrowser::onFilterChanged( const QString & filter )
 				{
 					const bool presetMatches = !filter.isEmpty()
 						&& presetWidget->name().contains(filter, Qt::CaseInsensitive);
-					anyPresetNameMatches |= presetMatches;
+					anyChildMatches |= presetMatches;
 					child->setHidden(!filter.isEmpty() && !presetMatches && !matchedByInstrument);
+					continue;
+				}
+
+				// Bank folder node containing PresetItemWidget children
+				const bool bankNameMatches = !filter.isEmpty()
+					&& child->text(0).contains(filter, Qt::CaseInsensitive);
+				const bool matchedByBank = matchedByInstrument || bankNameMatches;
+
+				bool anyPresetInBankMatches = false;
+				for (int grandIndex = 0; grandIndex < child->childCount(); ++grandIndex)
+				{
+					QTreeWidgetItem* grandChild = child->child(grandIndex);
+					if (auto* presetWidget = qobject_cast<PresetItemWidget*>(
+						m_descTree->itemWidget(grandChild, 0)))
+					{
+						const bool presetMatches = !filter.isEmpty()
+							&& presetWidget->name().contains(filter, Qt::CaseInsensitive);
+						anyPresetInBankMatches |= presetMatches;
+						grandChild->setHidden(!filter.isEmpty() && !presetMatches && !matchedByBank);
+					}
+				}
+
+				const bool bankVisible = filter.isEmpty() || matchedByBank || anyPresetInBankMatches;
+				child->setHidden(!bankVisible);
+				if (!filter.isEmpty() && (bankNameMatches || anyPresetInBankMatches))
+				{
+					child->setExpanded(true);
+				}
+				else if (filter.isEmpty())
+				{
+					child->setExpanded(false);
+				}
+				if (!filter.isEmpty() && (bankNameMatches || anyPresetInBankMatches))
+				{
+					anyChildMatches = true;
 				}
 			}
 
-			const bool visible = selfMatches || anyPresetNameMatches;
+			const bool visible = filter.isEmpty() || matchedByInstrument || anyChildMatches;
 			item->setHidden(!visible);
-			if (!filter.isEmpty() && anyPresetNameMatches)
+			if (!filter.isEmpty() && anyChildMatches)
 			{
 				item->setExpanded(true);
 			}
@@ -1265,20 +1491,51 @@ void PluginBrowser::addPlugins()
 		{
 			std::sort(matches.begin(), matches.end(), [](const PresetEntry* a, const PresetEntry* b)
 			{
-				const int cmp = QString::compare(a->name, b->name, Qt::CaseInsensitive);
-				return cmp != 0 ? cmp < 0 : QString::compare(a->filePath, b->filePath, Qt::CaseInsensitive) < 0;
+				const int bankCmp = QString::compare(a->bank, b->bank, Qt::CaseInsensitive);
+				if (bankCmp != 0) { return bankCmp < 0; }
+				const int nameCmp = QString::compare(a->name, b->name, Qt::CaseInsensitive);
+				return nameCmp != 0 ? nameCmp < 0 : QString::compare(a->filePath, b->filePath, Qt::CaseInsensitive) < 0;
 			});
 
 			item->setChildIndicatorPolicy(QTreeWidgetItem::ShowIndicator);
 			item->setExpanded(false);
-			for (const PresetEntry* preset : matches)
+
+			const QPixmap folderIcon = embed::getIconPixmap("folder");
+			int i = 0;
+			while (i < matches.size())
 			{
-				auto* presetItem = new QTreeWidgetItem(item);
-				presetItem->setData(0, Qt::UserRole, preset->filePath);
-				presetItem->setData(0, Qt::UserRole + 1, preset->name);
-				m_descTree->setItemWidget(presetItem, 0,
-					new PresetItemWidget(preset->name, preset->filePath,
-						preset->kind, key, this, m_descTree));
+				const QString bank = matches[i]->bank;
+				int end = i + 1;
+				while (end < matches.size()
+					&& matches[end]->bank.compare(bank, Qt::CaseInsensitive) == 0)
+				{
+					++end;
+				}
+
+				QTreeWidgetItem* parentItem = item;
+				if (!bank.isEmpty())
+				{
+					const int count = end - i;
+					auto* bankItem = new QTreeWidgetItem(item);
+					bankItem->setText(0, bank);
+					bankItem->setIcon(0, folderIcon);
+					bankItem->setChildIndicatorPolicy(QTreeWidgetItem::ShowIndicator);
+					bankItem->setExpanded(false);
+					bankItem->setToolTip(0, tr("%1 (%2 presets)").arg(bank).arg(count));
+					parentItem = bankItem;
+				}
+
+				for (int j = i; j < end; ++j)
+				{
+					const PresetEntry* preset = matches[j];
+					auto* presetItem = new QTreeWidgetItem(parentItem);
+					presetItem->setData(0, Qt::UserRole, preset->filePath);
+					presetItem->setData(0, Qt::UserRole + 1, preset->name);
+					m_descTree->setItemWidget(presetItem, 0,
+						new PresetItemWidget(preset->name, preset->filePath,
+							preset->kind, key, this, m_descTree));
+				}
+				i = end;
 			}
 		}
 	};
@@ -1400,6 +1657,7 @@ void PluginDescWidget::mousePressEvent( QMouseEvent * _me )
 		m_dragStarted = false;
 		if (m_browser)
 		{
+			m_browser->selectPreviewInstrument(m_pluginKey);
 			m_browser->previewInstrument(m_pluginKey);
 		}
 	}
@@ -1492,13 +1750,13 @@ PresetItemWidget::PresetItemWidget(const QString& name, const QString& filePath,
 		setToolTip(tr("%1 \u2014 ZynAddSubFX patch \u00b7 Click to preview \u00b7 Drag or double-click to add").arg(name));
 		break;
 	case Kind::Vst3Preset:
-		setToolTip(tr("%1 \u2014 VST3 preset (.vstpreset) \u00b7 Drag or double-click to load").arg(name));
+		setToolTip(tr("%1 \u2014 VST3 preset (.vstpreset) \u00b7 Click to preview \u00b7 Drag or double-click to load").arg(name));
 		break;
 	case Kind::FxpPatch:
-		setToolTip(tr("%1 \u2014 Patch (.%2) \u00b7 Double-click to open instrument").arg(name, suffix));
+		setToolTip(tr("%1 \u2014 Patch (.%2) \u00b7 Format-specific binary patch cannot be previewed directly; double-click to open inside the plugin").arg(name, suffix));
 		break;
 	case Kind::GenericVendorPreset:
-		setToolTip(tr("%1 \u2014 Vendor preset (.%2) \u00b7 Double-click to open instrument").arg(name, suffix));
+		setToolTip(tr("%1 \u2014 Vendor preset (.%2) \u00b7 Format-specific patch cannot be previewed directly; double-click to open inside the plugin").arg(name, suffix));
 		break;
 	}
 }
@@ -1548,9 +1806,13 @@ void PresetItemWidget::mousePressEvent(QMouseEvent* event)
 		m_pressPos = event->position().toPoint();
 		m_mousePressed = true;
 		m_dragStarted = false;
-		if (m_browser && (m_kind == Kind::Xpf || m_kind == Kind::Xiz))
+		if (m_browser)
 		{
-			m_browser->previewPreset(m_filePath);
+			m_browser->selectPreviewPreset(m_name, m_filePath, m_kind, m_pluginKey);
+			if (m_kind == Kind::Xpf || m_kind == Kind::Xiz || m_kind == Kind::Vst3Preset)
+			{
+				m_browser->previewPreset(m_filePath, m_kind, m_pluginKey);
+			}
 		}
 	}
 	QWidget::mousePressEvent(event);

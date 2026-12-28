@@ -38,6 +38,8 @@
 class QLabel;
 class QLineEdit;
 class QPushButton;
+class QSlider;
+class QToolButton;
 class QTreeWidget;
 
 namespace mxm
@@ -47,6 +49,8 @@ class PlayHandle;
 
 namespace mxm::gui
 {
+
+class PluginBrowser;
 
 namespace plugin_tree
 {
@@ -79,83 +83,6 @@ void renderTree(const QVector<PluginTreeNode>& nodes, Parent parent,
 }
 
 } // namespace plugin_tree
-
-
-class PluginBrowser : public SideBarWidget
-{
-	Q_OBJECT
-public:
-	PluginBrowser( QWidget * _parent );
-	~PluginBrowser() override = default;
-	void populatePlugins();
-
-	//! Opens the unified cross-format plugin diagnostics and rescan dialog.
-	static void showDiagnosticsDialog(QWidget* parent);
-
-	//! Previews an instrument with its default configuration (safe no-op for unsupported/remote plugins).
-	void previewInstrument(const Plugin::Descriptor::SubPluginFeatures::Key& key);
-
-	//! Previews a saved `.xpf` preset file.
-	void previewPreset(const QString& presetFilePath);
-
-	//! Stops any currently running browser preview handle.
-	void stopPreview();
-
-protected:
-	void hideEvent(QHideEvent* event) override;
-
-private slots:
-	void onFilterChanged( const QString & filter );
-	void addPluginFolder();
-	void managePresetFolders();
-	void rescanPlugins();
-	void openDiagnostics();
-	void refreshCatalogView();
-
-private:
-	void startPreviewHandle(PlayHandle* handle);
-	void addPlugins();
-	void updateRootVisibilities();
-	void updateStatusSummary();
-
-	QWidget * m_view;
-	QTreeWidget * m_descTree;
-	QLabel* m_statusLabel = nullptr;
-	QLineEdit* m_searchBar = nullptr;
-	QPushButton* m_diagButton = nullptr;
-	PlayHandle* m_previewPlayHandle = nullptr;
-	QMutex m_previewMutex;
-};
-
-
-class PluginDescWidget : public QWidget
-{
-	Q_OBJECT
-public:
-	using PluginKey = Plugin::Descriptor::SubPluginFeatures::Key;
-	PluginDescWidget(const PluginKey& _pk, QWidget* _parent, PluginBrowser* _browser = nullptr);
-	QString name() const { return m_pluginKey.displayName(); }
-	void openInNewInstrumentTrack(QString value);
-
-protected:
-	void enterEvent(QEnterEvent* event) override;
-	void leaveEvent( QEvent * _e ) override;
-	void mousePressEvent( QMouseEvent * _me ) override;
-	void mouseMoveEvent( QMouseEvent * _me ) override;
-	void mouseReleaseEvent( QMouseEvent * _me ) override;
-	void mouseDoubleClickEvent( QMouseEvent * _me ) override;
-	void paintEvent( QPaintEvent * _pe ) override;
-	void contextMenuEvent(QContextMenuEvent* e) override;
-
-private:
-	PluginKey m_pluginKey;
-	QPixmap m_logo;
-	PluginBrowser* m_browser = nullptr;
-	QPoint m_pressPos;
-	bool m_mousePressed = false;
-	bool m_dragStarted = false;
-	bool m_mouseOver;
-};
 
 
 class PresetItemWidget : public QWidget
@@ -200,6 +127,112 @@ private:
 	bool m_mousePressed = false;
 	bool m_dragStarted = false;
 	bool m_mouseOver = false;
+};
+
+
+class PluginBrowser : public SideBarWidget
+{
+	Q_OBJECT
+public:
+	PluginBrowser( QWidget * _parent );
+	~PluginBrowser() override = default;
+	void populatePlugins();
+
+	//! Opens the unified cross-format plugin diagnostics and rescan dialog.
+	static void showDiagnosticsDialog(QWidget* parent);
+
+	//! Previews an instrument with its default configuration (safe no-op for unsupported/remote plugins).
+	void previewInstrument(const Plugin::Descriptor::SubPluginFeatures::Key& key);
+
+	//! Previews a saved `.xpf` or `.xiz` preset file.
+	void previewPreset(const QString& presetFilePath);
+
+	//! Previews a preset file with explicit kind and owning plugin key (supports `.xpf`, `.xiz`, `.vstpreset`).
+	void previewPreset(const QString& presetFilePath, PresetItemWidget::Kind kind,
+		const Plugin::Descriptor::SubPluginFeatures::Key& key);
+
+	//! Updates the bottom preview bar selection for an instrument.
+	void selectPreviewInstrument(const Plugin::Descriptor::SubPluginFeatures::Key& key);
+
+	//! Updates the bottom preview bar selection for a preset.
+	void selectPreviewPreset(const QString& name, const QString& filePath,
+		PresetItemWidget::Kind kind, const Plugin::Descriptor::SubPluginFeatures::Key& key);
+
+	//! Stops any currently running browser preview handle.
+	void stopPreview();
+
+protected:
+	void hideEvent(QHideEvent* event) override;
+
+private slots:
+	void onFilterChanged( const QString & filter );
+	void addPluginFolder();
+	void managePresetFolders();
+	void rescanPlugins();
+	void openDiagnostics();
+	void refreshCatalogView();
+
+private:
+	struct SelectedPreview
+	{
+		enum class Type { None, Instrument, Preset };
+		Type type = Type::None;
+		QString displayName;
+		QString filePath;
+		PresetItemWidget::Kind presetKind = PresetItemWidget::Kind::Xpf;
+		Plugin::Descriptor::SubPluginFeatures::Key pluginKey;
+		bool canPreview = false;
+	};
+
+	void startPreviewHandle(PlayHandle* handle);
+	void updatePreviewBar();
+	void setPreviewButtonPlaying(bool playing);
+	void addPlugins();
+	void updateRootVisibilities();
+	void updateStatusSummary();
+
+	QWidget * m_view;
+	QTreeWidget * m_descTree;
+	QLabel* m_statusLabel = nullptr;
+	QLineEdit* m_searchBar = nullptr;
+	QPushButton* m_diagButton = nullptr;
+	QToolButton* m_previewToggleBtn = nullptr;
+	QLabel* m_previewNameLabel = nullptr;
+	QSlider* m_previewVolSlider = nullptr;
+	float m_previewVolume = 0.8f;
+	SelectedPreview m_selectedPreview;
+	PlayHandle* m_previewPlayHandle = nullptr;
+	QMutex m_previewMutex;
+};
+
+
+class PluginDescWidget : public QWidget
+{
+	Q_OBJECT
+public:
+	using PluginKey = Plugin::Descriptor::SubPluginFeatures::Key;
+	PluginDescWidget(const PluginKey& _pk, QWidget* _parent, PluginBrowser* _browser = nullptr);
+	QString name() const { return m_pluginKey.displayName(); }
+	void openInNewInstrumentTrack(QString value);
+
+protected:
+	void enterEvent(QEnterEvent* event) override;
+	void leaveEvent( QEvent * _e ) override;
+	void mousePressEvent( QMouseEvent * _me ) override;
+	void mouseMoveEvent( QMouseEvent * _me ) override;
+	void mouseReleaseEvent( QMouseEvent * _me ) override;
+	void mouseDoubleClickEvent( QMouseEvent * _me ) override;
+	void paintEvent( QPaintEvent * _pe ) override;
+	void contextMenuEvent(QContextMenuEvent* e) override;
+
+private:
+	PluginKey m_pluginKey;
+	QPixmap m_logo;
+	PluginBrowser* m_browser = nullptr;
+	QPoint m_pressPos;
+	bool m_mousePressed = false;
+	bool m_dragStarted = false;
+	bool m_mouseOver;
 };
 
 
