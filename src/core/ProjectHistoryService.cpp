@@ -3050,13 +3050,21 @@ HistoryOperationResult ProjectHistoryService::switchVariation(const QString& var
 	}
 
 	QByteArray fallbackXml;
-	const QString targetTip = latestCommitForBranch(targetBranch);
-	if (!targetTip.isEmpty())
+	const bool hasWorkingSnapshot = workingState.isOpen()
+		&& [&]() {
+			const auto snap = workingState.readBranchSnapshot(targetBranch);
+			return snap.has_value() && !snap->stateXml.isEmpty();
+		}();
+	if (!hasWorkingSnapshot)
 	{
-		const auto tipXmlOpt = readFileAtCommit(targetTip, QString::fromLatin1(kProjectFileName));
-		if (tipXmlOpt.has_value())
+		const QString targetTip = latestCommitForBranch(targetBranch);
+		if (!targetTip.isEmpty())
 		{
-			fallbackXml = *tipXmlOpt;
+			const auto tipXmlOpt = readFileAtCommit(targetTip, QString::fromLatin1(kProjectFileName));
+			if (tipXmlOpt.has_value())
+			{
+				fallbackXml = *tipXmlOpt;
+			}
 		}
 	}
 
@@ -3080,8 +3088,7 @@ HistoryOperationResult ProjectHistoryService::switchVariation(const QString& var
 	GitRepoPtr repo = openRepo(m_repoPath, &diag);
 	const QByteArray targetRefFull = QStringLiteral("refs/heads/%1").arg(targetBranch).toUtf8();
 	if (!repo
-		|| git_repository_set_head(repo.get(), targetRefFull.constData()) != 0
-		|| !checkoutHeadForce(repo.get(), &diag))
+		|| git_repository_set_head(repo.get(), targetRefFull.constData()) != 0)
 	{
 		if (diag.isEmpty())
 		{

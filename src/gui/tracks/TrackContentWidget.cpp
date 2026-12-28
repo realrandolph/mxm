@@ -29,6 +29,7 @@
 #include <QContextMenuEvent>
 #include <QMenu>
 #include <QPainter>
+#include <QToolButton>
 
 #include "AutomationClip.h"
 #include "Clipboard.h"
@@ -36,9 +37,13 @@
 #include "DeprecationHelper.h"
 #include "Engine.h"
 #include "GuiApplication.h"
+#include "MainWindow.h"
+#include "MidiClip.h"
 #include "PatternEditor.h"
 #include "PatternStore.h"
+#include "PianoRoll.h"
 #include "ProjectWorkingState.h"
+#include "SideBar.h"
 #include "Song.h"
 #include "SongEditor.h"
 #include "StringPairDrag.h"
@@ -47,9 +52,80 @@
 #include "MidiClipView.h"
 #include "SampleClipView.h"
 #include "TrackView.h"
+#include "UiTheme.h"
 
 namespace mxm::gui
 {
+
+namespace
+{
+
+void openSideBarTab(MainWindow* mainWindow, const QString& tabLabel)
+{
+	if (!mainWindow) { return; }
+	auto* sideBar = mainWindow->findChild<SideBar*>();
+	if (!sideBar) { return; }
+	const auto buttons = sideBar->findChildren<QToolButton*>(QString(), Qt::FindDirectChildrenOnly);
+	for (QToolButton* btn : buttons)
+	{
+		if (btn && (btn->accessibleName() == tabLabel || btn->text() == tabLabel))
+		{
+			if (!btn->isChecked())
+			{
+				btn->click();
+			}
+			return;
+		}
+	}
+}
+
+QString ghostClipLabel(Track::Type type)
+{
+	switch (type)
+	{
+	case Track::Type::Instrument:
+		return TrackContentWidget::tr("+ Add Piano Roll clip");
+	case Track::Type::Sample:
+		return TrackContentWidget::tr("+ Choose sample");
+	case Track::Type::Pattern:
+		return TrackContentWidget::tr("+ Add pattern clip");
+	case Track::Type::Automation:
+		return TrackContentWidget::tr("+ Add automation clip");
+	default:
+		return QString();
+	}
+}
+
+QRect ghostClipRect(const TrackContentWidget* w, const TrackContainerView* tcv)
+{
+	if (!w || !tcv || w->width() <= 16 || w->height() <= 10)
+	{
+		return {};
+	}
+	const int ppb = std::max(1, static_cast<int>(tcv->pixelsPerBar()));
+	const int scrollX = static_cast<int>(tcv->currentPosition().getTicks() * ppb / TimePos::ticksPerBar());
+	const int ghostWidth = std::clamp(ppb * 2 - 4, 150, 260);
+	const int x = 2 - scrollX;
+	const int y = 3;
+	const int h = std::max(12, w->height() - 7);
+	return QRect(x, y, ghostWidth, h);
+}
+
+void markTrackDirty(Track* track)
+{
+	const auto& tracks = Engine::getSong()->tracks();
+	for (std::size_t i = 0; i < tracks.size(); ++i)
+	{
+		if (tracks[i] == track)
+		{
+			markWorkingEntityDirty(QStringLiteral("track:0:%1").arg(i));
+			return;
+		}
+	}
+	markWorkingStateFullDirty();
+}
+
+} // namespace
 
 class MidiNoteOverlay : public QWidget
 {
@@ -222,6 +298,7 @@ void TrackContentWidget::removeClipView( ClipView * clipv )
 	{
 		m_clipViews.erase( it );
 		updateNoteOverlay();
+		QWidget::update();
 		Engine::getSong()->setModified();
 	}
 }
@@ -600,7 +677,7 @@ void TrackContentWidget::mousePressEvent( QMouseEvent * me )
 	{
 		QWidget::mousePressEvent( me );
 	}
-	// For an unmodified click, create a new Clip
+	// For an unmodified click, create a new Clip (or act on empty-track ghost clip)
 	else if( me->button() == Qt::LeftButton &&
 			!m_trackView->trackContainerView()->fixedClips() )
 	{
@@ -609,26 +686,53 @@ void TrackContentWidget::mousePressEvent( QMouseEvent * me )
 		{
 			so.at( i )->setSelected( false);
 		}
-		getTrack()->addJournalCheckPoint();
-		const float snapSize = getGUI()->songEditor()->m_editor->getSnapSize();
-		const TimePos timePos = TimePos(getPosition(pos.x())).quantize(snapSize, true);
-		getTrack()->createClip(timePos);
-		Engine::getSong()->setModified();
-		const auto& tracks = Engine::getSong()->tracks();
-		bool marked = false;
-		for (std::size_t i = 0; i < tracks.size(); ++i)
+
+		Track* track = getTrack();
+		if (m_clipViews.isEmpty())
 		{
-			if (tracks[i] == getTrack())
+			const QRect ghost = ghostClipRect(this, m_trackView->trackContainerView());
+			if (!ghost.isEmpty() && ghost.contains(pos))
 			{
-				markWorkingEntityDirty(QStringLiteral("track:0:%1").arg(i));
-				marked = true;
-				break;
+				const Track::Type type = track->type();
+				if (type == Track::Type::Sample)
+				{
+					openSideBarTab(getGUI() ? getGUI()->mainWindow() : nullptr, tr("Samples"));
+					return;
+				}
+				if (type == Track::Type::Instrument || type == Track::Type::Pattern || type == Track::Type::Automation)
+				{
+					track->addJournalCheckPoint();
+					Clip* clip = track->createClip(TimePos(0));
+					if (type == Track::Type::Instrument && clip)
+					{
+						clip->changeLength(TimePos(1, 0));
+					}
+					Engine::getSong()->setModified();
+					markTrackDirty(track);
+					if (type == Track::Type::Instrument)
+					{
+						if (auto* midiClip = dynamic_cast<MidiClip*>(clip))
+						{
+							if (auto* pRoll = getGUI()->pianoRoll())
+							{
+								pRoll->setCurrentMidiClip(midiClip);
+								if (pRoll->parentWidget()) { pRoll->parentWidget()->show(); }
+								pRoll->show();
+								pRoll->setFocus();
+							}
+						}
+					}
+					return;
+				}
 			}
 		}
-		if (!marked)
-		{
-			markWorkingStateFullDirty();
-		}
+
+		track->addJournalCheckPoint();
+		const float snapSize = getGUI()->songEditor()->m_editor->getSnapSize();
+		const TimePos timePos = TimePos(getPosition(pos.x())).quantize(snapSize, true);
+		track->createClip(timePos);
+		Engine::getSong()->setModified();
+		markTrackDirty(track);
 	}
 }
 
@@ -655,6 +759,35 @@ void TrackContentWidget::paintEvent( QPaintEvent * pe )
 	{
 		p.drawTiledPixmap(rect(), m_background, QPoint(
 				tcv->currentPosition().getTicks() * ppb / TimePos::ticksPerBar(), 0));
+	}
+
+	if (!tcv->fixedClips() && m_clipViews.isEmpty())
+	{
+		const QString label = ghostClipLabel(getTrack()->type());
+		const QRect ghost = ghostClipRect(this, tcv);
+		if (!label.isEmpty() && !ghost.isEmpty() && ghost.intersects(rect()))
+		{
+			p.save();
+			p.setClipRect(rect());
+			p.setRenderHint(QPainter::Antialiasing, true);
+
+			const QRectF ghostF = QRectF(ghost).adjusted(0.5, 0.5, -0.5, -0.5);
+			p.setBrush(theme::withAlpha(theme::recessedBg(), 190));
+			QPen borderPen(theme::hairlineBright(), 1.0, Qt::DashLine);
+			borderPen.setDashPattern({4.0, 3.0});
+			p.setPen(borderPen);
+			p.drawRoundedRect(ghostF, 3.0, 3.0);
+
+			p.setPen(theme::textSecondary());
+			QFont f = p.font();
+			f.setPointSize(theme::FontSizeCaption);
+			p.setFont(f);
+			const QRect textRect = ghost.adjusted(10, 0, -10, 0);
+			const QString elided = p.fontMetrics().elidedText(label, Qt::ElideRight, std::max(0, textRect.width()));
+			p.drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft, elided);
+
+			p.restore();
+		}
 	}
 }
 

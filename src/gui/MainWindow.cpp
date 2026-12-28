@@ -657,11 +657,6 @@ MainWindow::MainWindow() :
 		embed::getIconPixmap("sample_file"), splitter,
 		confMgr->userSamplesDir(), confMgr->factorySamplesDir(), LibraryCategory::Samples));
 
-	sideBar->appendTab(new FileBrowser(FileBrowser::Type::Normal,
-		confMgr->userPresetsDir() + "*" + confMgr->factoryPresetsDir(), "*.xpf *.cs.xml *.xiz *.lv2", tr("Presets"),
-		embed::getIconPixmap("preset_file"), splitter,
-		confMgr->userPresetsDir(), confMgr->factoryPresetsDir(), LibraryCategory::Presets));
-
 	m_workspace = new MovableQMdiArea(splitter);
 	connect(m_workspace, &QMdiArea::subWindowActivated, this, [this](QMdiSubWindow*) {
 		updateWindowToolButtons();
@@ -699,6 +694,16 @@ MainWindow::MainWindow() :
 	m_toolBarLayout->setContentsMargins(8, 5, 8, 5);
 	m_toolBarLayout->setHorizontalSpacing(4);
 	m_toolBarLayout->setVerticalSpacing(3);
+
+	// Created before SongEditor so SongEditor can place it directly inside clockBay.
+	m_metronomeToggle = new ToolButton(embed::getIconPixmap("metronome"),
+		tr("Metronome (Click Track)"), this, SLOT(onToggleMetronome()), m_toolBar);
+	m_metronomeToggle->setObjectName(QStringLiteral("metronomeToggleButton"));
+	m_metronomeToggle->setAccessibleName(tr("Metronome"));
+	m_metronomeToggle->setCheckable(true);
+	m_metronomeToggle->setFixedSize(32, 32);
+	m_metronomeToggle->hide();
+	updateMetronomeButtonVisual(m_metronomeToggle);
 
 	vbox->addWidget( m_toolBar );
 	vbox->addWidget( w );
@@ -918,12 +923,6 @@ void MainWindow::finalize()
 	project_open_recent->setPopupMode(ToolButton::InstantPopup);
 	auto project_save = makeTool("project_save", tr("Save current project"), SLOT(saveProject()));
 	auto project_export = makeTool("project_export", tr("Export current project"), SLOT(onExportProject()));
-	m_metronomeToggle = makeTool("metronome", tr("Metronome (Click Track)"), SLOT(onToggleMetronome()));
-	m_metronomeToggle->setObjectName(QStringLiteral("metronomeToggleButton"));
-	m_metronomeToggle->setAccessibleName(tr("Metronome"));
-	m_metronomeToggle->setCheckable(true);
-	m_metronomeToggle->setFixedSize(32, 32);
-	updateMetronomeButtonVisual(m_metronomeToggle);
 
 	m_toolBarLayout->setColumnMinimumWidth(0, 5);
 	int toolbarCol = 1;
@@ -987,6 +986,7 @@ void MainWindow::finalize()
 		this, &MainWindow::onRemixSwitchRequested);
 	connect(m_projectContextToolbar, &ProjectContextToolbarWidget::newRemixRequested,
 		this, &MainWindow::onNewRemixRequested);
+	m_nextToolBarCol = std::max(10, toolbarCol + 1);
 	addWidgetToToolBar(m_projectContextToolbar, -1);
 	m_toolBarLayout->setColumnStretch(100, 1);
 
@@ -1064,7 +1064,11 @@ void MainWindow::initializePluginCatalog()
 
 int MainWindow::addWidgetToToolBar( QWidget * _w, int _row, int _col )
 {
-	int col = ( _col == -1 ) ? m_toolBarLayout->columnCount() + 7 : _col;
+	int col = ( _col == -1 ) ? m_nextToolBarCol++ : _col;
+	if (col >= m_nextToolBarCol)
+	{
+		m_nextToolBarCol = col + 1;
+	}
 	if( _w->height() > 32 || _row == -1 )
 	{
 		m_toolBarLayout->addWidget( _w, 0, col, 2, 1 );
@@ -1072,15 +1076,6 @@ int MainWindow::addWidgetToToolBar( QWidget * _w, int _row, int _col )
 	else
 	{
 		m_toolBarLayout->addWidget( _w, _row, col );
-	}
-
-	// Place the metronome toggle right beside the transport clock bay (TEMPO | TIME | TIME SIG)
-	// without requiring SongEditor to manage MainWindow's metronome control.
-	if (m_metronomeToggle
-		&& m_toolBarLayout->indexOf(m_metronomeToggle) == -1
-		&& _w && _w->objectName() == QLatin1String("consoleBay"))
-	{
-		m_toolBarLayout->addWidget(m_metronomeToggle, 0, col + 1, 2, 1, Qt::AlignVCenter);
 	}
 
 	return( col );
@@ -1091,8 +1086,7 @@ int MainWindow::addWidgetToToolBar( QWidget * _w, int _row, int _col )
 
 void MainWindow::addSpacingToToolBar( int _size )
 {
-	m_toolBarLayout->setColumnMinimumWidth( m_toolBarLayout->columnCount() +
-								7, _size );
+	m_toolBarLayout->setColumnMinimumWidth( m_nextToolBarCol++, _size );
 }
 
 
@@ -2576,11 +2570,19 @@ void MainWindow::onRemixSwitchRequested(const QString& remixName)
 	}
 
 	m_sessionController->flushPendingEditsSync();
-	const QByteArray liveXml = snapshotCurrentSongXml();
-	if (!liveXml.isEmpty() && ws->isOpen())
+	QByteArray liveXml;
+	if (ws->isOpen())
 	{
-		const quint64 seq = ws->enqueueStateUpdate(liveXml);
-		ws->waitForSequence(seq);
+		const DirtyWorkingEntities dirty = takeDirtyWorkingEntities();
+		if (dirty.fullSnapshotRequired || !dirty.entityKeys.isEmpty())
+		{
+			liveXml = snapshotCurrentSongXml(nullptr, true);
+			if (!liveXml.isEmpty())
+			{
+				const quint64 seq = ws->enqueueStateUpdate(liveXml);
+				ws->waitForSequence(seq);
+			}
+		}
 	}
 
 	m_sessionController->requestSwitchRemix(remixName, liveXml);

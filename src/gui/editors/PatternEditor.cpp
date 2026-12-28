@@ -182,8 +182,10 @@ PatternEditor::PatternEditor(PatternStore* ps) :
 		btnRow->addWidget(addInstrumentEmpty);
 
 		auto* addSampleEmpty = makeEmptyStateButton(tr("Add Sample"),
-			tr("Add an audio sample track to the pattern editor"), false, emptyState);
-		connect(addSampleEmpty, &QPushButton::clicked, this, &PatternEditor::addSampleTrack);
+			tr("Open the Samples browser tab to add a sample track"), false, emptyState);
+		connect(addSampleEmpty, &QPushButton::clicked, this, [mainWindow]() {
+			openSideBarTab(mainWindow, tr("Samples"));
+		});
 		btnRow->addWidget(addSampleEmpty);
 
 		auto* addPatternEmpty = makeEmptyStateButton(tr("Add Pattern"),
@@ -208,8 +210,10 @@ PatternEditor::PatternEditor(PatternStore* ps) :
 		inlineLayout->addWidget(inlineInstrument);
 
 		auto* inlineSample = makeInlineAddButton(tr("+ Sample"),
-			tr("Add an audio sample track to all patterns"), tr("Add Sample track"), inlineAddBar);
-		connect(inlineSample, &QPushButton::clicked, this, &PatternEditor::addSampleTrack);
+			tr("Open the Samples browser tab to add a sample track"), tr("Add Sample track"), inlineAddBar);
+		connect(inlineSample, &QPushButton::clicked, this, [mainWindow]() {
+			openSideBarTab(mainWindow, tr("Samples"));
+		});
 		inlineLayout->addWidget(inlineSample);
 
 		auto* inlinePattern = makeInlineAddButton(tr("+ Pattern"),

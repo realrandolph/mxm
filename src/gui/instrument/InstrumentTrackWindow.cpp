@@ -256,7 +256,7 @@ InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
 	loadPresetBtn->setFixedSize(28, 28);
 	loadPresetBtn->setIconSize(QSize(16, 16));
 	loadPresetBtn->setStyleSheet(QStringLiteral("padding: 2px;"));
-	loadPresetBtn->setToolTip(tr("Open Presets browser to load an instrument preset"));
+	loadPresetBtn->setToolTip(tr("Browse instruments and saved sounds"));
 	loadPresetBtn->setAccessibleName(tr("Load instrument preset"));
 	connect(loadPresetBtn, &QPushButton::clicked, this, []() {
 		if (auto* mw = getGUI()->mainWindow())
@@ -265,7 +265,7 @@ InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
 			{
 				for (QToolButton* btn : sideBar->tabButtons())
 				{
-					if (btn->text().compare(tr("Presets"), Qt::CaseInsensitive) == 0)
+					if (btn->text().compare(tr("Instrument Plugins"), Qt::CaseInsensitive) == 0)
 					{
 						if (!btn->isChecked()) { btn->click(); }
 						break;

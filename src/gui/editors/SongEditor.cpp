@@ -67,6 +67,7 @@
 #include "TextFloat.h"
 #include "TimeDisplayWidget.h"
 #include "TimeLineWidget.h"
+#include "ToolButton.h"
 #include "TrackView.h"
 #include "UiTheme.h"
 #include "WorkspaceLayoutController.h"
@@ -409,6 +410,14 @@ SongEditor::SongEditor( Song * song ) :
 	m_timeSigDisplay->setModel(&m_song->m_timeSigModel);
 	clockLayout->addWidget(m_timeSigDisplay, 0, Qt::AlignVCenter);
 
+	if (auto* metronomeBtn = mainWindow->metronomeButton())
+	{
+		clockLayout->addWidget(makeDivider());
+		metronomeBtn->setParent(clockBay);
+		clockLayout->addWidget(metronomeBtn, 0, Qt::AlignVCenter);
+		metronomeBtn->show();
+	}
+
 	mainWindow->addWidgetToToolBar(clockBay);
 	mainWindow->addSpacingToToolBar(10);
 
@@ -700,8 +709,10 @@ SongEditor::SongEditor( Song * song ) :
 		inlineLayout->addWidget(inlineInstrument);
 
 		auto* inlineSample = makeInlineAddButton(tr("+ Sample"),
-			tr("Add an audio sample track to the song"), tr("Add Sample track"), inlineAddBar);
-		connect(inlineSample, &QPushButton::clicked, m_song, &Song::addSampleTrack);
+			tr("Open the Samples browser tab to add a sample track"), tr("Add Sample track"), inlineAddBar);
+		connect(inlineSample, &QPushButton::clicked, this, [mainWindow]() {
+			openSideBarTab(mainWindow, tr("Samples"));
+		});
 		inlineLayout->addWidget(inlineSample);
 
 		auto* inlinePattern = makeInlineAddButton(tr("+ Pattern"),
@@ -1401,7 +1412,12 @@ SongEditorWindow::SongEditorWindow(Song* song) :
 	});
 	trackActionsToolBar->addAction(addInstrumentAction);
 	addSongAction(trackActionsToolBar, "add_pattern_track", tr("Add pattern track"), m_editor->m_song, SLOT(addPatternTrack()));
-	addSongAction(trackActionsToolBar, "add_sample_track", tr("Add sample track"), m_editor->m_song, SLOT(addSampleTrack()));
+	auto* addSampleAction = new QAction(embed::getIconPixmap("add_sample_track"), tr("+ Sample"), this);
+	addSampleAction->setToolTip(tr("Open the Samples browser tab to add a sample track"));
+	connect(addSampleAction, &QAction::triggered, this, []() {
+		openSideBarTab(getGUI() ? getGUI()->mainWindow() : nullptr, tr("Samples"));
+	});
+	trackActionsToolBar->addAction(addSampleAction);
 	addSongAction(trackActionsToolBar, "add_automation", tr("Add automation track"), m_editor->m_song, SLOT(addAutomationTrack()));
 
 	// Edit actions

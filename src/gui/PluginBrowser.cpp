@@ -24,12 +24,20 @@
 
 #include "PluginBrowser.h"
 
+#include <algorithm>
+
+#include <QApplication>
 #include <QComboBox>
 #include <QDialog>
 #include <QDir>
+#include <QDirIterator>
+#include <QDomElement>
+#include <QFile>
+#include <QFileInfo>
 #include <QHash>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QHideEvent>
 #include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
@@ -39,18 +47,24 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPushButton>
+#include <QSet>
 #include <QStyleOption>
 #include <QTableWidget>
 #include <QTreeWidget>
 #include <QVBoxLayout>
+#include <QXmlStreamReader>
 
 #include "embed.h"
+#include "AudioEngine.h"
+#include "ConfigManager.h"
+#include "DataFile.h"
 #include "Engine.h"
 #include "InstrumentTrack.h"
 #include "MultiFolderDialog.h"
 #include "PluginCatalog.h"
 #include "PluginFactory.h"
 #include "PluginGrouping.h"
+#include "PresetPreviewPlayHandle.h"
 #include "SetupDialog.h"
 #include "Song.h"
 #include "StringPairDrag.h"
@@ -63,6 +77,127 @@ namespace mxm::gui
 
 namespace
 {
+
+struct PresetEntry
+{
+	QString name;
+	QString filePath;
+};
+
+//! Fast XML scan that returns the owning instrument name for an `.xpf` preset
+//! by stopping at the first instrument element inside `<instrumenttrack>`.
+QString readPresetInstrumentName(const QString& filePath)
+{
+	QFile file(filePath);
+	if (!file.open(QIODevice::ReadOnly)) { return {}; }
+
+	QXmlStreamReader xml(&file);
+	bool inInstrumentTrack = false;
+	while (!xml.atEnd())
+	{
+		const auto token = xml.readNext();
+		if (token == QXmlStreamReader::StartElement)
+		{
+			const QStringView tag = xml.name();
+			if (!inInstrumentTrack)
+			{
+				if (tag == QLatin1String("instrumenttrack"))
+				{
+					inInstrumentTrack = true;
+				}
+				continue;
+			}
+
+			if (tag == QLatin1String("instrument"))
+			{
+				return xml.attributes().value(QLatin1String("name")).toString().trimmed().toLower();
+			}
+
+			// Legacy .xpf files place the instrument tag directly inside <instrumenttrack>
+			if (tag != QLatin1String("eldata")
+				&& tag != QLatin1String("arpeggiator")
+				&& tag != QLatin1String("chordcreator")
+				&& tag != QLatin1String("midiport")
+				&& tag != QLatin1String("fxchain")
+				&& tag != QLatin1String("midicontrollers")
+				&& tag != QLatin1String("microtuner"))
+			{
+				return tag.toString().trimmed().toLower();
+			}
+		}
+		else if (token == QXmlStreamReader::EndElement
+			&& inInstrumentTrack
+			&& xml.name() == QLatin1String("instrumenttrack"))
+		{
+			break;
+		}
+	}
+	return {};
+}
+
+QHash<QString, QVector<PresetEntry>> scanPresetsByInstrument()
+{
+	QHash<QString, QVector<PresetEntry>> byInstrument;
+
+	QStringList candidateDirs;
+	candidateDirs.append(ConfigManager::inst()->userPresetsDir());
+	candidateDirs.append(ConfigManager::inst()->factoryPresetsDir());
+	candidateDirs.append(WorkstationPaths::instance().resolvedPaths(LibraryCategory::Presets, true));
+
+	QSet<QString> seenDirs;
+	QSet<QString> seenFiles;
+	for (const QString& rawDir : candidateDirs)
+	{
+		if (rawDir.isEmpty()) { continue; }
+		const QDir dir(rawDir);
+		if (!dir.exists()) { continue; }
+		const QString dirKey = WorkstationPaths::canonicalDedupeKey(dir.absolutePath());
+		if (seenDirs.contains(dirKey)) { continue; }
+		seenDirs.insert(dirKey);
+
+		QDirIterator it(dir.absolutePath(), {QStringLiteral("*.xpf")},
+			QDir::Files | QDir::Readable, QDirIterator::Subdirectories);
+		while (it.hasNext())
+		{
+			const QString filePath = it.next();
+			const QString fileKey = WorkstationPaths::canonicalDedupeKey(filePath);
+			if (seenFiles.contains(fileKey)) { continue; }
+			seenFiles.insert(fileKey);
+
+			const QString instName = readPresetInstrumentName(filePath);
+			if (instName.isEmpty()) { continue; }
+
+			byInstrument[instName].push_back({QFileInfo(filePath).completeBaseName(), filePath});
+		}
+	}
+
+	for (auto it = byInstrument.begin(); it != byInstrument.end(); ++it)
+	{
+		std::sort(it->begin(), it->end(), [](const PresetEntry& a, const PresetEntry& b)
+		{
+			const int cmp = QString::compare(a.name, b.name, Qt::CaseInsensitive);
+			return cmp != 0 ? cmp < 0 : QString::compare(a.filePath, b.filePath, Qt::CaseInsensitive) < 0;
+		});
+	}
+
+	return byInstrument;
+}
+
+bool canPreviewInstrumentKey(const Plugin::Descriptor::SubPluginFeatures::Key& key)
+{
+	if (!key.desc || !key.desc->name) { return false; }
+	// External/remote or sub-plugin instruments (VST2, VST3, LV2, Carla) may block
+	// or require out-of-process hosting, so skip single-click preview safely.
+	if (key.desc->subPluginFeatures != nullptr) { return false; }
+	const QLatin1String name(key.desc->name);
+	if (name == QLatin1String("vestige")
+		|| name == QLatin1String("carlapatchbay")
+		|| name == QLatin1String("carlarack"))
+	{
+		return false;
+	}
+	return true;
+}
 
 class PluginDiagnosticsDialog : public QDialog
 {
@@ -287,11 +422,8 @@ PluginBrowser::PluginBrowser( QWidget * _parent ) :
 		tr("View unified plugin catalog, missing paths, and scan diagnostics"),
 		tr("Open plugin catalog diagnostics"), &PluginBrowser::openDiagnostics);
 
-	auto hint = new QLabel( tr( "Drag an instrument "
-					"into either the Song Editor, the "
-					"Pattern Editor or an "
-					"existing instrument track." ),
-								m_view );
+	auto hint = new QLabel(
+		tr("Click to preview \u00b7 Drag or double-click to add"), m_view);
 	hint->setWordWrap( true );
 
 	m_searchBar = new QLineEdit(m_view);
@@ -336,6 +468,65 @@ void PluginBrowser::showDiagnosticsDialog(QWidget* parent)
 {
 	PluginDiagnosticsDialog dlg(parent);
 	dlg.exec();
+}
+
+void PluginBrowser::previewInstrument(const Plugin::Descriptor::SubPluginFeatures::Key& key)
+{
+	stopPreview();
+	if (!canPreviewInstrumentKey(key)) { return; }
+
+	const QString instName = QString::fromUtf8(key.desc->name);
+	DataFile dataFile(DataFile::Type::InstrumentTrackSettings);
+	QDomElement trackEl = dataFile.createElement(QStringLiteral("instrumenttrack"));
+	QDomElement instEl = dataFile.createElement(QStringLiteral("instrument"));
+	instEl.setAttribute(QStringLiteral("name"), instName);
+	trackEl.appendChild(instEl);
+	dataFile.content().appendChild(trackEl);
+
+	auto* handle = new PresetPreviewPlayHandle(QString(), false, &dataFile);
+	startPreviewHandle(handle);
+}
+
+void PluginBrowser::previewPreset(const QString& presetFilePath)
+{
+	stopPreview();
+	if (presetFilePath.isEmpty()) { return; }
+
+	DataFile dataFile(presetFilePath);
+	if (!dataFile.validate(QStringLiteral("xpf"))) { return; }
+
+	auto* handle = new PresetPreviewPlayHandle(presetFilePath, false, &dataFile);
+	startPreviewHandle(handle);
+}
+
+void PluginBrowser::startPreviewHandle(PlayHandle* handle)
+{
+	if (!handle) { return; }
+	QMutexLocker locker(&m_previewMutex);
+	if (Engine::audioEngine()->addPlayHandle(handle))
+	{
+		m_previewPlayHandle = handle;
+	}
+	else
+	{
+		m_previewPlayHandle = nullptr;
+	}
+}
+
+void PluginBrowser::stopPreview()
+{
+	QMutexLocker locker(&m_previewMutex);
+	if (m_previewPlayHandle != nullptr)
+	{
+		Engine::audioEngine()->removePlayHandle(m_previewPlayHandle);
+		m_previewPlayHandle = nullptr;
+	}
+}
+
+void PluginBrowser::hideEvent(QHideEvent* event)
+{
+	stopPreview();
+	SideBarWidget::hideEvent(event);
 }
 
 void PluginBrowser::populatePlugins()
@@ -438,15 +629,50 @@ void PluginBrowser::onFilterChanged( const QString & filter )
 	const auto applyFilter = [&](auto&& self, QTreeWidgetItem* item,
 		bool ancestorMatches) -> bool
 	{
-		auto* descWidget = static_cast<PluginDescWidget*>(
-			m_descTree->itemWidget(item, 0));
-		if (descWidget != nullptr)
+		QWidget* widget = m_descTree->itemWidget(item, 0);
+		if (auto* presetWidget = qobject_cast<PresetItemWidget*>(widget))
 		{
 			const bool matches = filter.isEmpty() || ancestorMatches
-				|| descWidget->name().contains(filter, Qt::CaseInsensitive)
-				|| descWidget->toolTip().contains(filter, Qt::CaseInsensitive);
+				|| presetWidget->name().contains(filter, Qt::CaseInsensitive);
 			item->setHidden(!matches);
 			return matches;
+		}
+
+		if (auto* descWidget = qobject_cast<PluginDescWidget*>(widget))
+		{
+			const bool selfMatches = filter.isEmpty() || ancestorMatches
+				|| descWidget->name().contains(filter, Qt::CaseInsensitive)
+				|| descWidget->toolTip().contains(filter, Qt::CaseInsensitive);
+			const bool matchedByInstrument = ancestorMatches
+				|| (!filter.isEmpty()
+					&& (descWidget->name().contains(filter, Qt::CaseInsensitive)
+						|| descWidget->toolTip().contains(filter, Qt::CaseInsensitive)));
+
+			bool anyPresetNameMatches = false;
+			for (int childIndex = 0; childIndex < item->childCount(); ++childIndex)
+			{
+				QTreeWidgetItem* child = item->child(childIndex);
+				if (auto* presetWidget = qobject_cast<PresetItemWidget*>(
+					m_descTree->itemWidget(child, 0)))
+				{
+					const bool presetMatches = !filter.isEmpty()
+						&& presetWidget->name().contains(filter, Qt::CaseInsensitive);
+					anyPresetNameMatches |= presetMatches;
+					child->setHidden(!filter.isEmpty() && !presetMatches && !matchedByInstrument);
+				}
+			}
+
+			const bool visible = selfMatches || anyPresetNameMatches;
+			item->setHidden(!visible);
+			if (!filter.isEmpty() && anyPresetNameMatches)
+			{
+				item->setExpanded(true);
+			}
+			else if (filter.isEmpty() && item->childCount() > 0)
+			{
+				item->setExpanded(false);
+			}
+			return visible;
 		}
 
 		// Match container titles only — avoid matching generic helper tooltips
@@ -476,6 +702,11 @@ void PluginBrowser::onFilterChanged( const QString & filter )
 
 void PluginBrowser::addPlugins()
 {
+	stopPreview();
+
+	// Scan user, factory, and configured WorkstationPaths preset dirs once
+	const QHash<QString, QVector<PresetEntry>> presetsByInstrument = scanPresetsByInstrument();
+
 	// Add a root node to the plugin tree with the specified `label` and return it
 	const auto addRoot = [this](auto label)
 	{
@@ -485,12 +716,32 @@ void PluginBrowser::addPlugins()
 		return root;
 	};
 
-	// Add the plugin identified by `key` to the tree under the root node `root`
-	const auto addPlugin = [this](const auto& key, auto root)
+	// Add the plugin identified by `key` to the tree under the root node `root`,
+	// attaching any matching `.xpf` presets as collapsed child items.
+	const auto addPlugin = [this, &presetsByInstrument](const auto& key, auto root)
 	{
 		const auto item = new QTreeWidgetItem();
 		root->addChild(item);
-		m_descTree->setItemWidget(item, 0, new PluginDescWidget(key, m_descTree));
+		m_descTree->setItemWidget(item, 0, new PluginDescWidget(key, m_descTree, this));
+
+		if (key.desc && !key.desc->subPluginFeatures)
+		{
+			const QString keyName = QString::fromUtf8(key.desc->name).toLower();
+			const auto it = presetsByInstrument.constFind(keyName);
+			if (it != presetsByInstrument.cend() && !it->isEmpty())
+			{
+				item->setChildIndicatorPolicy(QTreeWidgetItem::ShowIndicator);
+				item->setExpanded(false);
+				for (const PresetEntry& preset : *it)
+				{
+					auto* presetItem = new QTreeWidgetItem(item);
+					presetItem->setData(0, Qt::UserRole, preset.filePath);
+					presetItem->setData(0, Qt::UserRole + 1, preset.name);
+					m_descTree->setItemWidget(presetItem, 0,
+						new PresetItemWidget(preset.name, preset.filePath, this, m_descTree));
+				}
+			}
+		}
 	};
 
 	// Remove any existing plugins from the tree
@@ -543,12 +794,13 @@ void PluginBrowser::addPlugins()
 	}
 }
 
-PluginDescWidget::PluginDescWidget(const PluginKey &_pk,
-							QWidget * _parent ) :
-	QWidget( _parent ),
-	m_pluginKey( _pk ),
-	m_logo( _pk.logo() ? _pk.logo()->pixmap() : QPixmap() ),
-	m_mouseOver( false )
+PluginDescWidget::PluginDescWidget(const PluginKey& _pk,
+	QWidget* _parent, PluginBrowser* _browser) :
+	QWidget(_parent),
+	m_pluginKey(_pk),
+	m_logo(_pk.logo() ? _pk.logo()->pixmap() : QPixmap()),
+	m_browser(_browser),
+	m_mouseOver(false)
 {
 	setMinimumHeight(std::max(28, fontMetrics().height() + 10));
 	setMouseTracking( true );
@@ -602,12 +854,53 @@ void PluginDescWidget::leaveEvent( QEvent * _e )
 void PluginDescWidget::mousePressEvent( QMouseEvent * _me )
 {
 	Engine::setDndPluginKey(&m_pluginKey);
-	if ( _me->button() == Qt::LeftButton )
+	if (_me->button() == Qt::LeftButton)
 	{
+		m_pressPos = _me->position().toPoint();
+		m_mousePressed = true;
+		m_dragStarted = false;
+		if (m_browser)
+		{
+			m_browser->previewInstrument(m_pluginKey);
+		}
+	}
+	QWidget::mousePressEvent(_me);
+}
+
+void PluginDescWidget::mouseMoveEvent(QMouseEvent* _me)
+{
+	if (m_mousePressed && !m_dragStarted
+		&& (m_pressPos - _me->position().toPoint()).manhattanLength()
+			> QApplication::startDragDistance())
+	{
+		m_dragStarted = true;
+		m_mousePressed = false;
+		if (m_browser) { m_browser->stopPreview(); }
+		Engine::setDndPluginKey(&m_pluginKey);
 		new StringPairDrag("instrument",
 			QString::fromUtf8(m_pluginKey.desc->name), m_logo, this);
-		leaveEvent( _me );
+		leaveEvent(_me);
 	}
+	QWidget::mouseMoveEvent(_me);
+}
+
+void PluginDescWidget::mouseReleaseEvent(QMouseEvent* _me)
+{
+	m_mousePressed = false;
+	m_dragStarted = false;
+	if (m_browser) { m_browser->stopPreview(); }
+	QWidget::mouseReleaseEvent(_me);
+}
+
+void PluginDescWidget::mouseDoubleClickEvent(QMouseEvent* _me)
+{
+	if (_me->button() == Qt::LeftButton)
+	{
+		m_mousePressed = false;
+		if (m_browser) { m_browser->stopPreview(); }
+		openInNewInstrumentTrack(QString::fromUtf8(m_pluginKey.desc->name));
+	}
+	QWidget::mouseDoubleClickEvent(_me);
 }
 
 void PluginDescWidget::contextMenuEvent(QContextMenuEvent* e)
@@ -632,6 +925,128 @@ void PluginDescWidget::openInNewInstrumentTrack(QString value)
 	Engine::setDndPluginKey(&m_pluginKey);
 	auto ilt = new InstrumentLoaderThread(it, it, value);
 	ilt->start();
+}
+
+PresetItemWidget::PresetItemWidget(const QString& name, const QString& filePath,
+	PluginBrowser* browser, QWidget* parent) :
+	QWidget(parent),
+	m_name(name),
+	m_filePath(filePath),
+	m_icon(embed::getIconPixmap("preset_file")),
+	m_browser(browser)
+{
+	setMinimumHeight(std::max(24, fontMetrics().height() + 8));
+	setMouseTracking(true);
+	setCursor(Qt::PointingHandCursor);
+	setAccessibleName(name);
+	setToolTip(tr("%1 \u2014 Click to preview \u00b7 Drag or double-click to add").arg(name));
+}
+
+void PresetItemWidget::paintEvent(QPaintEvent*)
+{
+	QPainter p(this);
+	QStyleOption o;
+	o.initFrom(this);
+	style()->drawPrimitive(QStyle::PE_Widget, &o, &p, this);
+
+	const int iconDim = std::clamp(height() - 10, 14, 20);
+	const QPixmap icon = m_icon.scaled(
+		QSize(iconDim, iconDim), Qt::KeepAspectRatio, Qt::SmoothTransformation);
+	const int iconY = (height() - icon.height()) / 2;
+	p.drawPixmap(8, iconY, icon);
+
+	QFont f = p.font();
+	if (m_mouseOver) { f.setBold(true); }
+	p.setFont(f);
+	p.setPen(m_mouseOver ? theme::textPrimary() : theme::textSecondary());
+
+	const int textX = 14 + iconDim;
+	const QRect textRect(textX, 0, width() - textX - 6, height());
+	p.drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter,
+		p.fontMetrics().elidedText(m_name, Qt::ElideRight, textRect.width()));
+}
+
+void PresetItemWidget::enterEvent(QEnterEvent* event)
+{
+	m_mouseOver = true;
+	update();
+	QWidget::enterEvent(event);
+}
+
+void PresetItemWidget::leaveEvent(QEvent* event)
+{
+	m_mouseOver = false;
+	update();
+	QWidget::leaveEvent(event);
+}
+
+void PresetItemWidget::mousePressEvent(QMouseEvent* event)
+{
+	if (event->button() == Qt::LeftButton)
+	{
+		m_pressPos = event->position().toPoint();
+		m_mousePressed = true;
+		m_dragStarted = false;
+		if (m_browser)
+		{
+			m_browser->previewPreset(m_filePath);
+		}
+	}
+	QWidget::mousePressEvent(event);
+}
+
+void PresetItemWidget::mouseMoveEvent(QMouseEvent* event)
+{
+	if (m_mousePressed && !m_dragStarted
+		&& (m_pressPos - event->position().toPoint()).manhattanLength()
+			> QApplication::startDragDistance())
+	{
+		m_dragStarted = true;
+		m_mousePressed = false;
+		if (m_browser) { m_browser->stopPreview(); }
+		new StringPairDrag("presetfile", m_filePath, m_icon, this);
+		leaveEvent(event);
+	}
+	QWidget::mouseMoveEvent(event);
+}
+
+void PresetItemWidget::mouseReleaseEvent(QMouseEvent* event)
+{
+	m_mousePressed = false;
+	m_dragStarted = false;
+	if (m_browser) { m_browser->stopPreview(); }
+	QWidget::mouseReleaseEvent(event);
+}
+
+void PresetItemWidget::mouseDoubleClickEvent(QMouseEvent* event)
+{
+	if (event->button() == Qt::LeftButton)
+	{
+		m_mousePressed = false;
+		if (m_browser) { m_browser->stopPreview(); }
+		openInNewInstrumentTrack();
+	}
+	QWidget::mouseDoubleClickEvent(event);
+}
+
+void PresetItemWidget::contextMenuEvent(QContextMenuEvent* event)
+{
+	QMenu contextMenu(this);
+	contextMenu.addAction(tr("Send to new instrument track"),
+		[this] { openInNewInstrumentTrack(); });
+	contextMenu.exec(event->globalPos());
+}
+
+void PresetItemWidget::openInNewInstrumentTrack()
+{
+	DataFile dataFile(m_filePath);
+	if (!dataFile.validate(QStringLiteral("xpf"))) { return; }
+	TrackContainer* tc = Engine::getSong();
+	auto* it = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, tc));
+	if (it)
+	{
+		it->replaceInstrument(dataFile);
+	}
 }
 
 } // namespace mxm::gui

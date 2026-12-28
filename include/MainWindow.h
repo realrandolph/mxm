@@ -79,6 +79,11 @@ public:
 		return m_toolBar;
 	}
 
+	ToolButton* metronomeButton() const
+	{
+		return m_metronomeToggle;
+	}
+
 	//! Creates the shared recording-status overlay shown inside an editor.
 	static QLabel* createRecordingStatusOverlay(QWidget* parent);
 	//! Updates visibility, text, and centered placement of an editor recording overlay.
@@ -266,6 +271,7 @@ private:
 
 	QWidget * m_toolBar;
 	QGridLayout * m_toolBarLayout;
+	int m_nextToolBarCol = 10;
 	WorkspaceLayoutController* m_layoutController = nullptr;
 
 	struct keyModifiers
