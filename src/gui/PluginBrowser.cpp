@@ -82,17 +82,36 @@ struct PresetEntry
 {
 	QString name;
 	QString filePath;
+	QString instrumentName;
+	QString subKeyCid;
+	QString subKeyUri;
+	QString subKeyModule;
+	QString subKeyFile;
+	QMap<QString, QString> keyAttrs;
 };
 
-//! Fast XML scan that returns the owning instrument name for an `.xpf` preset
-//! by stopping at the first instrument element inside `<instrumenttrack>`.
-QString readPresetInstrumentName(const QString& filePath)
+QString normalizeFileStemOrPath(const QString& path)
 {
+	if (path.isEmpty()) { return {}; }
+	return QFileInfo(path.trimmed()).fileName().toLower();
+}
+
+//! Fast XML scan that extracts the owning instrument name and any sub-plugin
+//! identity attributes (`cid`/`module` for VST3, `uri` for LV2, `plugin`/`file`
+//! for VST2, and generic `<key><attribute/></key>`) from an `.xpf` preset.
+PresetEntry readPresetEntry(const QString& filePath)
+{
+	PresetEntry entry;
+	entry.filePath = filePath;
+	entry.name = QFileInfo(filePath).completeBaseName();
+
 	QFile file(filePath);
-	if (!file.open(QIODevice::ReadOnly)) { return {}; }
+	if (!file.open(QIODevice::ReadOnly)) { return entry; }
 
 	QXmlStreamReader xml(&file);
 	bool inInstrumentTrack = false;
+	bool inInstrument = false;
+	bool inKey = false;
 	while (!xml.atEnd())
 	{
 		const auto token = xml.readNext();
@@ -108,31 +127,135 @@ QString readPresetInstrumentName(const QString& filePath)
 				continue;
 			}
 
-			if (tag == QLatin1String("instrument"))
+			if (!inInstrument)
 			{
-				return xml.attributes().value(QLatin1String("name")).toString().trimmed().toLower();
+				if (tag == QLatin1String("instrument"))
+				{
+					entry.instrumentName = xml.attributes().value(QLatin1String("name")).toString().trimmed().toLower();
+					inInstrument = true;
+					continue;
+				}
+
+				// Legacy .xpf files place the instrument tag directly inside <instrumenttrack>
+				if (tag != QLatin1String("eldata")
+					&& tag != QLatin1String("arpeggiator")
+					&& tag != QLatin1String("chordcreator")
+					&& tag != QLatin1String("midiport")
+					&& tag != QLatin1String("fxchain")
+					&& tag != QLatin1String("midicontrollers")
+					&& tag != QLatin1String("microtuner"))
+				{
+					entry.instrumentName = tag.toString().trimmed().toLower();
+					inInstrument = true;
+				}
+				continue;
 			}
 
-			// Legacy .xpf files place the instrument tag directly inside <instrumenttrack>
-			if (tag != QLatin1String("eldata")
-				&& tag != QLatin1String("arpeggiator")
-				&& tag != QLatin1String("chordcreator")
-				&& tag != QLatin1String("midiport")
-				&& tag != QLatin1String("fxchain")
-				&& tag != QLatin1String("midicontrollers")
-				&& tag != QLatin1String("microtuner"))
+			// Inside <instrument>...</instrument>: capture sub-plugin identity.
+			if (tag == QLatin1String("key"))
 			{
-				return tag.toString().trimmed().toLower();
+				inKey = true;
+				continue;
+			}
+			if (inKey && tag == QLatin1String("attribute"))
+			{
+				const QString attrName = xml.attributes().value(QLatin1String("name")).toString().trimmed().toLower();
+				const QString attrVal = xml.attributes().value(QLatin1String("value")).toString().trimmed();
+				if (!attrName.isEmpty() && !attrVal.isEmpty())
+				{
+					entry.keyAttrs.insert(attrName, attrVal);
+					if (attrName == QLatin1String("cid")) { entry.subKeyCid = attrVal.toLower(); }
+					else if (attrName == QLatin1String("uri")) { entry.subKeyUri = attrVal.toLower(); }
+					else if (attrName == QLatin1String("module")) { entry.subKeyModule = attrVal; }
+					else if (attrName == QLatin1String("file")) { entry.subKeyFile = attrVal; }
+				}
+				continue;
+			}
+			if (tag == QLatin1String("vestige"))
+			{
+				const QString pluginPath = xml.attributes().value(QLatin1String("plugin")).toString().trimmed();
+				if (!pluginPath.isEmpty())
+				{
+					entry.subKeyFile = pluginPath;
+				}
 			}
 		}
-		else if (token == QXmlStreamReader::EndElement
-			&& inInstrumentTrack
-			&& xml.name() == QLatin1String("instrumenttrack"))
+		else if (token == QXmlStreamReader::EndElement)
 		{
-			break;
+			const QStringView tag = xml.name();
+			if (inKey && tag == QLatin1String("key"))
+			{
+				inKey = false;
+			}
+			else if (inInstrument && tag == QLatin1String("instrument"))
+			{
+				break;
+			}
+			else if (inInstrumentTrack && tag == QLatin1String("instrumenttrack"))
+			{
+				break;
+			}
 		}
 	}
-	return {};
+	return entry;
+}
+
+bool presetMatchesSubPluginKey(const PresetEntry& preset,
+	const Plugin::Descriptor::SubPluginFeatures::Key& key)
+{
+	if (!key.desc || !key.desc->subPluginFeatures)
+	{
+		return true;
+	}
+
+	// VST3: match unique class ID (cid), falling back to module filename.
+	if (key.attributes.contains(QStringLiteral("cid")))
+	{
+		const QString keyCid = key.attributes.value(QStringLiteral("cid")).trimmed().toLower();
+		if (!keyCid.isEmpty() && !preset.subKeyCid.isEmpty())
+		{
+			return preset.subKeyCid == keyCid;
+		}
+		const QString keyMod = normalizeFileStemOrPath(key.attributes.value(QStringLiteral("module")));
+		const QString presetMod = normalizeFileStemOrPath(preset.subKeyModule);
+		return !keyMod.isEmpty() && !presetMod.isEmpty() && keyMod == presetMod;
+	}
+
+	// LV2: match unique plugin URI.
+	if (key.attributes.contains(QStringLiteral("uri")))
+	{
+		const QString keyUri = key.attributes.value(QStringLiteral("uri")).trimmed().toLower();
+		return !keyUri.isEmpty() && !preset.subKeyUri.isEmpty() && preset.subKeyUri == keyUri;
+	}
+
+	// VST2 (VeSTige): match plugin filename.
+	const QString keyName = QString::fromUtf8(key.desc->name).toLower();
+	if (keyName == QLatin1String("vestige"))
+	{
+		const QString keyFile = normalizeFileStemOrPath(
+			key.attributes.contains(QStringLiteral("file"))
+				? key.attributes.value(QStringLiteral("file"))
+				: key.name);
+		const QString presetFile = normalizeFileStemOrPath(preset.subKeyFile);
+		return !keyFile.isEmpty() && !presetFile.isEmpty() && keyFile == presetFile;
+	}
+
+	// Generic sub-plugin fallback: match all key attributes present on the key.
+	if (key.attributes.isEmpty() || preset.keyAttrs.isEmpty())
+	{
+		return false;
+	}
+	for (auto it = key.attributes.cbegin(); it != key.attributes.cend(); ++it)
+	{
+		const QString k = it.key().trimmed().toLower();
+		const auto pit = preset.keyAttrs.constFind(k);
+		if (pit == preset.keyAttrs.cend()
+			|| pit.value().compare(it.value().trimmed(), Qt::CaseInsensitive) != 0)
+		{
+			return false;
+		}
+	}
+	return true;
 }
 
 QHash<QString, QVector<PresetEntry>> scanPresetsByInstrument()
@@ -164,10 +287,10 @@ QHash<QString, QVector<PresetEntry>> scanPresetsByInstrument()
 			if (seenFiles.contains(fileKey)) { continue; }
 			seenFiles.insert(fileKey);
 
-			const QString instName = readPresetInstrumentName(filePath);
-			if (instName.isEmpty()) { continue; }
+			PresetEntry entry = readPresetEntry(filePath);
+			if (entry.instrumentName.isEmpty()) { continue; }
 
-			byInstrument[instName].push_back({QFileInfo(filePath).completeBaseName(), filePath});
+			byInstrument[entry.instrumentName].push_back(std::move(entry));
 		}
 	}
 
@@ -724,21 +847,33 @@ void PluginBrowser::addPlugins()
 		root->addChild(item);
 		m_descTree->setItemWidget(item, 0, new PluginDescWidget(key, m_descTree, this));
 
-		if (key.desc && !key.desc->subPluginFeatures)
+		if (key.desc)
 		{
 			const QString keyName = QString::fromUtf8(key.desc->name).toLower();
 			const auto it = presetsByInstrument.constFind(keyName);
 			if (it != presetsByInstrument.cend() && !it->isEmpty())
 			{
-				item->setChildIndicatorPolicy(QTreeWidgetItem::ShowIndicator);
-				item->setExpanded(false);
+				QVector<const PresetEntry*> matches;
+				matches.reserve(it->size());
 				for (const PresetEntry& preset : *it)
 				{
-					auto* presetItem = new QTreeWidgetItem(item);
-					presetItem->setData(0, Qt::UserRole, preset.filePath);
-					presetItem->setData(0, Qt::UserRole + 1, preset.name);
-					m_descTree->setItemWidget(presetItem, 0,
-						new PresetItemWidget(preset.name, preset.filePath, this, m_descTree));
+					if (presetMatchesSubPluginKey(preset, key))
+					{
+						matches.push_back(&preset);
+					}
+				}
+				if (!matches.isEmpty())
+				{
+					item->setChildIndicatorPolicy(QTreeWidgetItem::ShowIndicator);
+					item->setExpanded(false);
+					for (const PresetEntry* preset : matches)
+					{
+						auto* presetItem = new QTreeWidgetItem(item);
+						presetItem->setData(0, Qt::UserRole, preset->filePath);
+						presetItem->setData(0, Qt::UserRole + 1, preset->name);
+						m_descTree->setItemWidget(presetItem, 0,
+							new PresetItemWidget(preset->name, preset->filePath, this, m_descTree));
+					}
 				}
 			}
 		}
