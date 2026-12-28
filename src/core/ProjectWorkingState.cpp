@@ -1423,57 +1423,28 @@ bool ProjectWorkingState::open(const QString& storeFilePath,
 					&& !loadedBaselineXml.isEmpty()
 					&& !loadedWorkingXml.isEmpty())
 				{
-					bool diskMatchesBaseline = true;
-					if (!loadedBaselinePath.isEmpty() && QFileInfo::exists(loadedBaselinePath))
-					{
-						const QFileInfo diskInfo(loadedBaselinePath);
-						const qint64 diskMtime = diskInfo.lastModified().toMSecsSinceEpoch();
-						const QByteArray diskXml = readProjectFileAsXml(loadedBaselinePath);
-						const QString diskSha = diskXml.isEmpty()
-							? QString()
-							: computeCanonicalSha256(diskXml);
-						if (!loadedBaselineSha.isEmpty() && !diskSha.isEmpty()
-							&& diskSha != loadedBaselineSha)
-						{
-							diskMatchesBaseline = false;
-						}
-						else if (loadedBaselineMtime > 0 && diskMtime != loadedBaselineMtime
-							&& !diskSha.isEmpty() && !loadedBaselineSha.isEmpty()
-							&& diskSha != loadedBaselineSha)
-						{
-							diskMatchesBaseline = false;
-						}
-					}
-
 					const NetChangeSummary migratedSummary =
 						ProjectSemanticDiff::compare(loadedBaselineXml, loadedWorkingXml, loadedOpaqueSummary);
 					const QString newSemanticSha =
 						ProjectSemanticDiff::computeSemanticFingerprint(loadedBaselineXml);
 
+					loadedSemanticBaselineSha = newSemanticSha;
+					loadedSemanticSchemaVersion = ProjectSemanticDiff::kSemanticSchemaVersion;
 					if (!migratedSummary.hasChanges())
 					{
 						// Safe repair: no genuine semantic edits exist relative to baseline.
 						loadedDirty = false;
-						loadedSemanticBaselineSha = newSemanticSha;
-						loadedSemanticSchemaVersion = ProjectSemanticDiff::kSemanticSchemaVersion;
 						QSqlQuery repairQ(db);
 						repairQ.prepare(QStringLiteral(
 							"UPDATE branch_state SET dirty_since_save = 0 WHERE branch_name = :b;"));
 						repairQ.bindValue(QStringLiteral(":b"), loadedBranch);
 						repairQ.exec();
-						writeMeta(db, QStringLiteral("semantic_baseline_sha256"), newSemanticSha);
-						writeMeta(db, QStringLiteral("semantic_schema_version"),
-							QString::number(ProjectSemanticDiff::kSemanticSchemaVersion));
 					}
-					else if (diskMatchesBaseline)
-					{
-						// Genuine edits exist and baseline matches disk: keep dirty and upgrade schema version.
-						loadedSemanticBaselineSha = newSemanticSha;
-						loadedSemanticSchemaVersion = ProjectSemanticDiff::kSemanticSchemaVersion;
-						writeMeta(db, QStringLiteral("semantic_baseline_sha256"), newSemanticSha);
-						writeMeta(db, QStringLiteral("semantic_schema_version"),
-							QString::number(ProjectSemanticDiff::kSemanticSchemaVersion));
-					}
+					// Always persist the upgraded semantic schema version so future opens
+					// do not repeatedly re-run canonicalization and diffing on this store.
+					writeMeta(db, QStringLiteral("semantic_baseline_sha256"), newSemanticSha);
+					writeMeta(db, QStringLiteral("semantic_schema_version"),
+						QString::number(ProjectSemanticDiff::kSemanticSchemaVersion));
 				}
 
 				QSqlQuery entityCheck(db);

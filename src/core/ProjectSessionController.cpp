@@ -1653,7 +1653,9 @@ void ProjectSessionController::applyPreparedProject(
 				isSavedFile ? prepared.canonicalProjectPath : QString(),
 				isSavedFile ? prepared.baselineMtimeMs : 0,
 				postApplyXml,
-				isSavedFile ? prepared.baselineSha256 : QString(),
+				(isSavedFile && !prepared.baselineXml.isEmpty() && postApplyXml == prepared.baselineXml)
+					? prepared.baselineSha256
+					: QString(),
 				QString(),
 				nullptr,
 				&applyError,
@@ -1678,21 +1680,8 @@ void ProjectSessionController::applyPreparedProject(
 		if (baselineXml.isEmpty() && m_workingState && m_workingState->isOpen())
 		{
 			// For VersionRestore / RemixSwitch where prepared.baselineXml was not read
-			// from disk, compare against the store's existing saved baseline.
+			// from disk, compare against the store's existing saved baseline once.
 			NetChangeSummary summary = m_workingState->computeNetChanges();
-			if (!prepared.payloadXml.isEmpty())
-			{
-				// Prefer comparing against the incoming payload directly if available
-				// via ProjectWorkingState's stored baseline.
-				summary = ProjectSemanticDiff::compare(
-					baselineXml.isEmpty() ? QByteArray() : baselineXml,
-					prepared.payloadXml);
-				if (const auto snap = m_workingState->readBranchSnapshot();
-					snap.has_value() && !snap->stateXml.isEmpty())
-				{
-					summary = m_workingState->computeNetChanges();
-				}
-			}
 			summary.baselineRevision = nextBaseRev;
 			summary.workingRevision = 0;
 			summary.pending = false;
@@ -1763,9 +1752,14 @@ void ProjectSessionController::attachWorkingStateSignals(
 			}
 			m_lastPublishedWorkingRevision = summary.workingRevision;
 			m_cachedNetChanges = summary;
-			m_metadata.differsFromSaved = summary.hasChanges();
+			const bool nextDiffersFromSaved = summary.hasChanges();
+			const bool metaChanged = (m_metadata.differsFromSaved != nextDiffersFromSaved);
+			m_metadata.differsFromSaved = nextDiffersFromSaved;
 			emit netChangesReady(emitGen, summary);
-			emit metadataChanged(m_metadata);
+			if (metaChanged)
+			{
+				emit metadataChanged(m_metadata);
+			}
 		},
 		Qt::QueuedConnection);
 }

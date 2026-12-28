@@ -29,6 +29,7 @@
 #include <functional>
 #include <map>
 #include <set>
+#include <tuple>
 
 #include <QDir>
 #include <QDomDocument>
@@ -59,11 +60,57 @@ struct AssetLookupContext
 	QString alsDirRelativeToZip;
 	bool isZip = false;
 	const std::map<QString, QByteArray>* zipEntries = nullptr;
+	QHash<QString, QStringList> zipBasenameIndex;
 	QHash<QString, QString> relinkedAssets;
 	QString stagingDir;
 	QMap<QString, QString> stagedBySourceKey;
+	QSet<QString> failedBySourceKey;
 	QSet<QString> usedStagedNames;
 };
+
+int detectWavChannelCount(const QString& absPath, int fallbackChannels)
+{
+	QFile f(absPath);
+	if (!f.open(QIODevice::ReadOnly))
+	{
+		return fallbackChannels;
+	}
+	const QByteArray header = f.read(64);
+	if (header.size() < 44
+		|| header.mid(0, 4) != "RIFF"
+		|| header.mid(8, 4) != "WAVE")
+	{
+		return fallbackChannels;
+	}
+	// Walk chunks starting at offset 12 to find "fmt ".
+	qsizetype pos = 12;
+	while (pos + 8 <= header.size())
+	{
+		const QByteArray chunkId = header.mid(pos, 4);
+		const auto* p = reinterpret_cast<const unsigned char*>(header.constData() + pos + 4);
+		const quint32 chunkSize = static_cast<quint32>(p[0])
+			| (static_cast<quint32>(p[1]) << 8)
+			| (static_cast<quint32>(p[2]) << 16)
+			| (static_cast<quint32>(p[3]) << 24);
+		if (chunkId == "fmt " && pos + 12 <= header.size())
+		{
+			const auto* fmt = reinterpret_cast<const unsigned char*>(header.constData() + pos + 8);
+			const int channels = static_cast<int>(fmt[2]) | (static_cast<int>(fmt[3]) << 8);
+			if (channels >= 1 && channels <= 8)
+			{
+				return channels;
+			}
+			break;
+		}
+		const qsizetype step = 8 + static_cast<qsizetype>(chunkSize) + (chunkSize & 1U);
+		if (step <= 8)
+		{
+			break;
+		}
+		pos += step;
+	}
+	return fallbackChannels;
+}
 
 int beatsToTicks(double beats)
 {
@@ -430,10 +477,17 @@ QDomElement findFirstNestedElement(const QDomElement& root, const QString& tagNa
 	return list.isEmpty() ? QDomElement() : list.at(0).toElement();
 }
 
-NativeProjectBuilder::EffectSpec translateEq8(const QDomElement& dev, bool enabled)
+NativeProjectBuilder::EffectSpec translateEq8(const QDomElement& dev, bool enabled, int* droppedBandsOut = nullptr)
 {
 	const float globalGainDb = static_cast<float>(readManualDouble(dev, QStringLiteral("GlobalGain"), 0.0));
 	QVector<NativeProjectBuilder::EqBandSpec> bands;
+
+	bool hpUsed = false;
+	bool lpUsed = false;
+	bool lowShelfUsed = false;
+	bool highShelfUsed = false;
+	int peakCount = 0;
+	int droppedBands = 0;
 
 	for (int i = 0; i < 8; ++i)
 	{
@@ -466,27 +520,49 @@ NativeProjectBuilder::EffectSpec translateEq8(const QDomElement& dev, bool enabl
 		{
 			b.type = NativeProjectBuilder::EqBandSpec::Type::HighPass;
 			b.slopeDbPerOct = (mode == 1) ? 48 : 12;
+			if (hpUsed) { ++droppedBands; }
+			hpUsed = true;
 		}
 		else if (mode == 2)
 		{
 			b.type = NativeProjectBuilder::EqBandSpec::Type::LowShelf;
+			if (lowShelfUsed)
+			{
+				if (peakCount >= 4) { ++droppedBands; }
+				else { ++peakCount; }
+			}
+			lowShelfUsed = true;
 		}
 		else if (mode == 5)
 		{
 			b.type = NativeProjectBuilder::EqBandSpec::Type::HighShelf;
+			if (highShelfUsed)
+			{
+				if (peakCount >= 4) { ++droppedBands; }
+				else { ++peakCount; }
+			}
+			highShelfUsed = true;
 		}
 		else if (mode == 6 || mode == 7)
 		{
 			b.type = NativeProjectBuilder::EqBandSpec::Type::LowPass;
 			b.slopeDbPerOct = (mode == 7) ? 48 : 12;
+			if (lpUsed) { ++droppedBands; }
+			lpUsed = true;
 		}
 		else
 		{
 			b.type = NativeProjectBuilder::EqBandSpec::Type::Peak;
+			if (peakCount >= 4) { ++droppedBands; }
+			else { ++peakCount; }
 		}
 		bands.push_back(b);
 	}
 
+	if (droppedBandsOut)
+	{
+		*droppedBandsOut = droppedBands;
+	}
 	return NativeProjectBuilder::makeEqEffect(globalGainDb, bands, enabled);
 }
 
@@ -547,10 +623,14 @@ QString resolveAndStageAsset(
 		? originalRef
 		: QFileInfo(originalRef).fileName();
 
-	// Reuse already staged identical reference.
+	// Reuse already staged or already failed identical reference.
 	if (ctx.stagedBySourceKey.contains(assetKey))
 	{
 		return ctx.stagedBySourceKey.value(assetKey);
+	}
+	if (ctx.failedBySourceKey.contains(assetKey))
+	{
+		return {};
 	}
 
 	auto stageBytes = [&](const QByteArray& bytes, const QString& resolvedFrom) -> QString {
@@ -559,6 +639,7 @@ QString resolveAndStageAsset(
 		QString writeErr;
 		if (!ArchiveUtil::writeBytesAtomically(stagedAbs, bytes, &writeErr))
 		{
+			ctx.failedBySourceKey.insert(assetKey);
 			ImportAssetRequirement req;
 			req.key = assetKey;
 			req.originalReference = originalRef;
@@ -638,21 +719,9 @@ QString resolveAndStageAsset(
 			}
 		}
 
-		// 2c. Basename fallback inside the zip: reject ambiguous multiple matches!
+		// 2c. Basename fallback inside the zip using prebuilt O(1) index: reject ambiguous multiple matches!
 		const QString targetBase = displayName.toLower();
-		QStringList matches;
-		for (const auto& [entryName, data] : *ctx.zipEntries)
-		{
-			Q_UNUSED(data);
-			if (entryName.startsWith(QStringLiteral("__MACOSX/")))
-			{
-				continue;
-			}
-			if (QFileInfo(entryName).fileName().toLower() == targetBase)
-			{
-				matches.push_back(entryName);
-			}
-		}
+		const QStringList matches = ctx.zipBasenameIndex.value(targetBase);
 		if (matches.size() == 1)
 		{
 			auto it = ctx.zipEntries->find(matches.first());
@@ -663,6 +732,7 @@ QString resolveAndStageAsset(
 		}
 		if (matches.size() > 1)
 		{
+			ctx.failedBySourceKey.insert(assetKey);
 			ImportAssetRequirement req;
 			req.key = assetKey;
 			req.originalReference = originalRef;
@@ -706,6 +776,7 @@ QString resolveAndStageAsset(
 	}
 
 	// 5. Missing asset diagnostic (nonfatal).
+	ctx.failedBySourceKey.insert(assetKey);
 	ImportAssetRequirement req;
 	req.key = assetKey;
 	req.originalReference = originalRef;
@@ -849,6 +920,7 @@ void inspectDeviceList(
 		// 2. Rack / Group Traversal (AudioEffectGroupDevice, InstrumentGroupDevice)
 		if (tag == QStringLiteral("AudioEffectGroupDevice") || tag == QStringLiteral("InstrumentGroupDevice"))
 		{
+			const bool isInstrumentRack = (tag == QStringLiteral("InstrumentGroupDevice"));
 			const QDomElement branchesEl = dev.firstChildElement(QStringLiteral("Branches"));
 			int branchCount = 0;
 			int translatedBranches = 0;
@@ -874,9 +946,25 @@ void inspectDeviceList(
 					if (!innerDevices.isNull())
 					{
 						++translatedBranches;
-						inspectDeviceList(
-							innerDevices, assetCtx, trackName, isInstrumentTrack, projectBpm,
-							matchedInstrumentOut, matchedEffectsOut, report, depth + 1);
+						if (isInstrumentRack && isInstrumentTrack)
+						{
+							// Give each Instrument Rack branch its own instrument slot so
+							// 2nd+ branch instruments are queried as Instrument, not Effect.
+							std::optional<NativeProjectBuilder::PluginMatch> branchInst;
+							inspectDeviceList(
+								innerDevices, assetCtx, trackName, true, projectBpm,
+								branchInst, matchedEffectsOut, report, depth + 1);
+							if (branchInst.has_value() && !matchedInstrumentOut.has_value())
+							{
+								matchedInstrumentOut = std::move(branchInst);
+							}
+						}
+						else
+						{
+							inspectDeviceList(
+								innerDevices, assetCtx, trackName, isInstrumentTrack, projectBpm,
+								matchedInstrumentOut, matchedEffectsOut, report, depth + 1);
+						}
 					}
 				}
 			}
@@ -960,7 +1048,9 @@ void inspectDeviceList(
 			const float attackMs = static_cast<float>(readManualDouble(dev, QStringLiteral("Attack"), isLimiter ? 1.0 : 10.0));
 			const float releaseMs = static_cast<float>(readManualDouble(dev, QStringLiteral("Release"), 100.0));
 			const float kneeDb = static_cast<float>(readManualDouble(dev, QStringLiteral("Knee"), 6.0));
-			const float makeupDb = static_cast<float>(readManualDouble(dev, QStringLiteral("Gain"), 0.0));
+			const float makeupDb = isGlue
+				? static_cast<float>(readManualDouble(dev, QStringLiteral("Makeup"), 0.0))
+				: static_cast<float>(readManualDouble(dev, QStringLiteral("Gain"), 0.0));
 			const float wet = static_cast<float>(readManualDouble(dev, QStringLiteral("DryWet"), 1.0));
 			const bool autoMakeup = !isLimiter && readManualBool(dev, QStringLiteral("GainCompensation"), false);
 			const float autoRelease = (!isLimiter && readManualBool(dev, QStringLiteral("AutoReleaseControlOnOff"), false)) ? 100.0f : 0.0f;
@@ -980,8 +1070,23 @@ void inspectDeviceList(
 
 		if (tag == QStringLiteral("Eq8"))
 		{
-			matchedEffectsOut.push_back(translateEq8(dev, enabled));
-			emitPartialDeviceDiag(report, trackName, label, QStringLiteral("Equalizer"), QStringLiteral("EQ Eight bands mapped"));
+			int droppedBands = 0;
+			matchedEffectsOut.push_back(translateEq8(dev, enabled, &droppedBands));
+			if (droppedBands > 0)
+			{
+				ImportDiagnostic diag;
+				diag.severity = ImportDiagnosticSeverity::Warning;
+				diag.category = ImportDiagnosticCategory::PartialConversion;
+				diag.location = QStringLiteral("Track '%1'").arg(trackName);
+				diag.capabilityOrDependency = label;
+				diag.detail = QStringLiteral("Translated Ableton 'EQ Eight' to native MXM 'Equalizer', dropping %1 extra band(s) beyond MXM's supported filter/peak slots.")
+					.arg(droppedBands);
+				report.diagnostics.push_back(diag);
+			}
+			else
+			{
+				emitPartialDeviceDiag(report, trackName, label, QStringLiteral("Equalizer"), QStringLiteral("EQ Eight bands mapped"));
+			}
 			continue;
 		}
 
@@ -1012,7 +1117,9 @@ void inspectDeviceList(
 					if (!dev.firstChildElement(alt).isNull())
 					{
 						const double raw = readManualDouble(dev, alt, fallbackMs);
-						return static_cast<float>(raw > 10.0 ? raw : raw * 1000.0);
+						// Only convert fractional sub-second values (< 1.0) to ms;
+						// values >= 1.0 (including 1..10 ms) stay in milliseconds.
+						return static_cast<float>((raw > 0.0 && raw < 1.0) ? (raw * 1000.0) : raw);
 					}
 				}
 				return fallbackMs;
@@ -1146,19 +1253,30 @@ void inspectDeviceList(
 
 		if (tag == QStringLiteral("Redux") || tag == QStringLiteral("Redux2"))
 		{
-			const float bits = static_cast<float>(readManualDouble(dev, QStringLiteral("BitDepth"), 8.0));
+			const float rawBits = static_cast<float>(readManualDouble(dev, QStringLiteral("BitDepth"), 8.0));
+			const float effectiveBits = std::clamp(std::isfinite(rawBits) ? rawBits : 8.0f, 1.0f, 8.0f);
 			const float sr = static_cast<float>(readManualDouble(dev, QStringLiteral("SampleRate"), 22050.0));
 			const float wet = static_cast<float>(readManualDouble(dev, QStringLiteral("DryWet"), 1.0));
-			matchedEffectsOut.push_back(NativeProjectBuilder::makeBitcrushEffect(bits, sr, 0.0f, wet, enabled));
+			matchedEffectsOut.push_back(NativeProjectBuilder::makeBitcrushEffect(effectiveBits, sr, 0.0f, wet, enabled));
 			emitPartialDeviceDiag(report, trackName, label, QStringLiteral("Bitcrush"),
-				QStringLiteral("%1-bit, %2 Hz").arg(bits, 0, 'f', 1).arg(std::llround(sr)));
+				QStringLiteral("%1-bit, %2 Hz").arg(effectiveBits, 0, 'f', 1).arg(std::llround(sr)));
 			continue;
 		}
 
 		if (tag == QStringLiteral("Saturator") || tag == QStringLiteral("Overdrive"))
 		{
-			const float driveDb = static_cast<float>(readManualDouble(dev, QStringLiteral("PreDrive"),
-				readManualDouble(dev, QStringLiteral("Drive"), 6.0)));
+			float driveDb = 6.0f;
+			if (tag == QStringLiteral("Overdrive"))
+			{
+				// Ableton Overdrive stores Drive as 0..100 (%). Map linearly onto 0..24 dB.
+				const double rawDrive = std::clamp(readManualDouble(dev, QStringLiteral("Drive"), 50.0), 0.0, 100.0);
+				driveDb = static_cast<float>((rawDrive / 100.0) * 24.0);
+			}
+			else
+			{
+				driveDb = static_cast<float>(readManualDouble(dev, QStringLiteral("PreDrive"),
+					readManualDouble(dev, QStringLiteral("Drive"), 6.0)));
+			}
 			const float outDb = static_cast<float>(readManualDouble(dev, QStringLiteral("PostClip"), 0.0));
 			const float wet = static_cast<float>(readManualDouble(dev, QStringLiteral("DryWet"), 1.0));
 			matchedEffectsOut.push_back(NativeProjectBuilder::makeDistortionEffect(driveDb, outDb, wet, enabled));
@@ -1354,9 +1472,11 @@ void parseMixerSends(
 	const QDomElement& mixerEl,
 	int fromChannel,
 	bool isReturnChannel,
+	const QString& trackName,
 	const QVector<int>& returnOrderToMixerChannel,
 	const QMap<int, int>& returnTrackIdToMixerChannel,
-	NativeProjectBuilder& builder)
+	NativeProjectBuilder& builder,
+	ImportReport& report)
 {
 	const QDomElement sendsEl = mixerEl.firstChildElement(QStringLiteral("Sends"));
 	if (sendsEl.isNull())
@@ -1388,9 +1508,24 @@ void parseMixerSends(
 			targetCh = returnOrderToMixerChannel.at(sendIdx);
 		}
 		const bool validDirection = !isReturnChannel || (targetCh > fromChannel);
-		if (targetCh >= 0 && targetCh != fromChannel && validDirection && amount > 0.0f)
+		if (targetCh >= 0 && targetCh != fromChannel && amount > 0.0f)
 		{
-			builder.addMixerSend(fromChannel, targetCh, amount);
+			if (validDirection)
+			{
+				builder.addMixerSend(fromChannel, targetCh, amount);
+			}
+			else
+			{
+				ImportDiagnostic diag;
+				diag.severity = ImportDiagnosticSeverity::Warning;
+				diag.category = ImportDiagnosticCategory::UnsupportedFeature;
+				diag.location = QStringLiteral("Return Track '%1'").arg(trackName);
+				diag.capabilityOrDependency = QStringLiteral("Return-to-Return Send");
+				diag.detail = QStringLiteral("Omitted backwards send from mixer channel %1 to channel %2 to prevent feedback routing cycles.")
+					.arg(fromChannel)
+					.arg(targetCh);
+				report.diagnostics.push_back(diag);
+			}
 		}
 		++sendIdx;
 	}
@@ -1587,7 +1722,7 @@ bool convertLiveSetXml(
 		QMap<int, QString> groupTrackIdToGroupId;
 		QVector<int> returnOrderToMixerChannel;
 		QMap<int, int> returnTrackIdToMixerChannel;
-		QVector<std::pair<int, QDomElement>> returnMixers;
+		QVector<std::tuple<int, QString, QDomElement>> returnMixers;
 		int nextMixerChannel = 1;
 
 		for (QDomElement trackEl = tracksEl.firstChildElement(); !trackEl.isNull(); trackEl = trackEl.nextSiblingElement())
@@ -1613,6 +1748,7 @@ bool convertLiveSetXml(
 				const QDomElement dc = trackEl.firstChildElement(QStringLiteral("DeviceChain"));
 				const QDomElement mixer = dc.firstChildElement(QStringLiteral("Mixer"));
 				const float vol = static_cast<float>(readManualDouble(mixer, QStringLiteral("Volume"), 1.0));
+				const float retPan = static_cast<float>(readManualDouble(mixer, QStringLiteral("Pan"), 0.0));
 				const bool speakerOn = readManualBool(mixer, QStringLiteral("Speaker"), true);
 				const bool soloed = childValue(mixer, QStringLiteral("SoloSink"), QStringLiteral("false"))
 					.compare(QStringLiteral("true"), Qt::CaseInsensitive) == 0;
@@ -1628,7 +1764,7 @@ bool convertLiveSetXml(
 				{
 					returnTrackIdToMixerChannel.insert(trackId, chNum);
 				}
-				returnMixers.push_back({chNum, mixer});
+				returnMixers.push_back({chNum, retName, mixer});
 
 				std::optional<NativeProjectBuilder::PluginMatch> unusedInst;
 				QVector<NativeProjectBuilder::EffectSpec> retEffects;
@@ -1637,13 +1773,18 @@ bool convertLiveSetXml(
 				{
 					builder.addMixerEffect(chNum, eff.plugin, eff.enabled, eff.wet);
 				}
+				if (std::abs(retPan) > 0.01f)
+				{
+					const auto panAmp = NativeProjectBuilder::makeAmplifierEffect(0.0f, retPan, true);
+					builder.addMixerEffect(chNum, panAmp.plugin, panAmp.enabled, panAmp.wet);
+				}
 			}
 		}
 
 		// Parse return-to-return sends after all return channels are registered (forward-only to avoid cycles).
-		for (const auto& [retCh, retMixer] : returnMixers)
+		for (const auto& [retCh, retName, retMixer] : returnMixers)
 		{
-			parseMixerSends(retMixer, retCh, true, returnOrderToMixerChannel, returnTrackIdToMixerChannel, builder);
+			parseMixerSends(retMixer, retCh, true, retName, returnOrderToMixerChannel, returnTrackIdToMixerChannel, builder, report);
 		}
 
 		// Pass 2: convert MidiTrack and AudioTrack entries in arrangement order.
@@ -1685,9 +1826,23 @@ bool convertLiveSetXml(
 			builder.addMixerChannel(mixerCh, trackName, linearVol, false, false, colorHex);
 			if (shouldRouteToMaster(dc))
 			{
+				const QDomElement outRouting = dc.firstChildElement(QStringLiteral("AudioOutputRouting"));
+				const QString outTarget = childValue(outRouting, QStringLiteral("Target")).trimmed();
+				if (outTarget.startsWith(QStringLiteral("AudioOut/Group"), Qt::CaseInsensitive)
+					|| outTarget.contains(QStringLiteral("GroupTrack"), Qt::CaseInsensitive))
+				{
+					ImportDiagnostic diag;
+					diag.severity = ImportDiagnosticSeverity::Info;
+					diag.category = ImportDiagnosticCategory::PartialConversion;
+					diag.location = QStringLiteral("Track '%1'").arg(trackName);
+					diag.capabilityOrDependency = QStringLiteral("Group Track Audio Routing");
+					diag.detail = QStringLiteral("Track '%1' targeted a Group Track output ('%2') and was routed to Master because MXM track groups are organizational.")
+						.arg(trackName, outTarget);
+					report.diagnostics.push_back(diag);
+				}
 				builder.addMixerSend(mixerCh, 0, 1.0f);
 			}
-			parseMixerSends(mixer, mixerCh, false, returnOrderToMixerChannel, returnTrackIdToMixerChannel, builder);
+			parseMixerSends(mixer, mixerCh, false, trackName, returnOrderToMixerChannel, returnTrackIdToMixerChannel, builder, report);
 
 			if (hasNonEmptySessionClips(trackEl))
 			{
@@ -1733,9 +1888,36 @@ bool convertLiveSetXml(
 					NativeProjectBuilder::MidiClipSpec clipSpec;
 					const double startBeats = clipEl.attribute(QStringLiteral("Time"), QStringLiteral("0")).toDouble();
 					const double curStart = childValue(clipEl, QStringLiteral("CurrentStart"), QString::number(startBeats)).toDouble();
+					const bool hasCurEnd = !clipEl.firstChildElement(QStringLiteral("CurrentEnd")).isNull();
 					const double curEnd = childValue(clipEl, QStringLiteral("CurrentEnd"), QString::number(curStart + 4.0)).toDouble();
 					clipSpec.posTicks = beatsToTicks(startBeats);
 					clipSpec.lenTicks = std::max(kTicksPerBeat, beatsToTicks(std::max(0.25, curEnd - curStart)));
+
+					const QDomElement loopEl = clipEl.firstChildElement(QStringLiteral("Loop"));
+					double startRelBeats = childValue(clipEl, QStringLiteral("StartRelative"), QStringLiteral("0")).toDouble();
+					if (clipEl.firstChildElement(QStringLiteral("StartRelative")).isNull() && !loopEl.isNull())
+					{
+						startRelBeats = childValue(loopEl, QStringLiteral("StartRelative"), QStringLiteral("0")).toDouble();
+					}
+					clipSpec.offTicks = beatsToTicks(std::max(0.0, startRelBeats));
+					if (!loopEl.isNull())
+					{
+						const bool loopOn = childValue(loopEl, QStringLiteral("LoopOn"), QStringLiteral("false"))
+							.compare(QStringLiteral("true"), Qt::CaseInsensitive) == 0;
+						if (loopOn)
+						{
+							const double loopStart = childValue(loopEl, QStringLiteral("LoopStart"), QStringLiteral("0")).toDouble();
+							const double loopEnd = childValue(loopEl, QStringLiteral("LoopEnd"), QStringLiteral("0")).toDouble();
+							if (std::isfinite(loopStart) && loopStart >= 0.0 && startRelBeats == 0.0)
+							{
+								clipSpec.offTicks = beatsToTicks(loopStart);
+							}
+							if (std::isfinite(loopEnd) && loopEnd > loopStart && !hasCurEnd)
+							{
+								clipSpec.lenTicks = std::max(kTicksPerBeat, beatsToTicks(std::max(0.25, loopEnd - loopStart)));
+							}
+						}
+					}
 					clipSpec.name = childValue(clipEl, QStringLiteral("Name"));
 					clipSpec.muted = childValue(clipEl, QStringLiteral("Disabled"), QStringLiteral("false"))
 						.compare(QStringLiteral("true"), Qt::CaseInsensitive) == 0;
@@ -1838,16 +2020,32 @@ bool convertLiveSetXml(
 
 					if (!stagedSrc.isEmpty())
 					{
+						double startRelBeats = childValue(clipEl, QStringLiteral("StartRelative"), QStringLiteral("0")).toDouble();
+						if (clipEl.firstChildElement(QStringLiteral("StartRelative")).isNull())
+						{
+							const QDomElement loopEl = clipEl.firstChildElement(QStringLiteral("Loop"));
+							if (!loopEl.isNull())
+							{
+								startRelBeats = childValue(loopEl, QStringLiteral("StartRelative"), QStringLiteral("0")).toDouble();
+							}
+						}
+						const double clipVol = !clipEl.firstChildElement(QStringLiteral("SampleVolume")).isNull()
+							? childValue(clipEl, QStringLiteral("SampleVolume"), QStringLiteral("1")).toDouble()
+							: readManualDouble(clipEl, QStringLiteral("Gain"), 1.0);
+						const int detectedChannels = detectWavChannelCount(
+							QDir(assetCtx.stagingDir).filePath(stagedSrc), 2);
+
 						NativeProjectBuilder::SampleClipSpec clipSpec;
 						clipSpec.name = clipName;
 						clipSpec.posTicks = beatsToTicks(startBeats);
 						clipSpec.lenTicks = std::max(kTicksPerBeat, beatsToTicks(std::max(0.25, curEnd - curStart)));
-						clipSpec.offTicks = 0;
+						clipSpec.offTicks = beatsToTicks(std::max(0.0, startRelBeats));
 						clipSpec.muted = muted;
 						clipSpec.colorHex = clipColor;
 						clipSpec.srcRelativePath = stagedSrc;
 						clipSpec.sampleRate = sampleRate;
-						clipSpec.channels = 2;
+						clipSpec.channels = detectedChannels;
+						clipSpec.gain = (std::isfinite(clipVol) && clipVol >= 0.0) ? static_cast<float>(clipVol) : 1.0f;
 						spec.clips.push_back(std::move(clipSpec));
 					}
 				}
@@ -2044,6 +2242,19 @@ bool AbletonImportAdapter::convert(
 		reportOut.sourceDisplayName = QFileInfo(selectedAlsPath).completeBaseName();
 		assetCtx.isZip = true;
 		assetCtx.zipEntries = &allEntries;
+		for (const auto& [entryName, data] : allEntries)
+		{
+			Q_UNUSED(data);
+			if (entryName.startsWith(QStringLiteral("__MACOSX/")))
+			{
+				continue;
+			}
+			const QString baseLower = QFileInfo(entryName).fileName().toLower();
+			if (!baseLower.isEmpty())
+			{
+				assetCtx.zipBasenameIndex[baseLower].push_back(entryName);
+			}
+		}
 		const QString alsDir = QFileInfo(selectedAlsPath).path();
 		assetCtx.alsDirRelativeToZip = (alsDir == QStringLiteral(".")) ? QString() : normalizeCrossPlatformPath(alsDir);
 

@@ -697,6 +697,55 @@ private slots:
 		QVERIFY(!mxm::ProjectSemanticDiff::formatChangeCounts(diff).contains(QLatin1Char('~')));
 		reopened.close();
 	}
+
+	void legacyDirtyDbWithModifiedDiskUpgradesSchemaVersion()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+		const QString projectPath = tmp.filePath(QStringLiteral("diverged.mmp"));
+		const QByteArray baseXml = makeProjectXml(120, QStringLiteral("Lead"));
+		const QByteArray editedXml = makeProjectXml(135, QStringLiteral("Lead"));
+		const QByteArray newerDiskXml = makeProjectXml(150, QStringLiteral("Lead"));
+		writeRawFile(projectPath, baseXml);
+		const QString storePath = tmp.filePath(QStringLiteral("diverged.sqlite"));
+
+		{
+			mxm::ProjectWorkingState ws;
+			QString err;
+			QVERIFY2(ws.open(storePath, projectPath, &err), qPrintable(err));
+			QVERIFY(ws.applyAtomicBaselineAndState(baseXml, projectPath, 0, editedXml));
+			ws.close();
+		}
+
+		// Force legacy schema version and modify the on-disk project file so disk != baseline.
+		{
+			const QString conn = QStringLiteral("mxm_test_legacy_dirty_diverged");
+			{
+				QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), conn);
+				db.setDatabaseName(storePath);
+				QVERIFY(db.open());
+				QSqlQuery q(db);
+				QVERIFY(q.exec(QStringLiteral(
+					"INSERT OR REPLACE INTO meta (key, value) VALUES ('semantic_schema_version', '1');")));
+				QVERIFY(q.exec(QStringLiteral(
+					"UPDATE branch_state SET dirty_since_save = 1 WHERE branch_name = 'main';")));
+				db.close();
+			}
+			QSqlDatabase::removeDatabase(conn);
+		}
+		writeRawFile(projectPath, newerDiskXml);
+
+		// Reopening must keep genuine dirty edits AND persist the upgraded schema version
+		// so future opens do not repeatedly re-run migration/diffing.
+		mxm::ProjectWorkingState reopened;
+		QString err;
+		QVERIFY2(reopened.open(storePath, projectPath, &err), qPrintable(err));
+		QCOMPARE(reopened.status().differsFromSaved, true);
+		const auto light = mxm::ProjectWorkingState::readLightweightMetadata(storePath);
+		QCOMPARE(light.dirtySinceSave, true);
+		QCOMPARE(light.semanticSchemaVersion, mxm::ProjectSemanticDiff::kSemanticSchemaVersion);
+		reopened.close();
+	}
 };
 
 QTEST_GUILESS_MAIN(ProjectSessionControllerTest)

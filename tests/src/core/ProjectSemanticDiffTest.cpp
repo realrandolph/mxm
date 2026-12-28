@@ -76,6 +76,10 @@ private slots:
 	void automationNodesAndProjectSettings();
 	void reEditBackToBaselineCancelsChanges();
 	void deltaFormattingHelpers();
+	void notesAndTimelineHighlightsUseDeltaOne();
+	void patternTrackInsertionPreservesNestedScope();
+	void groupFolderScaleKeymapDiffing();
+	void compressedMmpzIdHintsMatchRenamedTrack();
 };
 
 void ProjectSemanticDiffTest::crunkDemoRawVsNormalizedIsZero()
@@ -553,6 +557,140 @@ void ProjectSemanticDiffTest::deltaFormattingHelpers()
 		QStringLiteral("+2, \u03941"));
 	QCOMPARE(ProjectSemanticDiff::formatAccessibleChangeSummary(dirty),
 		QStringLiteral("3 added, 2 modified, 1 removed"));
+}
+
+void ProjectSemanticDiffTest::notesAndTimelineHighlightsUseDeltaOne()
+{
+	const QByteArray base = wrapProject(
+		"bpm=\"120\" timesig_numerator=\"4\" timesig_denominator=\"4\" mastervol=\"100\"",
+		"",
+		{},
+		"    <projectnotes>Draft</projectnotes>\n"
+		"    <timeline lpstate=\"0\" lp0pos=\"0\" lp1pos=\"768\"/>");
+
+	const QByteArray edited = wrapProject(
+		"bpm=\"120\" timesig_numerator=\"4\" timesig_denominator=\"4\" mastervol=\"100\"",
+		"",
+		{},
+		"    <projectnotes>Final</projectnotes>\n"
+		"    <timeline lpstate=\"1\" lp0pos=\"0\" lp1pos=\"1536\"/>");
+
+	const NetChangeSummary summary = ProjectSemanticDiff::compare(base, edited);
+	QCOMPARE(summary.settingsModified, 2);
+	const QString joined = summary.highlights.join(QLatin1Char('\n'));
+	QVERIFY2(!joined.contains(QStringLiteral("%11")), qPrintable(joined));
+	QVERIFY2(joined.contains(QStringLiteral("Project notes changed (\u03941).")), qPrintable(joined));
+	QVERIFY2(joined.contains(QStringLiteral("Timeline settings changed (\u03941).")), qPrintable(joined));
+}
+
+void ProjectSemanticDiffTest::patternTrackInsertionPreservesNestedScope()
+{
+	const QByteArray base = wrapProject(
+		"bpm=\"120\" timesig_numerator=\"4\" timesig_denominator=\"4\" mastervol=\"100\"",
+		"      <track type=\"1\" name=\"Drums\" muted=\"0\" solo=\"0\">\n"
+		"        <patterntrack>\n"
+		"          <trackcontainer type=\"patternstore\">\n"
+		"            <track type=\"0\" name=\"Kick\" muted=\"0\" solo=\"0\">\n"
+		"              <instrumenttrack mixch=\"1\" vol=\"100\" pan=\"0\"/>\n"
+		"            </track>\n"
+		"            <track type=\"0\" name=\"Snare\" muted=\"0\" solo=\"0\">\n"
+		"              <instrumenttrack mixch=\"2\" vol=\"90\" pan=\"0\"/>\n"
+		"            </track>\n"
+		"          </trackcontainer>\n"
+		"        </patterntrack>\n"
+		"      </track>\n");
+
+	// Insert a new track above the Pattern Track AND rename the Pattern Track.
+	const QByteArray insertedAbove = wrapProject(
+		"bpm=\"120\" timesig_numerator=\"4\" timesig_denominator=\"4\" mastervol=\"100\"",
+		"      <track type=\"0\" name=\"Intro\" muted=\"0\" solo=\"0\">\n"
+		"        <instrumenttrack mixch=\"0\" vol=\"100\" pan=\"0\"/>\n"
+		"      </track>\n"
+		"      <track type=\"1\" name=\"Beat\" muted=\"0\" solo=\"0\">\n"
+		"        <patterntrack>\n"
+		"          <trackcontainer type=\"patternstore\">\n"
+		"            <track type=\"0\" name=\"Kick\" muted=\"0\" solo=\"0\">\n"
+		"              <instrumenttrack mixch=\"1\" vol=\"100\" pan=\"0\"/>\n"
+		"            </track>\n"
+		"            <track type=\"0\" name=\"Snare\" muted=\"0\" solo=\"0\">\n"
+		"              <instrumenttrack mixch=\"2\" vol=\"90\" pan=\"0\"/>\n"
+		"            </track>\n"
+		"          </trackcontainer>\n"
+		"        </patterntrack>\n"
+		"      </track>\n");
+
+	const NetChangeSummary summary = ProjectSemanticDiff::compare(base, insertedAbove);
+	QCOMPARE(summary.tracksAdded, 1);
+	QCOMPARE(summary.tracksRemoved, 0);
+	QCOMPARE(summary.tracksModified, 1); // Pattern Track renamed only.
+}
+
+void ProjectSemanticDiffTest::groupFolderScaleKeymapDiffing()
+{
+	const QByteArray base = wrapProject(
+		"bpm=\"120\" timesig_numerator=\"4\" timesig_denominator=\"4\" mastervol=\"100\"",
+		"      <groups>\n"
+		"        <group id=\"g1\" name=\"Perc\" color=\"#223344\"/>\n"
+		"      </groups>\n"
+		"      <track type=\"0\" name=\"Lead\" muted=\"0\" solo=\"0\">\n"
+		"        <midiclip pos=\"0\" len=\"192\" name=\"A\">\n"
+		"          <note pos=\"0\" len=\"48\" key=\"60\" vol=\"100\" pan=\"0\" type=\"0\"/>\n"
+		"        </midiclip>\n"
+		"      </track>\n",
+		{},
+		"    <scales><scale description=\"Major\"/></scales>\n"
+		"    <keymaps><keymap description=\"Default\"/></keymaps>");
+
+	// Edit group name + scale + note simultaneously; group and scale edits must not be dropped.
+	const QByteArray edited = wrapProject(
+		"bpm=\"120\" timesig_numerator=\"4\" timesig_denominator=\"4\" mastervol=\"100\"",
+		"      <groups>\n"
+		"        <group id=\"g1\" name=\"Drums\" color=\"#223344\"/>\n"
+		"      </groups>\n"
+		"      <track type=\"0\" name=\"Lead\" muted=\"0\" solo=\"0\">\n"
+		"        <midiclip pos=\"0\" len=\"192\" name=\"A\">\n"
+		"          <note pos=\"0\" len=\"48\" key=\"60\" vol=\"75\" pan=\"0\" type=\"0\"/>\n"
+		"        </midiclip>\n"
+		"      </track>\n",
+		{},
+		"    <scales><scale description=\"Minor\"/></scales>\n"
+		"    <keymaps><keymap description=\"Default\"/></keymaps>");
+
+	const NetChangeSummary summary = ProjectSemanticDiff::compare(base, edited);
+	QCOMPARE(summary.notesModified, 1);
+	QCOMPARE(summary.settingsModified, 2); // groups + scales
+	const QString joined = summary.highlights.join(QLatin1Char('\n'));
+	QVERIFY2(joined.contains(QStringLiteral("Track groups changed (\u03941).")), qPrintable(joined));
+	QVERIFY2(joined.contains(QStringLiteral("Scales changed (\u03941).")), qPrintable(joined));
+}
+
+void ProjectSemanticDiffTest::compressedMmpzIdHintsMatchRenamedTrack()
+{
+	const QByteArray baseXml = wrapProject(
+		"bpm=\"120\" timesig_numerator=\"4\" timesig_denominator=\"4\" mastervol=\"100\"",
+		"      <track type=\"0\" name=\"Alpha\" track_id=\"tid-100\" muted=\"0\" solo=\"0\">\n"
+		"        <instrumenttrack mixch=\"1\" vol=\"80\" pan=\"0\"/>\n"
+		"      </track>\n"
+		"      <track type=\"0\" name=\"Beta\" track_id=\"tid-200\" muted=\"0\" solo=\"0\">\n"
+		"        <instrumenttrack mixch=\"2\" vol=\"80\" pan=\"0\"/>\n"
+		"      </track>\n");
+
+	// Rename track AND change its volume so only track_id ties the identity together.
+	const QByteArray workXml = wrapProject(
+		"bpm=\"120\" timesig_numerator=\"4\" timesig_denominator=\"4\" mastervol=\"100\"",
+		"      <track type=\"0\" name=\"Gamma\" track_id=\"tid-100\" muted=\"0\" solo=\"0\">\n"
+		"        <instrumenttrack mixch=\"3\" vol=\"55\" pan=\"0\"/>\n"
+		"      </track>\n"
+		"      <track type=\"0\" name=\"Beta\" track_id=\"tid-200\" muted=\"0\" solo=\"0\">\n"
+		"        <instrumenttrack mixch=\"2\" vol=\"80\" pan=\"0\"/>\n"
+		"      </track>\n");
+
+	const QByteArray baseMmpz = qCompress(baseXml);
+	const QByteArray workMmpz = qCompress(workXml);
+	const NetChangeSummary summary = ProjectSemanticDiff::compare(baseMmpz, workMmpz);
+	QCOMPARE(summary.tracksAdded, 0);
+	QCOMPARE(summary.tracksRemoved, 0);
+	QCOMPARE(summary.tracksModified, 1);
 }
 
 QTEST_GUILESS_MAIN(ProjectSemanticDiffTest)

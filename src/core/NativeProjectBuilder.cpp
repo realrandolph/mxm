@@ -31,6 +31,7 @@
 #include <QDomElement>
 #include <QIODevice>
 #include <QTextStream>
+#include <QtGlobal>
 
 #include "DataFile.h"
 #include "Engine.h"
@@ -625,6 +626,8 @@ NativeProjectBuilder::EffectSpec NativeProjectBuilder::makeEqEffect(
 		auto assignPeak = [&]() {
 			if (peakIndex >= 4)
 			{
+				qWarning("NativeProjectBuilder::makeEqEffect: dropping EQ band beyond the 4 available peak bands (freq=%.1f Hz).",
+					static_cast<double>(freq));
 				return;
 			}
 			const int num = peakIndex + 1;
@@ -649,6 +652,11 @@ NativeProjectBuilder::EffectSpec NativeProjectBuilder::makeEqEffect(
 					spec.plugin.params.insert(QStringLiteral("HP48"), hpSlope == 2 ? QStringLiteral("1") : QStringLiteral("0"));
 					spec.plugin.params.insert(QStringLiteral("HP"), QString::number(hpSlope));
 					hpUsed = true;
+				}
+				else
+				{
+					qWarning("NativeProjectBuilder::makeEqEffect: dropping extra high-pass filter band (freq=%.1f Hz).",
+						static_cast<double>(freq));
 				}
 				break;
 			case EqBandSpec::Type::LowShelf:
@@ -694,6 +702,11 @@ NativeProjectBuilder::EffectSpec NativeProjectBuilder::makeEqEffect(
 					spec.plugin.params.insert(QStringLiteral("LP48"), lpSlope == 2 ? QStringLiteral("1") : QStringLiteral("0"));
 					spec.plugin.params.insert(QStringLiteral("LP"), QString::number(lpSlope));
 					lpUsed = true;
+				}
+				else
+				{
+					qWarning("NativeProjectBuilder::makeEqEffect: dropping extra low-pass filter band (freq=%.1f Hz).",
+						static_cast<double>(freq));
 				}
 				break;
 		}
@@ -780,8 +793,9 @@ NativeProjectBuilder::EffectSpec NativeProjectBuilder::makeBitcrushEffect(
 	float wetMix,
 	bool enabled)
 {
-	const float bits = std::clamp(std::isfinite(bitDepth) ? bitDepth : 8.0f, 1.0f, 16.0f);
-	const float levels = std::clamp(std::pow(2.0f, std::min(bits, 8.0f)), 1.0f, 256.0f);
+	// MXM's bitcrush plugin quantizes using levels in [1..256] (max 8-bit).
+	const float effectiveBits = std::clamp(std::isfinite(bitDepth) ? bitDepth : 8.0f, 1.0f, 8.0f);
+	const float levels = std::clamp(std::pow(2.0f, effectiveBits), 1.0f, 256.0f);
 
 	EffectSpec spec;
 	spec.plugin.hostDescriptorName = QStringLiteral("bitcrush");
@@ -1012,7 +1026,7 @@ QByteArray NativeProjectBuilder::buildXml(QString* errorOut) const
 	if (!m_groups.empty())
 	{
 		QDomElement groupsEl = dataFile.createElement(QStringLiteral("groups"));
-		groupsEl.setAttribute(QStringLiteral("metadata"), QStringLiteral("1"));
+		// Do NOT mark with metadata="1": DataFile::cleanMetaNodes() strips it.
 		for (const GroupEntry& group : m_groups)
 		{
 			QDomElement groupEl = dataFile.createElement(QStringLiteral("group"));

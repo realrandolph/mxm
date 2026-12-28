@@ -37,6 +37,7 @@
 #include <QDomNamedNodeMap>
 #include <QDomNode>
 #include <QDomNodeList>
+#include <QHash>
 #include <QObject>
 #include <QSet>
 #include <QStringList>
@@ -177,6 +178,41 @@ QString elementCanonicalXml(const QDomElement& el)
 	{
 		return {};
 	}
+	if (el.firstChild().isNull())
+	{
+		QString out;
+		out.reserve(64);
+		out += QLatin1Char('<');
+		out += el.tagName();
+		const QDomNamedNodeMap attrs = el.attributes();
+		std::vector<std::pair<QString, QString>> sorted;
+		sorted.reserve(static_cast<std::size_t>(attrs.count()));
+		for (int i = 0; i < attrs.count(); ++i)
+		{
+			const QDomAttr attr = attrs.item(i).toAttr();
+			if (!attr.isNull())
+			{
+				sorted.emplace_back(attr.name(), attr.value());
+			}
+		}
+		std::sort(sorted.begin(), sorted.end(),
+			[](const auto& a, const auto& b) { return a.first < b.first; });
+		for (const auto& [k, v] : sorted)
+		{
+			out += QLatin1Char(' ');
+			out += k;
+			out += QLatin1String("=\"");
+			QString escaped = v;
+			escaped.replace(QLatin1Char('&'), QStringLiteral("&amp;"));
+			escaped.replace(QLatin1Char('"'), QStringLiteral("&quot;"));
+			escaped.replace(QLatin1Char('<'), QStringLiteral("&lt;"));
+			escaped.replace(QLatin1Char('>'), QStringLiteral("&gt;"));
+			out += escaped;
+			out += QLatin1Char('"');
+		}
+		out += QLatin1String("/>");
+		return out;
+	}
 	QDomDocument wrapper;
 	wrapper.appendChild(wrapper.importNode(el, true));
 	return ProjectSchema::canonicalizeXml(wrapper);
@@ -208,6 +244,21 @@ QString attrsCanonical(const QDomElement& el, const QSet<QString>& excludeAttrs 
 		out += QLatin1Char(';');
 	}
 	return out;
+}
+
+QString canonicalSortedChildren(const QDomElement& el)
+{
+	if (el.isNull())
+	{
+		return {};
+	}
+	QStringList children;
+	for (QDomElement child = el.firstChildElement(); !child.isNull(); child = child.nextSiblingElement())
+	{
+		children.push_back(elementCanonicalXml(child));
+	}
+	children.sort();
+	return attrsCanonical(el) + QLatin1Char('\n') + children.join(QLatin1Char('\n'));
 }
 
 void projectElementRecursive(QDomElement& elem, bool isRoot)
@@ -298,15 +349,10 @@ void projectElementRecursive(QDomElement& elem, bool isRoot)
 	}
 }
 
-void collectIdHintsFromXml(const QByteArray& rawXml,
+void collectIdHintsFromDoc(const QDomDocument& doc,
 	std::vector<QString>* songTrackIds,
 	std::map<QString, std::vector<QString>>* clipIdsByTrackIndex)
 {
-	QDomDocument doc;
-	if (!static_cast<bool>(doc.setContent(rawXml)))
-	{
-		return;
-	}
 	const QDomElement root = doc.documentElement();
 	const QDomElement song = root.firstChildElement(QStringLiteral("song"));
 	if (song.isNull())
@@ -346,6 +392,40 @@ void collectIdHintsFromXml(const QByteArray& rawXml,
 		}
 		++trackIdx;
 	}
+}
+
+struct ProjectionResult
+{
+	QDomDocument doc;
+	std::vector<QString> songTrackIds;
+	std::map<QString, std::vector<QString>> clipIdsByTrackIndex;
+	bool ok = false;
+};
+
+ProjectionResult buildProjectionInternal(const QByteArray& rawXml, bool collectHints)
+{
+	ProjectionResult result;
+	if (rawXml.isEmpty())
+	{
+		return result;
+	}
+
+	DataFile df(rawXml);
+	QDomElement root = df.documentElement();
+	if (root.isNull())
+	{
+		return result;
+	}
+
+	if (collectHints)
+	{
+		collectIdHintsFromDoc(df, &result.songTrackIds, &result.clipIdsByTrackIndex);
+	}
+
+	projectElementRecursive(root, true);
+	result.doc = std::move(df);
+	result.ok = true;
+	return result;
 }
 
 void collectOpaqueElements(const QDomElement& el, QStringList& out)
@@ -612,14 +692,13 @@ ClipEntry extractClip(const QDomElement& clipEl, const QString& hintId)
 	return entry;
 }
 
-QString extractTrackOwnSignature(const QDomElement& trackEl, bool excludeName, QString* instrumentOpaqueOut)
+void extractTrackOwnSignatures(const QDomElement& trackEl,
+	QString* ownSigOut,
+	QString* ownSigWithoutNameOut,
+	QString* instrumentOpaqueOut)
 {
 	QDomDocument wrapper;
 	QDomElement copy = wrapper.importNode(trackEl, true).toElement();
-	if (excludeName)
-	{
-		copy.removeAttribute(QStringLiteral("name"));
-	}
 
 	QStringList opaqueParts;
 	QDomNode child = copy.firstChild();
@@ -679,7 +758,23 @@ QString extractTrackOwnSignature(const QDomElement& trackEl, bool excludeName, Q
 	}
 
 	wrapper.appendChild(copy);
-	return ProjectSchema::canonicalizeXml(wrapper);
+	const QString withName = ProjectSchema::canonicalizeXml(wrapper);
+	if (ownSigOut)
+	{
+		*ownSigOut = withName;
+	}
+	if (ownSigWithoutNameOut)
+	{
+		if (copy.hasAttribute(QStringLiteral("name")))
+		{
+			copy.removeAttribute(QStringLiteral("name"));
+			*ownSigWithoutNameOut = ProjectSchema::canonicalizeXml(wrapper);
+		}
+		else
+		{
+			*ownSigWithoutNameOut = withName;
+		}
+	}
 }
 
 void extractTracksFromContainer(const QDomElement& containerEl,
@@ -689,6 +784,7 @@ void extractTracksFromContainer(const QDomElement& containerEl,
 	std::vector<TrackEntry>& outTracks)
 {
 	int trackIdx = 0;
+	int patternTrackIdx = 0;
 	for (QDomElement trackEl = containerEl.firstChildElement(QStringLiteral("track"));
 		!trackEl.isNull();
 		trackEl = trackEl.nextSiblingElement(QStringLiteral("track")))
@@ -723,8 +819,10 @@ void extractTracksFromContainer(const QDomElement& containerEl,
 			}
 		}
 
-		entry.ownSignature = extractTrackOwnSignature(trackEl, false, &entry.instrumentOpaque);
-		entry.ownSignatureWithoutName = extractTrackOwnSignature(trackEl, true, nullptr);
+		extractTrackOwnSignatures(trackEl,
+			&entry.ownSignature,
+			&entry.ownSignatureWithoutName,
+			&entry.instrumentOpaque);
 
 		const auto clipHintIt = (scope == QStringLiteral("song"))
 			? clipHintsByTrackIdx.find(QString::number(trackIdx))
@@ -746,10 +844,12 @@ void extractTracksFromContainer(const QDomElement& containerEl,
 			else if (child.tagName() == QStringLiteral("patterntrack")
 				|| child.tagName() == QStringLiteral("bbtrack"))
 			{
-				// Recurse into nested pattern store tracks under a dedicated scope.
-				const QString nestedScope = QStringLiteral("patternstore:%1:%2")
-					.arg(entry.name.isEmpty() ? QString::number(trackIdx) : entry.name)
-					.arg(trackIdx);
+				// Recurse into nested pattern store tracks using a pattern-track-local
+				// ordinal so inserting/renaming regular tracks above it stays stable.
+				const QString nestedScope = (scope == QStringLiteral("song"))
+					? QStringLiteral("patternstore:%1").arg(patternTrackIdx)
+					: QStringLiteral("%1/patternstore:%2").arg(scope).arg(patternTrackIdx);
+				++patternTrackIdx;
 				for (QDomElement nestedTc = child.firstChildElement();
 					!nestedTc.isNull();
 					nestedTc = nestedTc.nextSiblingElement())
@@ -846,8 +946,14 @@ void compareNotes(const std::vector<NoteEntry>& baseNotes,
 	std::vector<bool> baseMatched(baseNotes.size(), false);
 	std::vector<bool> workMatched(workNotes.size(), false);
 
+	auto packPosKey = [](int pos, int key) -> quint64 {
+		return (static_cast<quint64>(static_cast<quint32>(pos)) << 32)
+			| static_cast<quint64>(static_cast<quint32>(key));
+	};
+
 	// Pass 1: exact canonical match (handles duplicates deterministically).
-	std::map<QString, std::vector<std::size_t>> workByCanonical;
+	QHash<QString, std::vector<std::size_t>> workByCanonical;
+	workByCanonical.reserve(static_cast<qsizetype>(workNotes.size()));
 	for (std::size_t w = 0; w < workNotes.size(); ++w)
 	{
 		workByCanonical[workNotes[w].canonical].push_back(w);
@@ -855,26 +961,36 @@ void compareNotes(const std::vector<NoteEntry>& baseNotes,
 	for (std::size_t b = 0; b < baseNotes.size(); ++b)
 	{
 		auto it = workByCanonical.find(baseNotes[b].canonical);
-		if (it != workByCanonical.end() && !it->second.empty())
+		if (it != workByCanonical.end() && !it.value().empty())
 		{
-			const std::size_t w = it->second.back();
-			it->second.pop_back();
+			const std::size_t w = it.value().back();
+			it.value().pop_back();
 			baseMatched[b] = true;
 			workMatched[w] = true;
 		}
 	}
 
 	// Pass 2: same (pos, key) -> velocity/length/pan/type/detune modification.
-	for (std::size_t b = 0; b < baseNotes.size(); ++b)
+	QHash<quint64, std::vector<std::size_t>> workByPosKey;
+	for (std::size_t w = 0; w < workNotes.size(); ++w)
 	{
-		if (baseMatched[b]) { continue; }
-		std::size_t bestW = workNotes.size();
-		int bestScore = std::numeric_limits<int>::max();
-		for (std::size_t w = 0; w < workNotes.size(); ++w)
+		if (!workMatched[w])
 		{
-			if (workMatched[w]) { continue; }
-			if (baseNotes[b].pos == workNotes[w].pos && baseNotes[b].key == workNotes[w].key)
+			workByPosKey[packPosKey(workNotes[w].pos, workNotes[w].key)].push_back(w);
+		}
+	}
+	if (!workByPosKey.isEmpty())
+	{
+		for (std::size_t b = 0; b < baseNotes.size(); ++b)
+		{
+			if (baseMatched[b]) { continue; }
+			const auto it = workByPosKey.constFind(packPosKey(baseNotes[b].pos, baseNotes[b].key));
+			if (it == workByPosKey.cend()) { continue; }
+			std::size_t bestW = workNotes.size();
+			int bestScore = std::numeric_limits<int>::max();
+			for (const std::size_t w : it.value())
 			{
+				if (workMatched[w]) { continue; }
 				const int score = std::abs(baseNotes[b].len - workNotes[w].len)
 					+ std::abs(baseNotes[b].vol - workNotes[w].vol);
 				if (score < bestScore)
@@ -883,26 +999,36 @@ void compareNotes(const std::vector<NoteEntry>& baseNotes,
 					bestW = w;
 				}
 			}
-		}
-		if (bestW < workNotes.size())
-		{
-			baseMatched[b] = true;
-			workMatched[bestW] = true;
-			++summary.notesModified;
+			if (bestW < workNotes.size())
+			{
+				baseMatched[b] = true;
+				workMatched[bestW] = true;
+				++summary.notesModified;
+			}
 		}
 	}
 
 	// Pass 3: same pos, shifted key -> pitch edit modification.
-	for (std::size_t b = 0; b < baseNotes.size(); ++b)
+	QHash<int, std::vector<std::size_t>> workByPos;
+	for (std::size_t w = 0; w < workNotes.size(); ++w)
 	{
-		if (baseMatched[b]) { continue; }
-		std::size_t bestW = workNotes.size();
-		int bestDist = std::numeric_limits<int>::max();
-		for (std::size_t w = 0; w < workNotes.size(); ++w)
+		if (!workMatched[w])
 		{
-			if (workMatched[w]) { continue; }
-			if (baseNotes[b].pos == workNotes[w].pos)
+			workByPos[workNotes[w].pos].push_back(w);
+		}
+	}
+	if (!workByPos.isEmpty())
+	{
+		for (std::size_t b = 0; b < baseNotes.size(); ++b)
+		{
+			if (baseMatched[b]) { continue; }
+			const auto it = workByPos.constFind(baseNotes[b].pos);
+			if (it == workByPos.cend()) { continue; }
+			std::size_t bestW = workNotes.size();
+			int bestDist = std::numeric_limits<int>::max();
+			for (const std::size_t w : it.value())
 			{
+				if (workMatched[w]) { continue; }
 				const int dist = std::abs(baseNotes[b].key - workNotes[w].key);
 				if (dist < bestDist)
 				{
@@ -910,28 +1036,38 @@ void compareNotes(const std::vector<NoteEntry>& baseNotes,
 					bestW = w;
 				}
 			}
-		}
-		if (bestW < workNotes.size())
-		{
-			baseMatched[b] = true;
-			workMatched[bestW] = true;
-			++summary.notesModified;
+			if (bestW < workNotes.size())
+			{
+				baseMatched[b] = true;
+				workMatched[bestW] = true;
+				++summary.notesModified;
+			}
 		}
 	}
 
-	// Pass 4: same key, nearby pos (within 1 bar) -> time shift modification.
+	// Pass 4: same key, nearby pos (within 4 bars / 768 ticks) -> time shift modification.
 	// Prevents far-away same-count replacements (e.g. bar 1 deleted, bar 8 added)
 	// from being misclassified as a modification.
-	for (std::size_t b = 0; b < baseNotes.size(); ++b)
+	QHash<int, std::vector<std::size_t>> workByKey;
+	for (std::size_t w = 0; w < workNotes.size(); ++w)
 	{
-		if (baseMatched[b]) { continue; }
-		std::size_t bestW = workNotes.size();
-		int bestDist = kMaxNoteMoveDistanceTicks + 1;
-		for (std::size_t w = 0; w < workNotes.size(); ++w)
+		if (!workMatched[w])
 		{
-			if (workMatched[w]) { continue; }
-			if (baseNotes[b].key == workNotes[w].key)
+			workByKey[workNotes[w].key].push_back(w);
+		}
+	}
+	if (!workByKey.isEmpty())
+	{
+		for (std::size_t b = 0; b < baseNotes.size(); ++b)
+		{
+			if (baseMatched[b]) { continue; }
+			const auto it = workByKey.constFind(baseNotes[b].key);
+			if (it == workByKey.cend()) { continue; }
+			std::size_t bestW = workNotes.size();
+			int bestDist = kMaxNoteMoveDistanceTicks + 1;
+			for (const std::size_t w : it.value())
 			{
+				if (workMatched[w]) { continue; }
 				const int dist = std::abs(baseNotes[b].pos - workNotes[w].pos);
 				if (dist <= kMaxNoteMoveDistanceTicks && dist < bestDist)
 				{
@@ -939,12 +1075,12 @@ void compareNotes(const std::vector<NoteEntry>& baseNotes,
 					bestW = w;
 				}
 			}
-		}
-		if (bestW < workNotes.size())
-		{
-			baseMatched[b] = true;
-			workMatched[bestW] = true;
-			++summary.notesModified;
+			if (bestW < workNotes.size())
+			{
+				baseMatched[b] = true;
+				workMatched[bestW] = true;
+				++summary.notesModified;
+			}
 		}
 	}
 
@@ -1524,31 +1660,9 @@ QByteArray ProjectSemanticDiff::normalizeToCurrentProjectXml(const QByteArray& r
 
 QDomDocument ProjectSemanticDiff::buildSemanticProjection(const QByteArray& rawXml, bool* okOut)
 {
-	bool normOk = false;
-	const QByteArray normalized = normalizeToCurrentProjectXml(rawXml, &normOk);
-	if (!normOk || normalized.isEmpty())
-	{
-		if (okOut) { *okOut = false; }
-		return {};
-	}
-
-	QDomDocument doc;
-	if (!static_cast<bool>(doc.setContent(normalized)))
-	{
-		if (okOut) { *okOut = false; }
-		return {};
-	}
-
-	QDomElement root = doc.documentElement();
-	if (root.isNull())
-	{
-		if (okOut) { *okOut = false; }
-		return {};
-	}
-
-	projectElementRecursive(root, true);
-	if (okOut) { *okOut = true; }
-	return doc;
+	ProjectionResult res = buildProjectionInternal(rawXml, false);
+	if (okOut) { *okOut = res.ok; }
+	return std::move(res.doc);
 }
 
 QString ProjectSemanticDiff::computeSemanticFingerprint(const QByteArray& rawXml, bool* okOut)
@@ -1589,12 +1703,10 @@ NetChangeSummary ProjectSemanticDiff::compare(const QByteArray& baselineXml,
 		return summary;
 	}
 
-	bool baseOk = false;
-	bool workOk = false;
-	const QDomDocument baseDoc = buildSemanticProjection(baselineXml, &baseOk);
-	const QDomDocument workDoc = buildSemanticProjection(workingXml, &workOk);
+	const ProjectionResult baseProj = buildProjectionInternal(baselineXml, true);
+	const ProjectionResult workProj = buildProjectionInternal(workingXml, true);
 
-	if (!baseOk || !workOk)
+	if (!baseProj.ok || !workProj.ok)
 	{
 		if (baselineXml != workingXml)
 		{
@@ -1608,15 +1720,15 @@ NetChangeSummary ProjectSemanticDiff::compare(const QByteArray& baselineXml,
 		return summary;
 	}
 
-	const QString baseCanon = ProjectSchema::canonicalizeXml(baseDoc);
-	const QString workCanon = ProjectSchema::canonicalizeXml(workDoc);
+	const QString baseCanon = ProjectSchema::canonicalizeXml(baseProj.doc);
+	const QString workCanon = ProjectSchema::canonicalizeXml(workProj.doc);
 	if (baseCanon == workCanon && opaqueSummary.isEmpty())
 	{
 		return summary;
 	}
 
-	const QDomElement baseRoot = baseDoc.documentElement();
-	const QDomElement workRoot = workDoc.documentElement();
+	const QDomElement baseRoot = baseProj.doc.documentElement();
+	const QDomElement workRoot = workProj.doc.documentElement();
 	const QDomElement baseSong = baseRoot.firstChildElement(QStringLiteral("song"));
 	const QDomElement workSong = workRoot.firstChildElement(QStringLiteral("song"));
 
@@ -1657,7 +1769,8 @@ NetChangeSummary ProjectSemanticDiff::compare(const QByteArray& baselineXml,
 	{
 		++summary.settingsModified;
 		summary.highlights.push_back(
-			QObject::tr("Project notes changed (%11).").arg(deltaSymbol()));
+			QObject::tr("Project notes changed (%1).")
+				.arg(deltaSymbol() + QLatin1Char('1')));
 	}
 	const QDomElement baseTimeline = baseSong.firstChildElement(QStringLiteral("timeline"));
 	const QDomElement workTimeline = workSong.firstChildElement(QStringLiteral("timeline"));
@@ -1665,28 +1778,58 @@ NetChangeSummary ProjectSemanticDiff::compare(const QByteArray& baselineXml,
 	{
 		++summary.settingsModified;
 		summary.highlights.push_back(
-			QObject::tr("Timeline settings changed (%11).").arg(deltaSymbol()));
+			QObject::tr("Timeline settings changed (%1).")
+				.arg(deltaSymbol() + QLatin1Char('1')));
+	}
+	const QDomElement baseScales = baseSong.firstChildElement(QStringLiteral("scales"));
+	const QDomElement workScales = workSong.firstChildElement(QStringLiteral("scales"));
+	if (canonicalSortedChildren(baseScales) != canonicalSortedChildren(workScales))
+	{
+		++summary.settingsModified;
+		summary.highlights.push_back(
+			QObject::tr("Scales changed (%1).")
+				.arg(deltaSymbol() + QLatin1Char('1')));
+	}
+	const QDomElement baseKeymaps = baseSong.firstChildElement(QStringLiteral("keymaps"));
+	const QDomElement workKeymaps = workSong.firstChildElement(QStringLiteral("keymaps"));
+	if (canonicalSortedChildren(baseKeymaps) != canonicalSortedChildren(workKeymaps))
+	{
+		++summary.settingsModified;
+		summary.highlights.push_back(
+			QObject::tr("Keymaps changed (%1).")
+				.arg(deltaSymbol() + QLatin1Char('1')));
 	}
 
 	// 2. Tracks, 3. Clips, 4. Notes, 5. Automation nodes, 6a. Track effects.
-	std::vector<QString> baseTrackHints;
-	std::vector<QString> workTrackHints;
-	std::map<QString, std::vector<QString>> baseClipHints;
-	std::map<QString, std::vector<QString>> workClipHints;
-	collectIdHintsFromXml(baselineXml, &baseTrackHints, &baseClipHints);
-	collectIdHintsFromXml(workingXml, &workTrackHints, &workClipHints);
-
 	std::vector<TrackEntry> baseTracks;
 	std::vector<TrackEntry> workTracks;
 	const QDomElement baseTc = baseSong.firstChildElement(QStringLiteral("trackcontainer"));
 	const QDomElement workTc = workSong.firstChildElement(QStringLiteral("trackcontainer"));
+	if (canonicalSortedChildren(baseTc.firstChildElement(QStringLiteral("groups")))
+		!= canonicalSortedChildren(workTc.firstChildElement(QStringLiteral("groups"))))
+	{
+		++summary.settingsModified;
+		summary.highlights.push_back(
+			QObject::tr("Track groups changed (%1).")
+				.arg(deltaSymbol() + QLatin1Char('1')));
+	}
+	if (canonicalSortedChildren(baseTc.firstChildElement(QStringLiteral("folders")))
+		!= canonicalSortedChildren(workTc.firstChildElement(QStringLiteral("folders"))))
+	{
+		++summary.settingsModified;
+		summary.highlights.push_back(
+			QObject::tr("Track folders changed (%1).")
+				.arg(deltaSymbol() + QLatin1Char('1')));
+	}
 	if (!baseTc.isNull())
 	{
-		extractTracksFromContainer(baseTc, QStringLiteral("song"), baseTrackHints, baseClipHints, baseTracks);
+		extractTracksFromContainer(baseTc, QStringLiteral("song"),
+			baseProj.songTrackIds, baseProj.clipIdsByTrackIndex, baseTracks);
 	}
 	if (!workTc.isNull())
 	{
-		extractTracksFromContainer(workTc, QStringLiteral("song"), workTrackHints, workClipHints, workTracks);
+		extractTracksFromContainer(workTc, QStringLiteral("song"),
+			workProj.songTrackIds, workProj.clipIdsByTrackIndex, workTracks);
 	}
 	compareTracks(baseTracks, workTracks, summary);
 

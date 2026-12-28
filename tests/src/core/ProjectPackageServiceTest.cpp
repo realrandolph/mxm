@@ -31,6 +31,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 
+#include "ArchiveUtil.h"
 #include "ProjectAssetService.h"
 #include "ProjectHistoryService.h"
 #include "ProjectPackageService.h"
@@ -294,6 +295,25 @@ private slots:
 		QVERIFY2(!mxm::ProjectHistoryService::containsForbiddenVcsTerms(imported.userErrorMessage),
 			qPrintable(imported.userErrorMessage));
 		QVERIFY(!QFileInfo::exists(tmp.filePath(QStringLiteral("escape.txt"))));
+	}
+
+	void rejectsPackageWithInvalidManifestFormat()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+
+		const QString badFormatPkg = tmp.filePath(QStringLiteral("wrong-format.mxmp"));
+		const std::vector<mxm::ZipWriteEntry> entries = {
+			{ QStringLiteral("project.mmp"), makeSampleProjectXml(120, QStringLiteral("resources/kick.wav")) },
+			{ QStringLiteral("package-manifest.json"), QByteArray("{\"format\":\"other-app\",\"projectName\":\"spoof\"}") },
+		};
+		QVERIFY(mxm::ArchiveUtil::writeZipAtomically(badFormatPkg, entries));
+
+		const QString destDir = tmp.filePath(QStringLiteral("extract-bad-format"));
+		const auto imported = mxm::ProjectPackageService::importPackage(badFormatPkg, destDir);
+		QVERIFY(!imported.success);
+		QVERIFY(!imported.userErrorMessage.isEmpty());
+		QVERIFY(!QDir(destDir).exists());
 	}
 };
 

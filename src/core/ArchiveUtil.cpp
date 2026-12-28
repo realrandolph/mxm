@@ -228,6 +228,17 @@ bool inflateRawBytesBounded(
 	return true;
 }
 
+bool isAlreadyCompressedExtension(const QString& archivePath)
+{
+	const QString lower = archivePath.toLower();
+	return lower.endsWith(QStringLiteral(".flac"))
+		|| lower.endsWith(QStringLiteral(".ogg"))
+		|| lower.endsWith(QStringLiteral(".mp3"))
+		|| lower.endsWith(QStringLiteral(".m4a"))
+		|| lower.endsWith(QStringLiteral(".opus"))
+		|| lower.endsWith(QStringLiteral(".aac"));
+}
+
 bool isGzipMagic(const QByteArray& input)
 {
 	return input.size() >= 2
@@ -385,7 +396,7 @@ bool ArchiveUtil::writeZipAtomically(
 
 		std::uint16_t method = kMethodStored;
 		QByteArray payload = entry.data;
-		if (!entry.data.isEmpty())
+		if (!entry.data.isEmpty() && !isAlreadyCompressedExtension(normalizedName))
 		{
 			QByteArray deflated;
 			if (deflateRawBytes(entry.data, deflated)
@@ -510,12 +521,250 @@ bool ArchiveUtil::listZipEntries(
 	const ArchiveLimits& limits,
 	QString* errorOut)
 {
-	QByteArray archiveBytes;
-	if (!readAllBytes(zipPath, archiveBytes, errorOut))
+	entriesOut.clear();
+	QFile f(zipPath);
+	if (!f.open(QIODevice::ReadOnly))
 	{
+		if (errorOut)
+		{
+			*errorOut = QStringLiteral("Could not open file: %1").arg(zipPath);
+		}
 		return false;
 	}
-	return listZipEntriesFromBytes(archiveBytes, entriesOut, limits, errorOut);
+
+	const qint64 fileSize = f.size();
+	if (fileSize < static_cast<qint64>(kZipEocdSize))
+	{
+		if (errorOut)
+		{
+			*errorOut = QStringLiteral("This file is not a valid ZIP archive.");
+		}
+		return false;
+	}
+
+	const qint64 tailLen = std::min<qint64>(fileSize, static_cast<qint64>(kZipEocdSize + kZipMaxCommentLen));
+	const qint64 tailOffset = fileSize - tailLen;
+	if (!f.seek(tailOffset))
+	{
+		if (errorOut)
+		{
+			*errorOut = QStringLiteral("Could not read ZIP archive trailer.");
+		}
+		return false;
+	}
+	const QByteArray tailBytes = f.read(tailLen);
+	if (tailBytes.size() != tailLen)
+	{
+		if (errorOut)
+		{
+			*errorOut = QStringLiteral("Could not read ZIP archive trailer.");
+		}
+		return false;
+	}
+
+	const auto* tailBase = reinterpret_cast<const unsigned char*>(tailBytes.constData());
+	const auto tailSize = static_cast<std::size_t>(tailBytes.size());
+
+	bool foundEocd = false;
+	std::size_t eocdInTail = 0U;
+	for (std::size_t offset = tailSize - kZipEocdSize; ; --offset)
+	{
+		if (readLe32(tailBase + offset) == kZipEocdSig)
+		{
+			const std::uint16_t commentLen = readLe16(tailBase + offset + 20U);
+			if (offset + kZipEocdSize + commentLen == tailSize)
+			{
+				eocdInTail = offset;
+				foundEocd = true;
+				break;
+			}
+		}
+		if (offset == 0U)
+		{
+			break;
+		}
+	}
+
+	if (!foundEocd)
+	{
+		if (errorOut)
+		{
+			*errorOut = QStringLiteral("This file is not a valid ZIP archive.");
+		}
+		return false;
+	}
+
+	const qint64 eocdPos = tailOffset + static_cast<qint64>(eocdInTail);
+	const std::uint16_t entryCount = readLe16(tailBase + eocdInTail + 10U);
+	const std::uint32_t cdSize = readLe32(tailBase + eocdInTail + 12U);
+	const std::uint32_t cdOffset = readLe32(tailBase + eocdInTail + 16U);
+
+	if (limits.maxEntries > 0 && static_cast<int>(entryCount) > limits.maxEntries)
+	{
+		if (errorOut)
+		{
+			*errorOut = QStringLiteral("This archive contains more entries than allowed (%1 max).")
+				.arg(limits.maxEntries);
+		}
+		return false;
+	}
+
+	if (static_cast<std::uint64_t>(cdOffset) + static_cast<std::uint64_t>(cdSize) > static_cast<std::uint64_t>(eocdPos))
+	{
+		if (errorOut)
+		{
+			*errorOut = QStringLiteral("The archive index appears to be damaged.");
+		}
+		return false;
+	}
+
+	if (!f.seek(static_cast<qint64>(cdOffset)))
+	{
+		if (errorOut)
+		{
+			*errorOut = QStringLiteral("Could not seek to ZIP central directory.");
+		}
+		return false;
+	}
+	const QByteArray cdBytes = f.read(static_cast<qint64>(cdSize));
+	if (cdBytes.size() != static_cast<qsizetype>(cdSize))
+	{
+		if (errorOut)
+		{
+			*errorOut = QStringLiteral("The archive index is incomplete or damaged.");
+		}
+		return false;
+	}
+
+	const auto* base = reinterpret_cast<const unsigned char*>(cdBytes.constData());
+	const std::size_t cdEnd = static_cast<std::size_t>(cdBytes.size());
+	std::size_t cursor = 0U;
+	entriesOut.reserve(entryCount);
+
+	qint64 totalUncompressed = 0;
+
+	for (std::uint16_t i = 0U; i < entryCount; ++i)
+	{
+		if (cursor + kZipCentralHeaderSize > cdEnd)
+		{
+			if (errorOut)
+			{
+				*errorOut = QStringLiteral("The archive index is incomplete or damaged.");
+			}
+			entriesOut.clear();
+			return false;
+		}
+		if (readLe32(base + cursor) != kZipCentralHeaderSig)
+		{
+			if (errorOut)
+			{
+				*errorOut = QStringLiteral("The archive index contains invalid records.");
+			}
+			entriesOut.clear();
+			return false;
+		}
+
+		const std::uint16_t method = readLe16(base + cursor + 10U);
+		const std::uint32_t crc = readLe32(base + cursor + 16U);
+		const std::uint32_t compSize = readLe32(base + cursor + 20U);
+		const std::uint32_t uncompSize = readLe32(base + cursor + 24U);
+		const std::uint16_t nameLen = readLe16(base + cursor + 28U);
+		const std::uint16_t extraLen = readLe16(base + cursor + 30U);
+		const std::uint16_t commentLen = readLe16(base + cursor + 32U);
+		const std::uint32_t externalAttr = readLe32(base + cursor + 38U);
+		const std::uint32_t localOffset = readLe32(base + cursor + 42U);
+
+		const std::size_t totalRecordSize = kZipCentralHeaderSize + nameLen + extraLen + commentLen;
+		if (cursor + totalRecordSize > cdEnd)
+		{
+			if (errorOut)
+			{
+				*errorOut = QStringLiteral("The archive index contains a truncated entry.");
+			}
+			entriesOut.clear();
+			return false;
+		}
+
+		const QString entryName = QString::fromUtf8(
+			reinterpret_cast<const char*>(base + cursor + kZipCentralHeaderSize),
+			static_cast<qsizetype>(nameLen));
+
+		if (!isSafeRelativeArchivePath(entryName))
+		{
+			if (errorOut)
+			{
+				*errorOut = QStringLiteral("This archive contains an unsafe file path and cannot be opened: %1")
+					.arg(entryName);
+			}
+			entriesOut.clear();
+			return false;
+		}
+
+		const bool isSymlink = (((externalAttr >> 16) & kUnixFileTypeMask) == kUnixSymlinkType);
+		if (isSymlink && limits.rejectSymlinks)
+		{
+			if (errorOut)
+			{
+				*errorOut = QStringLiteral("This archive contains a symbolic link entry and cannot be opened: %1")
+					.arg(entryName);
+			}
+			entriesOut.clear();
+			return false;
+		}
+
+		if (limits.maxSingleFileBytes > 0 && static_cast<qint64>(uncompSize) > limits.maxSingleFileBytes)
+		{
+			if (errorOut)
+			{
+				*errorOut = QStringLiteral("Archive entry '%1' exceeds the maximum allowed size.")
+					.arg(entryName);
+			}
+			entriesOut.clear();
+			return false;
+		}
+
+		if (limits.maxCompressionRatio > 0 && compSize > 0U && uncompSize > 1024U)
+		{
+			const qint64 ratio = static_cast<qint64>(uncompSize) / static_cast<qint64>(compSize);
+			if (ratio > limits.maxCompressionRatio)
+			{
+				if (errorOut)
+				{
+					*errorOut = QStringLiteral("Archive entry '%1' has an unsafe compression ratio.")
+						.arg(entryName);
+				}
+				entriesOut.clear();
+				return false;
+			}
+		}
+
+		totalUncompressed += static_cast<qint64>(uncompSize);
+		if (limits.maxTotalUncompressedBytes > 0 && totalUncompressed > limits.maxTotalUncompressedBytes)
+		{
+			if (errorOut)
+			{
+				*errorOut = QStringLiteral("Total uncompressed size of this archive exceeds the safety limit.");
+			}
+			entriesOut.clear();
+			return false;
+		}
+
+		ZipEntryInfo info;
+		info.archivePath = entryName;
+		info.uncompressedSize = uncompSize;
+		info.compressedSize = compSize;
+		info.method = method;
+		info.isSymlink = isSymlink;
+		info.isDirectory = entryName.endsWith(QLatin1Char('/'));
+		info.crc = crc;
+		info.localHeaderOffset = localOffset;
+		info.externalAttr = externalAttr;
+		entriesOut.push_back(std::move(info));
+
+		cursor += totalRecordSize;
+	}
+
+	return true;
 }
 
 bool ArchiveUtil::listZipEntriesFromBytes(
@@ -831,6 +1080,160 @@ bool ArchiveUtil::readZipEntryFromBytes(
 	return true;
 }
 
+bool ArchiveUtil::readZipEntryFromFile(
+	const QString& zipPath,
+	const ZipEntryInfo& info,
+	QByteArray& dataOut,
+	const ArchiveLimits& limits,
+	QString* errorOut)
+{
+	dataOut.clear();
+	if (info.isSymlink && limits.rejectSymlinks)
+	{
+		if (errorOut)
+		{
+			*errorOut = QStringLiteral("Refusing to extract symbolic link entry.");
+		}
+		return false;
+	}
+
+	QFile f(zipPath);
+	if (!f.open(QIODevice::ReadOnly))
+	{
+		if (errorOut)
+		{
+			*errorOut = QStringLiteral("Could not open file: %1").arg(zipPath);
+		}
+		return false;
+	}
+
+	const qint64 fileSize = f.size();
+	const qint64 localOffset = static_cast<qint64>(info.localHeaderOffset);
+	if (localOffset < 0 || localOffset + static_cast<qint64>(kZipLocalHeaderSize) > fileSize)
+	{
+		if (errorOut)
+		{
+			*errorOut = QStringLiteral("A file entry inside the archive is damaged.");
+		}
+		return false;
+	}
+
+	if (!f.seek(localOffset))
+	{
+		if (errorOut)
+		{
+			*errorOut = QStringLiteral("Could not seek to archive entry.");
+		}
+		return false;
+	}
+
+	const QByteArray localHeader = f.read(static_cast<qint64>(kZipLocalHeaderSize));
+	if (localHeader.size() != static_cast<qsizetype>(kZipLocalHeaderSize))
+	{
+		if (errorOut)
+		{
+			*errorOut = QStringLiteral("A file header inside the archive is truncated.");
+		}
+		return false;
+	}
+
+	const auto* headerPtr = reinterpret_cast<const unsigned char*>(localHeader.constData());
+	if (readLe32(headerPtr) != kZipLocalHeaderSig)
+	{
+		if (errorOut)
+		{
+			*errorOut = QStringLiteral("A file header inside the archive is invalid.");
+		}
+		return false;
+	}
+
+	const std::uint16_t localNameLen = readLe16(headerPtr + 26U);
+	const std::uint16_t localExtraLen = readLe16(headerPtr + 28U);
+	const std::uint64_t dataStart = static_cast<std::uint64_t>(localOffset)
+		+ kZipLocalHeaderSize + localNameLen + localExtraLen;
+	if (dataStart + static_cast<std::uint64_t>(info.compressedSize) > static_cast<std::uint64_t>(fileSize))
+	{
+		if (errorOut)
+		{
+			*errorOut = QStringLiteral("A file inside the archive appears to be truncated.");
+		}
+		return false;
+	}
+
+	if (!f.seek(static_cast<qint64>(dataStart)))
+	{
+		if (errorOut)
+		{
+			*errorOut = QStringLiteral("Could not seek to archive entry payload.");
+		}
+		return false;
+	}
+
+	const QByteArray compressed = f.read(static_cast<qint64>(info.compressedSize));
+	if (compressed.size() != static_cast<qsizetype>(info.compressedSize))
+	{
+		if (errorOut)
+		{
+			*errorOut = QStringLiteral("A file inside the archive appears to be truncated.");
+		}
+		return false;
+	}
+
+	if (info.method == kMethodStored)
+	{
+		if (static_cast<std::uint32_t>(compressed.size()) != info.uncompressedSize)
+		{
+			if (errorOut)
+			{
+				*errorOut = QStringLiteral("A stored file inside the archive has an unexpected size.");
+			}
+			return false;
+		}
+		if (limits.maxSingleFileBytes > 0 && static_cast<qint64>(compressed.size()) > limits.maxSingleFileBytes)
+		{
+			if (errorOut)
+			{
+				*errorOut = QStringLiteral("Archive entry exceeds the maximum allowed size.");
+			}
+			return false;
+		}
+		dataOut = compressed;
+	}
+	else if (info.method == kMethodDeflated)
+	{
+		if (!inflateRawBytesBounded(
+			compressed,
+			info.uncompressedSize,
+			limits.maxSingleFileBytes,
+			limits.maxCompressionRatio,
+			dataOut,
+			errorOut))
+		{
+			return false;
+		}
+	}
+	else
+	{
+		if (errorOut)
+		{
+			*errorOut = QStringLiteral("This archive uses an unsupported compression format.");
+		}
+		return false;
+	}
+
+	if (computeCrc32(dataOut) != info.crc)
+	{
+		dataOut.clear();
+		if (errorOut)
+		{
+			*errorOut = QStringLiteral("A file inside the archive failed its integrity check.");
+		}
+		return false;
+	}
+
+	return true;
+}
+
 bool ArchiveUtil::readZipEntry(
 	const QString& zipPath,
 	const QString& archivePath,
@@ -839,13 +1242,8 @@ bool ArchiveUtil::readZipEntry(
 	QString* errorOut)
 {
 	dataOut.clear();
-	QByteArray archiveBytes;
-	if (!readAllBytes(zipPath, archiveBytes, errorOut))
-	{
-		return false;
-	}
 	QVector<ZipEntryInfo> entries;
-	if (!listZipEntriesFromBytes(archiveBytes, entries, limits, errorOut))
+	if (!listZipEntries(zipPath, entries, limits, errorOut))
 	{
 		return false;
 	}
@@ -853,7 +1251,7 @@ bool ArchiveUtil::readZipEntry(
 	{
 		if (info.archivePath == archivePath)
 		{
-			return readZipEntryFromBytes(archiveBytes, info, dataOut, limits, errorOut);
+			return readZipEntryFromFile(zipPath, info, dataOut, limits, errorOut);
 		}
 	}
 	if (errorOut)

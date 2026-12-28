@@ -111,6 +111,15 @@ public:
 		const ArchiveLimits& limits = {},
 		QString* errorOut = nullptr);
 
+	//! Reads and CRC-verifies a single entry from a ZIP file on disk by seeking
+	//! directly to its local header without loading the entire archive into memory.
+	static bool readZipEntryFromFile(
+		const QString& zipPath,
+		const ZipEntryInfo& info,
+		QByteArray& dataOut,
+		const ArchiveLimits& limits = {},
+		QString* errorOut = nullptr);
+
 	//! Reads and CRC-verifies a single entry from an in-memory ZIP buffer.
 	static bool readZipEntryFromBytes(
 		const QByteArray& archiveBytes,

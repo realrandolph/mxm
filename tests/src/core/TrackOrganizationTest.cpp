@@ -331,6 +331,31 @@ private slots:
 		QVERIFY(tc.isTrackEffectivelyMuted(&t1));
 		QCOMPARE(t1.groupId(), gid);
 	}
+
+	void removeTrackGroupEmitsOnceAndClearsMemberTracks()
+	{
+		DummyContainer tc;
+		DummyTrack t1(&tc, QStringLiteral("Kick"));
+		DummyTrack t2(&tc, QStringLiteral("Snare"));
+		DummyTrack t3(&tc, QStringLiteral("Hat"));
+		DummyTrack outside(&tc, QStringLiteral("Bass"));
+
+		const QString gid = tc.createTrackGroup(QStringLiteral("Drums"));
+		t1.setGroupId(gid);
+		t2.setGroupId(gid);
+		t3.setGroupId(gid);
+
+		QSignalSpy orgSpy(&tc, &TrackContainer::organizationChanged);
+		QVERIFY(orgSpy.isValid());
+
+		QVERIFY(tc.removeTrackGroup(gid));
+		QCOMPARE(orgSpy.count(), 1);
+		QVERIFY(t1.groupId().isEmpty());
+		QVERIFY(t2.groupId().isEmpty());
+		QVERIFY(t3.groupId().isEmpty());
+		QVERIFY(outside.groupId().isEmpty());
+		QVERIFY(tc.findTrackGroup(gid) == nullptr);
+	}
 };
 
 QTEST_GUILESS_MAIN(TrackOrganizationTest)

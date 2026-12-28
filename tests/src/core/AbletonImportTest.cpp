@@ -1272,6 +1272,129 @@ private slots:
 		QCOMPARE(rep.adapterId, QStringLiteral("mock-daw"));
 		ProjectImportService::cleanupStaging(rep.stagingDir);
 	}
+
+	void relinkPreservesSelectedCandidateIdInMultiAlsZip()
+	{
+		QTemporaryDir tmp;
+		ProjectStoragePaths::ScopedDataRootOverride dataRoot(tmp.filePath(QStringLiteral("appdata")));
+
+		const QByteArray alsFirst = buildSyntheticAlsXml(false, false, QStringLiteral("Samples/kick.wav"));
+		const QByteArray alsSecond = buildSyntheticAlsXml(true, false, QStringLiteral("Samples/missing_target.wav"));
+		QByteArray gzFirst;
+		QByteArray gzSecond;
+		QVERIFY(ArchiveUtil::gzipCompress(alsFirst, gzFirst));
+		QVERIFY(ArchiveUtil::gzipCompress(alsSecond, gzSecond));
+
+		const QString zipPath = tmp.filePath(QStringLiteral("MultiSet.zip"));
+		std::vector<ZipWriteEntry> zipEntries = {
+			{ QStringLiteral("MultiSet/A_First.als"), gzFirst },
+			{ QStringLiteral("MultiSet/Z_Target.als"), gzSecond },
+		};
+		QVERIFY(ArchiveUtil::writeZipAtomically(zipPath, zipEntries));
+
+		ImportOptions opts;
+		opts.selectedCandidateId = QStringLiteral("MultiSet/Z_Target.als");
+		ImportReport rep = ProjectImportService::instance().prepareImport(
+			QString::fromLatin1(AbletonImportAdapter::kAdapterId), zipPath, opts);
+		QVERIFY2(rep.ok, qPrintable(rep.fatalErrorMessage));
+		QCOMPARE(rep.sourceDisplayName, QStringLiteral("Z_Target"));
+		QCOMPARE(rep.missingAssetCount(), 1);
+
+		const QString relinkWav = tmp.filePath(QStringLiteral("replacement.wav"));
+		QVERIFY(ArchiveUtil::writeBytesAtomically(relinkWav, makeMinimalWavBytes()));
+
+		QHash<QString, QString> relinkMap;
+		relinkMap.insert(QStringLiteral("Samples/missing_target.wav"), relinkWav);
+		ImportReport rebuilt = ProjectImportService::instance().relinkAndRebuild(rep, relinkMap);
+		QVERIFY2(rebuilt.ok, qPrintable(rebuilt.fatalErrorMessage));
+		QCOMPARE(rebuilt.sourceDisplayName, QStringLiteral("Z_Target"));
+		QCOMPARE(rebuilt.missingAssetCount(), 0);
+		ProjectImportService::cleanupStaging(rebuilt.stagingDir);
+	}
+
+	void deduplicatesMissingAssetsAndFixesDeviceParamMapping()
+	{
+		QTemporaryDir tmp;
+		ProjectStoragePaths::ScopedDataRootOverride dataRoot(tmp.filePath(QStringLiteral("appdata")));
+
+		QString xml;
+		xml += QStringLiteral("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+		xml += QStringLiteral("<Ableton MajorVersion=\"5\" Creator=\"Ableton Live 12.0\">\n");
+		xml += QStringLiteral("  <LiveSet>\n");
+		xml += QStringLiteral("    <Tracks>\n");
+		xml += QStringLiteral("      <AudioTrack Id=\"1\">\n");
+		xml += QStringLiteral("        <Name><EffectiveName Value=\"Shared Missing\"/></Name>\n");
+		xml += QStringLiteral("        <DeviceChain>\n");
+		xml += QStringLiteral("          <Mixer><Volume><Manual Value=\"1.0\"/></Volume><Speaker><Manual Value=\"true\"/></Speaker></Mixer>\n");
+		xml += QStringLiteral("          <MainSequencer><Sample><ArrangerAutomation><Events>\n");
+		xml += QStringLiteral("            <AudioClip Id=\"0\" Time=\"0\"><Name Value=\"C1\"/><CurrentStart Value=\"0\"/><CurrentEnd Value=\"4\"/><SampleRef><FileRef><RelativePath Value=\"Samples/ghost.wav\"/></FileRef></SampleRef></AudioClip>\n");
+		xml += QStringLiteral("            <AudioClip Id=\"1\" Time=\"4\"><Name Value=\"C2\"/><CurrentStart Value=\"4\"/><CurrentEnd Value=\"8\"/><SampleRef><FileRef><RelativePath Value=\"Samples/ghost.wav\"/></FileRef></SampleRef></AudioClip>\n");
+		xml += QStringLiteral("            <AudioClip Id=\"2\" Time=\"8\"><Name Value=\"C3\"/><CurrentStart Value=\"8\"/><CurrentEnd Value=\"12\"/><SampleRef><FileRef><RelativePath Value=\"Samples/ghost.wav\"/></FileRef></SampleRef></AudioClip>\n");
+		xml += QStringLiteral("          </Events></ArrangerAutomation></Sample></MainSequencer>\n");
+		xml += QStringLiteral("          <DeviceChain><Devices>\n");
+		xml += QStringLiteral("            <Overdrive><On><Manual Value=\"true\"/></On><Drive><Manual Value=\"50\"/></Drive><DryWet><Manual Value=\"0.8\"/></DryWet></Overdrive>\n");
+		xml += QStringLiteral("            <GlueCompressor><On><Manual Value=\"true\"/></On><Threshold><Manual Value=\"-18\"/></Threshold><Ratio><Manual Value=\"4\"/></Ratio><Makeup><Manual Value=\"4.5\"/></Makeup><Gain><Manual Value=\"99\"/></Gain><DryWet><Manual Value=\"1\"/></DryWet></GlueCompressor>\n");
+		xml += QStringLiteral("            <Delay><On><Manual Value=\"true\"/></On><DelayLine_TimeL><Manual Value=\"5\"/></DelayLine_TimeL><Feedback><Manual Value=\"0.2\"/></Feedback><DryWet><Manual Value=\"0.4\"/></DryWet></Delay>\n");
+		xml += QStringLiteral("          </Devices></DeviceChain>\n");
+		xml += QStringLiteral("        </DeviceChain>\n");
+		xml += QStringLiteral("      </AudioTrack>\n");
+		xml += QStringLiteral("    </Tracks>\n");
+		xml += QStringLiteral("    <MainTrack><DeviceChain><Mixer><Tempo><Manual Value=\"120\"/></Tempo><Volume><Manual Value=\"1\"/></Volume></Mixer></DeviceChain></MainTrack>\n");
+		xml += QStringLiteral("  </LiveSet>\n");
+		xml += QStringLiteral("</Ableton>\n");
+
+		const QString alsPath = tmp.filePath(QStringLiteral("dedup_and_params.als"));
+		QVERIFY(ArchiveUtil::writeBytesAtomically(alsPath, xml.toUtf8()));
+
+		ImportReport rep = ProjectImportService::instance().prepareImport(
+			QString::fromLatin1(AbletonImportAdapter::kAdapterId), alsPath);
+		QVERIFY2(rep.ok, qPrintable(rep.fatalErrorMessage));
+
+		// Three clips referencing the same missing WAV must emit only one requirement and one diagnostic.
+		QCOMPARE(rep.assets.size(), 1);
+		QCOMPARE(rep.missingAssetCount(), 1);
+
+		QDomDocument doc;
+		QVERIFY(static_cast<bool>(doc.setContent(rep.nativeProjectXml)));
+		const QDomElement stEl = doc.documentElement()
+			.firstChildElement(QStringLiteral("song"))
+			.firstChildElement(QStringLiteral("trackcontainer"))
+			.firstChildElement(QStringLiteral("track"))
+			.firstChildElement(QStringLiteral("sampletrack"));
+		const QDomNodeList fxNodes = stEl.firstChildElement(QStringLiteral("fxchain"))
+			.elementsByTagName(QStringLiteral("effect"));
+		QCOMPARE(fxNodes.size(), 3);
+
+		// Overdrive Drive=50 (%) maps linearly to 12 dB (not raw 50 clamped to 24).
+		const double drive1 = fxNodes.at(0).toElement()
+			.firstChildElement(QStringLiteral("SlewDistortionControls"))
+			.attribute(QStringLiteral("drive1")).toDouble();
+		QVERIFY(std::abs(drive1 - 12.0) < 0.05);
+
+		// GlueCompressor uses Makeup (4.5 dB), NOT Gain (99).
+		const double outGain = fxNodes.at(1).toElement()
+			.firstChildElement(QStringLiteral("CompressorControls"))
+			.attribute(QStringLiteral("outGain")).toDouble();
+		QVERIFY(std::abs(outGain - 4.5) < 0.05);
+
+		// DelayLine_TimeL=5 must remain 5 ms (NOT 5000 ms).
+		const QDomElement delEl = fxNodes.at(2).toElement();
+		if (delEl.attribute(QStringLiteral("name")) == QStringLiteral("ladspaeffect"))
+		{
+			const double delayMs = delEl.firstChildElement(QStringLiteral("ladspacontrols"))
+				.firstChildElement(QStringLiteral("port00"))
+				.attribute(QStringLiteral("data")).toDouble();
+			QVERIFY2(delayMs >= 4.9 && delayMs <= 5.1, qPrintable(QString::number(delayMs)));
+		}
+		else
+		{
+			const double delaySec = delEl.firstChildElement(QStringLiteral("Delay"))
+				.attribute(QStringLiteral("DelayTimeSamples")).toDouble();
+			QVERIFY2(delaySec < 0.1, qPrintable(QString::number(delaySec)));
+		}
+
+		ProjectImportService::cleanupStaging(rep.stagingDir);
+	}
 };
 
 QTEST_MAIN(AbletonImportTest)

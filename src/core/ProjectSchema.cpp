@@ -28,6 +28,7 @@
 #include <QDomElement>
 #include <QDomNamedNodeMap>
 #include <QDomNode>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -992,8 +993,28 @@ std::vector<SchemaElementSpec> buildElements()
 		opaquePlugin("carlarack", "Opaque Carla rack plugin state container."),
 		opaquePlugin("carlapatchbay", "Opaque Carla patchbay plugin state container."),
 		opaquePlugin("zynaddsubfx", "Opaque ZynAddSubFX synthesizer state container."),
-		opaquePlugin("workspacelayoutpreset", "Optional explicit project workspace layout preset."),
-		opaquePlugin("workspacelayoutcurrent", "Last saved working workspace layout state."),
+		{
+			QStringLiteral("workspacelayoutpreset"),
+			QStringLiteral("gui"),
+			QStringLiteral("Optional explicit project workspace layout preset."),
+			{},
+			{},
+			{},
+			true,
+			true,
+			false
+		},
+		{
+			QStringLiteral("workspacelayoutcurrent"),
+			QStringLiteral("gui"),
+			QStringLiteral("Last saved working workspace layout state."),
+			{},
+			{},
+			{},
+			true,
+			true,
+			false
+		},
 		// GUI companion elements
 		{
 			QStringLiteral("ControllerRackView"),
@@ -1343,10 +1364,17 @@ const std::vector<SchemaElementSpec>& ProjectSchema::elements()
 
 const SchemaElementSpec* ProjectSchema::findElement(const QString& name)
 {
-	const auto& elems = elements();
-	const auto it = std::find_if(elems.begin(), elems.end(),
-		[&name](const SchemaElementSpec& spec) { return spec.name == name; });
-	return it != elems.end() ? &(*it) : nullptr;
+	static const QHash<QString, const SchemaElementSpec*> s_index = []() {
+		QHash<QString, const SchemaElementSpec*> map;
+		const auto& elems = elements();
+		map.reserve(static_cast<qsizetype>(elems.size()));
+		for (const auto& spec : elems)
+		{
+			map.insert(spec.name, &spec);
+		}
+		return map;
+	}();
+	return s_index.value(name, nullptr);
 }
 
 const std::vector<SchemaAssetRefSpec>& ProjectSchema::assetReferences()

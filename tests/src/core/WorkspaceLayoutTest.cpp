@@ -485,6 +485,29 @@ private slots:
 			QVERIFY(notes->geometry.width() <= 460);
 			QCOMPARE(song->geometry.width(), ultrawide.width() - ctrl->geometry.width());
 		}
+
+		// Consistent wideRegion side-by-side split decision: when mainRegion.height() * 2.6 > width,
+		// reserving the mixer strip brings wideRegion.height() * 2.6 <= width so side-by-side must be
+		// used consistently for both feasibility/height reservation and final placement.
+		{
+			const QSize borderlineVp(1500, 620);
+			const auto res = WorkspaceTiler::computeLayout(borderlineVp, {
+				spec("songeditor", WorkspaceWindowRole::SongEditor, QSize(360, 240)),
+				spec("pianoroll", WorkspaceWindowRole::PianoRoll, QSize(360, 240)),
+				spec("mixer", WorkspaceWindowRole::Mixer, QSize(340, 180)),
+			});
+			QVERIFY(res.feasible);
+			QVERIFY(!hasAnyOverlap(res.placements));
+			const auto* song = res.findPlacement(QStringLiteral("songeditor"));
+			const auto* piano = res.findPlacement(QStringLiteral("pianoroll"));
+			const auto* mixer = res.findPlacement(QStringLiteral("mixer"));
+			QVERIFY(song != nullptr);
+			QVERIFY(piano != nullptr);
+			QVERIFY(mixer != nullptr);
+			QCOMPARE(song->geometry.y(), piano->geometry.y());
+			QCOMPARE(song->geometry.height(), piano->geometry.height());
+			QCOMPARE(song->geometry.width() + piano->geometry.width(), borderlineVp.width());
+		}
 	}
 
 	void testSnapResizeRect()

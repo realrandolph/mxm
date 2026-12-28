@@ -42,6 +42,18 @@ namespace
 constexpr const char* kImportStagingFolderName = "Import Staging";
 constexpr const char* kImportedAssetsFolderName = "Imported Assets";
 
+std::mutex& selectedCandidateMutex()
+{
+	static std::mutex s_mutex;
+	return s_mutex;
+}
+
+QHash<QString, QString>& selectedCandidateByStagingDir()
+{
+	static QHash<QString, QString> s_map;
+	return s_map;
+}
+
 bool copyDirectoryRecursive(const QString& srcDir, const QString& dstDir, QString* errorOut)
 {
 	QDir source(srcDir);
@@ -200,6 +212,10 @@ void ProjectImportService::cleanupStaging(const QString& stagingDir)
 	{
 		return;
 	}
+	{
+		std::lock_guard<std::mutex> lock(selectedCandidateMutex());
+		selectedCandidateByStagingDir().remove(stagingDir);
+	}
 	const QString root = stagingRootDir();
 	if (!ArchiveUtil::isPathWithinDirectory(stagingDir, root))
 	{
@@ -230,8 +246,22 @@ bool ProjectImportService::promoteStagedAssetsToManagedDir(
 	const QString sanitized = ProjectStoragePaths::sanitizeDirectoryName(
 		projectName.isEmpty() ? QStringLiteral("imported-project") : projectName, 64);
 	const QString shortId = QUuid::createUuid().toString(QUuid::WithoutBraces).left(8);
-	const QString targetDir = QDir(managedAssetsRootDir())
+	const QString managedRoot = managedAssetsRootDir();
+	const QString targetDir = QDir(managedRoot)
 		.filePath(QStringLiteral("%1-%2").arg(sanitized, shortId));
+
+	if (QDir().mkpath(managedRoot) && QDir().rename(stagingDir, targetDir))
+	{
+		{
+			std::lock_guard<std::mutex> lock(selectedCandidateMutex());
+			selectedCandidateByStagingDir().remove(stagingDir);
+		}
+		if (managedAssetsDirOut)
+		{
+			*managedAssetsDirOut = targetDir;
+		}
+		return true;
+	}
 
 	if (!copyDirectoryRecursive(stagingDir, targetDir, errorOut))
 	{
@@ -311,6 +341,12 @@ ImportReport ProjectImportService::prepareImport(
 		return report;
 	}
 
+	if (!options.selectedCandidateId.isEmpty())
+	{
+		std::lock_guard<std::mutex> lock(selectedCandidateMutex());
+		selectedCandidateByStagingDir().insert(stagingDir, options.selectedCandidateId);
+	}
+
 	return report;
 }
 
@@ -321,6 +357,11 @@ ImportReport ProjectImportService::relinkAndRebuild(
 {
 	ImportOptions opts;
 	opts.relinkedAssets = relinkedAssets;
+	if (!priorReport.stagingDir.isEmpty())
+	{
+		std::lock_guard<std::mutex> lock(selectedCandidateMutex());
+		opts.selectedCandidateId = selectedCandidateByStagingDir().value(priorReport.stagingDir);
+	}
 
 	ImportReport next = prepareImport(priorReport.adapterId, priorReport.sourcePath, opts, callbacks);
 	if (!priorReport.stagingDir.isEmpty() && priorReport.stagingDir != next.stagingDir)

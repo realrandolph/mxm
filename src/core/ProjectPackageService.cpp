@@ -243,7 +243,7 @@ PackageExportResult ProjectPackageService::exportPackage(
 		if (historyDir.exists())
 		{
 			QDirIterator it(historyDir.path(),
-				QDir::Files | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot,
+				QDir::Files | QDir::Hidden | QDir::NoDotAndDotDot,
 				QDirIterator::Subdirectories);
 			while (it.hasNext())
 			{
@@ -332,7 +332,7 @@ PackageInspectResult ProjectPackageService::inspectPackage(const QString& packag
 	}
 
 	QByteArray manifestBytes;
-	if (!ArchiveUtil::readZipEntry(packagePath, manifestRec->archivePath, manifestBytes, ArchiveLimits{}, &err))
+	if (!ArchiveUtil::readZipEntryFromFile(packagePath, *manifestRec, manifestBytes, ArchiveLimits{}, &err))
 	{
 		result.userErrorMessage = err;
 		return result;
@@ -419,19 +419,32 @@ PackageImportResult ProjectPackageService::importPackage(
 		return result;
 	}
 
+	if (!manifestBytesPtr)
+	{
+		result.userErrorMessage = QStringLiteral("This package is missing its package manifest.");
+		return result;
+	}
+
 	QString projectName = QStringLiteral("project");
-	if (manifestBytesPtr)
 	{
 		const QJsonDocument doc = QJsonDocument::fromJson(*manifestBytesPtr);
-		if (doc.isObject())
+		if (!doc.isObject())
 		{
-			const QString rawName = doc.object().value(QStringLiteral("projectName")).toString();
-			if (!rawName.isEmpty())
-			{
-				projectName = sanitizeProjectBaseName(rawName);
-			}
-			result.assetCount = doc.object().value(QStringLiteral("assetCount")).toInt(0);
+			result.userErrorMessage = QStringLiteral("The package manifest could not be read.");
+			return result;
 		}
+		const QJsonObject manifestObj = doc.object();
+		if (manifestObj.value(QStringLiteral("format")).toString() != QLatin1String(kPackageFormatTag))
+		{
+			result.userErrorMessage = QStringLiteral("This file is not a recognized MXM project package.");
+			return result;
+		}
+		const QString rawName = manifestObj.value(QStringLiteral("projectName")).toString();
+		if (!rawName.isEmpty())
+		{
+			projectName = sanitizeProjectBaseName(rawName);
+		}
+		result.assetCount = manifestObj.value(QStringLiteral("assetCount")).toInt(0);
 	}
 
 	const QString absDestDir = QDir::cleanPath(QFileInfo(destinationDir.trimmed()).absoluteFilePath());
@@ -463,13 +476,17 @@ PackageImportResult ProjectPackageService::importPackage(
 		return result;
 	}
 
+	const bool projectExisted = QFileInfo::exists(extractedProjectPath);
 	if (!ArchiveUtil::writeBytesAtomically(extractedProjectPath, *projectBytesPtr, &err))
 	{
 		rollback();
 		result.userErrorMessage = err;
 		return result;
 	}
-	createdFiles.append(extractedProjectPath);
+	if (!projectExisted)
+	{
+		createdFiles.append(extractedProjectPath);
+	}
 
 	for (const auto& [entryName, dataPtr] : resourceEntries)
 	{
@@ -487,13 +504,17 @@ PackageImportResult ProjectPackageService::importPackage(
 			result.userErrorMessage = QStringLiteral("This package contains a resource path outside the destination folder.");
 			return result;
 		}
+		const bool outExisted = QFileInfo::exists(outPath);
 		if (!ArchiveUtil::writeBytesAtomically(outPath, *dataPtr, &err))
 		{
 			rollback();
 			result.userErrorMessage = err;
 			return result;
 		}
-		createdFiles.append(outPath);
+		if (!outExisted)
+		{
+			createdFiles.append(outPath);
+		}
 	}
 
 	if (assetManifestBytesPtr)
@@ -542,13 +563,17 @@ PackageImportResult ProjectPackageService::importPackage(
 				result.userErrorMessage = QStringLiteral("This package contains a history path outside the destination folder.");
 				return result;
 			}
+			const bool outExisted = QFileInfo::exists(outPath);
 			if (!ArchiveUtil::writeBytesAtomically(outPath, *dataPtr, &err))
 			{
 				rollback();
 				result.userErrorMessage = err;
 				return result;
 			}
-			createdFiles.append(outPath);
+			if (!outExisted)
+			{
+				createdFiles.append(outPath);
+			}
 			historyRestored = true;
 		}
 	}

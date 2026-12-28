@@ -576,6 +576,55 @@ QString sanitizeUserMessage(const QString& candidate, const QString& fallback)
 	return candidate;
 }
 
+void saveVariationOriginCommitOnRepo(
+	git_repository* repo,
+	const QString& branchName,
+	const QString& originCommitId,
+	QString* diagnosticOut)
+{
+	const QString trimmed = originCommitId.trimmed();
+	if (!repo || branchName.trimmed().isEmpty() || trimmed.isEmpty())
+	{
+		return;
+	}
+	QString diag;
+	GitConfigPtr cfg = openLocalConfig(repo, &diag);
+	if (!cfg)
+	{
+		if (diagnosticOut)
+		{
+			*diagnosticOut = diag;
+		}
+		return;
+	}
+	const QByteArray keyUtf8 = QStringLiteral("mxm.variation.%1.origin")
+		.arg(sanitizeConfigKeySegment(branchName)).toUtf8();
+	const QByteArray valUtf8 = trimmed.toUtf8();
+	if (git_config_set_string(cfg.get(), keyUtf8.constData(), valUtf8.constData()) != 0)
+	{
+		if (diagnosticOut)
+		{
+			*diagnosticOut = lastGitErrorMessage();
+		}
+	}
+}
+
+QString readVariationOriginCommitFromConfig(git_config* cfg, const QString& branchName)
+{
+	if (!cfg || branchName.trimmed().isEmpty())
+	{
+		return {};
+	}
+	const QByteArray keyUtf8 = QStringLiteral("mxm.variation.%1.origin")
+		.arg(sanitizeConfigKeySegment(branchName)).toUtf8();
+	GitBufGuard buf;
+	if (git_config_get_string_buf(&buf.buf, cfg, keyUtf8.constData()) == 0 && buf.buf.ptr)
+	{
+		return QString::fromUtf8(buf.buf.ptr, static_cast<qsizetype>(buf.buf.size)).trimmed();
+	}
+	return {};
+}
+
 } // namespace
 
 QString ProjectHistoryService::repositoryPathForProject(const QString& projectFilePath)
@@ -1040,18 +1089,10 @@ void ProjectHistoryService::saveVariationOriginCommit(const QString& branchName,
 		m_lastDeveloperDiagnostic = diag;
 		return;
 	}
-	GitConfigPtr cfg = openLocalConfig(repo.get(), &diag);
-	if (!cfg)
+	saveVariationOriginCommitOnRepo(repo.get(), branchName, trimmed, &diag);
+	if (!diag.isEmpty())
 	{
 		m_lastDeveloperDiagnostic = diag;
-		return;
-	}
-	const QByteArray keyUtf8 = QStringLiteral("mxm.variation.%1.origin")
-		.arg(sanitizeConfigKeySegment(branchName)).toUtf8();
-	const QByteArray valUtf8 = trimmed.toUtf8();
-	if (git_config_set_string(cfg.get(), keyUtf8.constData(), valUtf8.constData()) != 0)
-	{
-		m_lastDeveloperDiagnostic = lastGitErrorMessage();
 	}
 }
 
@@ -1067,18 +1108,7 @@ QString ProjectHistoryService::readVariationOriginCommit(const QString& branchNa
 		return {};
 	}
 	GitConfigPtr cfg = openLocalConfig(repo.get());
-	if (!cfg)
-	{
-		return {};
-	}
-	const QByteArray keyUtf8 = QStringLiteral("mxm.variation.%1.origin")
-		.arg(sanitizeConfigKeySegment(branchName)).toUtf8();
-	GitBufGuard buf;
-	if (git_config_get_string_buf(&buf.buf, cfg.get(), keyUtf8.constData()) == 0 && buf.buf.ptr)
-	{
-		return QString::fromUtf8(buf.buf.ptr, static_cast<qsizetype>(buf.buf.size)).trimmed();
-	}
-	return {};
+	return readVariationOriginCommitFromConfig(cfg.get(), branchName);
 }
 
 QString ProjectHistoryService::resolveBranchForVariationName(const QString& variationName) const
@@ -2311,8 +2341,8 @@ std::vector<ProjectVersionEntry> ProjectHistoryService::listVersionsForRemixView
 
 	const QString headId = readHeadId();
 	const QString displayVarName = variationDisplayNameForBranch(targetBranch);
-	const QString originCommitId = readVariationOriginCommit(targetBranch);
 	GitConfigPtr localCfg = openLocalConfig(repo.get());
+	const QString originCommitId = readVariationOriginCommitFromConfig(localCfg.get(), targetBranch);
 
 	// Walk first-parent history from newest to oldest so ordering is strictly
 	// chronological along this remix even when multiple saves share a timestamp.
@@ -2694,7 +2724,12 @@ HistoryOperationResult ProjectHistoryService::createVariation(const QString& var
 	saveVariationDisplayName(newBranch, trimmed);
 	if (const git_oid* headOid = git_commit_id(headCommit.get()))
 	{
-		saveVariationOriginCommit(newBranch, oidToHex(*headOid));
+		QString originDiag;
+		saveVariationOriginCommitOnRepo(repo.get(), newBranch, oidToHex(*headOid), &originDiag);
+		if (!originDiag.isEmpty())
+		{
+			m_lastDeveloperDiagnostic = originDiag;
+		}
 	}
 
 	const QString resolvedProjectDir = projectDir.isEmpty()
@@ -2894,7 +2929,12 @@ HistoryOperationResult ProjectHistoryService::createRemixFromVersion(const QStri
 	saveVariationDisplayName(newBranch, trimmed);
 	if (const git_oid* baseOid = git_commit_id(baseCommit.get()))
 	{
-		saveVariationOriginCommit(newBranch, oidToHex(*baseOid));
+		QString originDiag;
+		saveVariationOriginCommitOnRepo(repo.get(), newBranch, oidToHex(*baseOid), &originDiag);
+		if (!originDiag.isEmpty())
+		{
+			m_lastDeveloperDiagnostic = originDiag;
+		}
 	}
 
 	const QString resolvedProjectDir = projectDir.isEmpty()

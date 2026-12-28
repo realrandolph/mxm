@@ -26,6 +26,7 @@
 
 #include <QHash>
 #include <QDomElement>
+#include <QReadLocker>
 #include <QWriteLocker>
 
 #include <algorithm>
@@ -523,13 +524,12 @@ bool TrackContainer::removeTrackGroup(const QString& groupId)
 				child.parentGroupId = removed.parentGroupId;
 			}
 		}
+		QReadLocker tracksLock(&m_tracksMutex);
 		for (Track* track : m_tracks)
 		{
-			if (track && track->groupId() == groupId)
+			if (track && track->m_groupId == groupId)
 			{
-				track->saveJournallingState(false);
-				track->setGroupId(removed.parentGroupId);
-				track->restoreJournallingState();
+				track->m_groupId = removed.parentGroupId;
 			}
 		}
 	});
@@ -557,13 +557,15 @@ bool TrackContainer::setTrackGroupParent(const QString& groupId, const QString& 
 
 bool TrackContainer::setTrackGroupCollapsed(const QString& groupId, bool collapsed)
 {
-	const auto guard = AudioEngine::modelChangesGuard();
-	TrackGroup* group = findOrganizationEntry(m_trackGroups, groupId);
-	if (!group) { return false; }
-	if (group->collapsed == collapsed) { return true; }
-	group->collapsed = collapsed;
+	{
+		const auto guard = AudioEngine::modelChangesGuard();
+		TrackGroup* group = findOrganizationEntry(m_trackGroups, groupId);
+		if (!group) { return false; }
+		if (group->collapsed == collapsed) { return true; }
+		group->collapsed = collapsed;
+	}
 	// Collapsing/expanding is strictly a UI state toggle: never record an undo
-	// journal entry or mark the project dirty.
+	// journal entry or mark the project dirty. Emit outside the audio guard.
 	emit organizationChanged();
 	return true;
 }

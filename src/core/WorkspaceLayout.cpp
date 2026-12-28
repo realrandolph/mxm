@@ -1075,12 +1075,21 @@ WorkspaceTiler::TileResult WorkspaceTiler::computeLayout(const QSize& viewportSi
 		}
 		else if (wides.size() == 2)
 		{
+			constexpr double kUltrawideSplitRatio = 2.6;
 			const int sumMinW = wides[0].effectiveMin.width() + wides[1].effectiveMin.width();
+			const int sideBySideMinH = std::max(wides[0].effectiveMin.height(), wides[1].effectiveMin.height());
+			const int stackedMinH = wides[0].effectiveMin.height() + wides[1].effectiveMin.height();
+			int minMixerHForCheck = 0;
+			for (const auto& m : mixers) { minMixerHForCheck = std::max(minMixerHForCheck, m.effectiveMin.height()); }
+			const int preferredMixerH = std::max(minMixerHForCheck, std::clamp(static_cast<int>(vpH * 0.30), 240, 320));
+			const int cappedMixerH = std::min(preferredMixerH, static_cast<int>(std::floor(vpH * 0.27)));
+			const int targetMixerH = std::max(minMixerHForCheck, cappedMixerH);
+			const int estWideH = (sideBySideMinH + minMixerHForCheck > mainRegion.height())
+				? static_cast<int>(std::round(mainRegion.height() * 0.72))
+				: (mainRegion.height() - std::min(targetMixerH, mainRegion.height() - sideBySideMinH));
 			const bool canSideBySide = (mainRegion.width() >= sumMinW)
-				&& (mainRegion.width() >= static_cast<int>(std::ceil(mainRegion.height() * 2.6)));
-			minWideH = canSideBySide
-				? std::max(wides[0].effectiveMin.height(), wides[1].effectiveMin.height())
-				: (wides[0].effectiveMin.height() + wides[1].effectiveMin.height());
+				&& (mainRegion.width() >= static_cast<int>(std::ceil(estWideH * kUltrawideSplitRatio)));
+			minWideH = canSideBySide ? sideBySideMinH : stackedMinH;
 		}
 		else
 		{
@@ -1137,8 +1146,10 @@ WorkspaceTiler::TileResult WorkspaceTiler::computeLayout(const QSize& viewportSi
 		{
 			// Stack vertically by default so both preserve full timeline width; only split
 			// side-by-side when the available region is ultrawide (>= 2.6:1) and meets min widths.
+			constexpr double kUltrawideSplitRatio = 2.6;
 			const int sumMinW = wides[0].effectiveMin.width() + wides[1].effectiveMin.width();
-			if (wideRegion.width() >= sumMinW && wideRegion.width() >= wideRegion.height() * 2.6)
+			if (wideRegion.width() >= sumMinW
+				&& wideRegion.width() >= static_cast<int>(std::ceil(wideRegion.height() * kUltrawideSplitRatio)))
 			{
 				if (!stackHorizontally(wideRegion, wides, result.placements)) { feasible = false; }
 			}

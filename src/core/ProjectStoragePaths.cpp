@@ -214,7 +214,9 @@ bool readIdentityFile(const QString& identityPath, QString* keyOut, RegistryEntr
 	return true;
 }
 
-QMap<QString, RegistryEntry> loadRegistryAndRecoverLocked(const QString& historyRoot)
+QMap<QString, RegistryEntry> loadRegistryAndRecoverLocked(
+	const QString& historyRoot,
+	const QStringList& requestedKeys = {})
 {
 	QMap<QString, RegistryEntry> map;
 	const QString regPath = QDir(historyRoot).filePath(QString::fromLatin1(kRegistryFileName));
@@ -240,6 +242,23 @@ QMap<QString, RegistryEntry> loadRegistryAndRecoverLocked(const QString& history
 			entry.updatedAtMs = e.value(QStringLiteral("updatedAtMs")).toVariant().toLongLong();
 			map.insert(it.key(), std::move(entry));
 		}
+	}
+
+	bool needsRecovery = !regOk || requestedKeys.isEmpty();
+	if (!needsRecovery)
+	{
+		for (const QString& reqKey : requestedKeys)
+		{
+			if (!map.contains(reqKey))
+			{
+				needsRecovery = true;
+				break;
+			}
+		}
+	}
+	if (!needsRecovery)
+	{
+		return map;
 	}
 
 	// Scan existing project-identity.json files to tolerate missing, stale, or corrupt registry.json.
@@ -667,7 +686,7 @@ ProjectStorageLocation ProjectStoragePaths::resolveForProject(
 		return {};
 	}
 
-	QMap<QString, RegistryEntry> entries = loadRegistryAndRecoverLocked(historyRoot);
+	QMap<QString, RegistryEntry> entries = loadRegistryAndRecoverLocked(historyRoot, { key });
 	RegistryEntry entry;
 	bool isNew = false;
 
@@ -748,7 +767,7 @@ ProjectStorageLocation ProjectStoragePaths::resolveReadOnlyLookup(
 	const QString historyRoot = projectHistoryRoot(dataRootOverride);
 
 	std::lock_guard<std::mutex> lock(g_registryMutex);
-	const QMap<QString, RegistryEntry> entries = loadRegistryAndRecoverLocked(historyRoot);
+	const QMap<QString, RegistryEntry> entries = loadRegistryAndRecoverLocked(historyRoot, { key });
 	if (entries.contains(key))
 	{
 		return buildLocation(historyRoot, entries.value(key).directoryName, key);
@@ -831,7 +850,7 @@ ProjectStorageLocation ProjectStoragePaths::rebindProjectPath(
 		return {};
 	}
 
-	QMap<QString, RegistryEntry> entries = loadRegistryAndRecoverLocked(historyRoot);
+	QMap<QString, RegistryEntry> entries = loadRegistryAndRecoverLocked(historyRoot, { oldKey, newKey });
 	if (!entries.contains(oldKey) || entries.contains(newKey))
 	{
 		// Fall through to standard resolution if old entry does not exist
