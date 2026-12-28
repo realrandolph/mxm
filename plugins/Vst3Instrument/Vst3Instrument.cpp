@@ -24,6 +24,13 @@
 
 #include "Vst3Instrument.h"
 
+#include <cstring>
+
+#include <QByteArray>
+#include <QDebug>
+#include <QFile>
+#include <QtEndian>
+
 #include "AudioEngine.h"
 #include "Engine.h"
 #include "InstrumentPlayHandle.h"
@@ -37,6 +44,106 @@
 
 namespace mxm
 {
+
+namespace
+{
+
+bool readVstPresetCompChunk(const QString& filePath, QByteArray& outComp)
+{
+	constexpr qint64 kHeaderSize = 48;
+	constexpr qint64 kChunkEntrySize = 20;
+	constexpr qint32 kMaxChunkEntries = 256;
+	constexpr qint64 kMaxCompChunkSize = 64 * 1024 * 1024;
+
+	QFile file(filePath);
+	if (!file.open(QIODevice::ReadOnly))
+	{
+		return false;
+	}
+
+	const qint64 fileSize = file.size();
+	if (fileSize < kHeaderSize)
+	{
+		return false;
+	}
+
+	const QByteArray header = file.read(kHeaderSize);
+	if (header.size() != kHeaderSize || std::memcmp(header.constData(), "VST3", 4) != 0)
+	{
+		return false;
+	}
+
+	const qint32 version = qFromLittleEndian<qint32>(
+		reinterpret_cast<const uchar*>(header.constData() + 4));
+	const qint64 chunkListOffset = qFromLittleEndian<qint64>(
+		reinterpret_cast<const uchar*>(header.constData() + 40));
+
+	if (version < 0 || chunkListOffset < kHeaderSize || chunkListOffset > fileSize - 8)
+	{
+		return false;
+	}
+
+	if (!file.seek(chunkListOffset))
+	{
+		return false;
+	}
+
+	const QByteArray listHeader = file.read(8);
+	if (listHeader.size() != 8 || std::memcmp(listHeader.constData(), "List", 4) != 0)
+	{
+		return false;
+	}
+
+	const qint32 entryCount = qFromLittleEndian<qint32>(
+		reinterpret_cast<const uchar*>(listHeader.constData() + 4));
+	if (entryCount <= 0 || entryCount > kMaxChunkEntries)
+	{
+		return false;
+	}
+
+	const qint64 tableBytes = static_cast<qint64>(entryCount) * kChunkEntrySize;
+	if (chunkListOffset + 8 > fileSize - tableBytes)
+	{
+		return false;
+	}
+
+	const QByteArray entries = file.read(tableBytes);
+	if (entries.size() != tableBytes)
+	{
+		return false;
+	}
+
+	for (qint32 i = 0; i < entryCount; ++i)
+	{
+		const char* entry = entries.constData() + static_cast<qsizetype>(i) * kChunkEntrySize;
+		if (std::memcmp(entry, "Comp", 4) != 0)
+		{
+			continue;
+		}
+
+		const qint64 offset = qFromLittleEndian<qint64>(
+			reinterpret_cast<const uchar*>(entry + 4));
+		const qint64 size = qFromLittleEndian<qint64>(
+			reinterpret_cast<const uchar*>(entry + 12));
+
+		if (offset < kHeaderSize || size <= 0 || size > kMaxCompChunkSize || offset > fileSize - size)
+		{
+			return false;
+		}
+
+		if (!file.seek(offset))
+		{
+			return false;
+		}
+
+		outComp = file.read(size);
+		return outComp.size() == size;
+	}
+
+	return false;
+}
+
+} // namespace
 
 extern "C"
 {
@@ -121,6 +228,35 @@ void Vst3Instrument::loadSettings(const QDomElement& that)
 		m_bridge->loadSettings(that);
 	}
 	loadPluginBusRoutes(that);
+}
+
+void Vst3Instrument::loadFile(const QString& _file)
+{
+	if (!_file.endsWith(QLatin1String(".vstpreset"), Qt::CaseInsensitive))
+	{
+		return;
+	}
+
+	if (!m_bridge || !m_bridge->plugin())
+	{
+		qWarning() << "Vst3Instrument::loadFile: plugin bridge not ready for" << _file;
+		return;
+	}
+
+	QByteArray compBytes;
+	if (!readVstPresetCompChunk(_file, compBytes))
+	{
+		qWarning() << "Vst3Instrument::loadFile: invalid or missing Comp chunk in" << _file;
+		return;
+	}
+
+	if (!m_bridge->plugin()->loadState(compBytes))
+	{
+		qWarning() << "Vst3Instrument::loadFile: plugin rejected preset state from" << _file;
+		return;
+	}
+
+	m_bridge->syncGuiThread();
 }
 
 auto Vst3Instrument::pluginBridge() -> MxmPluginBridge*

@@ -107,6 +107,7 @@ protected:
 private slots:
 	void onFilterChanged( const QString & filter );
 	void addPluginFolder();
+	void managePresetFolders();
 	void rescanPlugins();
 	void openDiagnostics();
 	void refreshCatalogView();
@@ -161,10 +162,21 @@ class PresetItemWidget : public QWidget
 {
 	Q_OBJECT
 public:
+	enum class Kind
+	{
+		Xpf,
+		Xiz,
+		Vst3Preset,
+		FxpPatch,
+		GenericVendorPreset
+	};
+
 	PresetItemWidget(const QString& name, const QString& filePath,
+		Kind kind, const Plugin::Descriptor::SubPluginFeatures::Key& pluginKey,
 		PluginBrowser* browser, QWidget* parent);
 	QString name() const { return m_name; }
 	QString filePath() const { return m_filePath; }
+	Kind kind() const { return m_kind; }
 	void openInNewInstrumentTrack();
 
 protected:
@@ -180,6 +192,8 @@ protected:
 private:
 	QString m_name;
 	QString m_filePath;
+	Kind m_kind = Kind::Xpf;
+	Plugin::Descriptor::SubPluginFeatures::Key m_pluginKey;
 	QPixmap m_icon;
 	PluginBrowser* m_browser = nullptr;
 	QPoint m_pressPos;

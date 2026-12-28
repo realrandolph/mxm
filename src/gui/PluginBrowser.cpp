@@ -25,9 +25,11 @@
 #include "PluginBrowser.h"
 
 #include <algorithm>
+#include <cstring>
 
 #include <QApplication>
 #include <QComboBox>
+#include <QCursor>
 #include <QDialog>
 #include <QDir>
 #include <QDirIterator>
@@ -51,6 +53,7 @@
 #include <QStyleOption>
 #include <QTableWidget>
 #include <QTreeWidget>
+#include <QtEndian>
 #include <QVBoxLayout>
 #include <QXmlStreamReader>
 
@@ -59,6 +62,7 @@
 #include "ConfigManager.h"
 #include "DataFile.h"
 #include "Engine.h"
+#include "Instrument.h"
 #include "InstrumentTrack.h"
 #include "MultiFolderDialog.h"
 #include "PluginCatalog.h"
@@ -80,6 +84,7 @@ namespace
 
 struct PresetEntry
 {
+	PresetItemWidget::Kind kind = PresetItemWidget::Kind::Xpf;
 	QString name;
 	QString filePath;
 	QString instrumentName;
@@ -87,13 +92,156 @@ struct PresetEntry
 	QString subKeyUri;
 	QString subKeyModule;
 	QString subKeyFile;
+	QString targetDisplayName;
 	QMap<QString, QString> keyAttrs;
+};
+
+struct PresetIndex
+{
+	QHash<QString, QVector<PresetEntry>> byInstrument;
+	QHash<QString, QVector<PresetEntry>> byVst3Cid;
+	QHash<QString, QVector<PresetEntry>> byDisplayNameSubstring;
+	QVector<PresetEntry> genericFxp;
 };
 
 QString normalizeFileStemOrPath(const QString& path)
 {
 	if (path.isEmpty()) { return {}; }
 	return QFileInfo(path.trimmed()).fileName().toLower();
+}
+
+QString formatPresetDisplayName(const QString& rootDir, const QString& filePath)
+{
+	const QFileInfo fi(filePath);
+	const QString base = fi.completeBaseName();
+	const QString relDir = QDir(rootDir).relativeFilePath(fi.absolutePath());
+	if (relDir.isEmpty() || relDir == QLatin1String(".") || relDir.startsWith(QLatin1String("..")))
+	{
+		return base;
+	}
+	const QString parentName = fi.dir().dirName();
+	if (parentName.isEmpty() || parentName == QLatin1String("."))
+	{
+		return base;
+	}
+	return QStringLiteral("%1 / %2").arg(parentName, base);
+}
+
+//! Fast, zero-dependency 48-byte header parser for Steinberg `.vstpreset` files.
+//! Extracts the lowercase 32-character ASCII class ID (cid) without reading chunk data.
+QString readVst3PresetCid(const QString& filePath)
+{
+	constexpr qint64 kHeaderSize = 48;
+
+	QFile file(filePath);
+	if (!file.open(QIODevice::ReadOnly)) { return {}; }
+	if (file.size() < kHeaderSize) { return {}; }
+
+	const QByteArray header = file.read(kHeaderSize);
+	if (header.size() != kHeaderSize || std::memcmp(header.constData(), "VST3", 4) != 0)
+	{
+		return {};
+	}
+
+	const qint32 version = qFromLittleEndian<qint32>(
+		reinterpret_cast<const uchar*>(header.constData() + 4));
+	const qint64 chunkListOffset = qFromLittleEndian<qint64>(
+		reinterpret_cast<const uchar*>(header.constData() + 40));
+	if (version < 0 || chunkListOffset < kHeaderSize)
+	{
+		return {};
+	}
+
+	const QString cid = QString::fromLatin1(header.constData() + 8, 32).trimmed().toLower();
+	return cid.size() == 32 ? cid : QString();
+}
+
+QStringList configuredPresetDirs()
+{
+	QStringList dirs;
+	dirs.append(ConfigManager::inst()->userPresetsDir());
+	dirs.append(ConfigManager::inst()->factoryPresetsDir());
+	dirs.append(WorkstationPaths::instance().resolvedPaths(LibraryCategory::Presets, true));
+	return dirs;
+}
+
+QStringList vst3PresetDirs()
+{
+	QStringList dirs = configuredPresetDirs();
+#if defined(Q_OS_MACOS)
+	dirs.append(QDir::homePath() + QStringLiteral("/Library/Audio/Presets"));
+	dirs.append(QStringLiteral("/Library/Audio/Presets"));
+#elif defined(Q_OS_WIN)
+	const QString appData = qEnvironmentVariable("APPDATA");
+	const QString programData = qEnvironmentVariable("PROGRAMDATA");
+	if (!appData.isEmpty())
+	{
+		dirs.append(appData + QStringLiteral("/VST3 Presets"));
+	}
+	if (!programData.isEmpty())
+	{
+		dirs.append(programData + QStringLiteral("/VST3 Presets"));
+	}
+#else
+	dirs.append(QDir::homePath() + QStringLiteral("/.vst3/presets"));
+	dirs.append(QStringLiteral("/usr/share/vst3/presets"));
+	dirs.append(QStringLiteral("/usr/local/share/vst3/presets"));
+#endif
+	return dirs;
+}
+
+QStringList surgeXtPresetDirs()
+{
+	QStringList dirs;
+#if defined(Q_OS_MACOS)
+	dirs.append(QStringLiteral("/Library/Application Support/Surge XT/patches_factory"));
+	dirs.append(QDir::homePath() + QStringLiteral("/Library/Application Support/Surge XT/patches_user"));
+	dirs.append(QDir::homePath() + QStringLiteral("/Documents/Surge XT/Patches"));
+#elif defined(Q_OS_WIN)
+	const QString programData = qEnvironmentVariable("PROGRAMDATA");
+	if (!programData.isEmpty())
+	{
+		dirs.append(programData + QStringLiteral("/Surge XT/patches_factory"));
+		dirs.append(programData + QStringLiteral("/Surge XT/patches_3rdparty"));
+	}
+	dirs.append(QDir::homePath() + QStringLiteral("/Documents/Surge XT/Patches"));
+#else
+	dirs.append(QStringLiteral("/usr/share/surge-xt/patches_factory"));
+	dirs.append(QStringLiteral("/usr/share/surge-xt/patches_3rdparty"));
+	dirs.append(QStringLiteral("/usr/local/share/surge-xt/patches_factory"));
+	dirs.append(QDir::homePath() + QStringLiteral("/.local/share/Surge XT/patches_user"));
+	dirs.append(QDir::homePath() + QStringLiteral("/Documents/Surge XT/Patches"));
+#endif
+	return dirs;
+}
+
+QStringList uhePresetDirs()
+{
+	QStringList dirs;
+#if defined(Q_OS_MACOS)
+	dirs.append(QDir::homePath() + QStringLiteral("/Library/Audio/Presets/u-he"));
+	dirs.append(QStringLiteral("/Library/Audio/Presets/u-he"));
+#elif defined(Q_OS_WIN)
+	dirs.append(QDir::homePath() + QStringLiteral("/Documents/u-he"));
+	const QString programData = qEnvironmentVariable("PROGRAMDATA");
+	if (!programData.isEmpty())
+	{
+		dirs.append(programData + QStringLiteral("/u-he"));
+	}
+#else
+	dirs.append(QDir::homePath() + QStringLiteral("/.u-he"));
+	dirs.append(QStringLiteral("/usr/share/u-he"));
+#endif
+	return dirs;
+}
+
+void sortPresetList(QVector<PresetEntry>& list)
+{
+	std::sort(list.begin(), list.end(), [](const PresetEntry& a, const PresetEntry& b)
+	{
+		const int cmp = QString::compare(a.name, b.name, Qt::CaseInsensitive);
+		return cmp != 0 ? cmp < 0 : QString::compare(a.filePath, b.filePath, Qt::CaseInsensitive) < 0;
+	});
 }
 
 //! Fast XML scan that extracts the owning instrument name and any sub-plugin
@@ -258,52 +406,199 @@ bool presetMatchesSubPluginKey(const PresetEntry& preset,
 	return true;
 }
 
-QHash<QString, QVector<PresetEntry>> scanPresetsByInstrument()
+PresetIndex scanAllPresets()
 {
-	QHash<QString, QVector<PresetEntry>> byInstrument;
+	PresetIndex index;
 
-	QStringList candidateDirs;
-	candidateDirs.append(ConfigManager::inst()->userPresetsDir());
-	candidateDirs.append(ConfigManager::inst()->factoryPresetsDir());
-	candidateDirs.append(WorkstationPaths::instance().resolvedPaths(LibraryCategory::Presets, true));
-
-	QSet<QString> seenDirs;
-	QSet<QString> seenFiles;
-	for (const QString& rawDir : candidateDirs)
+	// 1. Scan configured preset dirs for .xpf, .xiz, and generic .fxp/.fxb.
 	{
-		if (rawDir.isEmpty()) { continue; }
-		const QDir dir(rawDir);
-		if (!dir.exists()) { continue; }
-		const QString dirKey = WorkstationPaths::canonicalDedupeKey(dir.absolutePath());
-		if (seenDirs.contains(dirKey)) { continue; }
-		seenDirs.insert(dirKey);
-
-		QDirIterator it(dir.absolutePath(), {QStringLiteral("*.xpf")},
-			QDir::Files | QDir::Readable, QDirIterator::Subdirectories);
-		while (it.hasNext())
+		QSet<QString> seenDirs;
+		QSet<QString> seenFiles;
+		const QStringList nameFilters = {
+			QStringLiteral("*.xpf"),
+			QStringLiteral("*.xiz"),
+			QStringLiteral("*.fxp"),
+			QStringLiteral("*.fxb")
+		};
+		for (const QString& rawDir : configuredPresetDirs())
 		{
-			const QString filePath = it.next();
-			const QString fileKey = WorkstationPaths::canonicalDedupeKey(filePath);
-			if (seenFiles.contains(fileKey)) { continue; }
-			seenFiles.insert(fileKey);
+			if (rawDir.isEmpty()) { continue; }
+			const QDir dir(rawDir);
+			if (!dir.exists()) { continue; }
+			const QString rootPath = dir.absolutePath();
+			const QString dirKey = WorkstationPaths::canonicalDedupeKey(rootPath);
+			if (seenDirs.contains(dirKey)) { continue; }
+			seenDirs.insert(dirKey);
 
-			PresetEntry entry = readPresetEntry(filePath);
-			if (entry.instrumentName.isEmpty()) { continue; }
+			QDirIterator it(rootPath, nameFilters,
+				QDir::Files | QDir::Readable, QDirIterator::Subdirectories);
+			while (it.hasNext())
+			{
+				const QString filePath = it.next();
+				const QString fileKey = WorkstationPaths::canonicalDedupeKey(filePath);
+				if (seenFiles.contains(fileKey)) { continue; }
+				seenFiles.insert(fileKey);
 
-			byInstrument[entry.instrumentName].push_back(std::move(entry));
+				const QString suffix = QFileInfo(filePath).suffix().toLower();
+				if (suffix == QLatin1String("xpf"))
+				{
+					PresetEntry entry = readPresetEntry(filePath);
+					entry.kind = PresetItemWidget::Kind::Xpf;
+					if (entry.instrumentName.isEmpty()) { continue; }
+					index.byInstrument[entry.instrumentName].push_back(std::move(entry));
+				}
+				else if (suffix == QLatin1String("xiz"))
+				{
+					PresetEntry entry;
+					entry.kind = PresetItemWidget::Kind::Xiz;
+					entry.filePath = filePath;
+					entry.name = formatPresetDisplayName(rootPath, filePath);
+					entry.instrumentName = QStringLiteral("zynaddsubfx");
+					index.byInstrument[entry.instrumentName].push_back(std::move(entry));
+				}
+				else if (suffix == QLatin1String("fxp") || suffix == QLatin1String("fxb"))
+				{
+					PresetEntry entry;
+					entry.kind = PresetItemWidget::Kind::FxpPatch;
+					entry.filePath = filePath;
+					entry.name = formatPresetDisplayName(rootPath, filePath);
+					entry.targetDisplayName = QFileInfo(filePath).dir().dirName().toLower();
+					index.genericFxp.push_back(std::move(entry));
+				}
+			}
 		}
 	}
 
-	for (auto it = byInstrument.begin(); it != byInstrument.end(); ++it)
+	// 2. Scan Steinberg VST3 preset directories (and configured preset dirs) for .vstpreset.
 	{
-		std::sort(it->begin(), it->end(), [](const PresetEntry& a, const PresetEntry& b)
+		QSet<QString> seenDirs;
+		QSet<QString> seenFiles;
+		for (const QString& rawDir : vst3PresetDirs())
 		{
-			const int cmp = QString::compare(a.name, b.name, Qt::CaseInsensitive);
-			return cmp != 0 ? cmp < 0 : QString::compare(a.filePath, b.filePath, Qt::CaseInsensitive) < 0;
-		});
+			if (rawDir.isEmpty()) { continue; }
+			const QDir dir(rawDir);
+			if (!dir.exists()) { continue; }
+			const QString rootPath = dir.absolutePath();
+			const QString dirKey = WorkstationPaths::canonicalDedupeKey(rootPath);
+			if (seenDirs.contains(dirKey)) { continue; }
+			seenDirs.insert(dirKey);
+
+			QDirIterator it(rootPath, {QStringLiteral("*.vstpreset")},
+				QDir::Files | QDir::Readable, QDirIterator::Subdirectories);
+			while (it.hasNext())
+			{
+				const QString filePath = it.next();
+				const QString fileKey = WorkstationPaths::canonicalDedupeKey(filePath);
+				if (seenFiles.contains(fileKey)) { continue; }
+				seenFiles.insert(fileKey);
+
+				const QString cid = readVst3PresetCid(filePath);
+				if (cid.isEmpty()) { continue; }
+
+				PresetEntry entry;
+				entry.kind = PresetItemWidget::Kind::Vst3Preset;
+				entry.filePath = filePath;
+				entry.name = formatPresetDisplayName(rootPath, filePath);
+				entry.subKeyCid = cid;
+				index.byVst3Cid[cid].push_back(std::move(entry));
+			}
+		}
 	}
 
-	return byInstrument;
+	// 3. Scan standard Surge XT patch directories for .fxp/.fxb.
+	{
+		QSet<QString> seenDirs;
+		QSet<QString> seenFiles;
+		for (const QString& rawDir : surgeXtPresetDirs())
+		{
+			if (rawDir.isEmpty()) { continue; }
+			const QDir dir(rawDir);
+			if (!dir.exists()) { continue; }
+			const QString rootPath = dir.absolutePath();
+			const QString dirKey = WorkstationPaths::canonicalDedupeKey(rootPath);
+			if (seenDirs.contains(dirKey)) { continue; }
+			seenDirs.insert(dirKey);
+
+			QDirIterator it(rootPath, {QStringLiteral("*.fxp"), QStringLiteral("*.fxb")},
+				QDir::Files | QDir::Readable, QDirIterator::Subdirectories);
+			while (it.hasNext())
+			{
+				const QString filePath = it.next();
+				const QString fileKey = WorkstationPaths::canonicalDedupeKey(filePath);
+				if (seenFiles.contains(fileKey)) { continue; }
+				seenFiles.insert(fileKey);
+
+				PresetEntry entry;
+				entry.kind = PresetItemWidget::Kind::FxpPatch;
+				entry.filePath = filePath;
+				entry.name = formatPresetDisplayName(rootPath, filePath);
+				entry.targetDisplayName = QStringLiteral("surge xt");
+				index.byDisplayNameSubstring[entry.targetDisplayName].push_back(std::move(entry));
+			}
+		}
+	}
+
+	// 4. Scan standard u-he preset directories for .h2p.
+	{
+		QSet<QString> seenDirs;
+		QSet<QString> seenFiles;
+		for (const QString& rawDir : uhePresetDirs())
+		{
+			if (rawDir.isEmpty()) { continue; }
+			const QDir dir(rawDir);
+			if (!dir.exists()) { continue; }
+			const QString rootPath = dir.absolutePath();
+			const QString dirKey = WorkstationPaths::canonicalDedupeKey(rootPath);
+			if (seenDirs.contains(dirKey)) { continue; }
+			seenDirs.insert(dirKey);
+
+			QDirIterator it(rootPath, {QStringLiteral("*.h2p")},
+				QDir::Files | QDir::Readable, QDirIterator::Subdirectories);
+			while (it.hasNext())
+			{
+				const QString filePath = it.next();
+				const QString fileKey = WorkstationPaths::canonicalDedupeKey(filePath);
+				if (seenFiles.contains(fileKey)) { continue; }
+				seenFiles.insert(fileKey);
+
+				const QString relPath = QDir(rootPath).relativeFilePath(filePath);
+				const QStringList parts = relPath.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+				if (parts.size() < 2) { continue; }
+				const QString pluginFolder = parts.first().trimmed().toLower();
+				if (pluginFolder.size() < 3) { continue; }
+
+				const QFileInfo fi(filePath);
+				const QString parentName = fi.dir().dirName();
+				const QString base = fi.completeBaseName();
+				const bool showParent = !parentName.isEmpty()
+					&& parentName.compare(parts.first(), Qt::CaseInsensitive) != 0
+					&& parentName.compare(QStringLiteral("Presets"), Qt::CaseInsensitive) != 0;
+
+				PresetEntry entry;
+				entry.kind = PresetItemWidget::Kind::GenericVendorPreset;
+				entry.filePath = filePath;
+				entry.name = showParent ? QStringLiteral("%1 / %2").arg(parentName, base) : base;
+				entry.targetDisplayName = pluginFolder;
+				index.byDisplayNameSubstring[pluginFolder].push_back(std::move(entry));
+			}
+		}
+	}
+
+	for (auto it = index.byInstrument.begin(); it != index.byInstrument.end(); ++it)
+	{
+		sortPresetList(*it);
+	}
+	for (auto it = index.byVst3Cid.begin(); it != index.byVst3Cid.end(); ++it)
+	{
+		sortPresetList(*it);
+	}
+	for (auto it = index.byDisplayNameSubstring.begin(); it != index.byDisplayNameSubstring.end(); ++it)
+	{
+		sortPresetList(*it);
+	}
+	sortPresetList(index.genericFxp);
+
+	return index;
 }
 
 bool canPreviewInstrumentKey(const Plugin::Descriptor::SubPluginFeatures::Key& key)
@@ -539,6 +834,8 @@ PluginBrowser::PluginBrowser( QWidget * _parent ) :
 	};
 	addAction("add_folder", tr("Add external plugin folders (VST2, VST3, LV2, CLAP)"),
 		tr("Add plugin folders"), &PluginBrowser::addPluginFolder);
+	addAction("preset_file", tr("Add or manage preset folders"),
+		tr("Manage preset folders"), &PluginBrowser::managePresetFolders);
 	addAction("reload", tr("Rescan all plugin search paths"),
 		tr("Rescan plugins"), &PluginBrowser::rescanPlugins);
 	m_diagButton = addAction("hint",
@@ -574,6 +871,14 @@ PluginBrowser::PluginBrowser( QWidget * _parent ) :
 
 	connect(&PluginCatalog::instance(), &PluginCatalog::catalogUpdated,
 		this, &PluginBrowser::refreshCatalogView);
+	connect(&WorkstationPaths::instance(), &WorkstationPaths::pathsChanged,
+		this, [this](LibraryCategory category)
+		{
+			if (category == LibraryCategory::Presets)
+			{
+				refreshCatalogView();
+			}
+		});
 	connect(&PluginCatalog::instance(), &PluginCatalog::scanProgress,
 		this, [this](int current, int total, const QString& stage)
 		{
@@ -614,6 +919,18 @@ void PluginBrowser::previewPreset(const QString& presetFilePath)
 {
 	stopPreview();
 	if (presetFilePath.isEmpty()) { return; }
+
+	if (presetFilePath.endsWith(QLatin1String(".xiz"), Qt::CaseInsensitive))
+	{
+		auto* handle = new PresetPreviewPlayHandle(presetFilePath, true);
+		startPreviewHandle(handle);
+		return;
+	}
+
+	if (!presetFilePath.endsWith(QLatin1String(".xpf"), Qt::CaseInsensitive))
+	{
+		return;
+	}
 
 	DataFile dataFile(presetFilePath);
 	if (!dataFile.validate(QStringLiteral("xpf"))) { return; }
@@ -731,6 +1048,36 @@ void PluginBrowser::addPluginFolder()
 	}
 }
 
+void PluginBrowser::managePresetFolders()
+{
+	QMenu menu(this);
+	QAction* addAction = menu.addAction(tr("Add Preset Folder..."));
+	QAction* manageAction = menu.addAction(tr("Manage All Folders..."));
+
+	QPoint popupPos = QCursor::pos();
+	if (auto* btn = qobject_cast<QWidget*>(sender()))
+	{
+		popupPos = btn->mapToGlobal(QPoint(0, btn->height()));
+	}
+
+	QAction* chosen = menu.exec(popupPos);
+	if (chosen == addAction)
+	{
+		const QStringList dirs = MultiFolderDialog::getDirectories(
+			this, tr("Add Preset Folders"), QDir::homePath());
+		if (!dirs.isEmpty())
+		{
+			WorkstationPaths::instance().addAdditionalPaths(LibraryCategory::Presets, dirs);
+		}
+	}
+	else if (chosen == manageAction)
+	{
+		SetupDialog sd(SetupDialog::ConfigTab::PathsSettings, this);
+		sd.exec();
+		refreshCatalogView();
+	}
+}
+
 void PluginBrowser::rescanPlugins()
 { PluginCatalog::instance().rescan(); }
 
@@ -827,8 +1174,8 @@ void PluginBrowser::addPlugins()
 {
 	stopPreview();
 
-	// Scan user, factory, and configured WorkstationPaths preset dirs once
-	const QHash<QString, QVector<PresetEntry>> presetsByInstrument = scanPresetsByInstrument();
+	// Scan user, factory, configured WorkstationPaths, and standard vendor preset dirs once
+	const PresetIndex presetIndex = scanAllPresets();
 
 	// Add a root node to the plugin tree with the specified `label` and return it
 	const auto addRoot = [this](auto label)
@@ -840,41 +1187,98 @@ void PluginBrowser::addPlugins()
 	};
 
 	// Add the plugin identified by `key` to the tree under the root node `root`,
-	// attaching any matching `.xpf` presets as collapsed child items.
-	const auto addPlugin = [this, &presetsByInstrument](const auto& key, auto root)
+	// attaching any matching format-specific presets as collapsed child items.
+	const auto addPlugin = [this, &presetIndex](const auto& key, auto root)
 	{
 		const auto item = new QTreeWidgetItem();
 		root->addChild(item);
 		m_descTree->setItemWidget(item, 0, new PluginDescWidget(key, m_descTree, this));
 
-		if (key.desc)
+		if (!key.desc) { return; }
+
+		QVector<const PresetEntry*> matches;
+		QSet<QString> seenPresetFiles;
+		const auto appendUnique = [&](const PresetEntry& preset)
 		{
-			const QString keyName = QString::fromUtf8(key.desc->name).toLower();
-			const auto it = presetsByInstrument.constFind(keyName);
-			if (it != presetsByInstrument.cend() && !it->isEmpty())
+			const QString fileKey = WorkstationPaths::canonicalDedupeKey(preset.filePath);
+			if (seenPresetFiles.contains(fileKey)) { return; }
+			seenPresetFiles.insert(fileKey);
+			matches.push_back(&preset);
+		};
+
+		// 1. .xpf and .xiz matched by instrument descriptor name (+ sub-plugin key).
+		const QString keyName = QString::fromUtf8(key.desc->name).toLower();
+		if (const auto it = presetIndex.byInstrument.constFind(keyName);
+			it != presetIndex.byInstrument.cend())
+		{
+			for (const PresetEntry& preset : *it)
 			{
-				QVector<const PresetEntry*> matches;
-				matches.reserve(it->size());
+				if (presetMatchesSubPluginKey(preset, key))
+				{
+					appendUnique(preset);
+				}
+			}
+		}
+
+		// 2. .vstpreset matched directly by VST3 class ID (cid).
+		if (key.attributes.contains(QStringLiteral("cid")))
+		{
+			const QString keyCid = key.attributes.value(QStringLiteral("cid")).trimmed().toLower();
+			if (const auto it = presetIndex.byVst3Cid.constFind(keyCid);
+				it != presetIndex.byVst3Cid.cend())
+			{
 				for (const PresetEntry& preset : *it)
 				{
-					if (presetMatchesSubPluginKey(preset, key))
-					{
-						matches.push_back(&preset);
-					}
+					appendUnique(preset);
 				}
-				if (!matches.isEmpty())
+			}
+		}
+
+		// 3. Surge XT / u-he vendor presets matched by display name substring.
+		const QString displayNameLower = key.displayName().toLower();
+		if (!displayNameLower.isEmpty())
+		{
+			for (auto it = presetIndex.byDisplayNameSubstring.cbegin();
+				it != presetIndex.byDisplayNameSubstring.cend(); ++it)
+			{
+				if (!it.key().isEmpty() && displayNameLower.contains(it.key()))
 				{
-					item->setChildIndicatorPolicy(QTreeWidgetItem::ShowIndicator);
-					item->setExpanded(false);
-					for (const PresetEntry* preset : matches)
+					for (const PresetEntry& preset : *it)
 					{
-						auto* presetItem = new QTreeWidgetItem(item);
-						presetItem->setData(0, Qt::UserRole, preset->filePath);
-						presetItem->setData(0, Qt::UserRole + 1, preset->name);
-						m_descTree->setItemWidget(presetItem, 0,
-							new PresetItemWidget(preset->name, preset->filePath, this, m_descTree));
+						appendUnique(preset);
 					}
 				}
+			}
+
+			// 4. Generic .fxp/.fxb from configured preset dirs matched by parent folder name.
+			for (const PresetEntry& preset : presetIndex.genericFxp)
+			{
+				if (preset.targetDisplayName.size() >= 3
+					&& displayNameLower.contains(preset.targetDisplayName))
+				{
+					appendUnique(preset);
+				}
+			}
+		}
+
+		if (!matches.isEmpty())
+		{
+			std::sort(matches.begin(), matches.end(), [](const PresetEntry* a, const PresetEntry* b)
+			{
+				const int cmp = QString::compare(a->name, b->name, Qt::CaseInsensitive);
+				return cmp != 0 ? cmp < 0 : QString::compare(a->filePath, b->filePath, Qt::CaseInsensitive) < 0;
+			});
+
+			item->setChildIndicatorPolicy(QTreeWidgetItem::ShowIndicator);
+			item->setExpanded(false);
+			for (const PresetEntry* preset : matches)
+			{
+				auto* presetItem = new QTreeWidgetItem(item);
+				presetItem->setData(0, Qt::UserRole, preset->filePath);
+				presetItem->setData(0, Qt::UserRole + 1, preset->name);
+				m_descTree->setItemWidget(presetItem, 0,
+					new PresetItemWidget(preset->name, preset->filePath,
+						preset->kind, key, this, m_descTree));
 			}
 		}
 	};
@@ -1063,10 +1467,13 @@ void PluginDescWidget::openInNewInstrumentTrack(QString value)
 }
 
 PresetItemWidget::PresetItemWidget(const QString& name, const QString& filePath,
+	Kind kind, const Plugin::Descriptor::SubPluginFeatures::Key& pluginKey,
 	PluginBrowser* browser, QWidget* parent) :
 	QWidget(parent),
 	m_name(name),
 	m_filePath(filePath),
+	m_kind(kind),
+	m_pluginKey(pluginKey),
 	m_icon(embed::getIconPixmap("preset_file")),
 	m_browser(browser)
 {
@@ -1074,7 +1481,26 @@ PresetItemWidget::PresetItemWidget(const QString& name, const QString& filePath,
 	setMouseTracking(true);
 	setCursor(Qt::PointingHandCursor);
 	setAccessibleName(name);
-	setToolTip(tr("%1 \u2014 Click to preview \u00b7 Drag or double-click to add").arg(name));
+
+	const QString suffix = QFileInfo(filePath).suffix().toLower();
+	switch (m_kind)
+	{
+	case Kind::Xpf:
+		setToolTip(tr("%1 \u2014 Click to preview \u00b7 Drag or double-click to add").arg(name));
+		break;
+	case Kind::Xiz:
+		setToolTip(tr("%1 \u2014 ZynAddSubFX patch \u00b7 Click to preview \u00b7 Drag or double-click to add").arg(name));
+		break;
+	case Kind::Vst3Preset:
+		setToolTip(tr("%1 \u2014 VST3 preset (.vstpreset) \u00b7 Drag or double-click to load").arg(name));
+		break;
+	case Kind::FxpPatch:
+		setToolTip(tr("%1 \u2014 Patch (.%2) \u00b7 Double-click to open instrument").arg(name, suffix));
+		break;
+	case Kind::GenericVendorPreset:
+		setToolTip(tr("%1 \u2014 Vendor preset (.%2) \u00b7 Double-click to open instrument").arg(name, suffix));
+		break;
+	}
 }
 
 void PresetItemWidget::paintEvent(QPaintEvent*)
@@ -1122,7 +1548,7 @@ void PresetItemWidget::mousePressEvent(QMouseEvent* event)
 		m_pressPos = event->position().toPoint();
 		m_mousePressed = true;
 		m_dragStarted = false;
-		if (m_browser)
+		if (m_browser && (m_kind == Kind::Xpf || m_kind == Kind::Xiz))
 		{
 			m_browser->previewPreset(m_filePath);
 		}
@@ -1139,7 +1565,10 @@ void PresetItemWidget::mouseMoveEvent(QMouseEvent* event)
 		m_dragStarted = true;
 		m_mousePressed = false;
 		if (m_browser) { m_browser->stopPreview(); }
-		new StringPairDrag("presetfile", m_filePath, m_icon, this);
+		const QString mimeType = (m_kind == Kind::Xpf)
+			? QStringLiteral("presetfile")
+			: QStringLiteral("pluginpresetfile");
+		new StringPairDrag(mimeType, m_filePath, m_icon, this);
 		leaveEvent(event);
 	}
 	QWidget::mouseMoveEvent(event);
@@ -1174,13 +1603,46 @@ void PresetItemWidget::contextMenuEvent(QContextMenuEvent* event)
 
 void PresetItemWidget::openInNewInstrumentTrack()
 {
-	DataFile dataFile(m_filePath);
-	if (!dataFile.validate(QStringLiteral("xpf"))) { return; }
 	TrackContainer* tc = Engine::getSong();
-	auto* it = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, tc));
-	if (it)
+	if (!tc) { return; }
+
+	switch (m_kind)
 	{
-		it->replaceInstrument(dataFile);
+	case Kind::Xpf:
+	{
+		DataFile dataFile(m_filePath);
+		if (!dataFile.validate(QStringLiteral("xpf"))) { return; }
+		if (auto* it = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, tc)))
+		{
+			it->replaceInstrument(dataFile);
+		}
+		break;
+	}
+	case Kind::Xiz:
+	{
+		auto* it = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, tc));
+		if (it && it->loadInstrument(QStringLiteral("zynaddsubfx")) && it->instrument())
+		{
+			it->instrument()->loadFile(m_filePath);
+		}
+		break;
+	}
+	case Kind::Vst3Preset:
+	case Kind::FxpPatch:
+	case Kind::GenericVendorPreset:
+	{
+		if (!m_pluginKey.isValid() || !m_pluginKey.desc || !m_pluginKey.desc->name)
+		{
+			return;
+		}
+		auto* it = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, tc));
+		if (it && it->loadInstrument(QString::fromUtf8(m_pluginKey.desc->name), &m_pluginKey)
+			&& it->instrument())
+		{
+			it->instrument()->loadFile(m_filePath);
+		}
+		break;
+	}
 	}
 }
 
