@@ -2774,7 +2774,6 @@ void ProjectWorkingState::workerLoop(QString dbPath, QString connectionName)
 						m_lastError = opErr;
 					}
 				}
-				m_cv.notify_all();
 				emitStatusSnapshot();
 				if (emitDiff)
 				{
@@ -2783,6 +2782,7 @@ void ProjectWorkingState::workerLoop(QString dbPath, QString connectionName)
 					computedSummary.pending = false;
 					emit netChangesReady(op.generationId, computedSummary);
 				}
+				m_cv.notify_all();
 			}
 			db.close();
 		}

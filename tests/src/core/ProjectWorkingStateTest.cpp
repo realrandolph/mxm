@@ -912,6 +912,7 @@ private slots:
 		QVERIFY(tsInitial.count(QStringLiteral("track:0:1")) == 1);
 
 		// 1. Update ONLY mixer:attrs via enqueueEntityUpdates.
+		QCoreApplication::processEvents();
 		QThread::msleep(15);
 		QSignalSpy spy(&ws, &mxm::ProjectWorkingState::netChangesReady);
 		QVERIFY(spy.isValid());
@@ -925,7 +926,7 @@ private slots:
 		const quint64 hrtfSeq = ws.enqueueEntityUpdates({ hrtfUpdate });
 		QVERIFY(hrtfSeq > 0);
 		QVERIFY(ws.waitForSequence(hrtfSeq, 5000));
-		QVERIFY(spy.count() >= 1 || spy.wait(5000));
+		QTRY_VERIFY_WITH_TIMEOUT(spy.count() >= 1, 5000);
 
 		const auto tsAfterHrtf = readEntityTimestamps(storePath, QStringLiteral("main"));
 		QCOMPARE(tsAfterHrtf.size(), tsInitial.size());
