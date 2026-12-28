@@ -271,7 +271,7 @@ private:
 
 	QWidget * m_toolBar;
 	QGridLayout * m_toolBarLayout;
-	int m_nextToolBarCol = 10;
+	int m_nextToolBarCol = 2;
 	WorkspaceLayoutController* m_layoutController = nullptr;
 
 	struct keyModifiers

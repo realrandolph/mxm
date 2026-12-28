@@ -924,13 +924,63 @@ void MainWindow::finalize()
 	auto project_save = makeTool("project_save", tr("Save current project"), SLOT(saveProject()));
 	auto project_export = makeTool("project_export", tr("Export current project"), SLOT(onExportProject()));
 
-	m_toolBarLayout->setColumnMinimumWidth(0, 5);
-	int toolbarCol = 1;
+	// Left navigation bay: two independent rows so the 6 project buttons and
+	// 7 window-toggle buttons share exact left/right edges without cross-row
+	// column width fighting.
+	auto* leftNavBay = new QWidget(m_toolBar);
+	leftNavBay->setObjectName(QStringLiteral("leftNavBay"));
+	auto* leftNavLayout = new QVBoxLayout(leftNavBay);
+	leftNavLayout->setContentsMargins(0, 0, 0, 0);
+	leftNavLayout->setSpacing(4);
+
+	auto* fileRow = new QHBoxLayout();
+	fileRow->setContentsMargins(0, 0, 0, 0);
+	fileRow->setSpacing(3);
+	const QString fileButtonStyle = QStringLiteral(
+		"QToolButton {"
+		"  background: %1;"
+		"  border: 1px solid %2;"
+		"  border-radius: 3px;"
+		"  padding: 2px 4px;"
+		"}"
+		"QToolButton:hover {"
+		"  background: %3;"
+		"  border-color: %4;"
+		"}"
+		"QToolButton:pressed {"
+		"  background: %5;"
+		"  border-color: %6;"
+		"}"
+		"QToolButton:focus {"
+		"  border-color: %7;"
+		"}"
+		"QToolButton::menu-indicator {"
+		"  subcontrol-origin: padding;"
+		"  subcontrol-position: right bottom;"
+		"  right: 2px;"
+		"  bottom: 2px;"
+		"  width: 7px;"
+		"  height: 7px;"
+		"}")
+		.arg(theme::cssColor(theme::surfaceBg()),
+			theme::cssColor(theme::hairline()),
+			theme::cssColor(theme::hoverBg()),
+			theme::cssColor(theme::hairlineBright()),
+			theme::cssColor(theme::recessedBg()),
+			theme::cssColor(theme::semanticColor(theme::SemanticState::Selection)),
+			theme::cssColor(theme::semanticColor(theme::SemanticState::Focus)));
+
 	for (ToolButton* button : {project_new, project_new_from_template, project_open,
 			project_open_recent, project_save, project_export})
 	{
-		m_toolBarLayout->addWidget(button, 0, toolbarCol++);
+		button->setParent(leftNavBay);
+		button->setFixedHeight(26);
+		button->setMinimumWidth(28);
+		button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+		button->setStyleSheet(fileButtonStyle);
+		fileRow->addWidget(button, 1);
 	}
+	leftNavLayout->addLayout(fileRow);
 
 	// window-toolbar
 	const QString windowButtonStyle = QStringLiteral(
@@ -963,22 +1013,40 @@ void MainWindow::finalize()
 			theme::cssColor(theme::semanticColor(theme::SemanticState::Selection)),
 			theme::cssColor(theme::withAlpha(theme::semanticColor(theme::SemanticState::Selection), 54)));
 
-	toolbarCol = 1;
+	auto* windowRow = new QHBoxLayout();
+	windowRow->setContentsMargins(0, 0, 0, 0);
+	windowRow->setSpacing(3);
+	int winCol = 1;
 	std::size_t winBtnIdx = 0;
 	for (const auto& tool : kWindowTools)
 	{
 		const QString label = QCoreApplication::translate(kMainWindowContext, tool.toolbarLabel);
-		auto* button = makeTool(tool.icon, label + QString(" (Ctrl+%1)").arg(toolbarCol), tool.slot);
+		auto* button = makeTool(tool.icon, label + QString(" (Ctrl+%1)").arg(winCol++), tool.slot);
+		button->setParent(leftNavBay);
 		button->setAccessibleName(label);
 		button->setShortcut(keySequence(Qt::CTRL, tool.key));
 		button->setCheckable(true);
+		button->setFixedSize(28, 26);
 		button->setStyleSheet(windowButtonStyle);
 		if (winBtnIdx < m_windowToolButtons.size())
 		{
 			m_windowToolButtons[winBtnIdx++] = button;
 		}
-		m_toolBarLayout->addWidget(button, 1, toolbarCol++);
+		windowRow->addWidget(button);
 	}
+	leftNavLayout->addLayout(windowRow);
+
+	m_toolBarLayout->setContentsMargins(6, 4, 8, 4);
+	m_toolBarLayout->setHorizontalSpacing(4);
+	m_toolBarLayout->setVerticalSpacing(2);
+	m_toolBarLayout->addWidget(leftNavBay, 0, 0, 2, 1, Qt::AlignVCenter);
+
+	auto* navDivider = new QFrame(m_toolBar);
+	navDivider->setFrameShape(QFrame::VLine);
+	navDivider->setStyleSheet(QStringLiteral("color: %1;").arg(theme::cssColor(theme::hairline())));
+	m_toolBarLayout->addWidget(navDivider, 0, 1, 2, 1, Qt::AlignVCenter);
+	navDivider->setFixedHeight(46);
+
 	m_projectContextToolbar = new ProjectContextToolbarWidget(m_toolBar);
 	connect(m_projectContextToolbar, &ProjectContextToolbarWidget::historyRequested,
 		this, &MainWindow::onProjectHistory);
@@ -986,9 +1054,12 @@ void MainWindow::finalize()
 		this, &MainWindow::onRemixSwitchRequested);
 	connect(m_projectContextToolbar, &ProjectContextToolbarWidget::newRemixRequested,
 		this, &MainWindow::onNewRemixRequested);
-	m_nextToolBarCol = std::max(10, toolbarCol + 1);
-	addWidgetToToolBar(m_projectContextToolbar, -1);
-	m_toolBarLayout->setColumnStretch(100, 1);
+
+	// Transport/console bays added later by SongEditor occupy columns 2..98.
+	// Stretch column 99 keeps Project Remixes anchored strictly at the far right (col 100).
+	m_nextToolBarCol = 2;
+	m_toolBarLayout->setColumnStretch(99, 1);
+	m_toolBarLayout->addWidget(m_projectContextToolbar, 0, 100, 2, 1, Qt::AlignRight | Qt::AlignVCenter);
 
 	// Record that the application has initialized, but use the detected defaults on first launch.
 	if( !ConfigManager::inst()->value( "app", "configured" ).toInt() )

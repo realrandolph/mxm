@@ -2237,33 +2237,6 @@ void DataFile::loadData( const QByteArray & _data, const QString & _sourceFile )
 	}
 
 	if (root.hasAttribute("creatorversion"))
-	{
-		using gui::SongEditor;
-
-		// Older projects remain readable and are migrated by upgrade() below, so
-		// only warn when a project comes from a newer major/minor release. Bundled
-		// templates are maintained with MXM and are not user project migrations.
-		ProjectVersion createdWith = root.attribute("creatorversion");
-		ProjectVersion openedWith = MXM_VERSION;
-
-		if (createdWith.setCompareType(ProjectVersion::CompareType::Minor)
-		 >  openedWith.setCompareType(ProjectVersion::CompareType::Minor)
-		 && !_sourceFile.endsWith(".mpt", Qt::CaseInsensitive)
-		 && gui::getGUI() != nullptr && root.attribute("type") == "song"
-		){
-			auto projectType = _sourceFile.endsWith(".mpt") ?
-				SongEditor::tr("template") : SongEditor::tr("project");
-
-			gui::TextFloat::displayMessage(
-				SongEditor::tr("Version difference"),
-				SongEditor::tr("This %1 was created with MXM %2")
-				.arg(projectType).arg(createdWith.getVersion()),
-				embed::getIconPixmap("whatsthis", 24, 24),
-				2500
-			);
-		}
-	}
-
 	// Perform upgrade routines
 	if (m_fileVersion < UPGRADE_METHODS.size()) { upgrade(); }
 
