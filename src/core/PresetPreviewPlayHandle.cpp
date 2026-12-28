@@ -33,7 +33,9 @@
 #include "ProjectJournal.h"
 #include "TrackContainer.h"
 
+#include <algorithm>
 #include <atomic>
+#include <limits>
 
 namespace mxm
 {
@@ -119,6 +121,74 @@ PresetPreviewPlayHandle::PresetPreviewPlayHandle( const QString & _preset_file, 
 	PlayHandle( Type::PresetPreviewHandle ),
 	m_previewNote(nullptr)
 {
+	startPreviewNote([&_preset_file, _load_by_plugin, dataFile]() -> bool {
+		if( _load_by_plugin )
+		{
+			Instrument * i = s_previewTC->previewInstrumentTrack()->instrument();
+			const QString ext = QFileInfo( _preset_file ).
+								suffix().toLower();
+			if( i == nullptr || !i->descriptor()->supportsFileType( ext ) )
+			{
+				const PluginFactory::PluginInfoAndKey& infoAndKey =
+					getPluginFactory()->pluginSupportingExtension(ext);
+				i = s_previewTC->previewInstrumentTrack()->
+					loadInstrument(infoAndKey.info.name(), &infoAndKey.key);
+			}
+			if( i != nullptr )
+			{
+				i->loadFile( _preset_file );
+			}
+		}
+		else
+		{
+			DataFile* df = dataFile;
+			bool dataFileCreated = false;
+			if( df == 0 )
+			{
+				df = new DataFile( _preset_file );
+				dataFileCreated = true;
+			}
+
+			s_previewTC->previewInstrumentTrack()->loadTrackSpecificSettings(
+						df->content().firstChild().toElement());
+
+			if( dataFileCreated )
+			{
+				delete df;
+			}
+		}
+		return true;
+	});
+}
+
+
+
+
+PresetPreviewPlayHandle::PresetPreviewPlayHandle( const QString& instrumentName,
+	const Plugin::Descriptor::SubPluginFeatures::Key& key,
+	const QString& presetFile ) :
+	PlayHandle( Type::PresetPreviewHandle ),
+	m_previewNote( nullptr )
+{
+	startPreviewNote([&instrumentName, &key, &presetFile]() -> bool {
+		Instrument* i = s_previewTC->previewInstrumentTrack()->loadInstrument( instrumentName, &key );
+		if( i == nullptr )
+		{
+			return false;
+		}
+		if( !presetFile.isEmpty() )
+		{
+			i->loadFile( presetFile );
+		}
+		return true;
+	});
+}
+
+
+
+
+void PresetPreviewPlayHandle::startPreviewNote( const std::function<bool()>& loadInstrumentFn )
+{
 	setUsesBuffer( false );
 
 	s_previewTC->lockData();
@@ -131,60 +201,31 @@ PresetPreviewPlayHandle::PresetPreviewPlayHandle( const QString & _preset_file, 
 	const bool j = Engine::projectJournal()->isJournalling();
 	Engine::projectJournal()->setJournalling( false );
 
-	if( _load_by_plugin )
+	const bool ready = loadInstrumentFn();
+
+	if( ready )
 	{
-		Instrument * i = s_previewTC->previewInstrumentTrack()->instrument();
-		const QString ext = QFileInfo( _preset_file ).
-							suffix().toLower();
-		if( i == nullptr || !i->descriptor()->supportsFileType( ext ) )
-		{
-			const PluginFactory::PluginInfoAndKey& infoAndKey =
-				getPluginFactory()->pluginSupportingExtension(ext);
-			i = s_previewTC->previewInstrumentTrack()->
-				loadInstrument(infoAndKey.info.name(), &infoAndKey.key);
-		}
-		if( i != nullptr )
-		{
-			i->loadFile( _preset_file );
-		}
+		// make sure, our preset-preview-track does not appear in any MIDI-
+		// devices list, so just disable receiving/sending MIDI-events at all
+		s_previewTC->previewInstrumentTrack()->
+					midiPort()->setMode( MidiPort::Mode::Disabled );
+
+		Engine::audioEngine()->requestChangeInModel();
+		// create note-play-handle for it
+		m_previewNote = NotePlayHandleManager::acquire(
+				s_previewTC->previewInstrumentTrack(), 0,
+				std::numeric_limits<f_cnt_t>::max() / 2,
+					Note( 0, 0, DefaultKey, 100 ) );
+
+		setAudioBusHandle(s_previewTC->previewInstrumentTrack()->audioBusHandle());
+
+		s_previewTC->setPreviewNote( m_previewNote );
+
+		Engine::audioEngine()->addPlayHandle( m_previewNote );
+
+		Engine::audioEngine()->doneChangeInModel();
 	}
-	else
-	{
-		bool dataFileCreated = false;
-		if( dataFile == 0 )
-		{
-			dataFile = new DataFile( _preset_file );
-			dataFileCreated = true;
-		}
 
-		s_previewTC->previewInstrumentTrack()->loadTrackSpecificSettings(
-					dataFile->content().firstChild().toElement());
-
-		if( dataFileCreated )
-		{
-			delete dataFile;
-		}
-	}
-	dataFile = 0;
-	// make sure, our preset-preview-track does not appear in any MIDI-
-	// devices list, so just disable receiving/sending MIDI-events at all
-	s_previewTC->previewInstrumentTrack()->
-				midiPort()->setMode( MidiPort::Mode::Disabled );
-
-	Engine::audioEngine()->requestChangeInModel();
-	// create note-play-handle for it
-	m_previewNote = NotePlayHandleManager::acquire(
-			s_previewTC->previewInstrumentTrack(), 0,
-			std::numeric_limits<f_cnt_t>::max() / 2,
-				Note( 0, 0, DefaultKey, 100 ) );
-
-	setAudioBusHandle(s_previewTC->previewInstrumentTrack()->audioBusHandle());
-
-	s_previewTC->setPreviewNote( m_previewNote );
-
-	Engine::audioEngine()->addPlayHandle( m_previewNote );
-
-	Engine::audioEngine()->doneChangeInModel();
 	s_previewTC->unlockData();
 	Engine::projectJournal()->setJournalling( j );
 }
@@ -194,6 +235,10 @@ PresetPreviewPlayHandle::PresetPreviewPlayHandle( const QString & _preset_file, 
 
 PresetPreviewPlayHandle::~PresetPreviewPlayHandle()
 {
+	if( m_previewNote == nullptr )
+	{
+		return;
+	}
 	Engine::audioEngine()->requestChangeInModel();
 	// not muted by other preset-preview-handle?
 	if (s_previewTC->testAndSetPreviewNote(m_previewNote, nullptr))
@@ -217,7 +262,7 @@ void PresetPreviewPlayHandle::play( SampleFrame* _working_buffer )
 
 bool PresetPreviewPlayHandle::isFinished() const
 {
-	return m_previewNote->isMuted();
+	return m_previewNote == nullptr || m_previewNote->isMuted();
 }
 
 
@@ -272,6 +317,18 @@ bool PresetPreviewPlayHandle::isPreviewing()
 		return s_previewTC->isPreviewing();
 	}
 	return false;
+}
+
+
+
+
+void PresetPreviewPlayHandle::setPreviewVolume( float volume01 )
+{
+	const float clamped = std::clamp( volume01, 0.0f, 1.0f );
+	if( s_previewTC && s_previewTC->previewInstrumentTrack() )
+	{
+		s_previewTC->previewInstrumentTrack()->volumeModel()->setValue( clamped * 100.0f );
+	}
 }
 
 

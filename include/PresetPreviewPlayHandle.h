@@ -27,6 +27,9 @@
 #define MXM_PRESET_PREVIEW_PLAY_HANDLE_H
 
 #include "NotePlayHandle.h"
+#include "Plugin.h"
+
+#include <functional>
 
 namespace mxm
 {
@@ -40,6 +43,9 @@ class MXM_EXPORT PresetPreviewPlayHandle : public PlayHandle
 {
 public:
 	PresetPreviewPlayHandle( const QString& presetFile, bool loadByPlugin = false, DataFile *dataFile = 0 );
+	PresetPreviewPlayHandle( const QString& instrumentName,
+		const Plugin::Descriptor::SubPluginFeatures::Key& key,
+		const QString& presetFile = QString() );
 	~PresetPreviewPlayHandle() override;
 
 	inline bool affinityMatters() const override
@@ -57,9 +63,12 @@ public:
 	static ConstNotePlayHandleList nphsOfInstrumentTrack( const InstrumentTrack* instrumentTrack );
 
 	static bool isPreviewing();
+	static void setPreviewVolume( float volume01 );
 
 
 private:
+	void startPreviewNote( const std::function<bool()>& loadInstrumentFn );
+
 	static PreviewTrackContainer* s_previewTC;
 
 	NotePlayHandle* m_previewNote;
