@@ -137,6 +137,7 @@ public:
 
 signals:
 	void pathsChanged(mxm::LibraryCategory category);
+	void pathsDelta(mxm::LibraryCategory category, const QStringList& added, const QStringList& removed);
 	void pluginPathsChanged();
 
 private:

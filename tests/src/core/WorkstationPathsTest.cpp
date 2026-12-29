@@ -25,9 +25,11 @@
 #include <QFile>
 #include <QSignalSpy>
 #include <QTemporaryDir>
+#include <QtEndian>
 #include <QtTest>
 
 #include "ConfigManager.h"
+#include "PresetIndex.h"
 #include "WorkstationPaths.h"
 
 using namespace mxm;
@@ -157,6 +159,108 @@ private slots:
 		QVERIFY(formats.contains(LibraryCategory::Vst3));
 		QVERIFY(formats.contains(LibraryCategory::Lv2));
 		QVERIFY(formats.contains(LibraryCategory::Clap));
+	}
+
+	void pathsDeltaEmitsExactAddedAndRemoved()
+	{
+		QTemporaryDir temp;
+		QVERIFY(temp.isValid());
+		const QString dirA = temp.filePath(QStringLiteral("presets_a"));
+		const QString dirB = temp.filePath(QStringLiteral("presets_b"));
+		QVERIFY(QDir().mkpath(dirA));
+		QVERIFY(QDir().mkpath(dirB));
+
+		auto& wp = WorkstationPaths::instance();
+		const QStringList original = wp.additionalPaths(LibraryCategory::Presets);
+		wp.setAdditionalPaths(LibraryCategory::Presets, {});
+
+		QSignalSpy deltaSpy(&wp, &WorkstationPaths::pathsDelta);
+		QVERIFY(wp.addAdditionalPath(LibraryCategory::Presets, dirA));
+		QCOMPARE(deltaSpy.count(), 1);
+		QCOMPARE(deltaSpy.last().at(0).value<LibraryCategory>(), LibraryCategory::Presets);
+		QCOMPARE(deltaSpy.last().at(1).toStringList(),
+			QStringList{ WorkstationPaths::normalizePath(dirA) });
+		QVERIFY(deltaSpy.last().at(2).toStringList().isEmpty());
+
+		// Duplicate add produces no delta.
+		QVERIFY(!wp.addAdditionalPath(LibraryCategory::Presets, dirA));
+		QCOMPARE(deltaSpy.count(), 1);
+
+		// Replace A with B emits both added=[B] and removed=[A].
+		wp.setAdditionalPaths(LibraryCategory::Presets, { dirB });
+		QCOMPARE(deltaSpy.count(), 2);
+		QCOMPARE(deltaSpy.last().at(1).toStringList(),
+			QStringList{ WorkstationPaths::normalizePath(dirB) });
+		QCOMPARE(deltaSpy.last().at(2).toStringList(),
+			QStringList{ WorkstationPaths::normalizePath(dirA) });
+
+		// Remove B emits removed=[B].
+		QVERIFY(wp.removeAdditionalPath(LibraryCategory::Presets, dirB));
+		QCOMPARE(deltaSpy.count(), 3);
+		QVERIFY(deltaSpy.last().at(1).toStringList().isEmpty());
+		QCOMPARE(deltaSpy.last().at(2).toStringList(),
+			QStringList{ WorkstationPaths::normalizePath(dirB) });
+
+		wp.setAdditionalPaths(LibraryCategory::Presets, original);
+	}
+
+	void presetIndexIncrementalAddAndRemove()
+	{
+		QTemporaryDir temp;
+		QVERIFY(temp.isValid());
+		const QString xpfBankDir = temp.filePath(QStringLiteral("tripleoscillator/Bass"));
+		QVERIFY(QDir().mkpath(xpfBankDir));
+		const QString xpfPath = QDir(xpfBankDir).filePath(QStringLiteral("Sub.xpf"));
+		{
+			QFile f(xpfPath);
+			QVERIFY(f.open(QIODevice::WriteOnly));
+			f.write("<lmms-project><instrumenttrack><instrument name=\"tripleoscillator\"/></instrumenttrack></lmms-project>");
+		}
+
+		const QString vst3Cid = QStringLiteral("0123456789abcdef0123456789abcdef");
+		const QString vst3Path = temp.filePath(QStringLiteral("Pad.vstpreset"));
+		{
+			QByteArray header(48, '\0');
+			header.replace(0, 4, "VST3");
+			qToLittleEndian<qint32>(1, header.data() + 4);
+			header.replace(8, 32, vst3Cid.toLatin1());
+			qToLittleEndian<qint64>(48, header.data() + 40);
+			QFile f(vst3Path);
+			QVERIFY(f.open(QIODevice::WriteOnly));
+			f.write(header);
+		}
+
+		QCOMPARE(PresetIndex::extractPresetBank(temp.path(), xpfPath, QStringLiteral("tripleoscillator")),
+			QStringLiteral("Bass"));
+
+		auto& index = PresetIndex::instance();
+		QSignalSpy spy(&index, &PresetIndex::indexUpdated);
+
+		index.addRoot(temp.path(), PresetIndex::RootKind::Configured);
+		QCOMPARE(spy.count(), 1);
+
+		const auto xpfHits = index.presetsForInstrument(QStringLiteral("tripleoscillator"));
+		QVERIFY(std::any_of(xpfHits.cbegin(), xpfHits.cend(), [&](const PresetEntry& e) {
+			return e.kind == PresetEntry::Kind::Xpf && e.name == QStringLiteral("Sub")
+				&& e.bank == QStringLiteral("Bass");
+		}));
+
+		const auto vst3Hits = index.presetsForVst3Cid(vst3Cid);
+		QVERIFY(std::any_of(vst3Hits.cbegin(), vst3Hits.cend(), [&](const PresetEntry& e) {
+			return e.kind == PresetEntry::Kind::Vst3Preset && e.name == QStringLiteral("Pad");
+		}));
+
+		index.removeRoot(temp.path());
+		QCOMPARE(spy.count(), 2);
+
+		const auto xpfAfter = index.presetsForInstrument(QStringLiteral("tripleoscillator"));
+		QVERIFY(std::none_of(xpfAfter.cbegin(), xpfAfter.cend(), [&](const PresetEntry& e) {
+			return e.filePath == WorkstationPaths::normalizePath(xpfPath);
+		}));
+		const auto vst3After = index.presetsForVst3Cid(vst3Cid);
+		QVERIFY(std::none_of(vst3After.cbegin(), vst3After.cend(), [&](const PresetEntry& e) {
+			return e.filePath == WorkstationPaths::normalizePath(vst3Path);
+		}));
 	}
 };
 
