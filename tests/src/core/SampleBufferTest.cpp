@@ -28,6 +28,12 @@
 #include <QtTest>
 #include <QTemporaryDir>
 
+#if QT_VERSION >= QT_VERSION_CHECK(6, 3, 0)
+#define MXM_VERIFY_THROWS_EXCEPTION(excType, expr) QVERIFY_THROWS_EXCEPTION(excType, expr)
+#else
+#define MXM_VERIFY_THROWS_EXCEPTION(excType, expr) QVERIFY_EXCEPTION_THROWN(expr, excType)
+#endif
+
 #include <array>
 #include <stdexcept>
 #include <vector>
@@ -332,20 +338,20 @@ private slots:
 	//! A channel count that disagrees with the layout cannot be stored silently
 	void Construction_ChannelLayoutMismatch_Throws()
 	{
-		QVERIFY_THROWS_EXCEPTION(
+		MXM_VERIFY_THROWS_EXCEPTION(
 			std::invalid_argument,
 			(SampleBuffer(std::vector<float>(8, 0.f), 2, AudioChannelLayout::mono(), 48000)));
-		QVERIFY_THROWS_EXCEPTION(
+		MXM_VERIFY_THROWS_EXCEPTION(
 			std::invalid_argument,
 			(SampleBuffer(std::vector<float>(8, 0.f), 8, AudioChannelLayout::surround51(), 48000)));
 		// Sample count must be a whole number of frames
-		QVERIFY_THROWS_EXCEPTION(
+		MXM_VERIFY_THROWS_EXCEPTION(
 			std::invalid_argument,
 			(SampleBuffer(std::vector<float>(7, 0.f), 2, AudioChannelLayout::stereo(), 48000)));
 
 		const auto planar = makePlanar(f_cnt_t{4}, ch_cnt_t{2});
 		const auto pointers = planarPointers(planar);
-		QVERIFY_THROWS_EXCEPTION(
+		MXM_VERIFY_THROWS_EXCEPTION(
 			std::invalid_argument,
 			(SampleBuffer::fromPlanar(PlanarBufferView<const float>{pointers.data(), 2, 4},
 				AudioChannelLayout::mono(), 48000)));
