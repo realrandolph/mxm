@@ -576,7 +576,7 @@ void PresetIndex::addRoot(const QString& rootPath, RootKind kind)
 		std::lock_guard lock(m_mutex);
 		if (!exists)
 		{
-			changed = m_entriesByRoot.remove(rootKey) > 0;
+			changed = m_entriesByRoot.remove(rootKey);
 		}
 		else
 		{
@@ -607,7 +607,7 @@ void PresetIndex::removeRoot(const QString& rootPath)
 	bool changed = false;
 	{
 		std::lock_guard lock(m_mutex);
-		if (m_entriesByRoot.remove(lexKey) > 0)
+		if (m_entriesByRoot.remove(lexKey))
 		{
 			changed = true;
 		}
