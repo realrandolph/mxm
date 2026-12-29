@@ -29,6 +29,7 @@
 #include "NotePlayHandle.h"
 #include "Plugin.h"
 
+#include <atomic>
 #include <functional>
 
 namespace mxm
@@ -72,6 +73,11 @@ private:
 	static PreviewTrackContainer* s_previewTC;
 
 	NotePlayHandle* m_previewNote;
+	std::atomic<f_cnt_t> m_elapsedFrames{0};
+	std::atomic<f_cnt_t> m_holdFrames{0};
+	std::atomic<f_cnt_t> m_tailFrames{0};
+	std::atomic<bool> m_noteOffSent{false};
+	std::atomic<bool> m_finished{false};
 
 } ;
 

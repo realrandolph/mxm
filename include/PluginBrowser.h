@@ -25,6 +25,7 @@
 #ifndef MXM_GUI_PLUGIN_BROWSER_H
 #define MXM_GUI_PLUGIN_BROWSER_H
 
+#include <QElapsedTimer>
 #include <QHash>
 #include <QMutex>
 #include <QPixmap>
@@ -39,6 +40,7 @@ class QLabel;
 class QLineEdit;
 class QPushButton;
 class QSlider;
+class QTimer;
 class QToolButton;
 class QTreeWidget;
 
@@ -202,6 +204,8 @@ private:
 	float m_previewVolume = 0.8f;
 	SelectedPreview m_selectedPreview;
 	PlayHandle* m_previewPlayHandle = nullptr;
+	QTimer* m_previewPollTimer = nullptr;
+	QElapsedTimer m_previewElapsed;
 	QMutex m_previewMutex;
 };
 

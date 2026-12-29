@@ -143,6 +143,47 @@ bool readVstPresetCompChunk(const QString& filePath, QByteArray& outComp)
 	return false;
 }
 
+//! Extracts the opaque plugin state chunk from a VST2 `.fxp` program chunk (`CcnK`/`FPCh`).
+bool readFxpProgramChunk(const QString& filePath, QByteArray& outChunk)
+{
+	constexpr qint64 kFxpHeaderSize = 60;
+	constexpr qint64 kMaxChunkSize = 64 * 1024 * 1024;
+
+	QFile file(filePath);
+	if (!file.open(QIODevice::ReadOnly))
+	{
+		return false;
+	}
+
+	const qint64 fileSize = file.size();
+	if (fileSize <= kFxpHeaderSize)
+	{
+		return false;
+	}
+
+	const QByteArray header = file.read(kFxpHeaderSize);
+	if (header.size() != kFxpHeaderSize
+		|| std::memcmp(header.constData(), "CcnK", 4) != 0
+		|| std::memcmp(header.constData() + 8, "FPCh", 4) != 0)
+	{
+		return false;
+	}
+
+	const quint32 version = qFromBigEndian<quint32>(
+		reinterpret_cast<const uchar*>(header.constData() + 12));
+	const quint32 chunkSize = qFromBigEndian<quint32>(
+		reinterpret_cast<const uchar*>(header.constData() + 56));
+	if (version < 1 || chunkSize == 0
+		|| static_cast<qint64>(chunkSize) > kMaxChunkSize
+		|| static_cast<qint64>(chunkSize) > fileSize - kFxpHeaderSize)
+	{
+		return false;
+	}
+
+	outChunk = file.read(static_cast<qint64>(chunkSize));
+	return outChunk.size() == static_cast<qsizetype>(chunkSize);
+}
+
 } // namespace
 
 extern "C"
@@ -232,7 +273,9 @@ void Vst3Instrument::loadSettings(const QDomElement& that)
 
 void Vst3Instrument::loadFile(const QString& _file)
 {
-	if (!_file.endsWith(QLatin1String(".vstpreset"), Qt::CaseInsensitive))
+	const bool isVstPreset = _file.endsWith(QLatin1String(".vstpreset"), Qt::CaseInsensitive);
+	const bool isFxp = _file.endsWith(QLatin1String(".fxp"), Qt::CaseInsensitive);
+	if (!isVstPreset && !isFxp)
 	{
 		return;
 	}
@@ -243,14 +286,22 @@ void Vst3Instrument::loadFile(const QString& _file)
 		return;
 	}
 
-	QByteArray compBytes;
-	if (!readVstPresetCompChunk(_file, compBytes))
+	QByteArray stateBytes;
+	if (isVstPreset)
 	{
-		qWarning() << "Vst3Instrument::loadFile: invalid or missing Comp chunk in" << _file;
+		if (!readVstPresetCompChunk(_file, stateBytes))
+		{
+			qWarning() << "Vst3Instrument::loadFile: invalid or missing Comp chunk in" << _file;
+			return;
+		}
+	}
+	else if (!readFxpProgramChunk(_file, stateBytes))
+	{
+		qWarning() << "Vst3Instrument::loadFile: invalid or unsupported FXP chunk in" << _file;
 		return;
 	}
 
-	if (!m_bridge->plugin()->loadState(compBytes))
+	if (!m_bridge->plugin()->loadState(stateBytes))
 	{
 		qWarning() << "Vst3Instrument::loadFile: plugin rejected preset state from" << _file;
 		return;
