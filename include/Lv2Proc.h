@@ -192,6 +192,8 @@ private:
 
 	std::unique_ptr<Lv2UiMessageQueue> m_uiToPlugin;
 	std::unique_ptr<Lv2UiMessageQueue> m_pluginToUi;
+	std::unique_ptr<std::atomic<float>[]> m_outputControlValues;
+	std::size_t m_outputControlCount = 0;
 	std::atomic<bool> m_uiEventsActive{false};
 	LV2_URID m_eventTransferUrid = 0;
 

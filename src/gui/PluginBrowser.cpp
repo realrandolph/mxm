@@ -168,11 +168,9 @@ bool presetMatchesSubPluginKey(const PresetEntry& preset,
 bool canPreviewInstrumentKey(const Plugin::Descriptor::SubPluginFeatures::Key& key)
 {
 	if (!key.desc || !key.desc->name) { return false; }
-	// Skip remote/external-process plugin hosts; allow native and in-process
-	// sub-plugin instruments (VST3, LV2).
+	// Skip Carla rack/patchbay hosts; allow native, VST3, VST2, and LV2 instruments.
 	const QLatin1String name(key.desc->name);
-	if (name == QLatin1String("vestige")
-		|| name == QLatin1String("carlapatchbay")
+	if (name == QLatin1String("carlapatchbay")
 		|| name == QLatin1String("carlarack"))
 	{
 		return false;
