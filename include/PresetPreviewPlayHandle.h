@@ -30,6 +30,7 @@
 #include "Plugin.h"
 
 #include <atomic>
+#include <cstdint>
 #include <functional>
 
 namespace mxm
@@ -68,14 +69,18 @@ public:
 
 
 private:
-	void startPreviewNote( const std::function<bool()>& loadInstrumentFn );
+	void startPreviewNote( const std::function<bool(bool&)>& loadInstrumentFn );
 
 	static PreviewTrackContainer* s_previewTC;
 
 	NotePlayHandle* m_previewNote;
+	uint64_t m_generation{0};
+	std::atomic<bool> m_directMidi{false};
+	std::atomic<f_cnt_t> m_warmupFrames{0};
 	std::atomic<f_cnt_t> m_elapsedFrames{0};
 	std::atomic<f_cnt_t> m_holdFrames{0};
 	std::atomic<f_cnt_t> m_tailFrames{0};
+	std::atomic<bool> m_noteOnSent{false};
 	std::atomic<bool> m_noteOffSent{false};
 	std::atomic<bool> m_finished{false};
 

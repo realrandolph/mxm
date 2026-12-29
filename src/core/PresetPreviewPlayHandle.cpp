@@ -45,7 +45,9 @@ namespace
 {
 
 constexpr double kPreviewHoldSeconds = 0.70;
-constexpr double kSingleStreamTailSeconds = 0.40;
+constexpr double kSingleStreamTailSeconds = 0.45;
+constexpr double kDirectWarmupAfterLoadSeconds = 0.08;
+constexpr double kDirectWarmupSeconds = 0.02;
 constexpr double kMinNativeTailSeconds = 0.15;
 constexpr double kMaxNativeTailSeconds = 1.50;
 
@@ -66,6 +68,8 @@ public:
 	PreviewTrackContainer() :
 		m_previewInstrumentTrack( nullptr ),
 		m_previewNote( nullptr ),
+		m_activeDirectInstrument( nullptr ),
+		m_activeGeneration( 0 ),
 		m_dataMutex()
 	{
 		setJournalling( false );
@@ -101,6 +105,26 @@ public:
 		return m_previewNote.compare_exchange_strong(expectedVal, newVal);
 	}
 
+	Instrument* activeDirectInstrument() const
+	{
+		return m_activeDirectInstrument.load( std::memory_order_acquire );
+	}
+
+	void setActiveDirectInstrument( Instrument* inst )
+	{
+		m_activeDirectInstrument.store( inst, std::memory_order_release );
+	}
+
+	uint64_t activeGeneration() const
+	{
+		return m_activeGeneration.load( std::memory_order_acquire );
+	}
+
+	uint64_t nextGeneration()
+	{
+		return m_activeGeneration.fetch_add( 1, std::memory_order_acq_rel ) + 1;
+	}
+
 	void lockData()
 	{
 		m_dataMutex.lock();
@@ -125,6 +149,8 @@ public:
 private:
 	InstrumentTrack* m_previewInstrumentTrack;
 	std::atomic<NotePlayHandle*> m_previewNote;
+	std::atomic<Instrument*> m_activeDirectInstrument;
+	std::atomic<uint64_t> m_activeGeneration;
 	QMutex m_dataMutex;
 
 	friend class PresetPreviewPlayHandle;
@@ -140,7 +166,8 @@ PresetPreviewPlayHandle::PresetPreviewPlayHandle( const QString & _preset_file, 
 	PlayHandle( Type::PresetPreviewHandle ),
 	m_previewNote(nullptr)
 {
-	startPreviewNote([&_preset_file, _load_by_plugin, dataFile]() -> bool {
+	startPreviewNote([&_preset_file, _load_by_plugin, dataFile](bool& didLoadPreset) -> bool {
+		didLoadPreset = false;
 		if( _load_by_plugin )
 		{
 			Instrument * i = s_previewTC->previewInstrumentTrack()->instrument();
@@ -155,7 +182,10 @@ PresetPreviewPlayHandle::PresetPreviewPlayHandle( const QString & _preset_file, 
 			}
 			if( i != nullptr )
 			{
+				Engine::audioEngine()->requestChangeInModel();
 				i->loadFile( _preset_file );
+				Engine::audioEngine()->doneChangeInModel();
+				didLoadPreset = true;
 			}
 		}
 		else
@@ -170,6 +200,7 @@ PresetPreviewPlayHandle::PresetPreviewPlayHandle( const QString & _preset_file, 
 
 			s_previewTC->previewInstrumentTrack()->loadTrackSpecificSettings(
 						df->content().firstChild().toElement());
+			didLoadPreset = true;
 
 			if( dataFileCreated )
 			{
@@ -189,7 +220,8 @@ PresetPreviewPlayHandle::PresetPreviewPlayHandle( const QString& instrumentName,
 	PlayHandle( Type::PresetPreviewHandle ),
 	m_previewNote( nullptr )
 {
-	startPreviewNote([&instrumentName, &key, &presetFile]() -> bool {
+	startPreviewNote([&instrumentName, &key, &presetFile](bool& didLoadPreset) -> bool {
+		didLoadPreset = false;
 		InstrumentTrack* track = s_previewTC->previewInstrumentTrack();
 		Instrument* current = track->instrument();
 		bool reuseCurrent = false;
@@ -221,7 +253,14 @@ PresetPreviewPlayHandle::PresetPreviewPlayHandle( const QString& instrumentName,
 		}
 		if( !presetFile.isEmpty() )
 		{
+			Engine::audioEngine()->requestChangeInModel();
 			i->loadFile( presetFile );
+			Engine::audioEngine()->doneChangeInModel();
+			didLoadPreset = true;
+		}
+		else if( !reuseCurrent )
+		{
+			didLoadPreset = true;
 		}
 		return true;
 	});
@@ -230,7 +269,7 @@ PresetPreviewPlayHandle::PresetPreviewPlayHandle( const QString& instrumentName,
 
 
 
-void PresetPreviewPlayHandle::startPreviewNote( const std::function<bool()>& loadInstrumentFn )
+void PresetPreviewPlayHandle::startPreviewNote( const std::function<bool(bool&)>& loadInstrumentFn )
 {
 	setUsesBuffer( false );
 
@@ -243,14 +282,21 @@ void PresetPreviewPlayHandle::startPreviewNote( const std::function<bool()>& loa
 	s_previewTC->lockData();
 
 	Engine::audioEngine()->requestChangeInModel();
+	const uint64_t myGeneration = s_previewTC->nextGeneration();
 	s_previewTC->setPreviewNote( nullptr );
+	if( auto* prevInst = s_previewTC->activeDirectInstrument() )
+	{
+		prevInst->handleMidiEvent( MidiEvent( MidiNoteOff, 0, DefaultKey, 0 ), TimePos(), 0 );
+	}
+	s_previewTC->setActiveDirectInstrument( nullptr );
 	s_previewTC->previewInstrumentTrack()->silenceAllNotes();
 	Engine::audioEngine()->doneChangeInModel();
 
 	const bool j = Engine::projectJournal()->isJournalling();
 	Engine::projectJournal()->setJournalling( false );
 
-	const bool ready = loadInstrumentFn();
+	bool didLoadPreset = false;
+	const bool ready = loadInstrumentFn( didLoadPreset );
 	InstrumentTrack* track = s_previewTC->previewInstrumentTrack();
 	Instrument* inst = track->instrument();
 
@@ -262,44 +308,85 @@ void PresetPreviewPlayHandle::startPreviewNote( const std::function<bool()>& loa
 
 		const double sampleRate = std::max(
 			static_cast<double>( Engine::audioEngine()->outputSampleRate() ), 1.0 );
+		const f_cnt_t fpp = std::max<f_cnt_t>( 1, Engine::audioEngine()->framesPerPeriod() );
 		const f_cnt_t holdFrames = std::max<f_cnt_t>(
 			1, static_cast<f_cnt_t>( sampleRate * kPreviewHoldSeconds ) );
 
 		Engine::audioEngine()->requestChangeInModel();
-		// Keep the NotePlayHandle open until play() sends noteOff() at holdFrames
-		// so the audio engine cannot reap it out from under PresetPreviewPlayHandle.
-		m_previewNote = NotePlayHandleManager::acquire(
-				track, 0,
-				std::numeric_limits<f_cnt_t>::max() / 2,
-				Note( 0, 0, DefaultKey, 100 ) );
-
-		f_cnt_t tailFrames = static_cast<f_cnt_t>( sampleRate * kSingleStreamTailSeconds );
-		if( !inst->isSingleStreamed() )
+		if( s_previewTC->activeGeneration() != myGeneration )
 		{
-			tailFrames = std::clamp(
-				m_previewNote->actualReleaseFramesToDo(),
-				static_cast<f_cnt_t>( sampleRate * kMinNativeTailSeconds ),
-				static_cast<f_cnt_t>( sampleRate * kMaxNativeTailSeconds ) );
+			m_finished.store( true, std::memory_order_release );
+			Engine::audioEngine()->doneChangeInModel();
+			s_previewTC->unlockData();
+			Engine::projectJournal()->setJournalling( j );
+			return;
 		}
 
-		m_elapsedFrames.store( 0, std::memory_order_relaxed );
-		m_holdFrames.store( holdFrames, std::memory_order_relaxed );
-		m_tailFrames.store( std::max<f_cnt_t>( 1, tailFrames ), std::memory_order_relaxed );
-		m_noteOffSent.store( false, std::memory_order_relaxed );
-		m_finished.store( false, std::memory_order_relaxed );
-
-		setAudioBusHandle( track->audioBusHandle() );
-
-		if( Engine::audioEngine()->addPlayHandle( m_previewNote ) )
+		m_generation = myGeneration;
+		if( inst->pluginBridge() != nullptr )
 		{
-			s_previewTC->setPreviewNote( m_previewNote );
+			const double warmupSeconds = didLoadPreset
+				? kDirectWarmupAfterLoadSeconds
+				: kDirectWarmupSeconds;
+			const f_cnt_t warmupFrames = std::max<f_cnt_t>(
+				fpp * 3,
+				static_cast<f_cnt_t>( sampleRate * warmupSeconds ) );
+			const f_cnt_t tailFrames = std::max<f_cnt_t>(
+				1, static_cast<f_cnt_t>( sampleRate * kSingleStreamTailSeconds ) );
+
+			m_previewNote = nullptr;
+			m_warmupFrames.store( warmupFrames, std::memory_order_relaxed );
+			m_elapsedFrames.store( 0, std::memory_order_relaxed );
+			m_holdFrames.store( holdFrames, std::memory_order_relaxed );
+			m_tailFrames.store( tailFrames, std::memory_order_relaxed );
+			m_noteOnSent.store( false, std::memory_order_relaxed );
+			m_noteOffSent.store( false, std::memory_order_relaxed );
+			m_finished.store( false, std::memory_order_relaxed );
+			m_directMidi.store( true, std::memory_order_release );
+
+			s_previewTC->setActiveDirectInstrument( inst );
+			setAudioBusHandle( track->audioBusHandle() );
 		}
 		else
 		{
-			// AudioEngine already released m_previewNote on failure.
-			m_previewNote = nullptr;
-			s_previewTC->setPreviewNote( nullptr );
-			m_finished.store( true, std::memory_order_release );
+			m_directMidi.store( false, std::memory_order_release );
+			// Keep the NotePlayHandle open until play() sends noteOff() at holdFrames
+			// so the audio engine cannot reap it out from under PresetPreviewPlayHandle.
+			m_previewNote = NotePlayHandleManager::acquire(
+					track, 0,
+					std::numeric_limits<f_cnt_t>::max() / 2,
+					Note( 0, 0, DefaultKey, 100 ) );
+
+			f_cnt_t tailFrames = static_cast<f_cnt_t>( sampleRate * kSingleStreamTailSeconds );
+			if( !inst->isSingleStreamed() )
+			{
+				tailFrames = std::clamp(
+					m_previewNote->actualReleaseFramesToDo(),
+					static_cast<f_cnt_t>( sampleRate * kMinNativeTailSeconds ),
+					static_cast<f_cnt_t>( sampleRate * kMaxNativeTailSeconds ) );
+			}
+
+			m_warmupFrames.store( 0, std::memory_order_relaxed );
+			m_elapsedFrames.store( 0, std::memory_order_relaxed );
+			m_holdFrames.store( holdFrames, std::memory_order_relaxed );
+			m_tailFrames.store( std::max<f_cnt_t>( 1, tailFrames ), std::memory_order_relaxed );
+			m_noteOnSent.store( true, std::memory_order_relaxed );
+			m_noteOffSent.store( false, std::memory_order_relaxed );
+			m_finished.store( false, std::memory_order_relaxed );
+
+			setAudioBusHandle( track->audioBusHandle() );
+
+			if( Engine::audioEngine()->addPlayHandle( m_previewNote ) )
+			{
+				s_previewTC->setPreviewNote( m_previewNote );
+			}
+			else
+			{
+				// AudioEngine already released m_previewNote on failure.
+				m_previewNote = nullptr;
+				s_previewTC->setPreviewNote( nullptr );
+				m_finished.store( true, std::memory_order_release );
+			}
 		}
 
 		Engine::audioEngine()->doneChangeInModel();
@@ -318,29 +405,56 @@ void PresetPreviewPlayHandle::startPreviewNote( const std::function<bool()>& loa
 
 PresetPreviewPlayHandle::~PresetPreviewPlayHandle()
 {
-	if( m_previewNote == nullptr || s_previewTC == nullptr )
+	if( s_previewTC == nullptr )
+	{
+		return;
+	}
+
+	if( m_directMidi.load( std::memory_order_acquire ) )
+	{
+		Engine::audioEngine()->requestChangeInModel();
+		if( s_previewTC->activeGeneration() == m_generation )
+		{
+			if( m_noteOnSent.load( std::memory_order_acquire )
+				&& !m_noteOffSent.exchange( true, std::memory_order_acq_rel ) )
+			{
+				if( auto* inst = s_previewTC->activeDirectInstrument() )
+				{
+					inst->handleMidiEvent( MidiEvent( MidiNoteOff, 0, DefaultKey, 0 ), TimePos(), 0 );
+				}
+			}
+			s_previewTC->setActiveDirectInstrument( nullptr );
+		}
+		Engine::audioEngine()->doneChangeInModel();
+		return;
+	}
+
+	if( m_previewNote == nullptr )
 	{
 		return;
 	}
 	Engine::audioEngine()->requestChangeInModel();
-	InstrumentTrack* track = s_previewTC->previewInstrumentTrack();
-	if( !m_noteOffSent.exchange( true, std::memory_order_acq_rel ) )
+	if( s_previewTC->activeGeneration() == m_generation )
 	{
-		// Stopped before the automatic hold duration elapsed; remove the preview
-		// note immediately so ~NotePlayHandle() sends MIDI noteOff and cuts tails.
-		if( s_previewTC->testAndSetPreviewNote( m_previewNote, nullptr ) && track != nullptr )
+		InstrumentTrack* track = s_previewTC->previewInstrumentTrack();
+		if( !m_noteOffSent.exchange( true, std::memory_order_acq_rel ) )
 		{
+			// Stopped before the automatic hold duration elapsed; remove the preview
+			// note immediately so ~NotePlayHandle() sends MIDI noteOff and cuts tails.
+			if( s_previewTC->testAndSetPreviewNote( m_previewNote, nullptr ) && track != nullptr )
+			{
+				Engine::audioEngine()->removePlayHandlesOfTypes(
+					track, PlayHandle::Type::NotePlayHandle );
+			}
+		}
+		else if( !m_finished.load( std::memory_order_acquire )
+			&& s_previewTC->previewNote() == nullptr
+			&& track != nullptr )
+		{
+			// Stopped manually during the release tail; cut off ringing preview notes.
 			Engine::audioEngine()->removePlayHandlesOfTypes(
 				track, PlayHandle::Type::NotePlayHandle );
 		}
-	}
-	else if( !m_finished.load( std::memory_order_acquire )
-		&& s_previewTC->previewNote() == nullptr
-		&& track != nullptr )
-	{
-		// Stopped manually during the release tail; cut off ringing preview notes.
-		Engine::audioEngine()->removePlayHandlesOfTypes(
-			track, PlayHandle::Type::NotePlayHandle );
 	}
 	Engine::audioEngine()->doneChangeInModel();
 }
@@ -352,7 +466,50 @@ void PresetPreviewPlayHandle::play( SampleFrame* _working_buffer )
 {
 	Q_UNUSED( _working_buffer );
 
-	if( m_previewNote == nullptr || m_finished.load( std::memory_order_acquire ) )
+	if( m_finished.load( std::memory_order_acquire ) )
+	{
+		return;
+	}
+
+	if( m_directMidi.load( std::memory_order_acquire ) )
+	{
+		if( s_previewTC == nullptr || s_previewTC->activeGeneration() != m_generation )
+		{
+			m_finished.store( true, std::memory_order_release );
+			return;
+		}
+
+		Instrument* inst = s_previewTC->activeDirectInstrument();
+		if( inst == nullptr )
+		{
+			m_finished.store( true, std::memory_order_release );
+			return;
+		}
+
+		const f_cnt_t fpp = Engine::audioEngine()->framesPerPeriod();
+		const f_cnt_t elapsed = m_elapsedFrames.fetch_add( fpp, std::memory_order_relaxed ) + fpp;
+		const f_cnt_t warmupFrames = m_warmupFrames.load( std::memory_order_relaxed );
+		const f_cnt_t holdFrames = m_holdFrames.load( std::memory_order_relaxed );
+		const f_cnt_t tailFrames = m_tailFrames.load( std::memory_order_relaxed );
+
+		if( elapsed >= warmupFrames && !m_noteOnSent.exchange( true, std::memory_order_acq_rel ) )
+		{
+			inst->handleMidiEvent( MidiEvent( MidiNoteOn, 0, DefaultKey, 100 ), TimePos(), 0 );
+		}
+
+		if( elapsed >= warmupFrames + holdFrames && !m_noteOffSent.exchange( true, std::memory_order_acq_rel ) )
+		{
+			inst->handleMidiEvent( MidiEvent( MidiNoteOff, 0, DefaultKey, 0 ), TimePos(), 0 );
+		}
+
+		if( elapsed >= warmupFrames + holdFrames + tailFrames )
+		{
+			m_finished.store( true, std::memory_order_release );
+		}
+		return;
+	}
+
+	if( m_previewNote == nullptr )
 	{
 		return;
 	}
@@ -363,7 +520,9 @@ void PresetPreviewPlayHandle::play( SampleFrame* _working_buffer )
 
 	if( elapsed >= holdFrames && !m_noteOffSent.exchange( true, std::memory_order_acq_rel ) )
 	{
-		if( s_previewTC != nullptr && s_previewTC->testAndSetPreviewNote( m_previewNote, nullptr ) )
+		if( s_previewTC != nullptr
+			&& s_previewTC->activeGeneration() == m_generation
+			&& s_previewTC->testAndSetPreviewNote( m_previewNote, nullptr ) )
 		{
 			m_previewNote->lock();
 			m_previewNote->noteOff();
@@ -382,13 +541,23 @@ void PresetPreviewPlayHandle::play( SampleFrame* _working_buffer )
 
 bool PresetPreviewPlayHandle::isFinished() const
 {
-	if( m_previewNote == nullptr || m_finished.load( std::memory_order_acquire ) )
+	if( m_finished.load( std::memory_order_acquire ) )
+	{
+		return true;
+	}
+	if( m_directMidi.load( std::memory_order_acquire ) )
+	{
+		return s_previewTC == nullptr
+			|| s_previewTC->activeGeneration() != m_generation;
+	}
+	if( m_previewNote == nullptr )
 	{
 		return true;
 	}
 	if( !m_noteOffSent.load( std::memory_order_acquire ) )
 	{
 		return s_previewTC == nullptr
+			|| s_previewTC->activeGeneration() != m_generation
 			|| s_previewTC->previewNote() != m_previewNote
 			|| m_previewNote->isMuted();
 	}

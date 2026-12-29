@@ -199,6 +199,7 @@ bool canPreviewPresetItem(PresetItemWidget::Kind kind, const QString& filePath,
 	return false;
 }
 
+constexpr int kPreviewDebounceMs = 55;
 constexpr qint64 kPreviewSafetyTimeoutMs = 3500;
 
 class PluginDiagnosticsDialog : public QDialog
@@ -521,20 +522,15 @@ PluginBrowser::PluginBrowser( QWidget * _parent ) :
 			stopPreview();
 			return;
 		}
-		if (!m_selectedPreview.canPreview)
-		{
-			setPreviewButtonPlaying(false);
-			return;
-		}
-		if (m_selectedPreview.type == SelectedPreview::Type::Instrument)
-		{
-			previewInstrument(m_selectedPreview.pluginKey);
-		}
-		else if (m_selectedPreview.type == SelectedPreview::Type::Preset)
-		{
-			previewPreset(m_selectedPreview.filePath, m_selectedPreview.presetKind,
-				m_selectedPreview.pluginKey);
-		}
+		if (m_previewDebounceTimer) { m_previewDebounceTimer->stop(); }
+		triggerSelectedPreview();
+	});
+
+	m_previewDebounceTimer = new QTimer(this);
+	m_previewDebounceTimer->setSingleShot(true);
+	m_previewDebounceTimer->setInterval(kPreviewDebounceMs);
+	connect(m_previewDebounceTimer, &QTimer::timeout, this, [this]() {
+		triggerSelectedPreview();
 	});
 
 	m_previewPollTimer = new QTimer(this);
@@ -737,8 +733,36 @@ void PluginBrowser::startPreviewHandle(PlayHandle* handle)
 	setPreviewButtonPlaying(started);
 }
 
+void PluginBrowser::schedulePreview()
+{
+	stopPreview();
+	if (m_selectedPreview.canPreview && m_previewDebounceTimer)
+	{
+		m_previewDebounceTimer->start();
+	}
+}
+
+void PluginBrowser::triggerSelectedPreview()
+{
+	if (!m_selectedPreview.canPreview)
+	{
+		setPreviewButtonPlaying(false);
+		return;
+	}
+	if (m_selectedPreview.type == SelectedPreview::Type::Instrument)
+	{
+		previewInstrument(m_selectedPreview.pluginKey);
+	}
+	else if (m_selectedPreview.type == SelectedPreview::Type::Preset)
+	{
+		previewPreset(m_selectedPreview.filePath, m_selectedPreview.presetKind,
+			m_selectedPreview.pluginKey);
+	}
+}
+
 void PluginBrowser::stopPreview()
 {
+	if (m_previewDebounceTimer) { m_previewDebounceTimer->stop(); }
 	if (m_previewPollTimer) { m_previewPollTimer->stop(); }
 	{
 		QMutexLocker locker(&m_previewMutex);
@@ -1251,7 +1275,7 @@ void PluginDescWidget::mousePressEvent( QMouseEvent * _me )
 		if (m_browser)
 		{
 			m_browser->selectPreviewInstrument(m_pluginKey);
-			m_browser->previewInstrument(m_pluginKey);
+			m_browser->schedulePreview();
 		}
 	}
 	QWidget::mousePressEvent(_me);
@@ -1408,14 +1432,7 @@ void PresetItemWidget::mousePressEvent(QMouseEvent* event)
 		if (m_browser)
 		{
 			m_browser->selectPreviewPreset(m_name, m_filePath, m_kind, m_pluginKey);
-			if (canPreviewPresetItem(m_kind, m_filePath, m_pluginKey))
-			{
-				m_browser->previewPreset(m_filePath, m_kind, m_pluginKey);
-			}
-			else
-			{
-				m_browser->stopPreview();
-			}
+			m_browser->schedulePreview();
 		}
 	}
 	QWidget::mousePressEvent(event);

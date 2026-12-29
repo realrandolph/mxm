@@ -160,6 +160,9 @@ public:
 	void selectPreviewPreset(const QString& name, const QString& filePath,
 		PresetItemWidget::Kind kind, const Plugin::Descriptor::SubPluginFeatures::Key& key);
 
+	//! Stops any currently playing preview and debounces previewing the selected item.
+	void schedulePreview();
+
 	//! Stops any currently running browser preview handle.
 	void stopPreview();
 
@@ -187,6 +190,7 @@ private:
 	};
 
 	void startPreviewHandle(PlayHandle* handle);
+	void triggerSelectedPreview();
 	void updatePreviewBar();
 	void setPreviewButtonPlaying(bool playing);
 	void addPlugins();
@@ -204,6 +208,7 @@ private:
 	float m_previewVolume = 0.8f;
 	SelectedPreview m_selectedPreview;
 	PlayHandle* m_previewPlayHandle = nullptr;
+	QTimer* m_previewDebounceTimer = nullptr;
 	QTimer* m_previewPollTimer = nullptr;
 	QElapsedTimer m_previewElapsed;
 	QMutex m_previewMutex;
