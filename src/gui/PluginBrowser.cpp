@@ -53,6 +53,7 @@
 #include <QSet>
 #include <QSignalBlocker>
 #include <QSlider>
+#include <QStyledItemDelegate>
 #include <QStyleOption>
 #include <QTableWidget>
 #include <QTimer>
@@ -203,6 +204,177 @@ bool canPreviewPresetItem(PresetItemWidget::Kind kind, const QString& filePath,
 
 constexpr int kPreviewDebounceMs = 55;
 constexpr qint64 kPreviewSafetyTimeoutMs = 3500;
+constexpr int kGroupKindRole = Qt::UserRole + 2;
+
+enum class TreeGroupKind
+{
+	None = 0,
+	FormatRoot = 1,
+	VendorGroup = 2,
+	PresetBank = 3
+};
+
+//! Custom tree widget that draws crisp left vertical hierarchy rails for every
+//! ancestor depth level so format -> vendor -> instrument -> bank -> preset
+//! nesting reads effortlessly.
+class PluginBrowserTreeWidget final : public QTreeWidget
+{
+public:
+	explicit PluginBrowserTreeWidget(QWidget* parent = nullptr)
+		: QTreeWidget(parent)
+	{
+	}
+
+protected:
+	void drawBranches(QPainter* painter, const QRect& rect,
+		const QModelIndex& index) const override
+	{
+		if (painter && index.isValid())
+		{
+			const int indent = indentation();
+			if (indent > 0)
+			{
+				int depth = 0;
+				for (QModelIndex p = index.parent(); p.isValid(); p = p.parent())
+				{
+					++depth;
+				}
+				if (depth > 0)
+				{
+					QColor railColor = theme::hairline();
+					railColor.setAlpha(190);
+					painter->save();
+					painter->setPen(QPen(railColor, 1));
+					for (int level = 0; level < depth; ++level)
+					{
+						const int x = rect.left() + level * indent + indent / 2;
+						if (x >= rect.left() && x < rect.right())
+						{
+							painter->drawLine(x, rect.top(), x, rect.bottom());
+						}
+					}
+					painter->restore();
+				}
+			}
+		}
+		QTreeWidget::drawBranches(painter, rect, index);
+	}
+};
+
+//! Styled delegate for collapsible hierarchy headers (Format root, Vendor/Brand
+//! group, and Preset bank folder) so they match or exceed instrument row height
+//! with clear background shading and Neo-Machina left accent cues.
+class PluginBrowserTreeDelegate final : public QStyledItemDelegate
+{
+public:
+	explicit PluginBrowserTreeDelegate(QObject* parent = nullptr)
+		: QStyledItemDelegate(parent)
+	{
+	}
+
+	QSize sizeHint(const QStyleOptionViewItem& option,
+		const QModelIndex& index) const override
+	{
+		QSize sz = QStyledItemDelegate::sizeHint(option, index);
+		const auto kind = static_cast<TreeGroupKind>(index.data(kGroupKindRole).toInt());
+		switch (kind)
+		{
+		case TreeGroupKind::FormatRoot:
+			sz.setHeight(std::max(30, sz.height() + 10));
+			break;
+		case TreeGroupKind::VendorGroup:
+			sz.setHeight(std::max(28, sz.height() + 8));
+			break;
+		case TreeGroupKind::PresetBank:
+			sz.setHeight(std::max(24, sz.height() + 6));
+			break;
+		case TreeGroupKind::None:
+			break;
+		}
+		return sz;
+	}
+
+	void paint(QPainter* painter, const QStyleOptionViewItem& option,
+		const QModelIndex& index) const override
+	{
+		const auto kind = static_cast<TreeGroupKind>(index.data(kGroupKindRole).toInt());
+		if (kind == TreeGroupKind::None || !painter)
+		{
+			QStyledItemDelegate::paint(painter, option, index);
+			return;
+		}
+
+		painter->save();
+		QRect r = option.rect.adjusted(0, 1, -2, -1);
+		const bool hovered = option.state.testFlag(QStyle::State_MouseOver);
+
+		QColor bg = theme::recessedBg();
+		QColor border = theme::hairline();
+		QColor textColor = theme::textPrimary();
+		QFont font = option.font;
+		int leftAccentWidth = 0;
+		QColor leftAccentColor;
+
+		if (kind == TreeGroupKind::FormatRoot)
+		{
+			bg = hovered ? theme::hoverBg() : theme::elevatedBg();
+			border = theme::hairlineBright();
+			font.setBold(true);
+			font.setCapitalization(QFont::AllUppercase);
+			leftAccentWidth = 2;
+			leftAccentColor = theme::semanticColor(theme::SemanticState::Selection);
+		}
+		else if (kind == TreeGroupKind::VendorGroup)
+		{
+			bg = hovered ? theme::hoverBg() : theme::surfaceBg().lighter(118);
+			border = theme::hairlineBright();
+			font.setWeight(QFont::DemiBold);
+			leftAccentWidth = 2;
+			leftAccentColor = theme::hairlineBright();
+		}
+		else // TreeGroupKind::PresetBank
+		{
+			bg = hovered ? theme::hoverBg() : theme::recessedBg().lighter(115);
+			border = theme::hairline();
+			textColor = theme::textSecondary().lighter(115);
+			font.setWeight(QFont::Medium);
+		}
+
+		painter->setRenderHint(QPainter::Antialiasing, true);
+		painter->setPen(QPen(border, 1));
+		painter->setBrush(bg);
+		painter->drawRoundedRect(r.adjusted(0, 0, -1, -1), 3.0, 3.0);
+
+		if (leftAccentWidth > 0)
+		{
+			painter->setPen(Qt::NoPen);
+			painter->setBrush(leftAccentColor);
+			painter->drawRect(QRect(r.left() + 1, r.top() + 2,
+				leftAccentWidth, std::max(0, r.height() - 4)));
+		}
+
+		int textLeft = r.left() + 8 + leftAccentWidth;
+		const QIcon icon = qvariant_cast<QIcon>(index.data(Qt::DecorationRole));
+		if (!icon.isNull())
+		{
+			const int iconDim = std::clamp(r.height() - 10, 12, 16);
+			const QRect iconRect(textLeft, r.top() + (r.height() - iconDim) / 2,
+				iconDim, iconDim);
+			icon.paint(painter, iconRect);
+			textLeft += iconDim + 6;
+		}
+
+		painter->setFont(font);
+		painter->setPen(textColor);
+		const QRect textRect(textLeft, r.top(),
+			std::max(0, r.right() - textLeft - 6), r.height());
+		const QString text = index.data(Qt::DisplayRole).toString();
+		painter->drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter,
+			painter->fontMetrics().elidedText(text, Qt::ElideRight, textRect.width()));
+
+		painter->restore();
+	}
+};
 
 class PluginDiagnosticsDialog : public QDialog
 {
@@ -444,11 +616,19 @@ PluginBrowser::PluginBrowser( QWidget * _parent ) :
 	m_statusLabel->setWordWrap(true);
 	m_statusLabel->setFont(theme::tabularMonoFont(theme::FontSizeCaption));
 
-	m_descTree = new QTreeWidget( m_view );
+	m_descTree = new PluginBrowserTreeWidget( m_view );
+	m_descTree->setItemDelegate(new PluginBrowserTreeDelegate(m_descTree));
 	m_descTree->setColumnCount( 1 );
 	m_descTree->header()->setVisible( false );
-	m_descTree->setIndentation( 10 );
+	m_descTree->setIndentation( 12 );
+	m_descTree->setMouseTracking( true );
 	m_descTree->setSelectionMode( QAbstractItemView::NoSelection );
+	connect(m_descTree, &QTreeWidget::itemClicked, this, [](QTreeWidgetItem* item, int) {
+		if (item && item->data(0, kGroupKindRole).toInt() != static_cast<int>(TreeGroupKind::None))
+		{
+			item->setExpanded(!item->isExpanded());
+		}
+	});
 	auto loadingItem = new QTreeWidgetItem(m_descTree);
 	loadingItem->setText(0, tr("Loading plugins…"));
 	loadingItem->setFlags(Qt::NoItemFlags);
@@ -1018,6 +1198,7 @@ void PluginBrowser::addPlugins()
 	{
 		const auto root = new QTreeWidgetItem();
 		root->setText(0, label);
+		root->setData(0, kGroupKindRole, static_cast<int>(TreeGroupKind::FormatRoot));
 		m_descTree->addTopLevelItem(root);
 		return root;
 	};
@@ -1070,9 +1251,11 @@ void PluginBrowser::addPlugins()
 			}
 		}
 
-		// 3. Surge XT / u-he vendor presets matched by display name substring.
+		// 3. Surge XT / u-he vendor presets (.fxp/.fxb/.h2p) are VST3/VST2 patch
+		// formats; skip attaching them to LV2 hosts where loadFile() cannot load them.
+		const bool isLv2Host = (keyName == QLatin1String("lv2instrument"));
 		const QString displayNameLower = key.displayName().toLower();
-		if (!displayNameLower.isEmpty())
+		if (!isLv2Host && !displayNameLower.isEmpty())
 		{
 			for (auto it = byDisplayName.cbegin();
 				it != byDisplayName.cend(); ++it)
@@ -1132,6 +1315,7 @@ void PluginBrowser::addPlugins()
 						{
 							bankItem = new QTreeWidgetItem(parentItem);
 							bankItem->setText(0, part);
+							bankItem->setData(0, kGroupKindRole, static_cast<int>(TreeGroupKind::PresetBank));
 							bankItem->setIcon(0, folderIcon);
 							bankItem->setChildIndicatorPolicy(QTreeWidgetItem::ShowIndicator);
 							bankItem->setExpanded(false);
@@ -1200,6 +1384,7 @@ void PluginBrowser::addPlugins()
 			{
 				const auto item = new QTreeWidgetItem(parent);
 				item->setText(0, node.label);
+				item->setData(0, kGroupKindRole, static_cast<int>(TreeGroupKind::VendorGroup));
 				item->setChildIndicatorPolicy(QTreeWidgetItem::ShowIndicator);
 				item->setToolTip(0, node.toolTip);
 				item->setExpanded(false);
@@ -1220,9 +1405,13 @@ PluginDescWidget::PluginDescWidget(const PluginKey& _pk,
 	setMouseTracking( true );
 	setCursor( Qt::PointingHandCursor );
 	setAccessibleName(_pk.displayName());
-	setToolTip(_pk.desc->subPluginFeatures
+	const QString baseTip = _pk.desc->subPluginFeatures
 		? _pk.description()
-		: tr(_pk.desc->description));
+		: tr(_pk.desc->description);
+	setToolTip(canPreviewInstrumentKey(_pk)
+		? baseTip
+		: tr("%1\n(Live preview unavailable for remote plugins; drag or double-click to add.)")
+			.arg(baseTip));
 }
 
 void PluginDescWidget::paintEvent( QPaintEvent * )
