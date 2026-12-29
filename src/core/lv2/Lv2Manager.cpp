@@ -128,7 +128,11 @@ const std::set<std::string_view> Lv2Manager::unstablePlugins =
 	"http://drobilla.net/plugins/blop/triangle",
 
 	// unstable
-	"urn:juced:DrumSynth"
+	"urn:juced:DrumSynth",
+
+	// Upstream crash in calf-plugins 0.90.3 (EOL): instantiating Wavetable
+	// after Monosynth or Organ segfaults inside calf.so run().
+	"http://calf.sourceforge.net/plugins/Wavetable"
 };
 
 const std::set<std::string_view> Lv2Manager::pluginsOnlyUsefulWithUi =

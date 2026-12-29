@@ -66,6 +66,15 @@ it brings familiar creative tools together with modern routing and native surrou
 </table>
 </div>
 
+## Confirmed Plugins & Preset Formats
+
+MXM supports hosting external plugins alongside its built-in instruments and effects. The plugins and preset formats below have been tested and confirmed working in MXM:
+
+- **Native (MXM):** Built-in instruments and effects (`.xpf`), ZynAddSubFX (`.xiz`), SoundFont players (`.sf2`, `.sf3`, `.gig`, `.pat`).
+- **VST3:** Surge XT (`.fxp`), Zebralette3 (`.h2p`). Standard `.vstpreset` files are also supported.
+- **LV2:** Calf Monosynth, Calf Fluidsynth *(requires loading an `.sf2` SoundFont inside its UI)*. *(Note: legacy `calf-plugins` LV2 Wavetable is blocked by default due to an upstream crash when loaded after Monosynth or Organ.)*
+- **LADSPA (bundled effects):** Calf (`veal`), CAPS, CMT, SWH, TAP.
+
 ## Installation
 
 Download the package for your computer from the [Releases page](https://github.com/realrandolph/mxm/releases).
