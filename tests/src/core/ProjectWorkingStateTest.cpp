@@ -609,7 +609,8 @@ private slots:
 		QSignalSpy baselineSpy(&ws, &mxm::ProjectWorkingState::netChangesReady);
 		QVERIFY(ws.resetToBaseline(baselineXml, QString(), 0));
 		QVERIFY(ws.flush());
-		QVERIFY(baselineSpy.count() >= 1 || baselineSpy.wait(5000));
+		QCoreApplication::processEvents();
+		QTRY_VERIFY_WITH_TIMEOUT(baselineSpy.count() >= 1, 5000);
 		QCoreApplication::processEvents();
 
 		QSignalSpy spy(&ws, &mxm::ProjectWorkingState::netChangesReady);
@@ -617,7 +618,8 @@ private slots:
 		const quint64 seq = ws.enqueueStateUpdate(updatedXml);
 		QVERIFY(seq > 0);
 		QVERIFY(ws.waitForSequence(seq, 5000));
-		QVERIFY(spy.count() >= 1 || spy.wait(5000));
+		QCoreApplication::processEvents();
+		QTRY_VERIFY_WITH_TIMEOUT(spy.count() >= 1, 5000);
 
 		const auto summary = spy.last().at(1).value<mxm::NetChangeSummary>();
 		QCOMPARE(spy.last().at(0).toULongLong(), ws.sessionGeneration());

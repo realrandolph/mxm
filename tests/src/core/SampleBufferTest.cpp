@@ -332,23 +332,23 @@ private slots:
 	//! A channel count that disagrees with the layout cannot be stored silently
 	void Construction_ChannelLayoutMismatch_Throws()
 	{
-		QVERIFY_EXCEPTION_THROWN(
-			(SampleBuffer(std::vector<float>(8, 0.f), 2, AudioChannelLayout::mono(), 48000)),
-			std::invalid_argument);
-		QVERIFY_EXCEPTION_THROWN(
-			(SampleBuffer(std::vector<float>(8, 0.f), 8, AudioChannelLayout::surround51(), 48000)),
-			std::invalid_argument);
+		QVERIFY_THROWS_EXCEPTION(
+			std::invalid_argument,
+			(SampleBuffer(std::vector<float>(8, 0.f), 2, AudioChannelLayout::mono(), 48000)));
+		QVERIFY_THROWS_EXCEPTION(
+			std::invalid_argument,
+			(SampleBuffer(std::vector<float>(8, 0.f), 8, AudioChannelLayout::surround51(), 48000)));
 		// Sample count must be a whole number of frames
-		QVERIFY_EXCEPTION_THROWN(
-			(SampleBuffer(std::vector<float>(7, 0.f), 2, AudioChannelLayout::stereo(), 48000)),
-			std::invalid_argument);
+		QVERIFY_THROWS_EXCEPTION(
+			std::invalid_argument,
+			(SampleBuffer(std::vector<float>(7, 0.f), 2, AudioChannelLayout::stereo(), 48000)));
 
 		const auto planar = makePlanar(f_cnt_t{4}, ch_cnt_t{2});
 		const auto pointers = planarPointers(planar);
-		QVERIFY_EXCEPTION_THROWN(
+		QVERIFY_THROWS_EXCEPTION(
+			std::invalid_argument,
 			(SampleBuffer::fromPlanar(PlanarBufferView<const float>{pointers.data(), 2, 4},
-				AudioChannelLayout::mono(), 48000)),
-			std::invalid_argument);
+				AudioChannelLayout::mono(), 48000)));
 	}
 
 	//! An empty layout description falls back to a discrete layout for the data

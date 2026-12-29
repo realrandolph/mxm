@@ -363,13 +363,13 @@ private slots:
 			// Non-const version
 			auto v = ArrayVector<int, 5>{1, 2, 3};
 			QCOMPARE(v.at(1), 2);
-			QVERIFY_EXCEPTION_THROWN(v.at(3), std::out_of_range);
+			QVERIFY_THROWS_EXCEPTION(std::out_of_range, v.at(3));
 		}
 		{
 			// Const version
 			const auto v = ArrayVector<int, 5>{1, 2, 3};
 			QCOMPARE(v.at(1), 2);
-			QVERIFY_EXCEPTION_THROWN(v.at(3), std::out_of_range);
+			QVERIFY_THROWS_EXCEPTION(std::out_of_range, v.at(3));
 		}
 	}
 
@@ -722,7 +722,7 @@ private slots:
 		{
 			// Too big
 			auto v = ArrayVector<int, 1>{};
-			QVERIFY_EXCEPTION_THROWN(v.resize(2), std::length_error);
+			QVERIFY_THROWS_EXCEPTION(std::length_error, v.resize(2));
 		}
 	}
 
@@ -749,7 +749,7 @@ private slots:
 		{
 			// Too big
 			auto v = ArrayVector<int, 1>{};
-			QVERIFY_EXCEPTION_THROWN(v.resize(2), std::length_error);
+			QVERIFY_THROWS_EXCEPTION(std::length_error, v.resize(2));
 		}
 		{
 			// Ensure the correct value is used
