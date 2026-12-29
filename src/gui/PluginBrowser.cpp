@@ -194,7 +194,9 @@ bool canPreviewPresetItem(PresetItemWidget::Kind kind, const QString& filePath,
 			&& QLatin1String(key.desc->name) == QLatin1String("vst3instrument")
 			&& filePath.endsWith(QLatin1String(".fxp"), Qt::CaseInsensitive);
 	case PresetItemWidget::Kind::GenericVendorPreset:
-		return false;
+		return canPreviewInstrumentKey(key)
+			&& QLatin1String(key.desc->name) == QLatin1String("vst3instrument")
+			&& filePath.endsWith(QLatin1String(".h2p"), Qt::CaseInsensitive);
 	}
 	return false;
 }
@@ -637,6 +639,7 @@ void PluginBrowser::previewPreset(const QString& presetFilePath, PresetItemWidge
 	}
 	case PresetItemWidget::Kind::Vst3Preset:
 	case PresetItemWidget::Kind::FxpPatch:
+	case PresetItemWidget::Kind::GenericVendorPreset:
 	{
 		if (!canPreviewPresetItem(kind, presetFilePath, key)) { return; }
 		auto* handle = new PresetPreviewPlayHandle(
@@ -644,8 +647,6 @@ void PluginBrowser::previewPreset(const QString& presetFilePath, PresetItemWidge
 		startPreviewHandle(handle);
 		return;
 	}
-	case PresetItemWidget::Kind::GenericVendorPreset:
-		return;
 	}
 }
 
@@ -1379,7 +1380,14 @@ PresetItemWidget::PresetItemWidget(const QString& name, const QString& filePath,
 		}
 		break;
 	case Kind::GenericVendorPreset:
-		setToolTip(tr("%1 \u2014 Vendor preset (.%2) \u00b7 Format-specific patch cannot be previewed directly; double-click to open inside the plugin").arg(name, suffix));
+		if (canPreviewPresetItem(m_kind, m_filePath, m_pluginKey))
+		{
+			setToolTip(tr("%1 \u2014 Vendor preset (.%2) \u00b7 Click to preview \u00b7 Drag or double-click to load").arg(name, suffix));
+		}
+		else
+		{
+			setToolTip(tr("%1 \u2014 Vendor preset (.%2) \u00b7 Format-specific patch cannot be previewed directly; double-click to open inside the plugin").arg(name, suffix));
+		}
 		break;
 	}
 }

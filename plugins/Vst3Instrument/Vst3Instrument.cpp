@@ -29,6 +29,7 @@
 #include <QByteArray>
 #include <QDebug>
 #include <QFile>
+#include <QFileInfo>
 #include <QtEndian>
 
 #include "AudioEngine.h"
@@ -275,12 +276,13 @@ void Vst3Instrument::loadFile(const QString& _file)
 {
 	const bool isVstPreset = _file.endsWith(QLatin1String(".vstpreset"), Qt::CaseInsensitive);
 	const bool isFxp = _file.endsWith(QLatin1String(".fxp"), Qt::CaseInsensitive);
-	if (!isVstPreset && !isFxp)
+	const bool isH2p = _file.endsWith(QLatin1String(".h2p"), Qt::CaseInsensitive);
+	if (!isVstPreset && !isFxp && !isH2p)
 	{
 		return;
 	}
 
-	if (!m_bridge || !m_bridge->plugin())
+	if (!m_bridge || !m_bridge->plugin() || !m_bridge->isValid())
 	{
 		qWarning() << "Vst3Instrument::loadFile: plugin bridge not ready for" << _file;
 		return;
@@ -295,10 +297,30 @@ void Vst3Instrument::loadFile(const QString& _file)
 			return;
 		}
 	}
-	else if (!readFxpProgramChunk(_file, stateBytes))
+	else if (isFxp)
 	{
-		qWarning() << "Vst3Instrument::loadFile: invalid or unsupported FXP chunk in" << _file;
-		return;
+		if (!readFxpProgramChunk(_file, stateBytes))
+		{
+			qWarning() << "Vst3Instrument::loadFile: invalid or unsupported FXP chunk in" << _file;
+			return;
+		}
+	}
+	else
+	{
+		constexpr qint64 kMaxH2pSize = 16 * 1024 * 1024;
+		QFile h2pFile(_file);
+		if (!h2pFile.open(QIODevice::ReadOnly) || h2pFile.size() <= 0 || h2pFile.size() > kMaxH2pSize)
+		{
+			qWarning() << "Vst3Instrument::loadFile: invalid or unreadable h2p preset" << _file;
+			return;
+		}
+		stateBytes = h2pFile.readAll();
+		if (!stateBytes.startsWith("#pgm="))
+		{
+			const QByteArray header = QByteArrayLiteral("#pgm=")
+				+ QFileInfo(_file).fileName().toUtf8() + '\n';
+			stateBytes.prepend(header);
+		}
 	}
 
 	if (!m_bridge->plugin()->loadState(stateBytes))

@@ -1171,36 +1171,28 @@ void AudioEngine::removePlayHandle(PlayHandle * ph)
 void AudioEngine::removePlayHandlesOfTypes(Track * track, PlayHandle::Types types)
 {
 	requestChangeInModel();
-	// Also unlink matching play handles still queued in m_newPlayHandles so
-	// deleting an instrument before the next audio period cannot leave a
-	// dangling pointer for the render thread to process.
-	for (LocklessListElement* e = m_newPlayHandles.first(), *ePrev = nullptr; e; )
+	// Atomically drain m_newPlayHandles so removing matching handles cannot
+	// race with concurrent lockless push() calls from other threads.
+	LocklessListElement* pending = m_newPlayHandles.popList();
+	while (pending)
 	{
-		LocklessListElement* next = e->next;
-		PlayHandle* ph = e->value;
+		LocklessListElement* next = pending->next;
+		PlayHandle* ph = pending->value;
+		m_newPlayHandles.free(pending);
 		if (ph && ph->isFromTrack(track) && (ph->type() & types)
 			&& (!ph->affinityMatters() || ph->affinity() == QThread::currentThread()))
 		{
-			if (ePrev)
-			{
-				ePrev->next = next;
-			}
-			else
-			{
-				m_newPlayHandles.setFirst(next);
-			}
-			m_newPlayHandles.free(e);
 			if (ph->type() == PlayHandle::Type::NotePlayHandle)
 			{
 				NotePlayHandleManager::release(static_cast<NotePlayHandle*>(ph));
 			}
 			else { delete ph; }
 		}
-		else
+		else if (ph)
 		{
-			ePrev = e;
+			m_newPlayHandles.push(ph);
 		}
-		e = next;
+		pending = next;
 	}
 	const bool renderingThread = isRenderingThread();
 	PlayHandleList::Iterator it = m_playHandles.begin();
