@@ -36,11 +36,17 @@
 #include "MidiClient.h"
 #include "MidiClip.h"
 #include "MixHelpers.h"
+#include "MxmPluginBridge.h"
 #include "PatternStore.h"
 #include "PatternTrack.h"
 #include "PianoRoll.h"
 #include "Pitch.h"
+#include "PluginCatalog.h"
 #include "Song.h"
+
+#ifdef MXM_HAVE_LV2
+#include "Lv2Manager.h"
+#endif
 
 #include <algorithm>
 
@@ -1181,6 +1187,73 @@ Instrument * InstrumentTrack::loadInstrument(const QString & _plugin_name,
 					key, keyFromDnd);
 	unlock();
 	setName(m_instrument->displayName());
+
+	const bool isDummy = (m_instrument == nullptr
+		|| m_instrument->descriptor() == nullptr
+		|| m_instrument->descriptor()->name == nullptr
+		|| QLatin1String(m_instrument->descriptor()->name) == QLatin1String("dummy"));
+	const bool bridgeInvalid = !isDummy
+		&& m_instrument->pluginBridge() != nullptr
+		&& !m_instrument->pluginBridge()->isValid();
+
+	if (isDummy || bridgeInvalid)
+	{
+		QString requestedLabel = _plugin_name;
+		QString lv2Uri;
+		if (key)
+		{
+			if (!key->name.isEmpty()) { requestedLabel = key->name; }
+			lv2Uri = key->attributes.value(QStringLiteral("uri"));
+			if (requestedLabel.isEmpty() && !lv2Uri.isEmpty()) { requestedLabel = lv2Uri; }
+		}
+
+		bool isExcluded = false;
+		QString diagnostic;
+#ifdef MXM_HAVE_LV2
+		if (!lv2Uri.isEmpty() && !ConfigManager::enableBlockedPlugins())
+		{
+			const QByteArray uriUtf8 = lv2Uri.toUtf8();
+			if (Lv2Manager::pluginIsUnstable(uriUtf8.constData()))
+			{
+				isExcluded = true;
+				diagnostic = tr("Plugin \"%1\" is excluded (blocked for stability).").arg(requestedLabel);
+			}
+		}
+#endif
+		if (!isExcluded)
+		{
+			for (const PluginCatalogEntry& entry : PluginCatalog::instance().diagnostics())
+			{
+				if (entry.status == PluginStatus::Blocked
+					&& ((!lv2Uri.isEmpty() && entry.id.contains(lv2Uri, Qt::CaseInsensitive))
+						|| (!requestedLabel.isEmpty() && entry.name.compare(requestedLabel, Qt::CaseInsensitive) == 0)))
+				{
+					isExcluded = true;
+					diagnostic = entry.diagnostic.isEmpty()
+						? tr("Plugin \"%1\" is excluded (blocked for stability).").arg(requestedLabel)
+						: tr("Plugin \"%1\" is excluded: %2").arg(requestedLabel, entry.diagnostic);
+					break;
+				}
+			}
+		}
+
+		if (isExcluded)
+		{
+			m_pluginLoadState = PluginLoadState::Excluded;
+			m_pluginStatusDetail = diagnostic;
+		}
+		else
+		{
+			m_pluginLoadState = PluginLoadState::Missing;
+			m_pluginStatusDetail = tr("Plugin \"%1\" is not installed or could not be loaded.")
+				.arg(requestedLabel);
+		}
+	}
+	else
+	{
+		m_pluginLoadState = PluginLoadState::Ok;
+		m_pluginStatusDetail.clear();
+	}
 
 	emit instrumentChanged();
 
