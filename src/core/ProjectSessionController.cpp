@@ -1187,7 +1187,10 @@ PreparedProject ProjectSessionController::prepareProjectSync(
 		const QString canonicalPath = effectiveCanonicalPath;
 		if (!openStore(storePath, canonicalPath) || !targetWorkingState)
 		{
-			return fail(QObject::tr("Could not open recovery store."));
+			const QString detail = prepared.warnings.isEmpty()
+				? QString()
+				: QStringLiteral("\n\n%1").arg(prepared.warnings.last());
+			return fail(QObject::tr("Could not open recovery store.%1").arg(detail));
 		}
 
 		const auto snap = targetWorkingState->readBranchSnapshot(request.targetRemix);
