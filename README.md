@@ -66,14 +66,21 @@ it brings familiar creative tools together with modern routing and native surrou
 </table>
 </div>
 
-## Confirmed Plugins & Preset Formats
+## Supported Plugins
 
-MXM supports hosting external plugins alongside its built-in instruments and effects. The plugins and preset formats below have been tested and confirmed working in MXM:
+MXM hosts external plugins alongside its built-in instruments and effects. The following packages and formats have been tested with MXM:
 
-- **Native (MXM):** Built-in instruments and effects (`.xpf`), ZynAddSubFX (`.xiz`), SoundFont players (`.sf2`, `.sf3`, `.gig`, `.pat`).
-- **VST3:** Surge XT (`.fxp`), Zebralette3 (`.h2p`). Standard `.vstpreset` files are also supported.
-- **LV2:** Calf Monosynth, Calf Fluidsynth *(requires loading an `.sf2` SoundFont inside its UI)*. *(Note: legacy `calf-plugins` LV2 Wavetable is blocked by default due to an upstream crash when loaded after Monosynth or Organ.)*
-- **LADSPA (bundled effects):** Calf (`veal`), CAPS, CMT, SWH, TAP.
+- **Native (MXM)**
+  - **Instruments:** Built-in synths (`.xpf presets supported`), ZynAddSubFX (`.xiz presets supported`), SF2/SF3/GIG/PAT players (`.sf2`, `.sf3`, `.gig`, `.pat presets supported`)
+  - **Effects:** Built-in effects (`.xpf presets supported`)
+- **VST3** (`.vstpreset presets supported`)
+  - **Instruments:** Surge XT (`.fxp presets supported`), Zebralette3 (`.h2p presets supported`)
+  - **Effects:** Dragonfly Reverb, Surge XT Effects, ZamAudio
+- **LV2**
+  - **Instruments:** Calf Studio Gear, Geonkick, Surge XT, ZynAddSubFX
+  - **Effects:** Ardour Audio Plugins, Calf Studio Gear, Dragonfly Reverb, LSP Plugins, Surge XT Effects, x42 Plugins, ZamAudio
+- **LADSPA (bundled)**
+  - **Effects:** Calf (`veal`), CAPS, CMT, SWH, TAP
 
 ## Installation
 
