@@ -394,6 +394,36 @@ ProjectStorageLocation buildLocation(
 	return loc;
 }
 
+struct StorageDirectorySelection
+{
+	QString directoryName;
+	bool isNew = false;
+};
+
+// Shared by mutating resolution and read-only preview so callers can validate
+// paths against the exact directory resolveForProject() will use, including
+// when a stale registry entry points at a directory whose identity file
+// belongs to a different normalized project key.
+StorageDirectorySelection selectStorageDirectoryLocked(
+	const QString& canonicalPath,
+	const QString& historyRoot,
+	const QString& key,
+	const QMap<QString, RegistryEntry>& entries)
+{
+	if (entries.contains(key))
+	{
+		const RegistryEntry& existing = entries.value(key);
+		const QString idPath = QDir(historyRoot).filePath(
+			QStringLiteral("%1/%2").arg(existing.directoryName, QLatin1String(kIdentityFileName)));
+		QString existingKey;
+		if (!(readIdentityFile(idPath, &existingKey, nullptr) && existingKey != key))
+		{
+			return { existing.directoryName, false };
+		}
+	}
+	return { allocateUniqueDirectoryName(canonicalPath, historyRoot, entries), true };
+}
+
 bool looksLikeGitRepository(const QString& repoPath)
 {
 	const QDir dir(repoPath);
@@ -687,40 +717,26 @@ ProjectStorageLocation ProjectStoragePaths::resolveForProject(
 	}
 
 	QMap<QString, RegistryEntry> entries = loadRegistryAndRecoverLocked(historyRoot, { key });
+	const StorageDirectorySelection selection = selectStorageDirectoryLocked(
+		canonicalPath, historyRoot, key, entries);
 	RegistryEntry entry;
-	bool isNew = false;
 
-	if (entries.contains(key))
+	if (!selection.isNew)
 	{
 		entry = entries.value(key);
-		// Ensure directory isn't owned by a completely different normalized key.
-		const QString idPath = QDir(historyRoot).filePath(
-			QStringLiteral("%1/%2").arg(entry.directoryName, QLatin1String(kIdentityFileName)));
-		QString existingKey;
-		if (readIdentityFile(idPath, &existingKey, nullptr) && existingKey != key)
+		entry.directoryName = selection.directoryName;
+		entry.canonicalPath = canonicalPath;
+		entry.updatedAtMs = nowMs;
+		if (entry.displayName.isEmpty())
 		{
-			isNew = true;
-		}
-		else
-		{
-			entry.canonicalPath = canonicalPath;
-			entry.updatedAtMs = nowMs;
-			if (entry.displayName.isEmpty())
-			{
-				entry.displayName = fi.completeBaseName().isEmpty()
-					? QStringLiteral("Project")
-					: fi.completeBaseName();
-			}
+			entry.displayName = fi.completeBaseName().isEmpty()
+				? QStringLiteral("Project")
+				: fi.completeBaseName();
 		}
 	}
 	else
 	{
-		isNew = true;
-	}
-
-	if (isNew)
-	{
-		entry.directoryName = allocateUniqueDirectoryName(canonicalPath, historyRoot, entries);
+		entry.directoryName = selection.directoryName;
 		entry.canonicalPath = canonicalPath;
 		entry.displayName = fi.completeBaseName().isEmpty()
 			? QStringLiteral("Project")
@@ -763,18 +779,18 @@ ProjectStorageLocation ProjectStoragePaths::resolveReadOnlyLookup(
 		return {};
 	}
 
+	const QFileInfo fi(projectFilePath);
+	const QString canonicalPath = fi.canonicalFilePath().isEmpty()
+		? QDir::cleanPath(fi.absoluteFilePath())
+		: fi.canonicalFilePath();
 	const QString key = normalizeProjectPathKey(projectFilePath);
 	const QString historyRoot = projectHistoryRoot(dataRootOverride);
 
 	std::lock_guard<std::mutex> lock(g_registryMutex);
 	const QMap<QString, RegistryEntry> entries = loadRegistryAndRecoverLocked(historyRoot, { key });
-	if (entries.contains(key))
-	{
-		return buildLocation(historyRoot, entries.value(key).directoryName, key);
-	}
-
-	const QString dirName = allocateUniqueDirectoryName(projectFilePath, historyRoot, entries);
-	return buildLocation(historyRoot, dirName, key);
+	const StorageDirectorySelection selection = selectStorageDirectoryLocked(
+		canonicalPath, historyRoot, key, entries);
+	return buildLocation(historyRoot, selection.directoryName, key);
 }
 
 ProjectStorageLocation ProjectStoragePaths::createUnsavedProjectLocation(

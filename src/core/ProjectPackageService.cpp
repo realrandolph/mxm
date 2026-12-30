@@ -582,36 +582,6 @@ PackageImportResult ProjectPackageService::importPackage(
 		resourceWrites.push_back({rel, outPath, dataPtr});
 	}
 
-	ProjectStorageLocation previewStorageLoc;
-	std::vector<PendingPackageWrite> historyWrites;
-	historyWrites.reserve(historyEntries.size());
-	if (!historyEntries.empty())
-	{
-		previewStorageLoc = ProjectStoragePaths::resolveReadOnlyLookup(extractedProjectPath);
-		if (!previewStorageLoc.isValid())
-		{
-			result.userErrorMessage = QStringLiteral("Could not resolve the Project History folder for the imported project.");
-			return result;
-		}
-		const QString previewHistoryDir = QDir::cleanPath(previewStorageLoc.historyDir);
-		for (const auto& [entryName, dataPtr] : historyEntries)
-		{
-			const QString rel = entryName.mid(static_cast<qsizetype>(std::strlen(kHistoryPrefix)));
-			if (!ArchiveUtil::isSafeRelativeArchivePath(rel))
-			{
-				result.userErrorMessage = QStringLiteral("This package contains an unsafe history path and cannot be extracted.");
-				return result;
-			}
-			const QString outPath = QDir(previewHistoryDir).filePath(rel);
-			if (!ArchiveUtil::isPathWithinDirectory(outPath, previewHistoryDir))
-			{
-				result.userErrorMessage = QStringLiteral("This package contains a history path outside the destination folder.");
-				return result;
-			}
-			historyWrites.push_back({rel, outPath, dataPtr});
-		}
-	}
-
 	if (assetManifestBytesPtr)
 	{
 		const auto manifest = AssetManifest::fromJson(*assetManifestBytesPtr);
@@ -640,8 +610,40 @@ PackageImportResult ProjectPackageService::importPackage(
 	}
 
 	bool historyRestored = false;
-	if (!historyWrites.empty())
+	if (!historyEntries.empty())
 	{
+		// Preview after the project file has been written so path
+		// canonicalization and identity keys match resolveForProject().
+		const ProjectStorageLocation previewStorageLoc =
+			ProjectStoragePaths::resolveReadOnlyLookup(extractedProjectPath);
+		if (!previewStorageLoc.isValid())
+		{
+			transaction.rollback();
+			result.userErrorMessage = QStringLiteral("Could not resolve the Project History folder for the imported project.");
+			return result;
+		}
+		const QString previewHistoryDir = QDir::cleanPath(previewStorageLoc.historyDir);
+		std::vector<PendingPackageWrite> historyWrites;
+		historyWrites.reserve(historyEntries.size());
+		for (const auto& [entryName, dataPtr] : historyEntries)
+		{
+			const QString rel = entryName.mid(static_cast<qsizetype>(std::strlen(kHistoryPrefix)));
+			if (!ArchiveUtil::isSafeRelativeArchivePath(rel))
+			{
+				transaction.rollback();
+				result.userErrorMessage = QStringLiteral("This package contains an unsafe history path and cannot be extracted.");
+				return result;
+			}
+			const QString outPath = QDir(previewHistoryDir).filePath(rel);
+			if (!ArchiveUtil::isPathWithinDirectory(outPath, previewHistoryDir))
+			{
+				transaction.rollback();
+				result.userErrorMessage = QStringLiteral("This package contains a history path outside the destination folder.");
+				return result;
+			}
+			historyWrites.push_back({rel, outPath, dataPtr});
+		}
+
 		const QString registryPath = ProjectStoragePaths::registryFilePath();
 		transaction.recordMissingDirectories(QFileInfo(registryPath).absolutePath());
 		transaction.recordMissingDirectories(previewStorageLoc.projectDir);
@@ -666,6 +668,15 @@ PackageImportResult ProjectPackageService::importPackage(
 			return result;
 		}
 		const QString targetHistoryDir = QDir::cleanPath(storageLoc.historyDir);
+		if (QDir::cleanPath(storageLoc.projectDir) != QDir::cleanPath(previewStorageLoc.projectDir)
+			|| QDir::cleanPath(storageLoc.identityFile) != QDir::cleanPath(previewStorageLoc.identityFile)
+			|| targetHistoryDir != previewHistoryDir)
+		{
+			transaction.rollback();
+			result.userErrorMessage = QStringLiteral("The Project History folder changed while importing the project.");
+			return result;
+		}
+		transaction.recordMissingDirectories(QDir::cleanPath(storageLoc.projectDir));
 		transaction.recordMissingDirectories(targetHistoryDir);
 		if (!QDir().mkpath(targetHistoryDir))
 		{

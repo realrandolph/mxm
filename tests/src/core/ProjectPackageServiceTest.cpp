@@ -28,6 +28,8 @@
 #include <QDomDocument>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -339,6 +341,75 @@ private slots:
 		QVERIFY(!QFileInfo::exists(QDir(storageLoc.historyDir).filePath(QStringLiteral("a-existing/child"))));
 		QCOMPARE(readBytes(mxm::ProjectStoragePaths::registryFilePath()), originalRegistryBytes);
 		QCOMPARE(readBytes(storageLoc.identityFile), originalIdentityBytes);
+	}
+
+	void rollbackRestoresActualHistoryPathsOnRegistryIdentityMismatch()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+
+		const QString destDir = tmp.filePath(QStringLiteral("mismatch-destination"));
+		const QString projectPath = QDir(destDir).filePath(QStringLiteral("project.mmp"));
+		const QByteArray originalProjectBytes = QByteArray("ORIGINAL PROJECT BYTES");
+		writeBytes(projectPath, originalProjectBytes);
+
+		const QString decoyProjectPath = tmp.filePath(QStringLiteral("other-project/decoy.mmp"));
+		writeBytes(decoyProjectPath, makeSampleProjectXml(120, QStringLiteral("resources/none.wav")));
+		QString decoyErr;
+		const mxm::ProjectStorageLocation decoyLoc =
+			mxm::ProjectStoragePaths::resolveForProject(decoyProjectPath, {}, &decoyErr);
+		QVERIFY2(decoyLoc.isValid(), qPrintable(decoyErr));
+		const QByteArray decoyIdentityBytes = readBytes(decoyLoc.identityFile);
+		QVERIFY(!decoyIdentityBytes.isEmpty());
+
+		// Point this project's registry key at the decoy directory whose
+		// project-identity.json belongs to a different project key.
+		const QString registryPath = mxm::ProjectStoragePaths::registryFilePath();
+		QJsonDocument regDoc = QJsonDocument::fromJson(readBytes(registryPath));
+		QVERIFY(regDoc.isObject());
+		QJsonObject regRoot = regDoc.object();
+		QJsonObject regEntries = regRoot.value(QStringLiteral("entries")).toObject();
+		const QString targetKey = mxm::ProjectStoragePaths::normalizeProjectPathKey(projectPath);
+		QJsonObject mismatchEntry;
+		mismatchEntry.insert(QStringLiteral("directoryName"), decoyLoc.directoryName);
+		mismatchEntry.insert(QStringLiteral("canonicalPath"), projectPath);
+		mismatchEntry.insert(QStringLiteral("displayName"), QStringLiteral("project"));
+		mismatchEntry.insert(QStringLiteral("createdAtMs"), 1);
+		mismatchEntry.insert(QStringLiteral("updatedAtMs"), 1);
+		regEntries.insert(targetKey, mismatchEntry);
+		regRoot.insert(QStringLiteral("entries"), regEntries);
+		writeBytes(registryPath, QJsonDocument(regRoot).toJson(QJsonDocument::Indented));
+		const QByteArray originalRegistryBytes = readBytes(registryPath);
+
+		// Preview must match actual resolution (a fresh allocated directory),
+		// not the stale decoy directory named by the registry entry.
+		const mxm::ProjectStorageLocation preview =
+			mxm::ProjectStoragePaths::resolveReadOnlyLookup(projectPath);
+		QVERIFY(preview.isValid());
+		QCOMPARE(preview.normalizedKey, targetKey);
+		QVERIFY(preview.projectDir != decoyLoc.projectDir);
+		QVERIFY(!QFileInfo::exists(preview.projectDir));
+
+		const QString packagePath = tmp.filePath(QStringLiteral("mismatch.mxmp"));
+		const std::vector<mxm::ZipWriteEntry> entries = {
+			{ QStringLiteral("project.mmp"), makeSampleProjectXml(140, QStringLiteral("project.mmp")) },
+			{ QStringLiteral("package-manifest.json"), QByteArray("{\"format\":\"mxm-package\",\"projectName\":\"project\"}") },
+			{ QStringLiteral("history/a-existing"), QByteArray("PACKAGE HISTORY BYTES") },
+			{ QStringLiteral("history/a-existing/child"), QByteArray("BLOCKED HISTORY BYTES") },
+		};
+		QString zipErr;
+		QVERIFY2(mxm::ArchiveUtil::writeZipAtomically(packagePath, entries, &zipErr), qPrintable(zipErr));
+
+		const auto imported = mxm::ProjectPackageService::importPackage(packagePath, destDir);
+		QVERIFY(!imported.success);
+		QVERIFY(!imported.userErrorMessage.isEmpty());
+		QCOMPARE(readBytes(projectPath), originalProjectBytes);
+		QCOMPARE(readBytes(registryPath), originalRegistryBytes);
+		QCOMPARE(readBytes(decoyLoc.identityFile), decoyIdentityBytes);
+		QVERIFY(QFileInfo::exists(decoyLoc.projectDir));
+		QVERIFY(!QFileInfo::exists(preview.projectDir));
+		QVERIFY(!QFileInfo::exists(preview.identityFile));
+		QVERIFY(!QFileInfo::exists(preview.historyDir));
 	}
 
 	void rejectsPathTraversalInMaliciousArchive()
