@@ -76,6 +76,7 @@
 #include "PatternStore.h"
 #include "PianoView.h"
 #include "PositionLine.h"
+#include "ProjectWorkingState.h"
 #include "RecordingSession.h"
 #include "SimpleTextFloat.h"
 #include "SongEditor.h"
@@ -138,6 +139,64 @@ constexpr int NUM_TRIPLET_LENGTHS = 5;
 
 //! @brief Radius of the automation node circles which appear when pitchbending a note
 constexpr int DETUNING_HANDLE_RADIUS = 3;
+
+namespace
+{
+
+InstrumentTrack* firstInstrumentTrack()
+{
+	for (auto* track : Engine::getSong()->tracks())
+	{
+		if (track->type() == Track::Type::Instrument)
+		{
+			return static_cast<InstrumentTrack*>(track);
+		}
+	}
+	return nullptr;
+}
+
+void markTrackDirty(Track* track)
+{
+	const auto& tracks = Engine::getSong()->tracks();
+	for (std::size_t i = 0; i < tracks.size(); ++i)
+	{
+		if (tracks[i] == track)
+		{
+			markWorkingEntityDirty(QStringLiteral("track:0:%1").arg(i));
+			return;
+		}
+	}
+	markWorkingStateFullDirty();
+}
+
+MidiClip* createJournaledMidiClip(InstrumentTrack* track)
+{
+	if (!track)
+	{
+		return nullptr;
+	}
+
+	track->addJournalCheckPoint();
+	auto* clip = dynamic_cast<MidiClip*>(track->createClip(TimePos(0)));
+	if (!clip)
+	{
+		return nullptr;
+	}
+	clip->changeLength(TimePos(1, 0));
+	Engine::getSong()->setModified();
+	markTrackDirty(track);
+
+	if (auto* gui = getGUI())
+	{
+		if (auto* songEditor = gui->songEditor())
+		{
+			songEditor->update();
+		}
+	}
+	return clip;
+}
+
+} // namespace
 
 SimpleTextFloat * PianoRoll::s_textFloat = nullptr;
 
@@ -491,24 +550,19 @@ PianoRoll::PianoRoll() :
 	createClipBtn->setToolTip(tr("Create a new MIDI clip on the first instrument track"));
 	createClipBtn->setAccessibleName(tr("Create MIDI clip"));
 	connect(createClipBtn, &QPushButton::clicked, this, [this]() {
-		InstrumentTrack* firstTrack = nullptr;
-		for (auto* track : Engine::getSong()->tracks())
-		{
-			if (track->type() == Track::Type::Instrument)
-			{
-				firstTrack = static_cast<InstrumentTrack*>(track);
-				break;
-			}
-		}
+		InstrumentTrack* firstTrack = firstInstrumentTrack();
 		if (!firstTrack)
 		{
 			QMessageBox::information(this, tr("No instrument track"),
 				tr("Add an instrument track in the Song Editor before creating a clip."));
 			return;
 		}
-		auto* clip = new MidiClip(firstTrack);
-		Engine::getSong()->setModified();
-		if (auto* prWin = qobject_cast<PianoRollWindow*>(window()))
+		auto* clip = createJournaledMidiClip(firstTrack);
+		if (!clip)
+		{
+			return;
+		}
+		if (auto* prWin = qobject_cast<PianoRollWindow*>(parentWidget()))
 		{
 			prWin->setCurrentMidiClip(clip);
 		}
@@ -516,7 +570,6 @@ PianoRoll::PianoRoll() :
 		{
 			setCurrentMidiClip(clip);
 		}
-		getGUI()->songEditor()->update();
 	});
 	emptyBtnRow->addWidget(createClipBtn);
 
@@ -524,7 +577,7 @@ PianoRoll::PianoRoll() :
 	importMidiBtn->setToolTip(tr("Import a clip file (.xpt, .xptz) into the Piano Roll"));
 	importMidiBtn->setAccessibleName(tr("Import MIDI clip"));
 	connect(importMidiBtn, &QPushButton::clicked, this, [this]() {
-		if (auto* prWin = qobject_cast<PianoRollWindow*>(window()))
+		if (auto* prWin = qobject_cast<PianoRollWindow*>(parentWidget()))
 		{
 			QMetaObject::invokeMethod(prWin, "importMidiClip");
 		}
@@ -5963,12 +6016,15 @@ void PianoRollWindow::showEvent(QShowEvent*)
 	// If we found a clip, open it
 	if (firstMelodyClip || firstEmptyClip)
 	{
-		m_editor->setCurrentMidiClip(firstMelodyClip ? firstMelodyClip : firstEmptyClip);
+		setCurrentMidiClip(firstMelodyClip ? firstMelodyClip : firstEmptyClip);
 	}
 	// If we found a track with no clips, create a clip and open it
 	else if (firstTrack)
 	{
-		m_editor->setCurrentMidiClip(new MidiClip(firstTrack));
+		if (auto* clip = createJournaledMidiClip(firstTrack))
+		{
+			setCurrentMidiClip(clip);
+		}
 	}
 }
 
@@ -6091,22 +6147,19 @@ void PianoRollWindow::importMidiClip()
 
 		if (!m_editor->hasValidMidiClip())
 		{
-			InstrumentTrack* firstTrack = nullptr;
-			for (auto* track : Engine::getSong()->tracks())
-			{
-				if (track->type() == Track::Type::Instrument)
-				{
-					firstTrack = static_cast<InstrumentTrack*>(track);
-					break;
-				}
-			}
+			InstrumentTrack* firstTrack = firstInstrumentTrack();
 			if (!firstTrack)
 			{
 				QMessageBox::information(this, tr("No instrument track"),
 					tr("Add an instrument track in the Song Editor before importing a clip."));
 				return;
 			}
-			setCurrentMidiClip(new MidiClip(firstTrack));
+			auto* clip = createJournaledMidiClip(firstTrack);
+			if (!clip)
+			{
+				return;
+			}
+			setCurrentMidiClip(clip);
 		}
 
 		TimePos pos = m_editor->m_midiClip->startPosition(); // Backup position in timeline.
