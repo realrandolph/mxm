@@ -51,9 +51,13 @@ namespace mxm
 {
 
 class ProjectHistoryService;
+class Song;
 
 namespace gui
 {
+
+// Returns 0 when no pulse is active, 1 on a beat pulse, 2 on a downbeat pulse.
+MXM_EXPORT int metronomePulseState(Song* song);
 
 class PluginView;
 class PluginBrowser;

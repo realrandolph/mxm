@@ -75,9 +75,6 @@
 namespace mxm::gui
 {
 
-// Defined in MainWindow.cpp: 0 = no pulse, 1 = beat pulse, 2 = downbeat pulse.
-int metronomePulseState(Song* song);
-
 namespace
 {
 

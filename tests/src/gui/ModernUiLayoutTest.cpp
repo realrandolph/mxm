@@ -57,6 +57,7 @@
 #include "LcdSpinBox.h"
 #include "LcdWidget.h"
 #include "LedCheckBox.h"
+#include "MainWindow.h"
 #include "MxmBridge.h"
 #include "FileBrowser.h"
 #include "MultiFolderDialog.h"
@@ -73,11 +74,6 @@
 #include "TrackContainer.h"
 #include "TrackContainerView.h"
 #include "UiTheme.h"
-
-namespace mxm::gui
-{
-int metronomePulseState(Song* song);
-}
 
 using namespace mxm;
 using namespace mxm::gui;
