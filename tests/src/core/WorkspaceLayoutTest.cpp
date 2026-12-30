@@ -27,6 +27,8 @@
 #include <QDir>
 #include <QDomDocument>
 #include <QFile>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -450,6 +452,120 @@ private slots:
 		doc.appendChild(root);
 		QCOMPARE(WorkspaceLayoutSnapshot::fromXml(root), snapshot);
 		QCOMPARE(WorkspaceLayoutSnapshot::fromJson(snapshot.toJson()), snapshot);
+	}
+
+	void testDetachedGeometryPolicyRoundTripsAndOffscreenPositions()
+	{
+		const QSize viewportSize(1280, 760);
+		const QPoint viewportOrigin(120, 80);
+
+		auto verifyDetachedRoundTrip = [&](const QRect& rect) {
+			WorkspaceWindowEntry entry;
+			entry.id = QStringLiteral("pianoroll");
+			entry.visible = true;
+			entry.detached = true;
+			entry.zOrder = 4;
+			WorkspaceLayoutSnapshot::setRelativeGeometry(entry, rect, viewportSize);
+			QVERIFY(entry.hasDetachedGeometry());
+			QCOMPARE(entry.detachedX, rect.x());
+			QCOMPARE(entry.detachedY, rect.y());
+			QCOMPARE(entry.detachedWidth, rect.width());
+			QCOMPARE(entry.detachedHeight, rect.height());
+			QCOMPARE(WorkspaceLayoutSnapshot::resolveWindowRect(entry, viewportSize, QSize(160, 100)), rect);
+			QCOMPARE(
+				WorkspaceLayoutSnapshot::viewportRectToGlobal(
+					WorkspaceLayoutSnapshot::resolveWindowRect(entry, viewportSize, QSize(160, 100)),
+					viewportOrigin),
+				WorkspaceLayoutSnapshot::viewportRectToGlobal(rect, viewportOrigin));
+
+			WorkspaceLayoutSnapshot snapshot;
+			snapshot.activeWindowId = entry.id;
+			snapshot.windows = {entry};
+
+			QDomDocument doc;
+			const QDomElement root = snapshot.toXml(doc, QStringLiteral("layout"));
+			doc.appendChild(root);
+			const WorkspaceLayoutSnapshot fromXml = WorkspaceLayoutSnapshot::fromXml(root);
+			QCOMPARE(fromXml, snapshot);
+			const WorkspaceLayoutSnapshot fromJson = WorkspaceLayoutSnapshot::fromJson(snapshot.toJson());
+			QCOMPARE(fromJson, snapshot);
+
+			const auto* xmlEntry = fromXml.findWindow(entry.id);
+			const auto* jsonEntry = fromJson.findWindow(entry.id);
+			QVERIFY(xmlEntry != nullptr);
+			QVERIFY(jsonEntry != nullptr);
+			QVERIFY(xmlEntry->hasDetachedGeometry());
+			QVERIFY(jsonEntry->hasDetachedGeometry());
+			QCOMPARE(WorkspaceLayoutSnapshot::resolveWindowRect(*xmlEntry, viewportSize, QSize(160, 100)), rect);
+			QCOMPARE(WorkspaceLayoutSnapshot::resolveWindowRect(*jsonEntry, viewportSize, QSize(160, 100)), rect);
+
+			// Detached offsets are screen-space relative to the workspace origin:
+			// changing the viewport size must not reposition or resize the window.
+			const QSize largerVp(2560, 1440);
+			QCOMPARE(WorkspaceLayoutSnapshot::resolveWindowRect(entry, largerVp, QSize(160, 100)), rect);
+		};
+
+		// Left/above the workspace.
+		verifyDetachedRoundTrip(QRect(-320, -180, 640, 420));
+		// Second monitor to the right/below the workspace.
+		verifyDetachedRoundTrip(QRect(2100, 140, 900, 640));
+		// Oversized beyond viewport bounds.
+		verifyDetachedRoundTrip(QRect(40, 30, 2560, 1520));
+
+		// Attached windows retain viewport-clamped normalized behavior and clear
+		// any stale detached pixel geometry.
+		WorkspaceWindowEntry attached;
+		attached.id = QStringLiteral("mixer");
+		attached.detached = false;
+		WorkspaceLayoutSnapshot::setRelativeGeometry(attached, QRect(-200, -100, 2400, 1600), viewportSize);
+		QVERIFY(!attached.hasDetachedGeometry());
+		QVERIFY(attached.relX >= 0.0 && attached.relX <= 1.0);
+		QVERIFY(attached.relY >= 0.0 && attached.relY <= 1.0);
+		QVERIFY(attached.relWidth >= 0.0 && attached.relWidth <= 1.0);
+		QVERIFY(attached.relHeight >= 0.0 && attached.relHeight <= 1.0);
+		const QRect attachedResolved =
+			WorkspaceLayoutSnapshot::resolveWindowRect(attached, viewportSize, QSize(160, 100));
+		QVERIFY(QRect(QPoint(0, 0), viewportSize).contains(attachedResolved));
+
+		// Backward compatibility: legacy detached XML/JSON with only normalized fields.
+		const QByteArray legacyXml = QByteArrayLiteral(
+			"<layout schema=\"1\" active=\"pianoroll\">"
+			"<window id=\"pianoroll\" visible=\"1\" maximized=\"0\" minimized=\"0\" detached=\"1\""
+			" rx=\"0.8\" ry=\"0.7\" rw=\"0.5\" rh=\"0.4\" z=\"1\"/>"
+			"</layout>");
+		QDomDocument legacyDoc;
+		QVERIFY(static_cast<bool>(legacyDoc.setContent(legacyXml)));
+		const WorkspaceLayoutSnapshot legacy =
+			WorkspaceLayoutSnapshot::fromXml(legacyDoc.documentElement());
+		const auto* legacyEntry = legacy.findWindow(QStringLiteral("pianoroll"));
+		QVERIFY(legacyEntry != nullptr);
+		QVERIFY(legacyEntry->detached);
+		QVERIFY(!legacyEntry->hasDetachedGeometry());
+		QCOMPARE(WorkspaceLayoutSnapshot::resolveWindowRect(*legacyEntry, viewportSize, QSize(160, 100)),
+			QRect(1024, 532, 640, 304));
+
+		QJsonObject legacyJson;
+		legacyJson.insert(QStringLiteral("schemaVersion"), 1);
+		legacyJson.insert(QStringLiteral("activeWindowId"), QStringLiteral("pianoroll"));
+		QJsonObject legacyWin;
+		legacyWin.insert(QStringLiteral("id"), QStringLiteral("pianoroll"));
+		legacyWin.insert(QStringLiteral("visible"), true);
+		legacyWin.insert(QStringLiteral("detached"), true);
+		legacyWin.insert(QStringLiteral("relX"), -0.25);
+		legacyWin.insert(QStringLiteral("relY"), -0.2);
+		legacyWin.insert(QStringLiteral("relWidth"), 1.4);
+		legacyWin.insert(QStringLiteral("relHeight"), 1.3);
+		legacyWin.insert(QStringLiteral("zOrder"), 1);
+		QJsonArray legacyWindows;
+		legacyWindows.append(legacyWin);
+		legacyJson.insert(QStringLiteral("windows"), legacyWindows);
+		const WorkspaceLayoutSnapshot legacyJsonSnap =
+			WorkspaceLayoutSnapshot::fromJson(legacyJson);
+		const auto* legacyJsonEntry = legacyJsonSnap.findWindow(QStringLiteral("pianoroll"));
+		QVERIFY(legacyJsonEntry != nullptr);
+		QVERIFY(!legacyJsonEntry->hasDetachedGeometry());
+		QCOMPARE(WorkspaceLayoutSnapshot::resolveWindowRect(*legacyJsonEntry, viewportSize, QSize(160, 100)),
+			QRect(-320, -152, 1792, 988));
 	}
 
 	void testTilerMixerCapAndUltrawideSideCap()

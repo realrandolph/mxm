@@ -64,16 +64,30 @@ struct MXM_EXPORT WorkspaceWindowEntry
 	bool detached = false;
 
 	// Normalized coordinates relative to the usable workspace viewport ([0, 1]).
+	// Attached windows are clamped to this range. Detached windows mirror their
+	// screen-space geometry here for legacy readers, but detachedX/Y/Width/Height
+	// is authoritative when present.
 	double relX = 0.0;
 	double relY = 0.0;
 	double relWidth = 0.5;
 	double relHeight = 0.5;
+
+	// Screen-space geometry relative to the workspace viewport origin for
+	// detached windows. Offsets may be negative (left/above the workspace) or
+	// extend past the viewport (second monitor); sizes are not viewport-clamped.
+	// Width/height <= 0 means legacy persistent data without detached pixels.
+	int detachedX = 0;
+	int detachedY = 0;
+	int detachedWidth = 0;
+	int detachedHeight = 0;
 
 	// Reference dimensions captured when saved, used as preferred fallback on tiny viewports.
 	int refWidth = 0;
 	int refHeight = 0;
 
 	int zOrder = 0;
+
+	bool hasDetachedGeometry() const { return detachedWidth > 0 && detachedHeight > 0; }
 
 	bool operator==(const WorkspaceWindowEntry& other) const;
 	bool operator!=(const WorkspaceWindowEntry& other) const { return !(*this == other); }
@@ -109,13 +123,17 @@ struct MXM_EXPORT WorkspaceLayoutSnapshot
 	//! <workspacelayoutcurrent>. Never invents an explicit project preset.
 	static WorkspaceLayoutSnapshot fromLegacyProjectDom(const QDomElement& songElement);
 
-	//! Converts normalized workspace-relative coordinates into a pixel QRect
-	//! adapted to viewportSize while respecting minSize and keeping the window reachable.
+	//! Converts a window entry into a pixel QRect. Attached windows use normalized
+	//! viewport-relative coordinates clamped inside viewportSize; detached windows
+	//! preserve their screen-space offset relative to the workspace origin and
+	//! keep sizes that extend beyond the viewport, respecting minSize only as a floor.
 	static QRect resolveWindowRect(const WorkspaceWindowEntry& entry,
 		const QSize& viewportSize,
 		const QSize& minSize = QSize(160, 100));
 
-	//! Encodes a pixel rect inside viewportSize into normalized coordinates.
+	//! Encodes a pixel rect into the entry using the policy for its detach state:
+	//! attached windows normalize and clamp inside viewportSize; detached windows
+	//! store unclamped screen-space offset and size relative to the workspace origin.
 	static void setRelativeGeometry(WorkspaceWindowEntry& entry,
 		const QRect& geometry,
 		const QSize& viewportSize);

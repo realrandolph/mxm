@@ -51,10 +51,14 @@ constexpr double kDefaultMinRelSpan = 0.05;
 constexpr int kMinReachableWidth = 120;
 constexpr int kMinReachableHeight = 80;
 
+double finiteOrZero(double value)
+{
+	return std::isfinite(value) ? value : 0.0;
+}
+
 double clamp01(double value)
 {
-	if (!std::isfinite(value)) { return 0.0; }
-	return std::clamp(value, 0.0, 1.0);
+	return std::clamp(finiteOrZero(value), 0.0, 1.0);
 }
 
 bool approxEqual(double a, double b)
@@ -485,6 +489,10 @@ bool WorkspaceWindowEntry::operator==(const WorkspaceWindowEntry& other) const
 		&& approxEqual(relY, other.relY)
 		&& approxEqual(relWidth, other.relWidth)
 		&& approxEqual(relHeight, other.relHeight)
+		&& detachedX == other.detachedX
+		&& detachedY == other.detachedY
+		&& detachedWidth == other.detachedWidth
+		&& detachedHeight == other.detachedHeight
 		&& refWidth == other.refWidth
 		&& refHeight == other.refHeight
 		&& zOrder == other.zOrder;
@@ -528,10 +536,27 @@ QDomElement WorkspaceLayoutSnapshot::toXml(QDomDocument& doc, const QString& tag
 		el.setAttribute(QStringLiteral("maximized"), win.maximized ? 1 : 0);
 		el.setAttribute(QStringLiteral("minimized"), win.minimized ? 1 : 0);
 		el.setAttribute(QStringLiteral("detached"), win.detached ? 1 : 0);
-		el.setAttribute(QStringLiteral("rx"), QString::number(clamp01(win.relX), 'f', 6));
-		el.setAttribute(QStringLiteral("ry"), QString::number(clamp01(win.relY), 'f', 6));
-		el.setAttribute(QStringLiteral("rw"), QString::number(std::clamp(win.relWidth, 0.0, 1.0), 'f', 6));
-		el.setAttribute(QStringLiteral("rh"), QString::number(std::clamp(win.relHeight, 0.0, 1.0), 'f', 6));
+		if (win.detached)
+		{
+			el.setAttribute(QStringLiteral("rx"), QString::number(finiteOrZero(win.relX), 'f', 6));
+			el.setAttribute(QStringLiteral("ry"), QString::number(finiteOrZero(win.relY), 'f', 6));
+			el.setAttribute(QStringLiteral("rw"), QString::number(finiteOrZero(win.relWidth), 'f', 6));
+			el.setAttribute(QStringLiteral("rh"), QString::number(finiteOrZero(win.relHeight), 'f', 6));
+			if (win.hasDetachedGeometry())
+			{
+				el.setAttribute(QStringLiteral("dx"), win.detachedX);
+				el.setAttribute(QStringLiteral("dy"), win.detachedY);
+				el.setAttribute(QStringLiteral("dw"), win.detachedWidth);
+				el.setAttribute(QStringLiteral("dh"), win.detachedHeight);
+			}
+		}
+		else
+		{
+			el.setAttribute(QStringLiteral("rx"), QString::number(clamp01(win.relX), 'f', 6));
+			el.setAttribute(QStringLiteral("ry"), QString::number(clamp01(win.relY), 'f', 6));
+			el.setAttribute(QStringLiteral("rw"), QString::number(std::clamp(finiteOrZero(win.relWidth), 0.0, 1.0), 'f', 6));
+			el.setAttribute(QStringLiteral("rh"), QString::number(std::clamp(finiteOrZero(win.relHeight), 0.0, 1.0), 'f', 6));
+		}
 		if (win.refWidth > 0) { el.setAttribute(QStringLiteral("refw"), win.refWidth); }
 		if (win.refHeight > 0) { el.setAttribute(QStringLiteral("refh"), win.refHeight); }
 		el.setAttribute(QStringLiteral("z"), win.zOrder);
@@ -563,10 +588,28 @@ WorkspaceLayoutSnapshot WorkspaceLayoutSnapshot::fromXml(const QDomElement& elem
 		entry.maximized = el.attribute(QStringLiteral("maximized"), QStringLiteral("0")).toInt() != 0;
 		entry.minimized = el.attribute(QStringLiteral("minimized"), QStringLiteral("0")).toInt() != 0;
 		entry.detached = el.attribute(QStringLiteral("detached"), QStringLiteral("0")).toInt() != 0;
-		entry.relX = clamp01(el.attribute(QStringLiteral("rx"), QStringLiteral("0")).toDouble());
-		entry.relY = clamp01(el.attribute(QStringLiteral("ry"), QStringLiteral("0")).toDouble());
-		entry.relWidth = std::clamp(el.attribute(QStringLiteral("rw"), QStringLiteral("0.5")).toDouble(), 0.0, 1.0);
-		entry.relHeight = std::clamp(el.attribute(QStringLiteral("rh"), QStringLiteral("0.5")).toDouble(), 0.0, 1.0);
+		const double relX = el.attribute(QStringLiteral("rx"), QStringLiteral("0")).toDouble();
+		const double relY = el.attribute(QStringLiteral("ry"), QStringLiteral("0")).toDouble();
+		const double relWidth = el.attribute(QStringLiteral("rw"), QStringLiteral("0.5")).toDouble();
+		const double relHeight = el.attribute(QStringLiteral("rh"), QStringLiteral("0.5")).toDouble();
+		if (entry.detached)
+		{
+			entry.relX = finiteOrZero(relX);
+			entry.relY = finiteOrZero(relY);
+			entry.relWidth = finiteOrZero(relWidth);
+			entry.relHeight = finiteOrZero(relHeight);
+			entry.detachedX = el.attribute(QStringLiteral("dx"), QStringLiteral("0")).toInt();
+			entry.detachedY = el.attribute(QStringLiteral("dy"), QStringLiteral("0")).toInt();
+			entry.detachedWidth = el.attribute(QStringLiteral("dw"), QStringLiteral("0")).toInt();
+			entry.detachedHeight = el.attribute(QStringLiteral("dh"), QStringLiteral("0")).toInt();
+		}
+		else
+		{
+			entry.relX = clamp01(relX);
+			entry.relY = clamp01(relY);
+			entry.relWidth = std::clamp(finiteOrZero(relWidth), 0.0, 1.0);
+			entry.relHeight = std::clamp(finiteOrZero(relHeight), 0.0, 1.0);
+		}
 		entry.refWidth = el.attribute(QStringLiteral("refw"), QStringLiteral("0")).toInt();
 		entry.refHeight = el.attribute(QStringLiteral("refh"), QStringLiteral("0")).toInt();
 		entry.zOrder = el.attribute(QStringLiteral("z"), QStringLiteral("0")).toInt();
@@ -592,10 +635,27 @@ QJsonObject WorkspaceLayoutSnapshot::toJson() const
 		obj.insert(QStringLiteral("maximized"), win.maximized);
 		obj.insert(QStringLiteral("minimized"), win.minimized);
 		obj.insert(QStringLiteral("detached"), win.detached);
-		obj.insert(QStringLiteral("relX"), clamp01(win.relX));
-		obj.insert(QStringLiteral("relY"), clamp01(win.relY));
-		obj.insert(QStringLiteral("relWidth"), std::clamp(win.relWidth, 0.0, 1.0));
-		obj.insert(QStringLiteral("relHeight"), std::clamp(win.relHeight, 0.0, 1.0));
+		if (win.detached)
+		{
+			obj.insert(QStringLiteral("relX"), finiteOrZero(win.relX));
+			obj.insert(QStringLiteral("relY"), finiteOrZero(win.relY));
+			obj.insert(QStringLiteral("relWidth"), finiteOrZero(win.relWidth));
+			obj.insert(QStringLiteral("relHeight"), finiteOrZero(win.relHeight));
+			if (win.hasDetachedGeometry())
+			{
+				obj.insert(QStringLiteral("detachedX"), win.detachedX);
+				obj.insert(QStringLiteral("detachedY"), win.detachedY);
+				obj.insert(QStringLiteral("detachedWidth"), win.detachedWidth);
+				obj.insert(QStringLiteral("detachedHeight"), win.detachedHeight);
+			}
+		}
+		else
+		{
+			obj.insert(QStringLiteral("relX"), clamp01(win.relX));
+			obj.insert(QStringLiteral("relY"), clamp01(win.relY));
+			obj.insert(QStringLiteral("relWidth"), std::clamp(finiteOrZero(win.relWidth), 0.0, 1.0));
+			obj.insert(QStringLiteral("relHeight"), std::clamp(finiteOrZero(win.relHeight), 0.0, 1.0));
+		}
 		obj.insert(QStringLiteral("refWidth"), win.refWidth);
 		obj.insert(QStringLiteral("refHeight"), win.refHeight);
 		obj.insert(QStringLiteral("zOrder"), win.zOrder);
@@ -628,10 +688,28 @@ WorkspaceLayoutSnapshot WorkspaceLayoutSnapshot::fromJson(const QJsonObject& obj
 		entry.maximized = w.value(QStringLiteral("maximized")).toBool(false);
 		entry.minimized = w.value(QStringLiteral("minimized")).toBool(false);
 		entry.detached = w.value(QStringLiteral("detached")).toBool(false);
-		entry.relX = clamp01(w.value(QStringLiteral("relX")).toDouble(0.0));
-		entry.relY = clamp01(w.value(QStringLiteral("relY")).toDouble(0.0));
-		entry.relWidth = std::clamp(w.value(QStringLiteral("relWidth")).toDouble(0.5), 0.0, 1.0);
-		entry.relHeight = std::clamp(w.value(QStringLiteral("relHeight")).toDouble(0.5), 0.0, 1.0);
+		const double relX = w.value(QStringLiteral("relX")).toDouble(0.0);
+		const double relY = w.value(QStringLiteral("relY")).toDouble(0.0);
+		const double relWidth = w.value(QStringLiteral("relWidth")).toDouble(0.5);
+		const double relHeight = w.value(QStringLiteral("relHeight")).toDouble(0.5);
+		if (entry.detached)
+		{
+			entry.relX = finiteOrZero(relX);
+			entry.relY = finiteOrZero(relY);
+			entry.relWidth = finiteOrZero(relWidth);
+			entry.relHeight = finiteOrZero(relHeight);
+			entry.detachedX = w.value(QStringLiteral("detachedX")).toInt(0);
+			entry.detachedY = w.value(QStringLiteral("detachedY")).toInt(0);
+			entry.detachedWidth = w.value(QStringLiteral("detachedWidth")).toInt(0);
+			entry.detachedHeight = w.value(QStringLiteral("detachedHeight")).toInt(0);
+		}
+		else
+		{
+			entry.relX = clamp01(relX);
+			entry.relY = clamp01(relY);
+			entry.relWidth = std::clamp(finiteOrZero(relWidth), 0.0, 1.0);
+			entry.relHeight = std::clamp(finiteOrZero(relHeight), 0.0, 1.0);
+		}
 		entry.refWidth = w.value(QStringLiteral("refWidth")).toInt(0);
 		entry.refHeight = w.value(QStringLiteral("refHeight")).toInt(0);
 		entry.zOrder = w.value(QStringLiteral("zOrder")).toInt(0);
@@ -749,9 +827,31 @@ QRect WorkspaceLayoutSnapshot::resolveWindowRect(const WorkspaceWindowEntry& ent
 {
 	const int vpW = std::max(1, viewportSize.width());
 	const int vpH = std::max(1, viewportSize.height());
+	const int detachedMinW = std::max(kMinReachableWidth, minSize.width());
+	const int detachedMinH = std::max(kMinReachableHeight, minSize.height());
 
-	const int minW = std::min(vpW, std::max(kMinReachableWidth, minSize.width()));
-	const int minH = std::min(vpH, std::max(kMinReachableHeight, minSize.height()));
+	if (entry.detached)
+	{
+		if (entry.hasDetachedGeometry())
+		{
+			return QRect(entry.detachedX, entry.detachedY,
+				std::max(detachedMinW, entry.detachedWidth),
+				std::max(detachedMinH, entry.detachedHeight));
+		}
+
+		// Legacy detached snapshots stored only normalized geometry. Interpret it
+		// relative to the workspace origin without pulling it back inside the viewport.
+		const double rw = entry.relWidth > 0.0 ? finiteOrZero(entry.relWidth) : 0.5;
+		const double rh = entry.relHeight > 0.0 ? finiteOrZero(entry.relHeight) : 0.5;
+		const int targetW = std::max(detachedMinW, static_cast<int>(std::round(rw * vpW)));
+		const int targetH = std::max(detachedMinH, static_cast<int>(std::round(rh * vpH)));
+		const int targetX = static_cast<int>(std::round(finiteOrZero(entry.relX) * vpW));
+		const int targetY = static_cast<int>(std::round(finiteOrZero(entry.relY) * vpH));
+		return QRect(targetX, targetY, targetW, targetH);
+	}
+
+	const int minW = std::min(vpW, detachedMinW);
+	const int minH = std::min(vpH, detachedMinH);
 
 	const double rw = entry.relWidth > 0.0 ? std::clamp(entry.relWidth, kDefaultMinRelSpan, 1.0) : 0.5;
 	const double rh = entry.relHeight > 0.0 ? std::clamp(entry.relHeight, kDefaultMinRelSpan, 1.0) : 0.5;
@@ -782,12 +882,32 @@ void WorkspaceLayoutSnapshot::setRelativeGeometry(WorkspaceWindowEntry& entry,
 	const int safeW = std::max(1, geometry.width());
 	const int safeH = std::max(1, geometry.height());
 
+	entry.refWidth = safeW;
+	entry.refHeight = safeH;
+
+	if (entry.detached)
+	{
+		entry.detachedX = geometry.x();
+		entry.detachedY = geometry.y();
+		entry.detachedWidth = safeW;
+		entry.detachedHeight = safeH;
+		// Normalized mirrors keep legacy readers working; detached consumers use
+		// the unclamped pixel geometry above.
+		entry.relX = finiteOrZero(static_cast<double>(geometry.x()) / static_cast<double>(vpW));
+		entry.relY = finiteOrZero(static_cast<double>(geometry.y()) / static_cast<double>(vpH));
+		entry.relWidth = finiteOrZero(static_cast<double>(safeW) / static_cast<double>(vpW));
+		entry.relHeight = finiteOrZero(static_cast<double>(safeH) / static_cast<double>(vpH));
+		return;
+	}
+
+	entry.detachedX = 0;
+	entry.detachedY = 0;
+	entry.detachedWidth = 0;
+	entry.detachedHeight = 0;
 	entry.relX = clamp01(static_cast<double>(geometry.x()) / static_cast<double>(vpW));
 	entry.relY = clamp01(static_cast<double>(geometry.y()) / static_cast<double>(vpH));
 	entry.relWidth = std::clamp(static_cast<double>(safeW) / static_cast<double>(vpW), 0.0, 1.0);
 	entry.relHeight = std::clamp(static_cast<double>(safeH) / static_cast<double>(vpH), 0.0, 1.0);
-	entry.refWidth = safeW;
-	entry.refHeight = safeH;
 }
 
 QRect WorkspaceLayoutSnapshot::globalRectToViewport(const QRect& globalRect,

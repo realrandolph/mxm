@@ -34,6 +34,7 @@
 #include <QImage>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMdiArea>
 #include <QPushButton>
 #include <QScrollBar>
 #include <QSet>
@@ -70,10 +71,12 @@
 #include "SideBar.h"
 #include "SideBarWidget.h"
 #include "Song.h"
+#include "SubWindow.h"
 #include "SurroundPannerWidget.h"
 #include "TrackContainer.h"
 #include "TrackContainerView.h"
 #include "UiTheme.h"
+#include "WorkspaceLayout.h"
 
 using namespace mxm;
 using namespace mxm::gui;
@@ -1182,6 +1185,84 @@ private slots:
 			if (!footer->isHidden()) { ++visibleFooters; }
 		}
 		QCOMPARE(visibleFooters, 0);
+	}
+
+	void detachedSubWindowGeometryPreservesOffscreenScreenPositions()
+	{
+		QMdiArea area;
+		area.resize(1000, 700);
+		area.show();
+		QVERIFY(QTest::qWaitForWindowExposed(&area));
+		QCoreApplication::processEvents();
+
+		auto* content = new QWidget;
+		content->setMinimumSize(120, 80);
+		auto* sub = new SubWindow;
+		sub->setWidget(content);
+		area.addSubWindow(sub);
+		sub->resize(600, 400);
+		sub->show();
+		QCoreApplication::processEvents();
+		QVERIFY(!sub->isDetached());
+
+		sub->setDetached(true);
+		QCoreApplication::processEvents();
+		QVERIFY(sub->isDetached());
+		QWidget* top = sub->widget();
+		QVERIFY(top != nullptr);
+
+		const QPoint viewportOrigin = area.viewport()->mapToGlobal(QPoint(0, 0));
+		const QSize viewportSize = area.viewport()->size();
+		QVERIFY(viewportSize.width() >= 320);
+		QVERIFY(viewportSize.height() >= 240);
+
+		const QVector<QRect> globalTargets = {
+			// Offscreen left/above the workspace.
+			QRect(-260, -180, 720, 460),
+			// Second monitor to the right of the workspace.
+			QRect(viewportOrigin.x() + viewportSize.width() + 480,
+				viewportOrigin.y() + 90, 900, 560),
+			// Oversized beyond the workspace viewport.
+			QRect(viewportOrigin.x() + 30, viewportOrigin.y() + 20,
+				viewportSize.width() + 900, viewportSize.height() + 600),
+		};
+
+		for (const QRect& globalTarget : globalTargets)
+		{
+			top->setGeometry(globalTarget);
+			QCoreApplication::processEvents();
+
+			const QRect viewportRect = WorkspaceLayoutSnapshot::globalRectToViewport(
+				top->normalGeometry(), viewportOrigin);
+			WorkspaceWindowEntry entry;
+			entry.id = QStringLiteral("pianoroll");
+			entry.visible = true;
+			entry.detached = true;
+			WorkspaceLayoutSnapshot::setRelativeGeometry(entry, viewportRect, viewportSize);
+			QVERIFY(entry.hasDetachedGeometry());
+
+			WorkspaceLayoutSnapshot snapshot;
+			snapshot.activeWindowId = entry.id;
+			snapshot.windows = {entry};
+			const WorkspaceLayoutSnapshot restored =
+				WorkspaceLayoutSnapshot::fromJson(snapshot.toJson());
+			const auto* restoredEntry = restored.findWindow(entry.id);
+			QVERIFY(restoredEntry != nullptr);
+			const QRect resolved = WorkspaceLayoutSnapshot::resolveWindowRect(
+				*restoredEntry, viewportSize, QSize(120, 80));
+			QCOMPARE(resolved, viewportRect);
+
+			const QRect appliedGlobal =
+				WorkspaceLayoutSnapshot::viewportRectToGlobal(resolved, viewportOrigin);
+			top->setGeometry(appliedGlobal);
+			QCoreApplication::processEvents();
+			QCOMPARE(top->geometry().topLeft(), appliedGlobal.topLeft());
+			QCOMPARE(top->geometry().size(), appliedGlobal.size());
+		}
+
+		sub->setDetached(false);
+		QCoreApplication::processEvents();
+		QVERIFY(!sub->isDetached());
 	}
 
 	void metronomePulseTracksBeatModeAndTimeSignature()
