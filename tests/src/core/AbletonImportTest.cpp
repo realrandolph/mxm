@@ -858,8 +858,9 @@ private slots:
 
 		auto audioFileProcessorSrc = [](Instrument* instrument) {
 			QDomDocument settingsDoc;
-			QDomElement settingsEl = settingsDoc.createElement(QStringLiteral("audiofileprocessor"));
-			instrument->saveSettings(settingsDoc, settingsEl);
+			QDomElement root = settingsDoc.createElement(QStringLiteral("root"));
+			settingsDoc.appendChild(root);
+			const QDomElement settingsEl = instrument->saveState(settingsDoc, root);
 			return settingsEl.attribute(QStringLiteral("src"));
 		};
 		const QString loadedAfpSrc = audioFileProcessorSrc(fxTrack->instrument());

@@ -1100,15 +1100,29 @@ QByteArray NativeProjectBuilder::buildXml(QString* errorOut) const
 
 			if (spec.instrument.has_value() && !spec.instrument->hostDescriptorName.isEmpty())
 			{
-				QDomElement keyEl = dataFile.createElement(QStringLiteral("key"));
-				if (!spec.instrument->pluginKeyId.isEmpty())
+				if (!spec.instrument->keyAttributes.isEmpty() || !spec.instrument->pluginKeyId.isEmpty())
 				{
-					QDomElement attrEl = dataFile.createElement(QStringLiteral("attribute"));
-					attrEl.setAttribute(QStringLiteral("name"), QStringLiteral("id"));
-					attrEl.setAttribute(QStringLiteral("value"), spec.instrument->pluginKeyId);
-					keyEl.appendChild(attrEl);
+					QDomElement keyEl = dataFile.createElement(QStringLiteral("key"));
+					if (!spec.instrument->keyAttributes.isEmpty())
+					{
+						for (auto it = spec.instrument->keyAttributes.constBegin();
+							it != spec.instrument->keyAttributes.constEnd(); ++it)
+						{
+							QDomElement attrEl = dataFile.createElement(QStringLiteral("attribute"));
+							attrEl.setAttribute(QStringLiteral("name"), it.key());
+							attrEl.setAttribute(QStringLiteral("value"), it.value());
+							keyEl.appendChild(attrEl);
+						}
+					}
+					else
+					{
+						QDomElement attrEl = dataFile.createElement(QStringLiteral("attribute"));
+						attrEl.setAttribute(QStringLiteral("name"), QStringLiteral("id"));
+						attrEl.setAttribute(QStringLiteral("value"), spec.instrument->pluginKeyId);
+						keyEl.appendChild(attrEl);
+					}
+					instEl.appendChild(keyEl);
 				}
-				instEl.appendChild(keyEl);
 
 				if (!spec.instrument->params.isEmpty())
 				{
