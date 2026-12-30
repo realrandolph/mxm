@@ -108,7 +108,11 @@ struct HistoryOperationResult
 	bool success = false;
 	QString versionId;
 	QString variationName;
+	QString internalBranchName;
 	QByteArray restoredProjectXml;
+	QByteArray assetManifestJson;
+	bool restoredDirtySinceSave = false;
+	bool alreadyOnTarget = false;
 	QStringList missingAssets;
 	QString userMessage;
 	QString userErrorMessage;
@@ -172,6 +176,10 @@ public:
 		QString* userErrorOut = nullptr) const;
 	std::optional<AssetManifest> inspectVersionAssetManifest(const QString& versionId) const;
 
+	//! Read-only preview used by asynchronous session transitions before Song apply.
+	HistoryOperationResult previewVersionRestore(const QString& versionId,
+		const QString& projectDir = {}) const;
+
 	HistoryOperationResult restoreVersion(const QString& versionId,
 		ProjectWorkingState& workingState,
 		const QString& projectDir = {},
@@ -179,14 +187,26 @@ public:
 
 	std::vector<ProjectVariation> listVariations(const ProjectWorkingState* workingState = nullptr) const;
 
+	//! Read-only preview of creating a remix from the current working state.
+	HistoryOperationResult previewCreateVariation(const QString& variationName,
+		const ProjectWorkingState& workingState) const;
+
 	HistoryOperationResult createVariation(const QString& variationName,
 		ProjectWorkingState& workingState,
 		const QString& projectDir = {});
+
+	//! Read-only preview of creating a remix from a historical version.
+	HistoryOperationResult previewCreateRemixFromVersion(const QString& versionId,
+		const QString& remixName) const;
 
 	HistoryOperationResult createRemixFromVersion(const QString& versionId,
 		const QString& remixName,
 		ProjectWorkingState& workingState,
 		const QString& projectDir = {});
+
+	//! Read-only preview of switching remixes without touching working state or HEAD.
+	HistoryOperationResult previewVariationSwitch(const QString& variationName,
+		const ProjectWorkingState& workingState) const;
 
 	HistoryOperationResult switchVariation(const QString& variationName,
 		ProjectWorkingState& workingState,

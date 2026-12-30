@@ -118,6 +118,14 @@ public:
 	quint64 requestRestoreVersion(const QByteArray& restoredXml,
 		const QString& canonicalPath,
 		const QString& assetBaseDir = {});
+	quint64 requestRestoreVersionFromHistory(const QString& versionId,
+		const QString& canonicalPath,
+		const QString& assetBaseDir = {},
+		bool saveSafetyCheckpoint = true);
+	quint64 requestCreateRemix(const QString& remixName);
+	quint64 requestCreateRemixFromVersion(const QString& versionId,
+		const QString& remixName,
+		const QString& canonicalPath = {});
 	quint64 requestDiscardChanges(const QString& canonicalPath,
 		bool inPlaceIfPossible = true);
 

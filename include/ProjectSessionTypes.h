@@ -45,7 +45,9 @@ enum class ProjectSourceKind
 	Recovery,
 	RemixSwitch,
 	VersionRestore,
-	DiscardReload
+	DiscardReload,
+	CreateRemix,
+	CreateRemixFromVersion
 };
 
 enum class ProjectLifecycleState
@@ -100,6 +102,26 @@ struct ProjectSessionMetadata
 	qint64 lastWorkingUpdateMs = 0;
 };
 
+struct PendingHistoryCommit
+{
+	enum class Kind
+	{
+		None,
+		SwitchVariation,
+		RestoreVersion,
+		CreateVariation,
+		CreateRemixFromVersion
+	};
+
+	Kind kind = Kind::None;
+	QString versionId;
+	QString targetVariationName;
+	QString internalBranchName;
+	QString remixName;
+	QString projectDir;
+	bool saveSafetyCheckpoint = true;
+};
+
 struct ProjectOpenRequest
 {
 	quint64 generationId = 0;
@@ -108,7 +130,10 @@ struct ProjectOpenRequest
 	QString canonicalProjectPath;
 	QString assetResolutionBase;
 	QString targetRemix;
+	QString historyVersionId;
+	QString newRemixName;
 	QByteArray directPayloadXml;
+	bool saveHistorySafetyCheckpoint = true;
 	bool forceTakeLock = false;
 	bool addToRecent = true;
 	bool allowRecovery = true;
@@ -125,11 +150,14 @@ struct PreparedProject
 	QByteArray baselineXml;
 	QString baselineSha256;
 	QString payloadSha256;
+	QStringList missingAssets;
+	QString userMessage;
 	qint64 baselineMtimeMs = 0;
 	bool isDirty = false;
 	bool isPackage = false;
 	bool addToRecent = true;
 	QStringList warnings;
+	PendingHistoryCommit historyCommit;
 	ProjectSessionMetadata metadata;
 	ProjectLoadPhaseTelemetry telemetry;
 };
@@ -151,6 +179,8 @@ struct ProjectTransitionResult
 	ProjectSourceKind sourceKind = ProjectSourceKind::CanonicalFile;
 	QString canonicalProjectPath;
 	QString errorMessage;
+	QString userMessage;
+	QStringList missingAssets;
 	QStringList warnings;
 	ProjectSessionMetadata metadata;
 	ProjectLoadPhaseTelemetry telemetry;

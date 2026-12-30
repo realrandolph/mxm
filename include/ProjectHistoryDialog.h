@@ -46,6 +46,7 @@ namespace mxm
 
 class ProjectSessionController;
 class ProjectWorkingState;
+struct ProjectTransitionResult;
 
 namespace gui
 {
@@ -85,6 +86,10 @@ private:
 	void showNotice(const QString& message, bool isError = false);
 	void markChanged();
 	void flushCurrentStateIntoWorkingState();
+	bool rejectIfSessionBusy();
+	void handleSessionProjectReady(const ProjectTransitionResult& result);
+	void handleSessionProjectFailed(const ProjectTransitionResult& result);
+	void handleSessionProjectCancelled(const ProjectTransitionResult& result);
 
 	void onNewRemixClicked();
 	void onRemixComboActivated(int index);
@@ -101,6 +106,7 @@ private:
 	ProjectWorkingState* m_workingState = nullptr;
 	ProjectHistoryService* m_externalHistoryService = nullptr;
 	ProjectSessionController* m_sessionController = nullptr;
+	ProjectSessionController* m_connectedSessionController = nullptr;
 	ProjectHistoryService m_ownedHistoryService;
 	std::vector<ProjectVariation> m_remixes;
 	std::vector<ProjectVersionEntry> m_versions;

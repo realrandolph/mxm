@@ -351,7 +351,39 @@ void ProjectHistoryDialog::setHistoryService(ProjectHistoryService* historyServi
 
 void ProjectHistoryDialog::setSessionController(ProjectSessionController* sessionController)
 {
+	if (m_connectedSessionController
+		&& m_connectedSessionController != sessionController)
+	{
+		QObject::disconnect(m_connectedSessionController, nullptr, this, nullptr);
+		m_connectedSessionController = nullptr;
+	}
 	m_sessionController = sessionController;
+	if (m_sessionController && m_connectedSessionController != m_sessionController)
+	{
+		connect(m_sessionController, &ProjectSessionController::projectReady,
+			this, &ProjectHistoryDialog::handleSessionProjectReady);
+		connect(m_sessionController, &ProjectSessionController::projectFailed,
+			this, &ProjectHistoryDialog::handleSessionProjectFailed);
+		connect(m_sessionController, &ProjectSessionController::projectCancelled,
+			this, &ProjectHistoryDialog::handleSessionProjectCancelled);
+		connect(m_sessionController, &ProjectSessionController::stateChanged,
+			this, [this](ProjectLifecycleState, quint64) {
+				updateButtonStates();
+			});
+		m_connectedSessionController = m_sessionController;
+	}
+	updateButtonStates();
+}
+
+bool ProjectHistoryDialog::rejectIfSessionBusy()
+{
+	if (m_sessionController && m_sessionController->isBusy())
+	{
+		showNotice(tr("A project transition is already in progress. Please wait for it to finish."), false);
+		updateButtonStates();
+		return true;
+	}
+	return false;
 }
 
 void ProjectHistoryDialog::flushCurrentStateIntoWorkingState()
@@ -610,11 +642,60 @@ void ProjectHistoryDialog::updateButtonStates()
 {
 	const bool ready = historyService().isInitialized();
 	const bool hasSelection = !selectedVersionId().isEmpty();
+	const bool busy = m_sessionController && m_sessionController->isBusy();
 
-	m_newRemixButton->setEnabled(ready);
-	m_editMetadataButton->setEnabled(ready && hasSelection);
-	m_compareButton->setEnabled(ready && hasSelection);
-	m_restoreButton->setEnabled(ready && hasSelection);
+	m_remixCombo->setEnabled(ready && !busy);
+	m_newRemixButton->setEnabled(ready && !busy);
+	m_editMetadataButton->setEnabled(ready && hasSelection && !busy);
+	m_compareButton->setEnabled(ready && hasSelection && !busy);
+	m_restoreButton->setEnabled(ready && hasSelection && !busy);
+}
+
+void ProjectHistoryDialog::handleSessionProjectReady(const ProjectTransitionResult& result)
+{
+	const bool isHistoryTransition =
+		result.sourceKind == ProjectSourceKind::RemixSwitch
+		|| result.sourceKind == ProjectSourceKind::VersionRestore
+		|| result.sourceKind == ProjectSourceKind::CreateRemix
+		|| result.sourceKind == ProjectSourceKind::CreateRemixFromVersion;
+	if (!isHistoryTransition)
+	{
+		updateButtonStates();
+		return;
+	}
+
+	if (result.sourceKind == ProjectSourceKind::VersionRestore
+		&& !result.missingAssets.isEmpty())
+	{
+		QMessageBox::warning(
+			this,
+			tr("Missing Files"),
+			tr("This version references %1 file(s) that could not be found:\n\n%2")
+				.arg(result.missingAssets.size())
+				.arg(result.missingAssets.join(QLatin1Char('\n'))));
+	}
+	if (!result.userMessage.isEmpty())
+	{
+		showNotice(result.userMessage, false);
+	}
+	markChanged();
+	refreshAll();
+}
+
+void ProjectHistoryDialog::handleSessionProjectFailed(const ProjectTransitionResult& result)
+{
+	showNotice(result.errorMessage.isEmpty()
+		? tr("The project operation could not be completed.")
+		: result.errorMessage,
+		true);
+	refreshAll();
+}
+
+void ProjectHistoryDialog::handleSessionProjectCancelled(const ProjectTransitionResult& result)
+{
+	Q_UNUSED(result);
+	showNotice(tr("Operation cancelled."), false);
+	refreshAll();
 }
 
 QString ProjectHistoryDialog::selectedVersionId() const
@@ -637,7 +718,12 @@ const ProjectVersionEntry* ProjectHistoryDialog::findVersionEntry(const QString&
 
 void ProjectHistoryDialog::onNewRemixClicked()
 {
-	if (!historyService().isInitialized() || !m_workingState)
+	if (!historyService().isInitialized()
+		|| (!m_workingState && !m_sessionController))
+	{
+		return;
+	}
+	if (rejectIfSessionBusy())
 	{
 		return;
 	}
@@ -656,6 +742,17 @@ void ProjectHistoryDialog::onNewRemixClicked()
 	}
 
 	flushCurrentStateIntoWorkingState();
+	if (m_sessionController)
+	{
+		m_sessionController->requestCreateRemix(name.trimmed());
+		updateButtonStates();
+		return;
+	}
+	if (!m_workingState)
+	{
+		showNotice(tr("Project session controller is not available."), true);
+		return;
+	}
 
 	const HistoryOperationResult res = historyService().createVariation(
 		name.trimmed(),
@@ -678,6 +775,11 @@ void ProjectHistoryDialog::onRemixComboActivated(int index)
 	{
 		return;
 	}
+	if (rejectIfSessionBusy())
+	{
+		populateRemixes();
+		return;
+	}
 	const QString targetName = m_remixCombo->itemData(index, Qt::UserRole).toString();
 	if (targetName.isEmpty()
 		|| targetName.compare(historyService().currentVariationName(), Qt::CaseInsensitive) == 0)
@@ -693,11 +795,16 @@ void ProjectHistoryDialog::onRemixComboActivated(int index)
 
 	flushCurrentStateIntoWorkingState();
 	m_sessionController->requestSwitchRemix(targetName);
+	updateButtonStates();
 }
 
 void ProjectHistoryDialog::onEditMetadataClicked()
 {
 	if (!historyService().isInitialized())
+	{
+		return;
+	}
+	if (rejectIfSessionBusy())
 	{
 		return;
 	}
@@ -768,6 +875,10 @@ void ProjectHistoryDialog::onCompareWithCurrentClicked()
 	{
 		return;
 	}
+	if (rejectIfSessionBusy())
+	{
+		return;
+	}
 	const QString versionId = selectedVersionId();
 	if (versionId.isEmpty())
 	{
@@ -797,7 +908,11 @@ void ProjectHistoryDialog::onCompareWithCurrentClicked()
 
 void ProjectHistoryDialog::onRestoreSelectedClicked()
 {
-	if (!historyService().isInitialized() || !m_workingState)
+	if (!historyService().isInitialized())
+	{
+		return;
+	}
+	if (rejectIfSessionBusy())
 	{
 		return;
 	}
@@ -827,48 +942,28 @@ void ProjectHistoryDialog::onRestoreSelectedClicked()
 	}
 
 	const QString canonicalPath = currentProjectPath();
+	const QString assetBaseDir = canonicalPath.isEmpty()
+		? QString()
+		: QFileInfo(canonicalPath).absolutePath();
 	flushCurrentStateIntoWorkingState();
 
-	const HistoryOperationResult res = historyService().restoreVersion(
+	// The controller applies the restored Song and only then creates the
+	// safety checkpoint + updates working state atomically in its commit phase.
+	m_sessionController->requestRestoreVersionFromHistory(
 		versionId,
-		*m_workingState,
-		QFileInfo(canonicalPath).absolutePath(),
+		canonicalPath,
+		assetBaseDir,
 		true);
-	if (!res.success)
-	{
-		showNotice(res.userErrorMessage, true);
-		return;
-	}
-
-	if (!res.restoredProjectXml.isEmpty())
-	{
-		const QString assetBaseDir = canonicalPath.isEmpty()
-			? QString()
-			: QFileInfo(canonicalPath).absolutePath();
-		m_sessionController->requestRestoreVersion(
-			res.restoredProjectXml,
-			canonicalPath,
-			assetBaseDir);
-	}
-
-	if (!res.missingAssets.isEmpty())
-	{
-		QMessageBox::warning(
-			this,
-			tr("Missing Files"),
-			tr("This version references %1 file(s) that could not be found:\n\n%2")
-				.arg(res.missingAssets.size())
-				.arg(res.missingAssets.join(QLatin1Char('\n'))));
-	}
-
-	showNotice(res.userMessage, false);
-	markChanged();
-	refreshAll();
+	updateButtonStates();
 }
 
 void ProjectHistoryDialog::onCreateRemixFromSelectedClicked()
 {
-	if (!historyService().isInitialized() || !m_workingState)
+	if (!historyService().isInitialized())
+	{
+		return;
+	}
+	if (rejectIfSessionBusy())
 	{
 		return;
 	}
@@ -900,28 +995,22 @@ void ProjectHistoryDialog::onCreateRemixFromSelectedClicked()
 	const QString canonicalPath = currentProjectPath();
 	flushCurrentStateIntoWorkingState();
 
-	const HistoryOperationResult res = historyService().createRemixFromVersion(
+	// Creating the remix branch/working-state switch is committed by the
+	// controller only after the restored Song model applies successfully.
+	m_sessionController->requestCreateRemixFromVersion(
 		versionId,
 		remixName.trimmed(),
-		*m_workingState,
-		QFileInfo(canonicalPath).absolutePath());
-	if (!res.success)
-	{
-		showNotice(res.userErrorMessage, true);
-		return;
-	}
-
-	m_sessionController->requestSwitchRemix(
-		res.variationName.isEmpty() ? remixName.trimmed() : res.variationName);
-
-	showNotice(res.userMessage, false);
-	markChanged();
-	refreshAll();
+		canonicalPath);
+	updateButtonStates();
 }
 
 void ProjectHistoryDialog::onListContextMenuRequested(const QPoint& pos)
 {
 	if (!historyService().isInitialized())
+	{
+		return;
+	}
+	if (rejectIfSessionBusy())
 	{
 		return;
 	}

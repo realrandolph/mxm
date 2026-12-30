@@ -2454,10 +2454,8 @@ std::optional<AssetManifest> ProjectHistoryService::inspectVersionAssetManifest(
 	return AssetManifest::fromJson(*data);
 }
 
-HistoryOperationResult ProjectHistoryService::restoreVersion(const QString& versionId,
-	ProjectWorkingState& workingState,
-	const QString& projectDir,
-	bool saveSafetyCheckpoint)
+HistoryOperationResult ProjectHistoryService::previewVersionRestore(const QString& versionId,
+	const QString& projectDir) const
 {
 	HistoryOperationResult result;
 	if (!m_initialized)
@@ -2468,6 +2466,55 @@ HistoryOperationResult ProjectHistoryService::restoreVersion(const QString& vers
 	if (!verifyCommitExists(versionId))
 	{
 		result.userErrorMessage = QStringLiteral("The selected version could not be found in Project History.");
+		return result;
+	}
+
+	const QString resolvedProjectDir = projectDir.isEmpty()
+		? QFileInfo(m_projectFilePath).absolutePath()
+		: projectDir;
+
+	QString err;
+	const auto restoredXmlOpt = inspectVersionXml(versionId, &err);
+	if (!restoredXmlOpt.has_value())
+	{
+		result.userErrorMessage = err;
+		return result;
+	}
+
+	QByteArray manifestJson;
+	const auto manifestOpt = inspectVersionAssetManifest(versionId);
+	if (manifestOpt.has_value())
+	{
+		manifestJson = manifestOpt->toJson();
+		result.missingAssets = findMissingAssets(*manifestOpt, resolvedProjectDir);
+	}
+
+	result.success = true;
+	result.versionId = versionId.trimmed();
+	result.variationName = currentVariationName();
+	result.restoredProjectXml = *restoredXmlOpt;
+	result.assetManifestJson = manifestJson;
+	if (result.missingAssets.isEmpty())
+	{
+		result.userMessage = QStringLiteral("Version restored. Save the project when you are ready to update the project file.");
+	}
+	else
+	{
+		result.userMessage = QStringLiteral(
+			"Version restored with %1 missing audio or resource file(s). Save the project when you are ready to update the project file.")
+			.arg(result.missingAssets.size());
+	}
+	return result;
+}
+
+HistoryOperationResult ProjectHistoryService::restoreVersion(const QString& versionId,
+	ProjectWorkingState& workingState,
+	const QString& projectDir,
+	bool saveSafetyCheckpoint)
+{
+	HistoryOperationResult result = previewVersionRestore(versionId, projectDir);
+	if (!result.success)
+	{
 		return result;
 	}
 
@@ -2504,48 +2551,42 @@ HistoryOperationResult ProjectHistoryService::restoreVersion(const QString& vers
 				true);
 			if (!ckpt.success)
 			{
+				result.success = false;
+				result.restoredProjectXml.clear();
 				result.userErrorMessage = ckpt.userErrorMessage;
 				return result;
 			}
 		}
 	}
 
-	QString err;
-	const auto restoredXmlOpt = inspectVersionXml(versionId, &err);
-	if (!restoredXmlOpt.has_value())
-	{
-		result.userErrorMessage = err;
-		return result;
-	}
-
-	QByteArray manifestJson;
-	const auto manifestOpt = inspectVersionAssetManifest(versionId);
-	if (manifestOpt.has_value())
-	{
-		manifestJson = manifestOpt->toJson();
-		result.missingAssets = findMissingAssets(*manifestOpt, resolvedProjectDir);
-	}
-
 	if (workingState.isOpen())
 	{
-		const quint64 seq = workingState.enqueueStateUpdate(*restoredXmlOpt, manifestJson);
-		workingState.waitForSequence(seq);
+		const auto previousSnap = workingState.readBranchSnapshot();
+		const quint64 seq = workingState.enqueueStateUpdate(
+			result.restoredProjectXml, result.assetManifestJson);
+		if (seq == 0 || !workingState.waitForSequence(seq))
+		{
+			// Best-effort rollback of the working snapshot so a storage failure
+			// never leaves the working state diverged from the applied Song.
+			if (previousSnap.has_value() && !previousSnap->stateXml.isEmpty())
+			{
+				const quint64 rollbackSeq = workingState.enqueueStateUpdate(
+					previousSnap->stateXml,
+					previousSnap->assetManifestJson,
+					previousSnap->opaquePluginSummary);
+				if (rollbackSeq != 0)
+				{
+					workingState.waitForSequence(rollbackSeq);
+				}
+			}
+			result.success = false;
+			result.restoredProjectXml.clear();
+			result.userErrorMessage = QStringLiteral(
+				"Could not update the working project state for the restored version.");
+			return result;
+		}
 	}
 
-	result.success = true;
-	result.versionId = versionId.trimmed();
-	result.variationName = currentVariationName();
-	result.restoredProjectXml = *restoredXmlOpt;
-	if (result.missingAssets.isEmpty())
-	{
-		result.userMessage = QStringLiteral("Version restored. Save the project when you are ready to update the project file.");
-	}
-	else
-	{
-		result.userMessage = QStringLiteral(
-			"Version restored with %1 missing audio or resource file(s). Save the project when you are ready to update the project file.")
-			.arg(result.missingAssets.size());
-	}
 	return result;
 }
 
@@ -2634,6 +2675,50 @@ std::vector<ProjectVariation> ProjectHistoryService::listVariations(const Projec
 		result.push_back(std::move(var));
 	}
 
+	return result;
+}
+
+HistoryOperationResult ProjectHistoryService::previewCreateVariation(const QString& variationName,
+	const ProjectWorkingState& workingState) const
+{
+	HistoryOperationResult result;
+	if (!m_initialized)
+	{
+		result.userErrorMessage = QStringLiteral("Project History has not been enabled for this project yet.");
+		return result;
+	}
+
+	const QString trimmed = variationName.trimmed();
+	if (trimmed.isEmpty())
+	{
+		result.userErrorMessage = QStringLiteral("Please enter a name for the new remix.");
+		return result;
+	}
+
+	const QString newBranch = sanitizeBranchName(trimmed);
+	if (branchExists(newBranch))
+	{
+		result.userErrorMessage = QStringLiteral("A remix with this name already exists. Please choose a different name.");
+		return result;
+	}
+
+	const QString oldBranch = readCurrentBranch();
+	const QString oldBranchSafe = oldBranch.isEmpty() ? QString::fromLatin1(kMainBranch) : oldBranch;
+	const QByteArray seedXml = readWorkingXml(workingState, oldBranchSafe);
+	if (seedXml.isEmpty())
+	{
+		result.userErrorMessage = QStringLiteral("Could not read the current project state to create a remix.");
+		return result;
+	}
+
+	result.success = true;
+	result.internalBranchName = newBranch;
+	result.variationName = trimmed;
+	result.restoredProjectXml = seedXml;
+	result.restoredDirtySinceSave = false;
+	result.userMessage = sanitizeUserMessage(
+		QStringLiteral("Created remix \"%1\".").arg(trimmed),
+		QStringLiteral("Created and switched to the new remix."));
 	return result;
 }
 
@@ -2813,6 +2898,54 @@ HistoryOperationResult ProjectHistoryService::createVariation(const QString& var
 	result.userMessage = sanitizeUserMessage(
 		QStringLiteral("Created remix \"%1\".").arg(trimmed),
 		QStringLiteral("Created and switched to the new remix."));
+	return result;
+}
+
+HistoryOperationResult ProjectHistoryService::previewCreateRemixFromVersion(const QString& versionId,
+	const QString& remixName) const
+{
+	HistoryOperationResult result;
+	if (!m_initialized)
+	{
+		result.userErrorMessage = QStringLiteral("Project History has not been enabled for this project yet.");
+		return result;
+	}
+	if (!verifyCommitExists(versionId))
+	{
+		result.userErrorMessage = QStringLiteral("The selected version could not be found in Project History.");
+		return result;
+	}
+
+	const QString trimmed = remixName.trimmed();
+	if (trimmed.isEmpty())
+	{
+		result.userErrorMessage = QStringLiteral("Please enter a name for the new remix.");
+		return result;
+	}
+
+	const QString newBranch = sanitizeBranchName(trimmed);
+	if (branchExists(newBranch))
+	{
+		result.userErrorMessage = QStringLiteral("A remix with this name already exists. Please choose a different name.");
+		return result;
+	}
+
+	QString err;
+	const auto versionXmlOpt = inspectVersionXml(versionId, &err);
+	if (!versionXmlOpt.has_value())
+	{
+		result.userErrorMessage = err;
+		return result;
+	}
+
+	result.success = true;
+	result.internalBranchName = newBranch;
+	result.variationName = trimmed;
+	result.restoredProjectXml = *versionXmlOpt;
+	result.restoredDirtySinceSave = false;
+	result.userMessage = sanitizeUserMessage(
+		QStringLiteral("Created remix \"%1\" from the selected version.").arg(trimmed),
+		QStringLiteral("Created remix from the selected version."));
 	return result;
 }
 
@@ -3012,11 +3145,9 @@ HistoryOperationResult ProjectHistoryService::createRemixFromVersion(const QStri
 	return result;
 }
 
-HistoryOperationResult ProjectHistoryService::switchVariation(const QString& variationName,
-	ProjectWorkingState& workingState,
-	const QString& projectDir)
+HistoryOperationResult ProjectHistoryService::previewVariationSwitch(const QString& variationName,
+	const ProjectWorkingState& workingState) const
 {
-	Q_UNUSED(projectDir);
 	HistoryOperationResult result;
 	if (!m_initialized)
 	{
@@ -3033,28 +3164,34 @@ HistoryOperationResult ProjectHistoryService::switchVariation(const QString& var
 
 	const QString displayName = variationDisplayNameForBranch(targetBranch);
 	const QString oldBranch = readCurrentBranch();
+	result.internalBranchName = targetBranch;
+	result.variationName = displayName;
 	if (oldBranch == targetBranch)
 	{
 		result.success = true;
-		result.variationName = displayName;
+		result.alreadyOnTarget = true;
 		result.restoredProjectXml = readWorkingXml(workingState, targetBranch);
+		result.restoredDirtySinceSave = workingState.isOpen()
+			? workingState.status().differsFromSaved
+			: false;
 		result.userMessage = sanitizeUserMessage(
 			QStringLiteral("Already on remix \"%1\".").arg(displayName),
 			QStringLiteral("Already on the selected remix."));
 		return result;
 	}
 
+	QByteArray restoredXml;
+	bool hasWorkingSnapshot = false;
 	if (workingState.isOpen())
 	{
-		workingState.flush();
+		const auto snap = workingState.readBranchSnapshot(targetBranch);
+		if (snap.has_value() && !snap->stateXml.isEmpty())
+		{
+			restoredXml = snap->stateXml;
+			result.restoredDirtySinceSave = snap->dirtySinceSave;
+			hasWorkingSnapshot = true;
+		}
 	}
-
-	QByteArray fallbackXml;
-	const bool hasWorkingSnapshot = workingState.isOpen()
-		&& [&]() {
-			const auto snap = workingState.readBranchSnapshot(targetBranch);
-			return snap.has_value() && !snap->stateXml.isEmpty();
-		}();
 	if (!hasWorkingSnapshot)
 	{
 		const QString targetTip = latestCommitForBranch(targetBranch);
@@ -3063,25 +3200,59 @@ HistoryOperationResult ProjectHistoryService::switchVariation(const QString& var
 			const auto tipXmlOpt = readFileAtCommit(targetTip, QString::fromLatin1(kProjectFileName));
 			if (tipXmlOpt.has_value())
 			{
-				fallbackXml = *tipXmlOpt;
+				restoredXml = *tipXmlOpt;
 			}
 		}
+		result.restoredDirtySinceSave = false;
+	}
+
+	result.success = true;
+	result.restoredProjectXml = restoredXml;
+	result.userMessage = sanitizeUserMessage(
+		QStringLiteral("Switched to remix \"%1\".").arg(displayName),
+		QStringLiteral("Switched to the selected remix."));
+	return result;
+}
+
+HistoryOperationResult ProjectHistoryService::switchVariation(const QString& variationName,
+	ProjectWorkingState& workingState,
+	const QString& projectDir)
+{
+	Q_UNUSED(projectDir);
+	const HistoryOperationResult preview = previewVariationSwitch(variationName, workingState);
+	if (!preview.success || preview.alreadyOnTarget)
+	{
+		return preview;
+	}
+
+	HistoryOperationResult result = preview;
+	const QString targetBranch = preview.internalBranchName;
+	const QString displayName = preview.variationName;
+	const QString oldBranch = readCurrentBranch();
+
+	if (workingState.isOpen() && !workingState.flush())
+	{
+		result.success = false;
+		result.userErrorMessage = QStringLiteral(
+			"Could not flush the current working state before switching remixes.");
+		return result;
 	}
 
 	QByteArray restoredXml;
 	if (workingState.isOpen())
 	{
 		QString wsErr;
-		if (!workingState.switchBranchState(targetBranch, fallbackXml, &restoredXml, &wsErr))
+		if (!workingState.switchBranchState(targetBranch, preview.restoredProjectXml, &restoredXml, &wsErr))
 		{
 			m_lastDeveloperDiagnostic = QStringLiteral("WorkingState switch failed: %1").arg(wsErr);
+			result.success = false;
 			result.userErrorMessage = translateBackendError(QStringLiteral("switch remix"), wsErr);
 			return result;
 		}
 	}
 	else
 	{
-		restoredXml = fallbackXml;
+		restoredXml = preview.restoredProjectXml;
 	}
 
 	QString diag;
@@ -3100,6 +3271,7 @@ HistoryOperationResult ProjectHistoryService::switchVariation(const QString& var
 			workingState.switchBranchState(oldBranch, {}, &rollbackXml, nullptr);
 		}
 		m_lastDeveloperDiagnostic = diag;
+		result.success = false;
 		result.userErrorMessage = translateBackendError(QStringLiteral("switch remix"), diag);
 		return result;
 	}

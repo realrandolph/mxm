@@ -589,6 +589,10 @@ MainWindow::MainWindow() :
 			{
 				m_layoutController->restoreLayoutForLoadedProject(result.sourceKind);
 			}
+			if (!result.userMessage.isEmpty())
+			{
+				statusBar()->showMessage(result.userMessage, 5000);
+			}
 			if (!result.warnings.isEmpty())
 			{
 				statusBar()->showMessage(result.warnings.join(QStringLiteral(" — ")), 8000);
@@ -2655,6 +2659,12 @@ void MainWindow::onRemixSwitchRequested(const QString& remixName)
 		refreshProjectContextToolbar();
 		return;
 	}
+	if (m_sessionController->isBusy())
+	{
+		statusBar()->showMessage(tr("A project transition is already in progress. Please wait for it to finish."), 4000);
+		refreshProjectContextToolbar();
+		return;
+	}
 
 	m_sessionController->flushPendingEditsSync();
 	m_sessionController->requestSwitchRemix(remixName);
@@ -2662,6 +2672,16 @@ void MainWindow::onRemixSwitchRequested(const QString& remixName)
 
 void MainWindow::onNewRemixRequested()
 {
+	if (!m_sessionController)
+	{
+		return;
+	}
+	if (m_sessionController->isBusy())
+	{
+		statusBar()->showMessage(tr("A project transition is already in progress. Please wait for it to finish."), 4000);
+		return;
+	}
+
 	Song* song = Engine::getSong();
 	if (!song)
 	{
@@ -2683,8 +2703,7 @@ void MainWindow::onNewRemixRequested()
 	}
 
 	ProjectHistoryService* hs = historyService();
-	ProjectWorkingState* ws = workingState();
-	if (!hs || !hs->isInitialized() || !ws)
+	if (!hs || !hs->isInitialized() || !workingState())
 	{
 		return;
 	}
@@ -2702,26 +2721,9 @@ void MainWindow::onNewRemixRequested()
 		return;
 	}
 
-	const QByteArray liveXml = snapshotCurrentSongXml();
-	if (!liveXml.isEmpty() && ws->isOpen())
-	{
-		const quint64 seq = ws->enqueueStateUpdate(liveXml);
-		ws->waitForSequence(seq);
-	}
-
-	const HistoryOperationResult res = hs->createVariation(
-		name.trimmed(),
-		*ws,
-		QFileInfo(song->projectFileName()).absolutePath());
-	if (!res.success)
-	{
-		statusBar()->showMessage(res.userErrorMessage, 8000);
-		return;
-	}
-
-	refreshMetadataFromHistoryService();
+	m_sessionController->flushPendingEditsSync();
+	m_sessionController->requestCreateRemix(name.trimmed());
 	refreshProjectContextToolbar();
-	statusBar()->showMessage(res.userMessage, 4000);
 }
 
 void MainWindow::updateWorkingStateFromDiskBaseline(const QString& projectFilePath)

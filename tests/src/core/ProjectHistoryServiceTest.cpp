@@ -677,6 +677,84 @@ private slots:
 		QCOMPARE(fallbackBView[3].originRemixName, QStringLiteral("Main"));
 		QCOMPARE(fallbackBView[3].originVersionNumber, 3);
 	}
+	void previewsAreReadOnlyBeforeCommit()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+
+		const QString projectPath = tmp.filePath(QStringLiteral("preview-readonly.mmp"));
+		const QByteArray v1Xml = makeProjectXml(120, QStringLiteral("V1Marker"), 1);
+		writeRawFile(projectPath, v1Xml);
+
+		mxm::ProjectWorkingState ws;
+		const QString storePath = mxm::ProjectWorkingState::storePathForProject(projectPath, tmp.path());
+		QString err;
+		QVERIFY2(ws.open(storePath, projectPath, &err), qPrintable(err));
+		QVERIFY(ws.setSavedBaseline(v1Xml, projectPath, 1000));
+
+		mxm::ProjectHistoryService history;
+		QVERIFY2(history.initializeHistory(projectPath, v1Xml, &ws, &err), qPrintable(err));
+
+		const QByteArray v2Xml = makeProjectXml(132, QStringLiteral("V2Marker"), 2);
+		const auto saved2 = history.recordSave(v2Xml, ws, tmp.path(), QStringLiteral("Second"));
+		QVERIFY2(saved2.success, qPrintable(saved2.userErrorMessage));
+
+		const auto remixA = history.createVariation(QStringLiteral("Remix A"), ws, tmp.path());
+		QVERIFY2(remixA.success, qPrintable(remixA.userErrorMessage));
+		const auto backToMain = history.switchVariation(QStringLiteral("Main"), ws, tmp.path());
+		QVERIFY2(backToMain.success, qPrintable(backToMain.userErrorMessage));
+
+		const QByteArray dirtyXml = makeProjectXml(150, QStringLiteral("DirtyPreview"));
+		QVERIFY(ws.waitForSequence(ws.enqueueStateUpdate(dirtyXml)));
+		QVERIFY(ws.flush());
+
+		const QString oldBranch = history.currentInternalBranchName();
+		const auto versionsBefore = history.listVersions();
+		QVERIFY(!versionsBefore.empty());
+		const QString oldHeadId = versionsBefore.front().internalId;
+		const auto variationsBefore = history.listVariations(&ws);
+		const auto snapshotBefore = ws.readBranchSnapshot();
+		QVERIFY(snapshotBefore.has_value());
+		QVERIFY(snapshotBefore->stateXml.contains("DirtyPreview"));
+
+		const auto switchPreview = history.previewVariationSwitch(QStringLiteral("Remix A"), ws);
+		QVERIFY2(switchPreview.success, qPrintable(switchPreview.userErrorMessage));
+		QCOMPARE(switchPreview.internalBranchName, QStringLiteral("variation/remix-a"));
+		QVERIFY(!switchPreview.restoredProjectXml.isEmpty());
+
+		const auto restorePreview = history.previewVersionRestore(saved2.versionId, tmp.path());
+		QVERIFY2(restorePreview.success, qPrintable(restorePreview.userErrorMessage));
+		QVERIFY(restorePreview.restoredProjectXml.contains("V2Marker"));
+
+		const auto createPreview = history.previewCreateVariation(QStringLiteral("Remix B"), ws);
+		QVERIFY2(createPreview.success, qPrintable(createPreview.userErrorMessage));
+		QVERIFY(createPreview.restoredProjectXml.contains("DirtyPreview"));
+
+		const auto fromVersionPreview =
+			history.previewCreateRemixFromVersion(saved2.versionId, QStringLiteral("Remix C"));
+		QVERIFY2(fromVersionPreview.success, qPrintable(fromVersionPreview.userErrorMessage));
+		QVERIFY(fromVersionPreview.restoredProjectXml.contains("V2Marker"));
+
+		// None of the previews may mutate working state, branches, or HEAD.
+		QCOMPARE(ws.activeBranch(), oldBranch);
+		QCOMPARE(history.currentInternalBranchName(), oldBranch);
+		const auto snapshotAfter = ws.readBranchSnapshot();
+		QVERIFY(snapshotAfter.has_value());
+		QVERIFY(snapshotAfter->stateXml.contains("DirtyPreview"));
+		QCOMPARE(snapshotAfter->dirtySinceSave, true);
+		const auto versionsAfter = history.listVersions();
+		QCOMPARE(static_cast<int>(versionsAfter.size()), static_cast<int>(versionsBefore.size()));
+		QCOMPARE(versionsAfter.front().internalId, oldHeadId);
+		const auto variationsAfter = history.listVariations(&ws);
+		QCOMPARE(static_cast<int>(variationsAfter.size()), static_cast<int>(variationsBefore.size()));
+		for (const auto& variation : variationsAfter)
+		{
+			QVERIFY(variation.name != QStringLiteral("Remix B"));
+			QVERIFY(variation.name != QStringLiteral("Remix C"));
+		}
+
+		ws.close();
+	}
 };
 
 QTEST_GUILESS_MAIN(ProjectHistoryServiceTest)

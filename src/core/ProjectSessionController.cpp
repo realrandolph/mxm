@@ -196,6 +196,39 @@ void populateMetadataFromHistory(
 	telemetry.historyMetaMs += timer.elapsed();
 }
 
+void applyHistorySummaryToMetadata(
+	ProjectSessionMetadata& meta,
+	ProjectHistoryService* historyService,
+	QStringList* warnings)
+{
+	if (!historyService || !historyService->isInitialized())
+	{
+		return;
+	}
+	const LightweightHistorySummary summary = historyService->readLightweightSummary();
+	if (!summary.userErrorMessage.isEmpty() && warnings)
+	{
+		warnings->append(summary.userErrorMessage);
+	}
+	if (!summary.initialized)
+	{
+		return;
+	}
+	meta.hasHistory = true;
+	meta.activeRemix = summary.activeRemixName;
+	meta.remixNames = summary.remixNames;
+	meta.currentVersionNumber = summary.currentVersionNumber;
+}
+
+QString resolveHistoryProjectDir(const QString& canonicalPath, const QString& assetBase)
+{
+	if (!assetBase.isEmpty())
+	{
+		return assetBase;
+	}
+	return canonicalPath.isEmpty() ? QString() : QFileInfo(canonicalPath).absolutePath();
+}
+
 void logLifecycleTelemetry(const ProjectTransitionResult& result)
 {
 	if (qEnvironmentVariableIntValue("MXM_LOG_LIFECYCLE") != 1)
@@ -404,6 +437,8 @@ quint64 ProjectSessionController::openProject(const ProjectOpenRequest& request)
 		&& (req.sourceKind == ProjectSourceKind::RemixSwitch
 			|| req.sourceKind == ProjectSourceKind::VersionRestore
 			|| req.sourceKind == ProjectSourceKind::DiscardReload
+			|| req.sourceKind == ProjectSourceKind::CreateRemix
+			|| req.sourceKind == ProjectSourceKind::CreateRemixFromVersion
 			|| pathsReferToSameFile(m_workingState->canonicalProjectPath(), targetCanonical));
 
 	std::shared_ptr<ProjectWorkingState> targetWorkingState;
@@ -587,6 +622,11 @@ quint64 ProjectSessionController::requestResumeRecovery(const RecoverableWorking
 
 quint64 ProjectSessionController::requestSwitchRemix(const QString& remixName)
 {
+	flushPendingEditsSync();
+	if (m_workingState && m_workingState->isOpen())
+	{
+		m_workingState->flush();
+	}
 	ProjectOpenRequest req;
 	req.sourceKind = ProjectSourceKind::RemixSwitch;
 	req.canonicalProjectPath = m_metadata.canonicalProjectPath;
@@ -608,6 +648,81 @@ quint64 ProjectSessionController::requestRestoreVersion(
 	req.requestedPath = canonicalPath;
 	req.assetResolutionBase = assetBaseDir;
 	req.directPayloadXml = restoredXml;
+	req.addToRecent = false;
+	req.allowRecovery = false;
+	return openProject(req);
+}
+
+quint64 ProjectSessionController::requestRestoreVersionFromHistory(
+	const QString& versionId,
+	const QString& canonicalPath,
+	const QString& assetBaseDir,
+	bool saveSafetyCheckpoint)
+{
+	flushPendingEditsSync();
+	if (m_workingState && m_workingState->isOpen())
+	{
+		m_workingState->flush();
+	}
+	ProjectOpenRequest req;
+	req.sourceKind = ProjectSourceKind::VersionRestore;
+	req.canonicalProjectPath = canonicalPath;
+	req.requestedPath = canonicalPath;
+	req.assetResolutionBase = assetBaseDir;
+	req.historyVersionId = versionId;
+	req.saveHistorySafetyCheckpoint = saveSafetyCheckpoint;
+	req.addToRecent = false;
+	req.allowRecovery = false;
+	return openProject(req);
+}
+
+quint64 ProjectSessionController::requestCreateRemix(const QString& remixName)
+{
+	flushPendingEditsSync();
+	if (m_workingState && m_workingState->isOpen())
+	{
+		m_workingState->flush();
+	}
+	QString canonicalPath = m_metadata.canonicalProjectPath;
+	if (canonicalPath.isEmpty() && m_workingState)
+	{
+		canonicalPath = m_workingState->canonicalProjectPath();
+	}
+	ProjectOpenRequest req;
+	req.sourceKind = ProjectSourceKind::CreateRemix;
+	req.canonicalProjectPath = canonicalPath;
+	req.requestedPath = canonicalPath;
+	req.newRemixName = remixName;
+	req.addToRecent = false;
+	req.allowRecovery = false;
+	return openProject(req);
+}
+
+quint64 ProjectSessionController::requestCreateRemixFromVersion(
+	const QString& versionId,
+	const QString& remixName,
+	const QString& canonicalPath)
+{
+	flushPendingEditsSync();
+	if (m_workingState && m_workingState->isOpen())
+	{
+		m_workingState->flush();
+	}
+	QString resolvedPath = canonicalPath;
+	if (resolvedPath.isEmpty())
+	{
+		resolvedPath = m_metadata.canonicalProjectPath;
+	}
+	if (resolvedPath.isEmpty() && m_workingState)
+	{
+		resolvedPath = m_workingState->canonicalProjectPath();
+	}
+	ProjectOpenRequest req;
+	req.sourceKind = ProjectSourceKind::CreateRemixFromVersion;
+	req.canonicalProjectPath = resolvedPath;
+	req.requestedPath = resolvedPath;
+	req.historyVersionId = versionId;
+	req.newRemixName = remixName;
 	req.addToRecent = false;
 	req.allowRecovery = false;
 	return openProject(req);
@@ -911,10 +1026,16 @@ PreparedProject ProjectSessionController::prepareProjectSync(
 		{
 			return true;
 		}
-		if (targetWorkingState->isOpen()
-			&& normalizeFilePath(targetWorkingState->storeFilePath()) == normalizeFilePath(storePath))
+		if (targetWorkingState->isOpen())
 		{
-			return true;
+			if (normalizeFilePath(targetWorkingState->storeFilePath()) == normalizeFilePath(storePath))
+			{
+				return true;
+			}
+			// Never repoint an already-open live working state during prepare.
+			prepared.warnings.append(QObject::tr(
+				"Working state is already open for a different project."));
+			return false;
 		}
 
 		QElapsedTimer storeTimer;
@@ -1280,17 +1401,17 @@ PreparedProject ProjectSessionController::prepareProjectSync(
 			return prepared;
 		}
 
-		const HistoryOperationResult res = targetHistoryService->switchVariation(
-			request.targetRemix,
-			*targetWorkingState,
-			canonicalPath.isEmpty() ? QString() : QFileInfo(canonicalPath).absolutePath());
-		if (!res.success)
+		// Read-only preview: no working-state branch switch and no history HEAD
+		// update until the Song model has been applied successfully.
+		const HistoryOperationResult preview =
+			targetHistoryService->previewVariationSwitch(request.targetRemix, *targetWorkingState);
+		if (!preview.success)
 		{
-			return fail(res.userErrorMessage.isEmpty()
+			return fail(preview.userErrorMessage.isEmpty()
 				? QObject::tr("Could not switch to the selected remix.")
-				: res.userErrorMessage);
+				: preview.userErrorMessage);
 		}
-		if (res.restoredProjectXml.isEmpty())
+		if (preview.restoredProjectXml.isEmpty())
 		{
 			return fail(QObject::tr("No project data is available for the selected remix."));
 		}
@@ -1300,17 +1421,21 @@ PreparedProject ProjectSessionController::prepareProjectSync(
 			? request.assetResolutionBase
 			: (canonicalPath.isEmpty() ? QString() : QFileInfo(canonicalPath).absolutePath());
 		prepared.storePath = targetWorkingState->storeFilePath();
-		prepared.payloadXml = res.restoredProjectXml;
-		prepared.payloadSha256 = computeCanonicalSha256(res.restoredProjectXml);
+		prepared.payloadXml = preview.restoredProjectXml;
+		prepared.payloadSha256 = computeCanonicalSha256(preview.restoredProjectXml);
 		prepared.addToRecent = false;
-		prepared.isDirty = targetWorkingState->status().differsFromSaved;
+		prepared.isDirty = preview.restoredDirtySinceSave;
+		prepared.userMessage = preview.userMessage;
+		prepared.historyCommit.kind = PendingHistoryCommit::Kind::SwitchVariation;
+		prepared.historyCommit.targetVariationName = preview.internalBranchName.isEmpty()
+			? request.targetRemix
+			: preview.internalBranchName;
+		prepared.historyCommit.internalBranchName = preview.internalBranchName;
+		prepared.historyCommit.projectDir =
+			resolveHistoryProjectDir(canonicalPath, request.assetResolutionBase);
 
 		prepared.metadata.canonicalProjectPath = canonicalPath;
 		prepared.metadata.storePath = prepared.storePath;
-		prepared.metadata.activeRemix = res.variationName.isEmpty()
-			? request.targetRemix
-			: res.variationName;
-		prepared.metadata.differsFromSaved = prepared.isDirty;
 		populateMetadataFromHistory(
 			prepared.metadata,
 			targetHistoryService,
@@ -1320,6 +1445,12 @@ PreparedProject ProjectSessionController::prepareProjectSync(
 			false,
 			prepared.warnings,
 			prepared.telemetry);
+		prepared.metadata.activeRemix = preview.variationName.isEmpty()
+			? request.targetRemix
+			: preview.variationName;
+		prepared.metadata.currentVersionNumber =
+			targetHistoryService->currentVersionNumber(preview.internalBranchName);
+		prepared.metadata.differsFromSaved = prepared.isDirty;
 		break;
 	}
 	case ProjectSourceKind::VersionRestore:
@@ -1328,23 +1459,72 @@ PreparedProject ProjectSessionController::prepareProjectSync(
 		{
 			callbacks.onPhase(QObject::tr("Preparing restored version..."));
 		}
-		if (request.directPayloadXml.isEmpty())
+		const QString canonicalPath = effectiveCanonicalPath;
+		const bool restoreFromHistory = !request.historyVersionId.trimmed().isEmpty();
+		if (!restoreFromHistory && request.directPayloadXml.isEmpty())
 		{
 			return fail(QObject::tr("Restored version contains no project data."));
 		}
 
-		const QString canonicalPath = effectiveCanonicalPath;
 		prepared.canonicalProjectPath = canonicalPath;
 		prepared.assetResolutionBase = !request.assetResolutionBase.isEmpty()
 			? request.assetResolutionBase
 			: (canonicalPath.isEmpty() ? QString() : QFileInfo(canonicalPath).absolutePath());
-		prepared.payloadXml = request.directPayloadXml;
-		prepared.payloadSha256 = computeCanonicalSha256(request.directPayloadXml);
 		prepared.addToRecent = false;
 		prepared.isDirty = true;
 		if (targetWorkingState && targetWorkingState->isOpen())
 		{
 			prepared.storePath = targetWorkingState->storeFilePath();
+		}
+
+		if (restoreFromHistory)
+		{
+			if (!targetHistoryService)
+			{
+				return fail(QObject::tr("Project history is not available for restoring a version."));
+			}
+			if (!targetHistoryService->isInitialized())
+			{
+				QString historyError;
+				if (!targetHistoryService->openHistory(canonicalPath, &historyError))
+				{
+					return fail(historyError.isEmpty()
+						? QObject::tr("Project history could not be opened for this project.")
+						: historyError);
+				}
+			}
+			if (checkCancelled(cancelFlag, callbacks))
+			{
+				prepared.telemetry.prepareMs = totalTimer.elapsed();
+				return prepared;
+			}
+			const QString projectDir =
+				resolveHistoryProjectDir(canonicalPath, request.assetResolutionBase);
+			const HistoryOperationResult preview =
+				targetHistoryService->previewVersionRestore(request.historyVersionId, projectDir);
+			if (!preview.success)
+			{
+				return fail(preview.userErrorMessage.isEmpty()
+					? QObject::tr("Could not restore the selected version.")
+					: preview.userErrorMessage);
+			}
+			if (preview.restoredProjectXml.isEmpty())
+			{
+				return fail(QObject::tr("Restored version contains no project data."));
+			}
+			prepared.payloadXml = preview.restoredProjectXml;
+			prepared.payloadSha256 = computeCanonicalSha256(preview.restoredProjectXml);
+			prepared.missingAssets = preview.missingAssets;
+			prepared.userMessage = preview.userMessage;
+			prepared.historyCommit.kind = PendingHistoryCommit::Kind::RestoreVersion;
+			prepared.historyCommit.versionId = request.historyVersionId.trimmed();
+			prepared.historyCommit.projectDir = projectDir;
+			prepared.historyCommit.saveSafetyCheckpoint = request.saveHistorySafetyCheckpoint;
+		}
+		else
+		{
+			prepared.payloadXml = request.directPayloadXml;
+			prepared.payloadSha256 = computeCanonicalSha256(request.directPayloadXml);
 		}
 
 		prepared.metadata.canonicalProjectPath = canonicalPath;
@@ -1384,25 +1564,10 @@ PreparedProject ProjectSessionController::prepareProjectSync(
 		const QString baselineSha = computeCanonicalSha256(diskXml);
 		const qint64 baselineMtimeMs = fileInfo.lastModified().toMSecsSinceEpoch();
 		const QString storePath = ProjectWorkingState::storePathForProject(canonicalPath);
-		const bool storeOpened = openStore(storePath, canonicalPath);
-
-		if (storeOpened && targetWorkingState)
-		{
-			QString applyError;
-			targetWorkingState->applyAtomicBaselineAndState(
-				diskXml,
-				canonicalPath,
-				baselineMtimeMs,
-				diskXml,
-				baselineSha,
-				baselineSha,
-				nullptr,
-				&applyError);
-			if (!applyError.isEmpty())
-			{
-				prepared.warnings.append(applyError);
-			}
-		}
+		// Validate/open the store only; the destructive baseline reset runs in
+		// finalize after Song apply succeeds so failed or cancelled reloads leave
+		// the existing dirty working snapshot intact.
+		openStore(storePath, canonicalPath);
 
 		prepared.canonicalProjectPath = canonicalPath;
 		prepared.assetResolutionBase = request.assetResolutionBase.isEmpty()
@@ -1430,6 +1595,168 @@ PreparedProject ProjectSessionController::prepareProjectSync(
 			false,
 			prepared.warnings,
 			prepared.telemetry);
+		break;
+	}
+	case ProjectSourceKind::CreateRemix:
+	{
+		if (callbacks.onPhase)
+		{
+			callbacks.onPhase(QObject::tr("Preparing new remix..."));
+		}
+		QString canonicalPath = effectiveCanonicalPath;
+		if (canonicalPath.isEmpty() && targetWorkingState)
+		{
+			canonicalPath = targetWorkingState->canonicalProjectPath();
+		}
+		if (!targetWorkingState || !targetWorkingState->isOpen())
+		{
+			return fail(QObject::tr("Working state is not available for creating a remix."));
+		}
+		if (!targetHistoryService)
+		{
+			return fail(QObject::tr("Project history is not available for creating a remix."));
+		}
+		if (!targetHistoryService->isInitialized())
+		{
+			QString historyError;
+			if (!targetHistoryService->openHistory(canonicalPath, &historyError))
+			{
+				return fail(historyError.isEmpty()
+					? QObject::tr("Project history could not be opened for this project.")
+					: historyError);
+			}
+		}
+		if (checkCancelled(cancelFlag, callbacks))
+		{
+			prepared.telemetry.prepareMs = totalTimer.elapsed();
+			return prepared;
+		}
+		const QString remixName = request.newRemixName.trimmed();
+		const HistoryOperationResult preview =
+			targetHistoryService->previewCreateVariation(remixName, *targetWorkingState);
+		if (!preview.success)
+		{
+			return fail(preview.userErrorMessage.isEmpty()
+				? QObject::tr("Could not create the new remix.")
+				: preview.userErrorMessage);
+		}
+		if (preview.restoredProjectXml.isEmpty())
+		{
+			return fail(QObject::tr("No project data is available for the new remix."));
+		}
+
+		prepared.canonicalProjectPath = canonicalPath;
+		prepared.assetResolutionBase = !request.assetResolutionBase.isEmpty()
+			? request.assetResolutionBase
+			: (canonicalPath.isEmpty() ? QString() : QFileInfo(canonicalPath).absolutePath());
+		prepared.storePath = targetWorkingState->storeFilePath();
+		prepared.payloadXml = preview.restoredProjectXml;
+		prepared.payloadSha256 = computeCanonicalSha256(preview.restoredProjectXml);
+		prepared.addToRecent = false;
+		prepared.isDirty = false;
+		prepared.userMessage = preview.userMessage;
+		prepared.historyCommit.kind = PendingHistoryCommit::Kind::CreateVariation;
+		prepared.historyCommit.remixName = remixName;
+		prepared.historyCommit.internalBranchName = preview.internalBranchName;
+		prepared.historyCommit.projectDir =
+			resolveHistoryProjectDir(canonicalPath, request.assetResolutionBase);
+
+		prepared.metadata.canonicalProjectPath = canonicalPath;
+		prepared.metadata.storePath = prepared.storePath;
+		populateMetadataFromHistory(
+			prepared.metadata,
+			targetHistoryService,
+			canonicalPath,
+			{},
+			targetWorkingState,
+			false,
+			prepared.warnings,
+			prepared.telemetry);
+		prepared.metadata.activeRemix = preview.variationName;
+		prepared.metadata.currentVersionNumber = 1;
+		prepared.metadata.differsFromSaved = false;
+		break;
+	}
+	case ProjectSourceKind::CreateRemixFromVersion:
+	{
+		if (callbacks.onPhase)
+		{
+			callbacks.onPhase(QObject::tr("Preparing new remix from save..."));
+		}
+		QString canonicalPath = effectiveCanonicalPath;
+		if (canonicalPath.isEmpty() && targetWorkingState)
+		{
+			canonicalPath = targetWorkingState->canonicalProjectPath();
+		}
+		if (!targetWorkingState || !targetWorkingState->isOpen())
+		{
+			return fail(QObject::tr("Working state is not available for creating a remix."));
+		}
+		if (!targetHistoryService)
+		{
+			return fail(QObject::tr("Project history is not available for creating a remix."));
+		}
+		if (!targetHistoryService->isInitialized())
+		{
+			QString historyError;
+			if (!targetHistoryService->openHistory(canonicalPath, &historyError))
+			{
+				return fail(historyError.isEmpty()
+					? QObject::tr("Project history could not be opened for this project.")
+					: historyError);
+			}
+		}
+		if (checkCancelled(cancelFlag, callbacks))
+		{
+			prepared.telemetry.prepareMs = totalTimer.elapsed();
+			return prepared;
+		}
+		const QString remixName = request.newRemixName.trimmed();
+		const HistoryOperationResult preview =
+			targetHistoryService->previewCreateRemixFromVersion(
+				request.historyVersionId, remixName);
+		if (!preview.success)
+		{
+			return fail(preview.userErrorMessage.isEmpty()
+				? QObject::tr("Could not create the new remix.")
+				: preview.userErrorMessage);
+		}
+		if (preview.restoredProjectXml.isEmpty())
+		{
+			return fail(QObject::tr("No project data is available for the new remix."));
+		}
+
+		prepared.canonicalProjectPath = canonicalPath;
+		prepared.assetResolutionBase = !request.assetResolutionBase.isEmpty()
+			? request.assetResolutionBase
+			: (canonicalPath.isEmpty() ? QString() : QFileInfo(canonicalPath).absolutePath());
+		prepared.storePath = targetWorkingState->storeFilePath();
+		prepared.payloadXml = preview.restoredProjectXml;
+		prepared.payloadSha256 = computeCanonicalSha256(preview.restoredProjectXml);
+		prepared.addToRecent = false;
+		prepared.isDirty = false;
+		prepared.userMessage = preview.userMessage;
+		prepared.historyCommit.kind = PendingHistoryCommit::Kind::CreateRemixFromVersion;
+		prepared.historyCommit.versionId = request.historyVersionId.trimmed();
+		prepared.historyCommit.remixName = remixName;
+		prepared.historyCommit.internalBranchName = preview.internalBranchName;
+		prepared.historyCommit.projectDir =
+			resolveHistoryProjectDir(canonicalPath, request.assetResolutionBase);
+
+		prepared.metadata.canonicalProjectPath = canonicalPath;
+		prepared.metadata.storePath = prepared.storePath;
+		populateMetadataFromHistory(
+			prepared.metadata,
+			targetHistoryService,
+			canonicalPath,
+			{},
+			targetWorkingState,
+			false,
+			prepared.warnings,
+			prepared.telemetry);
+		prepared.metadata.activeRemix = preview.variationName;
+		prepared.metadata.currentVersionNumber = 1;
+		prepared.metadata.differsFromSaved = false;
 		break;
 	}
 	}
@@ -1460,6 +1787,8 @@ void ProjectSessionController::applyPreparedProject(
 	transitionResult.generationId = gen;
 	transitionResult.sourceKind = prepared.sourceKind;
 	transitionResult.canonicalProjectPath = prepared.canonicalProjectPath;
+	transitionResult.userMessage = prepared.userMessage;
+	transitionResult.missingAssets = prepared.missingAssets;
 	transitionResult.warnings = prepared.warnings;
 	transitionResult.metadata = prepared.metadata;
 	transitionResult.telemetry = prepared.telemetry;
@@ -1514,6 +1843,26 @@ void ProjectSessionController::applyPreparedProject(
 		logLifecycleTelemetry(transitionResult);
 		emit projectFailed(transitionResult);
 		return;
+	}
+
+	// Snapshot the currently applied model for the same-store history operations
+	// whose working-state/HEAD transition is committed only after Song apply.
+	QByteArray rollbackSongXml;
+	QString rollbackCanonicalPath;
+	QString rollbackAssetBase;
+	bool rollbackIsDirty = false;
+	if (prepared.historyCommit.kind != PendingHistoryCommit::Kind::None)
+	{
+		rollbackSongXml = song->saveProjectToByteArray(true);
+		rollbackCanonicalPath = m_metadata.canonicalProjectPath;
+		if (rollbackCanonicalPath.isEmpty() && m_workingState)
+		{
+			rollbackCanonicalPath = m_workingState->canonicalProjectPath();
+		}
+		rollbackAssetBase = rollbackCanonicalPath.isEmpty()
+			? QString()
+			: QFileInfo(rollbackCanonicalPath).absolutePath();
+		rollbackIsDirty = m_metadata.differsFromSaved || m_cachedNetChanges.hasChanges();
 	}
 
 	// Phase 2: Applying (cancellable)
@@ -1634,6 +1983,104 @@ void ProjectSessionController::applyPreparedProject(
 	QElapsedTimer finalizeTimer;
 	finalizeTimer.start();
 
+	ProjectHistoryService* commitHistory = nextHistoryService
+		? nextHistoryService.get()
+		: m_historyService.get();
+	bool historyCommitted = false;
+	if (prepared.historyCommit.kind != PendingHistoryCommit::Kind::None)
+	{
+		ProjectWorkingState* commitWorkingState =
+			(nextWorkingState && nextWorkingState->isOpen())
+				? nextWorkingState.get()
+				: m_workingState.get();
+		HistoryOperationResult commitRes;
+		if (!commitHistory || !commitHistory->isInitialized())
+		{
+			commitRes.userErrorMessage = tr("Project history is not available for this operation.");
+		}
+		else if (!commitWorkingState || !commitWorkingState->isOpen())
+		{
+			commitRes.userErrorMessage = tr("Working state is not available for this operation.");
+		}
+		else
+		{
+			const PendingHistoryCommit& pending = prepared.historyCommit;
+			switch (pending.kind)
+			{
+			case PendingHistoryCommit::Kind::SwitchVariation:
+				commitRes = commitHistory->switchVariation(
+					pending.targetVariationName, *commitWorkingState, pending.projectDir);
+				break;
+			case PendingHistoryCommit::Kind::RestoreVersion:
+				commitRes = commitHistory->restoreVersion(
+					pending.versionId,
+					*commitWorkingState,
+					pending.projectDir,
+					pending.saveSafetyCheckpoint);
+				break;
+			case PendingHistoryCommit::Kind::CreateVariation:
+				commitRes = commitHistory->createVariation(
+					pending.remixName, *commitWorkingState, pending.projectDir);
+				break;
+			case PendingHistoryCommit::Kind::CreateRemixFromVersion:
+				commitRes = commitHistory->createRemixFromVersion(
+					pending.versionId,
+					pending.remixName,
+					*commitWorkingState,
+					pending.projectDir);
+				break;
+			case PendingHistoryCommit::Kind::None:
+				break;
+			}
+		}
+
+		if (!commitRes.success)
+		{
+			// The Song model was already applied, but the working state/HEAD
+			// transition failed (and was rolled back internally by the history
+			// service). Restore the previous Song model so the session stays
+			// coherent across Song, working state, and history.
+			if (!rollbackSongXml.isEmpty())
+			{
+				const ProjectApplyResult rollbackRes = song->applyProjectPayload(
+					rollbackSongXml,
+					rollbackCanonicalPath,
+					rollbackAssetBase,
+					rollbackIsDirty);
+				if (!rollbackRes.success)
+				{
+					transitionResult.warnings.append(rollbackRes.errorMessage);
+				}
+			}
+			if (nextWorkingState && nextWorkingState != m_workingState)
+			{
+				disposeWorkingStateAsync(nextWorkingState);
+			}
+			transitionResult.metadata = m_metadata;
+			transitionResult.outcome = ProjectLifecycleState::Failed;
+			transitionResult.errorMessage = commitRes.userErrorMessage.isEmpty()
+				? tr("Could not update project history for this operation.")
+				: commitRes.userErrorMessage;
+			transitionResult.telemetry.finalizeMs = finalizeTimer.elapsed();
+			transitionResult.telemetry.totalMs = transitionResult.telemetry.prepareMs
+				+ transitionResult.telemetry.applyModelMs
+				+ transitionResult.telemetry.finalizeMs;
+			m_lastTelemetry = transitionResult.telemetry;
+			setState(ProjectLifecycleState::Failed, gen);
+			restoreEditCaptureAfterLoad(gen);
+			logLifecycleTelemetry(transitionResult);
+			emit projectFailed(transitionResult);
+			return;
+		}
+
+		transitionResult.missingAssets = commitRes.missingAssets;
+		if (!commitRes.userMessage.isEmpty())
+		{
+			transitionResult.userMessage = commitRes.userMessage;
+		}
+		historyCommitted = true;
+	}
+
 	const bool swappedWorkingState = (nextWorkingState && nextWorkingState != m_workingState);
 	if (swappedWorkingState)
 	{
@@ -1670,6 +2117,10 @@ void ProjectSessionController::applyPreparedProject(
 
 	m_metadata = prepared.metadata;
 	m_metadata.generationId = gen;
+	if (historyCommitted && commitHistory)
+	{
+		applyHistorySummaryToMetadata(m_metadata, commitHistory, &transitionResult.warnings);
+	}
 
 	// Reconcile semantic comparison baseline strictly from the fully applied model.
 	if (!prepared.isDirty)
