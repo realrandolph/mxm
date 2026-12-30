@@ -64,6 +64,10 @@ public:
 	void setWorkingState(ProjectWorkingState* workingState);
 	void setHistoryService(ProjectHistoryService* historyService);
 	void setSessionController(ProjectSessionController* sessionController);
+	//! Disconnect from the session and clear raw session pointers before deferred deletion.
+	void detachProjectSession();
+	bool isAttachedToProject(ProjectWorkingState* workingState,
+		ProjectHistoryService* historyService) const;
 	void refresh();
 
 signals:
@@ -87,6 +91,7 @@ private:
 	void markChanged();
 	void flushCurrentStateIntoWorkingState();
 	bool rejectIfSessionBusy();
+	bool canHandleSessionResult(const ProjectTransitionResult& result) const;
 	void handleSessionProjectReady(const ProjectTransitionResult& result);
 	void handleSessionProjectFailed(const ProjectTransitionResult& result);
 	void handleSessionProjectCancelled(const ProjectTransitionResult& result);
@@ -111,6 +116,7 @@ private:
 	std::vector<ProjectVariation> m_remixes;
 	std::vector<ProjectVersionEntry> m_versions;
 	bool m_hasChanged = false;
+	bool m_sessionDetached = false;
 
 	QLabel* m_noticeLabel = nullptr;
 

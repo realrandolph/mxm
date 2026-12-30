@@ -104,6 +104,14 @@ QString displayNameForEntry(const ProjectVersionEntry& entry)
 	return trimmed;
 }
 
+bool isHistoryTransitionSource(ProjectSourceKind sourceKind)
+{
+	return sourceKind == ProjectSourceKind::RemixSwitch
+		|| sourceKind == ProjectSourceKind::VersionRestore
+		|| sourceKind == ProjectSourceKind::CreateRemix
+		|| sourceKind == ProjectSourceKind::CreateRemixFromVersion;
+}
+
 } // namespace
 
 ProjectHistoryDialog::ProjectHistoryDialog(ProjectWorkingState* workingState,
@@ -341,16 +349,28 @@ ProjectHistoryDialog::ProjectHistoryDialog(ProjectWorkingState* workingState,
 
 void ProjectHistoryDialog::setWorkingState(ProjectWorkingState* workingState)
 {
+	if (m_sessionDetached)
+	{
+		return;
+	}
 	m_workingState = workingState;
 }
 
 void ProjectHistoryDialog::setHistoryService(ProjectHistoryService* historyService)
 {
+	if (m_sessionDetached)
+	{
+		return;
+	}
 	m_externalHistoryService = historyService;
 }
 
 void ProjectHistoryDialog::setSessionController(ProjectSessionController* sessionController)
 {
+	if (m_sessionDetached)
+	{
+		return;
+	}
 	if (m_connectedSessionController
 		&& m_connectedSessionController != sessionController)
 	{
@@ -368,11 +388,44 @@ void ProjectHistoryDialog::setSessionController(ProjectSessionController* sessio
 			this, &ProjectHistoryDialog::handleSessionProjectCancelled);
 		connect(m_sessionController, &ProjectSessionController::stateChanged,
 			this, [this](ProjectLifecycleState, quint64) {
-				updateButtonStates();
+				if (!m_sessionDetached && m_sessionController)
+				{
+					updateButtonStates();
+				}
 			});
 		m_connectedSessionController = m_sessionController;
 	}
 	updateButtonStates();
+}
+
+bool ProjectHistoryDialog::isAttachedToProject(ProjectWorkingState* workingState,
+	ProjectHistoryService* historyService) const
+{
+	return !m_sessionDetached
+		&& m_workingState == workingState
+		&& m_externalHistoryService == historyService;
+}
+
+void ProjectHistoryDialog::detachProjectSession()
+{
+	if (m_sessionDetached)
+	{
+		return;
+	}
+	m_sessionDetached = true;
+	if (isVisible())
+	{
+		hide();
+	}
+	if (m_connectedSessionController)
+	{
+		QObject::disconnect(m_connectedSessionController, nullptr, this, nullptr);
+		m_connectedSessionController = nullptr;
+	}
+	m_sessionController = nullptr;
+	m_workingState = nullptr;
+	m_externalHistoryService = nullptr;
+	setEnabled(false);
 }
 
 bool ProjectHistoryDialog::rejectIfSessionBusy()
@@ -404,6 +457,10 @@ void ProjectHistoryDialog::flushCurrentStateIntoWorkingState()
 
 void ProjectHistoryDialog::refresh()
 {
+	if (m_sessionDetached)
+	{
+		return;
+	}
 	if (historyService().isInitialized())
 	{
 		showNotice(QString(), false);
@@ -651,14 +708,35 @@ void ProjectHistoryDialog::updateButtonStates()
 	m_restoreButton->setEnabled(ready && hasSelection && !busy);
 }
 
+bool ProjectHistoryDialog::canHandleSessionResult(const ProjectTransitionResult& result) const
+{
+	if (m_sessionDetached || !m_sessionController)
+	{
+		return false;
+	}
+	if (result.generationId != m_sessionController->currentGeneration())
+	{
+		return false;
+	}
+	if (m_workingState && m_sessionController->workingState() != m_workingState)
+	{
+		return false;
+	}
+	if (m_externalHistoryService
+		&& m_sessionController->historyService() != m_externalHistoryService)
+	{
+		return false;
+	}
+	return true;
+}
+
 void ProjectHistoryDialog::handleSessionProjectReady(const ProjectTransitionResult& result)
 {
-	const bool isHistoryTransition =
-		result.sourceKind == ProjectSourceKind::RemixSwitch
-		|| result.sourceKind == ProjectSourceKind::VersionRestore
-		|| result.sourceKind == ProjectSourceKind::CreateRemix
-		|| result.sourceKind == ProjectSourceKind::CreateRemixFromVersion;
-	if (!isHistoryTransition)
+	if (!canHandleSessionResult(result))
+	{
+		return;
+	}
+	if (!isHistoryTransitionSource(result.sourceKind))
 	{
 		updateButtonStates();
 		return;
@@ -684,6 +762,15 @@ void ProjectHistoryDialog::handleSessionProjectReady(const ProjectTransitionResu
 
 void ProjectHistoryDialog::handleSessionProjectFailed(const ProjectTransitionResult& result)
 {
+	if (!canHandleSessionResult(result))
+	{
+		return;
+	}
+	if (!isHistoryTransitionSource(result.sourceKind))
+	{
+		updateButtonStates();
+		return;
+	}
 	showNotice(result.errorMessage.isEmpty()
 		? tr("The project operation could not be completed.")
 		: result.errorMessage,
@@ -693,7 +780,15 @@ void ProjectHistoryDialog::handleSessionProjectFailed(const ProjectTransitionRes
 
 void ProjectHistoryDialog::handleSessionProjectCancelled(const ProjectTransitionResult& result)
 {
-	Q_UNUSED(result);
+	if (!canHandleSessionResult(result))
+	{
+		return;
+	}
+	if (!isHistoryTransitionSource(result.sourceKind))
+	{
+		updateButtonStates();
+		return;
+	}
 	showNotice(tr("Operation cancelled."), false);
 	refreshAll();
 }

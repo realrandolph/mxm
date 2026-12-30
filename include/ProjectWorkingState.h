@@ -280,7 +280,8 @@ public:
 	bool resetToBaseline(const QByteArray& baselineXml,
 		const QString& canonicalFilePath,
 		qint64 fileMtimeMs = 0,
-		quint64 baselineRevision = 0);
+		quint64 baselineRevision = 0,
+		const QString& canonicalFileSha256 = {});
 
 	bool applyAtomicBaselineAndState(const QByteArray& baselineXml,
 		const QString& canonicalFilePath,
@@ -290,7 +291,10 @@ public:
 		const QString& precomputedWorkingSha = {},
 		bool* differsFromSavedOut = nullptr,
 		QString* errorOut = nullptr,
-		quint64 baselineRevision = 0);
+		quint64 baselineRevision = 0,
+		const QString& canonicalFileSha256 = {},
+		qint64 canonicalFileMtimeMs = -1,
+		bool preserveCanonicalFileIdentity = false);
 
 	SavePublicationResult publishToCanonicalFile(const QString& targetFilePath,
 		bool withResources = false,
@@ -357,7 +361,10 @@ private:
 		QString filePath;
 		QString precomputedSha256;
 		QString precomputedSecondarySha256;
+		QString precomputedCanonicalFileSha256;
 		qint64 timestampMs = 0;
+		qint64 canonicalFileMtimeMs = -1;
+		bool preserveCanonicalFileIdentity = false;
 		bool dirtySinceSave = true;
 		std::vector<WorkingEntityUpdate> entityUpdates;
 		QStringList deletedEntityKeys;
@@ -374,7 +381,8 @@ private:
 		QByteArray* reassembledXmlOut = nullptr,
 		QString* computedBaselineShaOut = nullptr,
 		QString* computedSemanticBaselineShaOut = nullptr,
-		NetChangeSummary* computedSummaryOut = nullptr);
+		NetChangeSummary* computedSummaryOut = nullptr,
+		qint64* computedBaselineMtimeOut = nullptr);
 	void emitStatusSnapshot();
 	void releaseProcessLock();
 	QString readMetaValue(const QString& key) const;

@@ -127,6 +127,14 @@ bool revertProjectInPlace(const QByteArray& baselineXml,
 namespace
 {
 
+bool isHistoryTransitionSourceKind(ProjectSourceKind sourceKind)
+{
+	return sourceKind == ProjectSourceKind::RemixSwitch
+		|| sourceKind == ProjectSourceKind::VersionRestore
+		|| sourceKind == ProjectSourceKind::CreateRemix
+		|| sourceKind == ProjectSourceKind::CreateRemixFromVersion;
+}
+
 bool captureWorkingEntityUpdate(const QString& entityKey, WorkingEntityUpdate* out)
 {
 	if (!out || entityKey.isEmpty())
@@ -597,28 +605,49 @@ MainWindow::MainWindow() :
 			{
 				statusBar()->showMessage(result.warnings.join(QStringLiteral(" — ")), 8000);
 			}
-			if (m_historyDialog && m_historyDialog->isVisible())
+			if (m_historyDialog)
 			{
-				if (m_historyDialogWorkingState != workingState())
+				if (!m_historyDialog->isAttachedToProject(workingState(), historyService())
+					|| m_historyDialogWorkingState != workingState())
 				{
+					m_historyDialog->detachProjectSession();
 					m_historyDialog->deleteLater();
 					m_historyDialog = nullptr;
 					m_historyDialogWorkingState = nullptr;
 				}
 				else
 				{
+					m_historyDialog->setWorkingState(workingState());
 					m_historyDialog->setHistoryService(historyService());
-					m_historyDialog->refresh();
+					m_historyDialog->setSessionController(m_sessionController);
+					if (m_historyDialog->isVisible())
+					{
+						m_historyDialog->refresh();
+					}
 				}
 			}
 		});
 	connect(m_sessionController, &ProjectSessionController::projectFailed, this,
 		[this](const ProjectTransitionResult& result) {
+			const bool historyTransition = isHistoryTransitionSourceKind(result.sourceKind);
 			const QString msg = result.errorMessage.isEmpty()
-				? tr("Could not open the requested project.")
+				? (historyTransition
+					? tr("The project history operation could not be completed.")
+					: tr("Could not open the requested project."))
 				: result.errorMessage;
 			statusBar()->showMessage(msg, 10000);
-			QMessageBox::warning(this, tr("Could Not Open Project"), msg);
+			if (historyTransition)
+			{
+				// Project History operations present their error inline in the
+				// history dialog; avoid a misleading "Could Not Open Project" modal.
+				return;
+			}
+			QString title = tr("Could Not Open Project");
+			if (result.sourceKind == ProjectSourceKind::DiscardReload)
+			{
+				title = tr("Could Not Reload Project");
+			}
+			QMessageBox::warning(this, title, msg);
 		});
 	connect(m_sessionController, &ProjectSessionController::projectCancelled, this,
 		[this](const ProjectTransitionResult&) {
@@ -2441,8 +2470,11 @@ void MainWindow::onProjectHistory()
 
 	ProjectWorkingState* ws = workingState();
 	ProjectHistoryService* hs = historyService();
-	if (m_historyDialog && m_historyDialogWorkingState != ws)
+	if (m_historyDialog
+		&& (!m_historyDialog->isAttachedToProject(ws, hs)
+			|| m_historyDialogWorkingState != ws))
 	{
+		m_historyDialog->detachProjectSession();
 		delete m_historyDialog;
 		m_historyDialog = nullptr;
 		m_historyDialogWorkingState = nullptr;

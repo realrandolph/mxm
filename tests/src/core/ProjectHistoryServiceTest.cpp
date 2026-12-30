@@ -353,6 +353,61 @@ private slots:
 		QCOMPARE(readRawFile(projectPath), v1Xml);
 	}
 
+	void failedRestoreClearsSuccessFieldsAndPreservesHistory()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+
+		const QString projectPath = tmp.filePath(QStringLiteral("restore-fail.mmp"));
+		const QString samplePath = tmp.filePath(QStringLiteral("missing-vocal.wav"));
+		writeRawFile(samplePath, QByteArrayLiteral("RIFFtest"));
+		const QByteArray v1Xml = makeProjectXml(120, QStringLiteral("Lead"), 1, samplePath);
+		writeRawFile(projectPath, v1Xml);
+
+		mxm::ProjectWorkingState ws;
+		const QString storePath = mxm::ProjectWorkingState::storePathForProject(projectPath, tmp.path());
+		QString err;
+		QVERIFY2(ws.open(storePath, projectPath, &err), qPrintable(err));
+		QVERIFY(ws.setSavedBaseline(v1Xml, projectPath, 1000));
+
+		mxm::ProjectHistoryService history;
+		QVERIFY2(history.initializeHistory(projectPath, v1Xml, &ws, &err), qPrintable(err));
+		const auto initialList = history.listVersions();
+		QCOMPARE(static_cast<int>(initialList.size()), 1);
+		const QString v1Id = initialList[0].internalId;
+
+		const QByteArray unsavedEdit = makeProjectXml(142, QStringLiteral("Unsaved Synth"), 3);
+		QVERIFY(ws.waitForSequence(ws.enqueueStateUpdate(unsavedEdit)));
+		QVERIFY(ws.flush());
+		QVERIFY(QFile::remove(samplePath));
+
+		// Force the provisional safety-checkpoint snapshot write to fail after the
+		// preview has already produced success message and missingAssets.
+		const QString repoProjectPath =
+			QDir(history.historyRepositoryPath()).filePath(QStringLiteral("project.mmp"));
+		QVERIFY(QFile::remove(repoProjectPath));
+		QVERIFY(QDir().mkpath(repoProjectPath));
+
+		const auto failed = history.restoreVersion(v1Id, ws, tmp.path(), true);
+		QVERIFY(!failed.success);
+		QVERIFY(failed.userMessage.isEmpty());
+		QVERIFY(failed.missingAssets.isEmpty());
+		QVERIFY(failed.restoredProjectXml.isEmpty());
+		QVERIFY(!failed.userErrorMessage.isEmpty());
+
+		// History and unpublished working edits remain intact.
+		const auto afterList = history.listVersions();
+		QCOMPARE(static_cast<int>(afterList.size()), 1);
+		QCOMPARE(afterList[0].internalId, v1Id);
+		const auto snap = ws.readBranchSnapshot();
+		QVERIFY(snap.has_value());
+		QVERIFY(snap->stateXml.contains("Unsaved Synth"));
+		QCOMPARE(snap->dirtySinceSave, true);
+
+		QDir(repoProjectPath).removeRecursively();
+		ws.close();
+	}
+
 	void semanticComparisonProducesMusicalDiffs()
 	{
 		QTemporaryDir tmp;

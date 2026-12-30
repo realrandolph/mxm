@@ -1978,14 +1978,15 @@ bool ProjectWorkingState::setSavedBaseline(const QByteArray& canonicalProjectXml
 bool ProjectWorkingState::resetToBaseline(const QByteArray& baselineXml,
 	const QString& canonicalFilePath,
 	qint64 fileMtimeMs,
-	quint64 baselineRevision)
+	quint64 baselineRevision,
+	const QString& canonicalFileSha256)
 {
 	if (!flush())
 	{
 		return false;
 	}
 	return applyAtomicBaselineAndState(baselineXml, canonicalFilePath, fileMtimeMs, baselineXml,
-		{}, {}, nullptr, nullptr, baselineRevision);
+		{}, {}, nullptr, nullptr, baselineRevision, canonicalFileSha256);
 }
 
 bool ProjectWorkingState::applyAtomicBaselineAndState(const QByteArray& baselineXml,
@@ -1996,7 +1997,10 @@ bool ProjectWorkingState::applyAtomicBaselineAndState(const QByteArray& baseline
 	const QString& precomputedWorkingSha,
 	bool* differsFromSavedOut,
 	QString* errorOut,
-	quint64 baselineRevision)
+	quint64 baselineRevision,
+	const QString& canonicalFileSha256,
+	qint64 canonicalFileMtimeMs,
+	bool preserveCanonicalFileIdentity)
 {
 	quint64 seq = 0;
 	{
@@ -2031,7 +2035,10 @@ bool ProjectWorkingState::applyAtomicBaselineAndState(const QByteArray& baseline
 		op.filePath = canonicalFilePath;
 		op.precomputedSha256 = precomputedBaselineSha;
 		op.precomputedSecondarySha256 = precomputedWorkingSha;
+		op.precomputedCanonicalFileSha256 = canonicalFileSha256;
 		op.timestampMs = fileMtimeMs;
+		op.canonicalFileMtimeMs = canonicalFileMtimeMs;
+		op.preserveCanonicalFileIdentity = preserveCanonicalFileIdentity;
 		op.dirtySinceSave = false;
 		m_queue.push_back(std::move(op));
 		m_durability = DurabilityState::Pending;
@@ -2405,7 +2412,10 @@ bool ProjectWorkingState::revertToSaved(QByteArray* restoredSavedXmlOut, QString
 			return false;
 		}
 		baseline = m_savedBaselineXml;
-		m_savedBaselineSha256 = computeCanonicalSha256(baseline);
+		if (m_savedBaselineSha256.isEmpty())
+		{
+			m_savedBaselineSha256 = computeCanonicalSha256(baseline);
+		}
 		branch = m_activeBranch;
 		seq = ++m_latestQueuedSeq;
 
@@ -2842,9 +2852,10 @@ void ProjectWorkingState::workerLoop(QString dbPath, QString connectionName)
 				QString computedBaselineSha;
 				QString computedSemanticBaselineSha;
 				NetChangeSummary computedSummary;
+				qint64 computedBaselineMtime = -1;
 				const bool ok = applyOperationLocked(&db, op, baselineXml, currentWorkingXml, &entityCache, &opErr,
 					&computedDirty, &reassembledXml, &computedBaselineSha, &computedSemanticBaselineSha,
-					&computedSummary);
+					&computedSummary, &computedBaselineMtime);
 				bool emitDiff = false;
 				{
 					std::lock_guard<std::mutex> lock(m_mutex);
@@ -2869,7 +2880,9 @@ void ProjectWorkingState::workerLoop(QString dbPath, QString connectionName)
 								m_semanticBaselineSha256 = computedSemanticBaselineSha;
 							}
 							m_savedBaselinePath = op.filePath;
-							m_savedBaselineMtimeMs = op.timestampMs;
+							m_savedBaselineMtimeMs = computedBaselineMtime >= 0
+								? computedBaselineMtime
+								: op.timestampMs;
 							if (!op.filePath.isEmpty())
 							{
 								m_canonicalProjectPath = op.filePath;
@@ -2946,7 +2959,8 @@ bool ProjectWorkingState::applyOperationLocked(void* dbHandle,
 	QByteArray* reassembledXmlOut,
 	QString* computedBaselineShaOut,
 	QString* computedSemanticBaselineShaOut,
-	NetChangeSummary* computedSummaryOut)
+	NetChangeSummary* computedSummaryOut,
+	qint64* computedBaselineMtimeOut)
 {
 	auto* db = static_cast<QSqlDatabase*>(dbHandle);
 	auto* entityCache = static_cast<BranchEntityCacheMap*>(entityCacheHandle);
@@ -3257,6 +3271,28 @@ bool ProjectWorkingState::applyOperationLocked(void* dbHandle,
 				: computeCanonicalSha256(op.secondaryXml));
 		const QString semanticSha = ProjectSemanticDiff::computeSemanticFingerprint(op.payloadXml);
 
+		QString persistedBaselineSha = baselineShaLocal;
+		qint64 persistedBaselineMtime = op.canonicalFileMtimeMs >= 0
+			? op.canonicalFileMtimeMs
+			: op.timestampMs;
+		if (!op.precomputedCanonicalFileSha256.isEmpty())
+		{
+			persistedBaselineSha = op.precomputedCanonicalFileSha256;
+		}
+		if (op.preserveCanonicalFileIdentity)
+		{
+			const QString existingSha = readMeta(*db, QStringLiteral("saved_baseline_sha256"));
+			if (!existingSha.isEmpty())
+			{
+				persistedBaselineSha = existingSha;
+			}
+			const QString existingMtime = readMeta(*db, QStringLiteral("saved_baseline_mtime_ms"));
+			if (!existingMtime.isEmpty())
+			{
+				persistedBaselineMtime = existingMtime.toLongLong();
+			}
+		}
+
 		if (op.payloadXml == op.secondaryXml)
 		{
 			localSummary = NetChangeSummary{};
@@ -3270,7 +3306,11 @@ bool ProjectWorkingState::applyOperationLocked(void* dbHandle,
 
 		if (computedBaselineShaOut)
 		{
-			*computedBaselineShaOut = baselineShaLocal;
+			*computedBaselineShaOut = persistedBaselineSha;
+		}
+		if (computedBaselineMtimeOut)
+		{
+			*computedBaselineMtimeOut = persistedBaselineMtime;
 		}
 		if (computedSemanticBaselineShaOut)
 		{
@@ -3279,12 +3319,12 @@ bool ProjectWorkingState::applyOperationLocked(void* dbHandle,
 
 		ok = writeMeta(*db, QStringLiteral("saved_baseline_xml_b64"),
 				QString::fromLatin1(op.payloadXml.toBase64()), &err)
-			&& writeMeta(*db, QStringLiteral("saved_baseline_sha256"), baselineShaLocal, &err)
+			&& writeMeta(*db, QStringLiteral("saved_baseline_sha256"), persistedBaselineSha, &err)
 			&& writeMeta(*db, QStringLiteral("semantic_baseline_sha256"), semanticSha, &err)
 			&& writeMeta(*db, QStringLiteral("semantic_schema_version"),
 				QString::number(ProjectSemanticDiff::kSemanticSchemaVersion), &err)
 			&& writeMeta(*db, QStringLiteral("saved_baseline_mtime_ms"),
-				QString::number(op.timestampMs), &err);
+				QString::number(persistedBaselineMtime), &err);
 		if (ok && !op.filePath.isEmpty())
 		{
 			ok = writeMeta(*db, QStringLiteral("canonical_project_path"), op.filePath, &err);

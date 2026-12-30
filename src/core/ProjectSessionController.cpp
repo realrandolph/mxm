@@ -137,6 +137,21 @@ QByteArray readAndDecodeProjectFile(
 	return decoded;
 }
 
+QString computeDiskBaselineSha256(const QString& filePath)
+{
+	if (filePath.isEmpty() || !QFileInfo::exists(filePath))
+	{
+		return {};
+	}
+	ProjectLoadPhaseTelemetry telemetry;
+	const QByteArray diskXml = readAndDecodeProjectFile(filePath, telemetry, nullptr);
+	if (diskXml.isEmpty())
+	{
+		return {};
+	}
+	return computeCanonicalSha256(diskXml);
+}
+
 void populateMetadataFromHistory(
 	ProjectSessionMetadata& meta,
 	ProjectHistoryService* historyService,
@@ -883,7 +898,9 @@ void ProjectSessionController::notifySaveSucceeded(const QString& savedPath,
 	{
 		m_workingState->setSessionGeneration(m_currentGeneration);
 		m_workingState->setBaselineRevision(nextBaseRev);
-		storeOk = m_workingState->resetToBaseline(savedXml, savedPath, savedMtimeMs, nextBaseRev);
+		const QString diskFileSha = computeDiskBaselineSha256(savedPath);
+		storeOk = m_workingState->resetToBaseline(
+			savedXml, savedPath, savedMtimeMs, nextBaseRev, diskFileSha);
 	}
 
 	clearWorkingEntityDirty();
@@ -932,11 +949,13 @@ void ProjectSessionController::notifyInPlaceDiscardSucceeded(const QByteArray& p
 	{
 		m_workingState->setSessionGeneration(m_currentGeneration);
 		m_workingState->setBaselineRevision(nextBaseRev);
+		const QString diskFileSha = computeDiskBaselineSha256(updatedMeta.canonicalProjectPath);
 		storeOk = m_workingState->resetToBaseline(
 			postDiscardLiveXml,
 			updatedMeta.canonicalProjectPath,
 			updatedMeta.lastSavedMtimeMs,
-			nextBaseRev);
+			nextBaseRev,
+			diskFileSha);
 		if (storeOk)
 		{
 			m_workingState->flush();
@@ -1793,12 +1812,18 @@ void ProjectSessionController::applyPreparedProject(
 	transitionResult.metadata = prepared.metadata;
 	transitionResult.telemetry = prepared.telemetry;
 
+	const auto clearSuccessFields = [&transitionResult]() {
+		transitionResult.userMessage.clear();
+		transitionResult.missingAssets.clear();
+	};
+
 	if (cancelFlag && cancelFlag->load(std::memory_order_acquire))
 	{
 		if (nextWorkingState && nextWorkingState != m_workingState)
 		{
 			disposeWorkingStateAsync(nextWorkingState);
 		}
+		clearSuccessFields();
 		transitionResult.outcome = ProjectLifecycleState::Cancelled;
 		transitionResult.errorMessage = tr("Project loading was cancelled.");
 		transitionResult.telemetry.totalMs = transitionResult.telemetry.prepareMs;
@@ -1816,6 +1841,7 @@ void ProjectSessionController::applyPreparedProject(
 		{
 			disposeWorkingStateAsync(nextWorkingState);
 		}
+		clearSuccessFields();
 		transitionResult.outcome = ProjectLifecycleState::Failed;
 		transitionResult.errorMessage = prepareError;
 		transitionResult.telemetry.totalMs = transitionResult.telemetry.prepareMs;
@@ -1834,6 +1860,7 @@ void ProjectSessionController::applyPreparedProject(
 		{
 			disposeWorkingStateAsync(nextWorkingState);
 		}
+		clearSuccessFields();
 		transitionResult.outcome = ProjectLifecycleState::Failed;
 		transitionResult.errorMessage = tr("Audio engine song model is not available.");
 		transitionResult.telemetry.totalMs = transitionResult.telemetry.prepareMs;
@@ -1936,6 +1963,7 @@ void ProjectSessionController::applyPreparedProject(
 		{
 			disposeWorkingStateAsync(nextWorkingState);
 		}
+		clearSuccessFields();
 		transitionResult.outcome = ProjectLifecycleState::Cancelled;
 		transitionResult.errorMessage = applyRes.errorMessage.isEmpty()
 			? tr("Project loading was cancelled.")
@@ -1956,6 +1984,7 @@ void ProjectSessionController::applyPreparedProject(
 		{
 			disposeWorkingStateAsync(nextWorkingState);
 		}
+		clearSuccessFields();
 		transitionResult.outcome = ProjectLifecycleState::Failed;
 		transitionResult.errorMessage = applyRes.errorMessage.isEmpty()
 			? tr("Project could not be loaded.")
@@ -2057,6 +2086,7 @@ void ProjectSessionController::applyPreparedProject(
 				disposeWorkingStateAsync(nextWorkingState);
 			}
 			transitionResult.metadata = m_metadata;
+			clearSuccessFields();
 			transitionResult.outcome = ProjectLifecycleState::Failed;
 			transitionResult.errorMessage = commitRes.userErrorMessage.isEmpty()
 				? tr("Could not update project history for this operation.")
@@ -2134,18 +2164,31 @@ void ProjectSessionController::applyPreparedProject(
 		{
 			QString applyError;
 			const bool isSavedFile = !prepared.canonicalProjectPath.isEmpty();
+			const bool isCleanHistoryTransition =
+				prepared.historyCommit.kind == PendingHistoryCommit::Kind::SwitchVariation
+				|| prepared.historyCommit.kind == PendingHistoryCommit::Kind::CreateVariation
+				|| prepared.historyCommit.kind == PendingHistoryCommit::Kind::CreateRemixFromVersion;
+			const QString semanticBaselineSha =
+				(isSavedFile && !prepared.baselineXml.isEmpty() && postApplyXml == prepared.baselineXml)
+					? prepared.baselineSha256
+					: QString();
+			const QString canonicalFileSha =
+				(!isCleanHistoryTransition && isSavedFile) ? prepared.baselineSha256 : QString();
+			const qint64 canonicalFileMtime =
+				(!isCleanHistoryTransition && isSavedFile) ? prepared.baselineMtimeMs : -1;
 			const bool ok = m_workingState->applyAtomicBaselineAndState(
 				postApplyXml,
 				isSavedFile ? prepared.canonicalProjectPath : QString(),
 				isSavedFile ? prepared.baselineMtimeMs : 0,
 				postApplyXml,
-				(isSavedFile && !prepared.baselineXml.isEmpty() && postApplyXml == prepared.baselineXml)
-					? prepared.baselineSha256
-					: QString(),
+				semanticBaselineSha,
 				QString(),
 				nullptr,
 				&applyError,
-				nextBaseRev);
+				nextBaseRev,
+				canonicalFileSha,
+				canonicalFileMtime,
+				isCleanHistoryTransition);
 			if (!ok && !applyError.isEmpty())
 			{
 				transitionResult.warnings.append(applyError);

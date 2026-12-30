@@ -25,6 +25,9 @@
 #include <atomic>
 
 #include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QDir>
+#include <QDomDocument>
 #include <QFile>
 #include <QFileInfo>
 #include <QSignalSpy>
@@ -37,6 +40,7 @@
 #include "Engine.h"
 #include "ConfigManager.h"
 #include "ProjectHistoryService.h"
+#include "ProjectSchema.h"
 #include "ProjectSemanticDiff.h"
 #include "ProjectSessionController.h"
 #include "ProjectStoragePaths.h"
@@ -107,6 +111,29 @@ void writeRawFile(const QString& path, const QByteArray& content)
 	QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
 	QCOMPARE(f.write(content), static_cast<qint64>(content.size()));
 	f.close();
+}
+
+QByteArray readRawFile(const QString& path)
+{
+	QFile f(path);
+	if (!f.open(QIODevice::ReadOnly))
+	{
+		return {};
+	}
+	return f.readAll();
+}
+
+QString canonicalSha256(const QByteArray& xml)
+{
+	QDomDocument doc;
+	if (!doc.setContent(xml))
+	{
+		return {};
+	}
+	return QString::fromLatin1(
+		QCryptographicHash::hash(
+			mxm::ProjectSchema::canonicalizeXml(doc).toUtf8(),
+			QCryptographicHash::Sha256).toHex());
 }
 
 struct ScopedStoreCleanup
@@ -1334,6 +1361,286 @@ private slots:
 		const auto checkpointXml = history->inspectVersionXml(versionsAfter.front().internalId);
 		QVERIFY(checkpointXml.has_value());
 		QVERIFY(checkpointXml->contains("UnsavedBeforeRestore"));
+
+		controller.shutdownAsyncOrWait(true);
+	}
+
+	void cleanHistoryTransitionsPreserveCanonicalBaselineIdentity()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+		const QString projectPath = tmp.filePath(QStringLiteral("clean-history.mmp"));
+		const QByteArray diskXml = makeProjectXml(120, QStringLiteral("DiskMainMarker"));
+		writeRawFile(projectPath, diskXml);
+		const QString storePath = mxm::ProjectWorkingState::storePathForProject(projectPath);
+		ScopedStoreCleanup cleanup{storePath};
+		const qint64 diskMtime = QFileInfo(projectPath).lastModified().toMSecsSinceEpoch();
+		const QString diskSha = canonicalSha256(diskXml);
+		QVERIFY(!diskSha.isEmpty());
+
+		mxm::ProjectSessionController controller;
+		QSignalSpy readySpy(&controller, &mxm::ProjectSessionController::projectReady);
+		QSignalSpy failedSpy(&controller, &mxm::ProjectSessionController::projectFailed);
+		controller.requestOpenFile(projectPath, true, false);
+		QTRY_VERIFY_WITH_TIMEOUT(readySpy.count() == 1 || failedSpy.count() == 1, 20000);
+		QCOMPARE(failedSpy.count(), 0);
+		QCOMPARE(readySpy.count(), 1);
+
+		mxm::ProjectWorkingState* ws = controller.workingState();
+		mxm::ProjectHistoryService* history = controller.historyService();
+		QVERIFY(ws != nullptr);
+		QVERIFY(ws->isOpen());
+		QVERIFY(history != nullptr);
+		QVERIFY(history->isInitialized());
+
+		mxm::LightweightWorkingMetadata light =
+			mxm::ProjectWorkingState::readLightweightMetadata(storePath);
+		QCOMPARE(light.savedBaselineSha256, diskSha);
+		QCOMPARE(light.savedBaselineMtimeMs, diskMtime);
+
+		// Create a remix from an unsaved Main draft. The new remix starts clean
+		// relative to its own saved version, but the canonical disk file is still DiskMainMarker.
+		const QByteArray remixDraftXml = makeProjectXml(126, QStringLiteral("RemixADraftMarker"));
+		const QByteArray remixEditedXml = makeProjectXml(132, QStringLiteral("RemixAEditedMarker"));
+		QVERIFY(ws->waitForSequence(ws->enqueueStateUpdate(remixDraftXml)));
+		QVERIFY(ws->flush());
+		QCOMPARE(ws->status().differsFromSaved, true);
+
+		controller.requestCreateRemix(QStringLiteral("Remix A"));
+		QTRY_VERIFY_WITH_TIMEOUT(readySpy.count() == 2 || failedSpy.count() == 1, 20000);
+		QCOMPARE(failedSpy.count(), 0);
+		QCOMPARE(readySpy.count(), 2);
+		QCOMPARE(history->currentVariationName(), QStringLiteral("Remix A"));
+		QCOMPARE(ws->status().differsFromSaved, false);
+		light = mxm::ProjectWorkingState::readLightweightMetadata(storePath);
+		QCOMPARE(light.savedBaselineSha256, diskSha);
+		QCOMPARE(light.savedBaselineMtimeMs, diskMtime);
+		QCOMPARE(light.dirtySinceSave, false);
+		QCOMPARE(readRawFile(projectPath), diskXml);
+
+		// Switch to clean Main and back to clean Remix A (whose content differs from disk).
+		controller.requestSwitchRemix(QStringLiteral("Main"));
+		QTRY_VERIFY_WITH_TIMEOUT(readySpy.count() == 3 || failedSpy.count() == 1, 20000);
+		QCOMPARE(failedSpy.count(), 0);
+		QCOMPARE(readySpy.count(), 3);
+		QCOMPARE(ws->status().differsFromSaved, false);
+		light = mxm::ProjectWorkingState::readLightweightMetadata(storePath);
+		QCOMPARE(light.savedBaselineSha256, diskSha);
+		QCOMPARE(light.savedBaselineMtimeMs, diskMtime);
+
+		controller.requestSwitchRemix(QStringLiteral("Remix A"));
+		QTRY_VERIFY_WITH_TIMEOUT(readySpy.count() == 4 || failedSpy.count() == 1, 20000);
+		QCOMPARE(failedSpy.count(), 0);
+		QCOMPARE(readySpy.count(), 4);
+		QCOMPARE(ws->status().differsFromSaved, false);
+		light = mxm::ProjectWorkingState::readLightweightMetadata(storePath);
+		QCOMPARE(light.savedBaselineSha256, diskSha);
+		QCOMPARE(light.savedBaselineMtimeMs, diskMtime);
+		const QByteArray remixASong = mxm::Engine::getSong()->saveProjectToByteArray(true);
+		QVERIFY(remixASong.contains("RemixADraftMarker"));
+
+		// Edit the active remix and reopen without saving: edits must be restored,
+		// not diverted into an external-edit backup branch.
+		QVERIFY(ws->waitForSequence(ws->enqueueStateUpdate(remixEditedXml)));
+		QVERIFY(ws->flush());
+		QCOMPARE(ws->status().differsFromSaved, true);
+		controller.shutdownAsyncOrWait(true);
+
+		mxm::ProjectSessionController reopened;
+		QSignalSpy readySpy2(&reopened, &mxm::ProjectSessionController::projectReady);
+		QSignalSpy failedSpy2(&reopened, &mxm::ProjectSessionController::projectFailed);
+		reopened.requestOpenFile(projectPath, true, false);
+		QTRY_VERIFY_WITH_TIMEOUT(readySpy2.count() == 1 || failedSpy2.count() == 1, 20000);
+		QCOMPARE(failedSpy2.count(), 0);
+		QCOMPARE(readySpy2.count(), 1);
+		const mxm::ProjectTransitionResult openResult =
+			readySpy2.at(0).at(0).value<mxm::ProjectTransitionResult>();
+		const QString warningText = openResult.warnings.join(QStringLiteral(" "));
+		QVERIFY2(!warningText.contains(QStringLiteral("modified outside MXM")), qPrintable(warningText));
+		QVERIFY2(!warningText.contains(QStringLiteral("external-edit-backup")), qPrintable(warningText));
+
+		mxm::ProjectWorkingState* ws2 = reopened.workingState();
+		QVERIFY(ws2 != nullptr);
+		QVERIFY(ws2->isOpen());
+		for (const QString& branch : ws2->listBranches())
+		{
+			QVERIFY2(!branch.startsWith(QStringLiteral("external-edit-backup")), qPrintable(branch));
+		}
+		const QByteArray reopenedSong = mxm::Engine::getSong()->saveProjectToByteArray(true);
+		QVERIFY(reopenedSong.contains("RemixAEditedMarker"));
+		QVERIFY(!reopenedSong.contains("RemixADraftMarker"));
+		QCOMPARE(ws2->status().differsFromSaved, true);
+		light = mxm::ProjectWorkingState::readLightweightMetadata(storePath);
+		QCOMPARE(light.savedBaselineSha256, diskSha);
+		QCOMPARE(light.savedBaselineMtimeMs, diskMtime);
+
+		// Publishing the edited remix must not report a spurious external conflict.
+		const mxm::SavePublicationResult pub = ws2->publishToCanonicalFile(projectPath);
+		QVERIFY2(pub.success, qPrintable(pub.errorMessage));
+		QVERIFY(!pub.externalConflict);
+		const QByteArray publishedDiskXml = readRawFile(projectPath);
+		QVERIFY(publishedDiskXml.contains("RemixAEditedMarker"));
+		light = mxm::ProjectWorkingState::readLightweightMetadata(storePath);
+		QCOMPARE(light.savedBaselineSha256, canonicalSha256(publishedDiskXml));
+
+		reopened.shutdownAsyncOrWait(true);
+	}
+
+	void cleanCreateRemixFromVersionPreservesCanonicalBaselineIdentity()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+		const QString projectPath = tmp.filePath(QStringLiteral("clean-remix-version.mmp"));
+		const QByteArray diskXml = makeProjectXml(120, QStringLiteral("DiskV1Marker"));
+		writeRawFile(projectPath, diskXml);
+		const QString storePath = mxm::ProjectWorkingState::storePathForProject(projectPath);
+		ScopedStoreCleanup cleanup{storePath};
+		const qint64 diskMtime = QFileInfo(projectPath).lastModified().toMSecsSinceEpoch();
+		const QString diskSha = canonicalSha256(diskXml);
+
+		mxm::ProjectSessionController controller;
+		QSignalSpy readySpy(&controller, &mxm::ProjectSessionController::projectReady);
+		QSignalSpy failedSpy(&controller, &mxm::ProjectSessionController::projectFailed);
+		controller.requestOpenFile(projectPath, true, false);
+		QTRY_VERIFY_WITH_TIMEOUT(readySpy.count() == 1 || failedSpy.count() == 1, 20000);
+		QCOMPARE(failedSpy.count(), 0);
+
+		mxm::ProjectWorkingState* ws = controller.workingState();
+		mxm::ProjectHistoryService* history = controller.historyService();
+		QVERIFY(ws != nullptr);
+		QVERIFY(ws->isOpen());
+		QVERIFY(history != nullptr);
+		QVERIFY(history->isInitialized());
+
+		const QByteArray v2Xml = makeProjectXml(135, QStringLiteral("V2Marker"));
+		const auto saved2 = history->recordSave(v2Xml, *ws, tmp.path(), QStringLiteral("Second"));
+		QVERIFY2(saved2.success, qPrintable(saved2.userErrorMessage));
+		QCOMPARE(readRawFile(projectPath), diskXml);
+
+		controller.requestCreateRemixFromVersion(saved2.versionId, QStringLiteral("Remix V2"), projectPath);
+		QTRY_VERIFY_WITH_TIMEOUT(readySpy.count() == 2 || failedSpy.count() == 1, 20000);
+		QCOMPARE(failedSpy.count(), 0);
+		QCOMPARE(history->currentVariationName(), QStringLiteral("Remix V2"));
+		QCOMPARE(ws->status().differsFromSaved, false);
+		mxm::LightweightWorkingMetadata light =
+			mxm::ProjectWorkingState::readLightweightMetadata(storePath);
+		QCOMPARE(light.savedBaselineSha256, diskSha);
+		QCOMPARE(light.savedBaselineMtimeMs, diskMtime);
+		QCOMPARE(light.dirtySinceSave, false);
+
+		const QByteArray editedXml = makeProjectXml(146, QStringLiteral("RemixV2EditedMarker"));
+		QVERIFY(ws->waitForSequence(ws->enqueueStateUpdate(editedXml)));
+		QVERIFY(ws->flush());
+		QCOMPARE(ws->status().differsFromSaved, true);
+		controller.shutdownAsyncOrWait(true);
+
+		mxm::ProjectSessionController reopened;
+		QSignalSpy readySpy2(&reopened, &mxm::ProjectSessionController::projectReady);
+		QSignalSpy failedSpy2(&reopened, &mxm::ProjectSessionController::projectFailed);
+		reopened.requestOpenFile(projectPath, true, false);
+		QTRY_VERIFY_WITH_TIMEOUT(readySpy2.count() == 1 || failedSpy2.count() == 1, 20000);
+		QCOMPARE(failedSpy2.count(), 0);
+		const mxm::ProjectTransitionResult openResult =
+			readySpy2.at(0).at(0).value<mxm::ProjectTransitionResult>();
+		const QString warningText = openResult.warnings.join(QStringLiteral(" "));
+		QVERIFY2(!warningText.contains(QStringLiteral("external-edit-backup")), qPrintable(warningText));
+		mxm::ProjectWorkingState* ws2 = reopened.workingState();
+		QVERIFY(ws2 != nullptr);
+		QVERIFY(ws2->isOpen());
+		for (const QString& branch : ws2->listBranches())
+		{
+			QVERIFY2(!branch.startsWith(QStringLiteral("external-edit-backup")), qPrintable(branch));
+		}
+		const QByteArray reopenedSong = mxm::Engine::getSong()->saveProjectToByteArray(true);
+		QVERIFY(reopenedSong.contains("RemixV2EditedMarker"));
+		QCOMPARE(ws2->status().differsFromSaved, true);
+		light = mxm::ProjectWorkingState::readLightweightMetadata(storePath);
+		QCOMPARE(light.savedBaselineSha256, diskSha);
+		QCOMPARE(light.savedBaselineMtimeMs, diskMtime);
+
+		reopened.shutdownAsyncOrWait(true);
+	}
+
+	void failedHistoryCommitClearsSuccessFieldsAndRestoresModel()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+		const QString projectPath = tmp.filePath(QStringLiteral("history-commit-fail.mmp"));
+		const QString samplePath = tmp.filePath(QStringLiteral("missing-sample.wav"));
+		writeRawFile(samplePath, QByteArrayLiteral("RIFFtest"));
+		const QByteArray projectXml = QStringLiteral(
+			"<?xml version=\"1.0\"?>\n"
+			"<lmms-project version=\"31\" type=\"song\" creator=\"MXM\" creatorversion=\"1.0\">\n"
+			"  <head bpm=\"120\" timesig_numerator=\"4\" timesig_denominator=\"4\" mastervol=\"100\" masterpitch=\"0\"/>\n"
+			"  <song>\n"
+			"    <trackcontainer type=\"song\">\n"
+			"      <track type=\"0\" name=\"Lead\">\n"
+			"        <instrumenttrack/>\n"
+			"        <midiclip pos=\"0\" len=\"192\"/>\n"
+			"      </track>\n"
+			"      <track type=\"2\" name=\"Audio\">\n"
+			"        <sampletrack/>\n"
+			"        <sampleclip pos=\"0\" len=\"192\" src=\"%1\"/>\n"
+			"      </track>\n"
+			"    </trackcontainer>\n"
+			"    <mixer/>\n"
+			"  </song>\n"
+			"</lmms-project>\n").arg(samplePath).toUtf8();
+		writeRawFile(projectPath, projectXml);
+		const QString storePath = mxm::ProjectWorkingState::storePathForProject(projectPath);
+		ScopedStoreCleanup cleanup{storePath};
+
+		mxm::ProjectSessionController controller;
+		QSignalSpy readySpy(&controller, &mxm::ProjectSessionController::projectReady);
+		QSignalSpy failedSpy(&controller, &mxm::ProjectSessionController::projectFailed);
+		controller.requestOpenFile(projectPath, true, false);
+		QTRY_VERIFY_WITH_TIMEOUT(readySpy.count() == 1 || failedSpy.count() == 1, 20000);
+		QCOMPARE(failedSpy.count(), 0);
+
+		mxm::ProjectHistoryService* history = controller.historyService();
+		QVERIFY(history != nullptr);
+		QVERIFY(history->isInitialized());
+		const auto versions = history->listVersions();
+		QVERIFY(!versions.empty());
+		const QString v1Id = versions.front().internalId;
+		const QString historyRepoPath = history->historyRepositoryPath();
+		QVERIFY(!historyRepoPath.isEmpty());
+
+		// Delete the referenced sample so the restore preview carries missingAssets
+		// and a success userMessage before the finalize commit fails.
+		QVERIFY(QFile::remove(samplePath));
+
+		quint64 targetGen = 0;
+		const QMetaObject::Connection sabotageConn = QObject::connect(
+			&controller,
+			&mxm::ProjectSessionController::progressChanged,
+			&controller,
+			[&](quint64 gen,
+				mxm::ProjectLifecycleState phase,
+				int,
+				int,
+				const QString&,
+				bool) {
+				if (targetGen != 0
+					&& gen == targetGen
+					&& phase == mxm::ProjectLifecycleState::Applying)
+				{
+					QDir(historyRepoPath).removeRecursively();
+				}
+			});
+		targetGen = controller.requestRestoreVersionFromHistory(
+			v1Id, projectPath, tmp.path(), false);
+		QTRY_VERIFY_WITH_TIMEOUT(failedSpy.count() == 1 || readySpy.count() == 2, 20000);
+		QObject::disconnect(sabotageConn);
+		QCOMPARE(readySpy.count(), 1);
+		QCOMPARE(failedSpy.count(), 1);
+		const mxm::ProjectTransitionResult failed =
+			failedSpy.at(0).at(0).value<mxm::ProjectTransitionResult>();
+		QVERIFY(!failed.errorMessage.isEmpty());
+		QVERIFY2(failed.userMessage.isEmpty(), qPrintable(failed.userMessage));
+		QVERIFY(failed.missingAssets.isEmpty());
+		const QByteArray restoredSong = mxm::Engine::getSong()->saveProjectToByteArray(true);
+		QVERIFY(restoredSong.contains("Lead"));
 
 		controller.shutdownAsyncOrWait(true);
 	}

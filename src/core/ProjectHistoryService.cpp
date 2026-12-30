@@ -333,6 +333,77 @@ bool checkoutHeadForce(git_repository* repo, QString* diagOut)
 	return true;
 }
 
+bool restoreBranchTipAndWorktree(const QString& repoPath,
+	const QString& branchName,
+	const QString& commitId,
+	QString* diagOut)
+{
+	QString diag;
+	GitRepoPtr repo = openRepo(repoPath, &diag);
+	if (!repo)
+	{
+		if (diagOut)
+		{
+			*diagOut = diag;
+		}
+		return false;
+	}
+
+	const QByteArray commitUtf8 = commitId.trimmed().toUtf8();
+	git_oid oid{};
+	if (commitUtf8.isEmpty()
+		|| git_oid_fromstr(&oid, commitUtf8.constData()) != 0)
+	{
+		if (diagOut)
+		{
+			*diagOut = QStringLiteral("Previous history tip is unavailable.");
+		}
+		return false;
+	}
+
+	if (!branchName.trimmed().isEmpty())
+	{
+		const QByteArray refName = QStringLiteral("refs/heads/%1").arg(branchName).toUtf8();
+		git_reference* rawRef = nullptr;
+		if (git_reference_create(&rawRef, repo.get(), refName.constData(), &oid, 1,
+				"restore previous history tip") != 0)
+		{
+			if (diagOut)
+			{
+				*diagOut = lastGitErrorMessage();
+			}
+			return false;
+		}
+		GitRefPtr ref(rawRef);
+		if (git_repository_set_head(repo.get(), refName.constData()) != 0)
+		{
+			if (diagOut)
+			{
+				*diagOut = lastGitErrorMessage();
+			}
+			return false;
+		}
+	}
+	else if (git_repository_set_head_detached(repo.get(), &oid) != 0)
+	{
+		if (diagOut)
+		{
+			*diagOut = lastGitErrorMessage();
+		}
+		return false;
+	}
+
+	if (!checkoutHeadForce(repo.get(), &diag))
+	{
+		if (diagOut)
+		{
+			*diagOut = diag;
+		}
+		return false;
+	}
+	return true;
+}
+
 QString sanitizeConfigKeySegment(const QString& input)
 {
 	QString out;
@@ -574,6 +645,16 @@ QString sanitizeUserMessage(const QString& candidate, const QString& fallback)
 		return fallback;
 	}
 	return candidate;
+}
+
+void clearHistorySuccessFields(HistoryOperationResult& result)
+{
+	result.success = false;
+	result.restoredProjectXml.clear();
+	result.assetManifestJson.clear();
+	result.missingAssets.clear();
+	result.userMessage.clear();
+	result.alreadyOnTarget = false;
 }
 
 void saveVariationOriginCommitOnRepo(
@@ -2527,11 +2608,18 @@ HistoryOperationResult ProjectHistoryService::restoreVersion(const QString& vers
 		workingState.flush();
 	}
 
-	// Save an automatic safety checkpoint if the current working state has unpublished edits.
+	// Create the safety checkpoint provisionally: snapshot the current history tip
+	// before committing so a later working-state failure can roll history back.
+	bool provisionalCheckpointCreated = false;
+	QString checkpointBranch;
+	QString checkpointTipId;
 	if (saveSafetyCheckpoint && workingState.isOpen())
 	{
 		const QString curBranch = readCurrentBranch();
-		const QString tipId = latestCommitForBranch(curBranch.isEmpty() ? QString::fromLatin1(kMainBranch) : curBranch);
+		const QString tipBranch = curBranch.isEmpty()
+			? QString::fromLatin1(kMainBranch)
+			: curBranch;
+		const QString tipId = latestCommitForBranch(tipBranch);
 		const auto currentSnap = workingState.readBranchSnapshot();
 		const bool hasSnap = currentSnap.has_value() && !currentSnap->stateXml.isEmpty();
 		bool differsFromTip = false;
@@ -2543,6 +2631,10 @@ HistoryOperationResult ProjectHistoryService::restoreVersion(const QString& vers
 		}
 		if (workingState.status().differsFromSaved || differsFromTip)
 		{
+			checkpointBranch = curBranch;
+			checkpointTipId = curBranch.isEmpty()
+				? readHeadId()
+				: (tipId.isEmpty() ? readHeadId() : tipId);
 			const HistoryOperationResult ckpt = createVersion(
 				QStringLiteral("Safety checkpoint before restore"),
 				QStringLiteral("Saved automatically before restoring an earlier version."),
@@ -2551,11 +2643,23 @@ HistoryOperationResult ProjectHistoryService::restoreVersion(const QString& vers
 				true);
 			if (!ckpt.success)
 			{
-				result.success = false;
-				result.restoredProjectXml.clear();
+				if (!checkpointTipId.isEmpty())
+				{
+					QString rollbackDiag;
+					if (!restoreBranchTipAndWorktree(
+							m_repoPath, checkpointBranch, checkpointTipId, &rollbackDiag))
+					{
+						m_lastDeveloperDiagnostic = QStringLiteral(
+							"Failed to roll back partial safety checkpoint (%1): %2")
+							.arg(ckpt.userErrorMessage, rollbackDiag);
+					}
+					captureKnownRepositoryState();
+				}
+				clearHistorySuccessFields(result);
 				result.userErrorMessage = ckpt.userErrorMessage;
 				return result;
 			}
+			provisionalCheckpointCreated = true;
 		}
 	}
 
@@ -2579,10 +2683,26 @@ HistoryOperationResult ProjectHistoryService::restoreVersion(const QString& vers
 					workingState.waitForSequence(rollbackSeq);
 				}
 			}
-			result.success = false;
-			result.restoredProjectXml.clear();
-			result.userErrorMessage = QStringLiteral(
-				"Could not update the working project state for the restored version.");
+			bool historyRollbackOk = true;
+			if (provisionalCheckpointCreated && !checkpointTipId.isEmpty())
+			{
+				QString rollbackDiag;
+				historyRollbackOk = restoreBranchTipAndWorktree(
+					m_repoPath, checkpointBranch, checkpointTipId, &rollbackDiag);
+				if (!historyRollbackOk)
+				{
+					m_lastDeveloperDiagnostic = QStringLiteral(
+						"Failed to roll back provisional safety checkpoint: %1").arg(rollbackDiag);
+				}
+				else
+				{
+					captureKnownRepositoryState();
+				}
+			}
+			clearHistorySuccessFields(result);
+			result.userErrorMessage = historyRollbackOk
+				? QStringLiteral("Could not update the working project state for the restored version.")
+				: QStringLiteral("Could not update the working project state for the restored version, and the provisional safety checkpoint could not be rolled back.");
 			return result;
 		}
 	}
@@ -3230,24 +3350,35 @@ HistoryOperationResult ProjectHistoryService::switchVariation(const QString& var
 	const QString displayName = preview.variationName;
 	const QString oldBranch = readCurrentBranch();
 
+	auto failSwitch = [&](const QString& userMessage, const QString& diagnostic) {
+		if (!diagnostic.isEmpty())
+		{
+			m_lastDeveloperDiagnostic = diagnostic;
+		}
+		clearHistorySuccessFields(result);
+		result.userErrorMessage = userMessage;
+		return result;
+	};
+
 	if (workingState.isOpen() && !workingState.flush())
 	{
-		result.success = false;
-		result.userErrorMessage = QStringLiteral(
-			"Could not flush the current working state before switching remixes.");
-		return result;
+		return failSwitch(
+			QStringLiteral("Could not flush the current working state before switching remixes."),
+			QStringLiteral("WorkingState flush failed before switching remix."));
 	}
 
+	const QString previousWorkingBranch = workingState.isOpen()
+		? workingState.activeBranch()
+		: oldBranch;
 	QByteArray restoredXml;
 	if (workingState.isOpen())
 	{
 		QString wsErr;
 		if (!workingState.switchBranchState(targetBranch, preview.restoredProjectXml, &restoredXml, &wsErr))
 		{
-			m_lastDeveloperDiagnostic = QStringLiteral("WorkingState switch failed: %1").arg(wsErr);
-			result.success = false;
-			result.userErrorMessage = translateBackendError(QStringLiteral("switch remix"), wsErr);
-			return result;
+			return failSwitch(
+				translateBackendError(QStringLiteral("switch remix"), wsErr),
+				QStringLiteral("WorkingState switch failed: %1").arg(wsErr));
 		}
 	}
 	else
@@ -3265,15 +3396,38 @@ HistoryOperationResult ProjectHistoryService::switchVariation(const QString& var
 		{
 			diag = lastGitErrorMessage();
 		}
-		if (workingState.isOpen() && !oldBranch.isEmpty())
+		bool workingRollbackOk = true;
+		QString workingRollbackError;
+		if (workingState.isOpen())
 		{
-			QByteArray rollbackXml;
-			workingState.switchBranchState(oldBranch, {}, &rollbackXml, nullptr);
+			const QString rollbackBranch = !previousWorkingBranch.isEmpty()
+				? previousWorkingBranch
+				: oldBranch;
+			if (rollbackBranch.isEmpty())
+			{
+				workingRollbackOk = false;
+				workingRollbackError = QStringLiteral("Previous working state branch is unknown.");
+			}
+			else
+			{
+				QByteArray rollbackXml;
+				if (!workingState.switchBranchState(rollbackBranch, {}, &rollbackXml, &workingRollbackError))
+				{
+					workingRollbackOk = false;
+				}
+			}
 		}
-		m_lastDeveloperDiagnostic = diag;
-		result.success = false;
-		result.userErrorMessage = translateBackendError(QStringLiteral("switch remix"), diag);
-		return result;
+		if (!workingRollbackOk)
+		{
+			return failSwitch(
+				QStringLiteral("Could not switch remixes and the previous working state could not be restored: %1")
+					.arg(workingRollbackError),
+				QStringLiteral("History switch failed (%1); working-state rollback failed (%2)")
+					.arg(diag, workingRollbackError));
+		}
+		return failSwitch(
+			translateBackendError(QStringLiteral("switch remix"), diag),
+			diag);
 	}
 
 	captureKnownRepositoryState();
