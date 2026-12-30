@@ -59,7 +59,11 @@ bool copyDirectoryRecursive(const QString& srcDir, const QString& dstDir, QStrin
 	QDir source(srcDir);
 	if (!source.exists())
 	{
-		return true;
+		if (errorOut)
+		{
+			*errorOut = QStringLiteral("Imported asset source directory does not exist: %1").arg(srcDir);
+		}
+		return false;
 	}
 	if (!QDir().mkpath(dstDir))
 	{
@@ -242,6 +246,14 @@ bool ProjectImportService::promoteStagedAssetsToManagedDir(
 	{
 		return true;
 	}
+	if (!QDir(stagingDir).exists())
+	{
+		if (errorOut)
+		{
+			*errorOut = QStringLiteral("Staged assets directory does not exist: %1").arg(stagingDir);
+		}
+		return false;
+	}
 
 	const QString sanitized = ProjectStoragePaths::sanitizeDirectoryName(
 		projectName.isEmpty() ? QStringLiteral("imported-project") : projectName, 64);
@@ -364,7 +376,7 @@ ImportReport ProjectImportService::relinkAndRebuild(
 	}
 
 	ImportReport next = prepareImport(priorReport.adapterId, priorReport.sourcePath, opts, callbacks);
-	if (!priorReport.stagingDir.isEmpty() && priorReport.stagingDir != next.stagingDir)
+	if (next.ok && !next.stagingDir.isEmpty() && priorReport.stagingDir != next.stagingDir)
 	{
 		cleanupStaging(priorReport.stagingDir);
 	}

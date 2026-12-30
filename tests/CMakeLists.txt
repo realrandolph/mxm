@@ -27,6 +27,7 @@ set(MXM_TESTS
 	src/core/PluginParameterSyncTest.cpp
 	src/core/ProjectAssetServiceTest.cpp
 	src/core/ProjectHistoryServiceTest.cpp
+	src/core/ProjectImportServiceTest.cpp
 	src/core/ProjectPackageServiceTest.cpp
 	src/core/ProjectSchemaTest.cpp
 	src/core/ProjectSemanticDiffTest.cpp
@@ -101,6 +102,9 @@ foreach(MXM_TEST_SRC IN LISTS MXM_TESTS)
 	endif()
 	if((MXM_TEST_NAME STREQUAL "ModernUiLayoutTest" OR MXM_TEST_NAME STREQUAL "WorkspaceLayoutTest") AND MXM_BUILD_LINUX)
 		set_tests_properties(${MXM_TEST_NAME} PROPERTIES LABELS "unit;gui" ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+	endif()
+	if(MXM_TEST_NAME STREQUAL "ProjectImportServiceTest" AND MXM_BUILD_LINUX)
+		set_tests_properties(${MXM_TEST_NAME} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 	endif()
 	if(MXM_TEST_NAME STREQUAL "AbletonImportTest")
 		set_target_properties(${MXM_TEST_NAME} PROPERTIES ENABLE_EXPORTS ON)

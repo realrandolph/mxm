@@ -400,11 +400,11 @@ bool ProjectImportReportDialog::applyRelink(const QString& assetKey, const QStri
 		return false;
 	}
 
-	m_relinkedAssets.insert(assetKey, filePath);
-
 	if (m_relinkCallback)
 	{
-		ImportReport updated = m_relinkCallback(m_report, m_relinkedAssets);
+		QHash<QString, QString> pendingRelinks = m_relinkedAssets;
+		pendingRelinks.insert(assetKey, filePath);
+		ImportReport updated = m_relinkCallback(m_report, pendingRelinks);
 		if (updated.cancelled || updated.fatalError || !updated.ok)
 		{
 			const QString err = updated.fatalErrorMessage.isEmpty()
@@ -413,10 +413,12 @@ bool ProjectImportReportDialog::applyRelink(const QString& assetKey, const QStri
 			QMessageBox::warning(this, tr("Relink Failed"), err);
 			return false;
 		}
+		m_relinkedAssets = std::move(pendingRelinks);
 		m_report = std::move(updated);
 	}
 	else
 	{
+		m_relinkedAssets.insert(assetKey, filePath);
 		for (auto& asset : m_report.assets)
 		{
 			if (asset.key == assetKey)
