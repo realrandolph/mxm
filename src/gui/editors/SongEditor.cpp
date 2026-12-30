@@ -75,6 +75,9 @@
 namespace mxm::gui
 {
 
+// Defined in MainWindow.cpp: 0 = no pulse, 1 = beat pulse, 2 = downbeat pulse.
+int metronomePulseState(Song* song);
+
 namespace
 {
 
@@ -424,23 +427,7 @@ SongEditor::SongEditor( Song * song ) :
 	// Subtle beat-synced visual metronome pulse on the transport clock bay when playing with metronome active
 	connect(mainWindow, &MainWindow::periodicUpdate, clockBay, [this, clockBay]()
 	{
-		if (!m_song) { return; }
-		const bool active = m_song->isPlaying() && m_song->metronome().active();
-		int pulseState = 0; // 0 = off, 1 = upbeat, 2 = downbeat
-		if (active)
-		{
-			const int ticksPerBar = std::max(1, TimePos::ticksPerBar());
-			const int beatsPerBar = std::max(1, m_song->getTimeSigModel().getNumerator());
-			const int ticksPerBeat = std::max(1, ticksPerBar / beatsPerBar);
-			const int pos = std::max(0, static_cast<int>(m_song->getPlayPos(Song::PlayMode::Song).getTicks()));
-			const int barTick = pos % ticksPerBar;
-			const int beatIndex = barTick / ticksPerBeat;
-			const int beatTick = barTick % ticksPerBeat;
-			if (beatTick < std::max(1, ticksPerBeat / 5))
-			{
-				pulseState = (beatIndex == 0) ? 2 : 1;
-			}
-		}
+		const int pulseState = metronomePulseState(m_song);
 		if (clockBay->property("metronomePulse").toInt() != pulseState)
 		{
 			clockBay->setProperty("metronomePulse", pulseState);

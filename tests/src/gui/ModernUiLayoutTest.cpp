@@ -68,10 +68,16 @@
 #include "ProjectImportService.h"
 #include "SideBar.h"
 #include "SideBarWidget.h"
+#include "Song.h"
 #include "SurroundPannerWidget.h"
 #include "TrackContainer.h"
 #include "TrackContainerView.h"
 #include "UiTheme.h"
+
+namespace mxm::gui
+{
+int metronomePulseState(Song* song);
+}
 
 using namespace mxm;
 using namespace mxm::gui;
@@ -1180,6 +1186,62 @@ private slots:
 			if (!footer->isHidden()) { ++visibleFooters; }
 		}
 		QCOMPARE(visibleFooters, 0);
+	}
+
+	void metronomePulseTracksBeatModeAndTimeSignature()
+	{
+		Song* song = Engine::getSong();
+		QVERIFY(song != nullptr);
+
+		const bool originalActive = song->metronome().active();
+		const int originalNumerator = song->getTimeSigModel().getNumerator();
+		const int originalDenominator = song->getTimeSigModel().getDenominator();
+
+		song->metronome().setActive(true);
+		song->getTimeSigModel().setNumerator(4);
+		song->getTimeSigModel().setDenominator(4);
+		song->playSong();
+
+		// 4/4: 192 ticks/bar, 48 ticks/beat, 12-tick pulse window.
+		song->setPlayPos(0, Song::PlayMode::Song);
+		QCOMPARE(metronomePulseState(song), 2);
+		song->setPlayPos(48, Song::PlayMode::Song);
+		QCOMPARE(metronomePulseState(song), 1);
+		song->setPlayPos(96 + 4, Song::PlayMode::Song);
+		QCOMPARE(metronomePulseState(song), 1);
+		song->setPlayPos(96 + 12, Song::PlayMode::Song);
+		QCOMPARE(metronomePulseState(song), 0);
+		song->setPlayPos(192 + 47, Song::PlayMode::Song);
+		QCOMPARE(metronomePulseState(song), 0);
+		song->setPlayPos(192 + 48, Song::PlayMode::Song);
+		QCOMPARE(metronomePulseState(song), 1);
+
+		// Pattern playback must use the pattern timeline, not the song timeline.
+		song->playPattern();
+		song->setPlayPos(24, Song::PlayMode::Song);
+		song->setPlayPos(48, Song::PlayMode::Pattern);
+		QCOMPARE(metronomePulseState(song), 1);
+
+		// 3/4 bar is 144 ticks; the bar start must pulse as a downbeat.
+		song->playSong();
+		song->getTimeSigModel().setNumerator(3);
+		song->getTimeSigModel().setDenominator(4);
+		song->setPlayPos(144, Song::PlayMode::Song);
+		QCOMPARE(metronomePulseState(song), 2);
+		song->setPlayPos(144 + 48, Song::PlayMode::Song);
+		QCOMPARE(metronomePulseState(song), 1);
+		song->setPlayPos(144 + 48 + 12, Song::PlayMode::Song);
+		QCOMPARE(metronomePulseState(song), 0);
+
+		song->metronome().setActive(false);
+		QCOMPARE(metronomePulseState(song), 0);
+
+		song->stop();
+		song->metronome().setActive(originalActive);
+		song->getTimeSigModel().setNumerator(originalNumerator);
+		song->getTimeSigModel().setDenominator(originalDenominator);
+		song->setPlayPos(0, Song::PlayMode::Song);
+		song->setPlayPos(0, Song::PlayMode::Pattern);
 	}
 };
 

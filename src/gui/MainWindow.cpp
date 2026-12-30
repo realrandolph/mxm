@@ -219,6 +219,24 @@ bool captureWorkingEntityUpdate(const QString& entityKey, WorkingEntityUpdate* o
 namespace gui
 {
 
+// Returns 0 when no pulse is active, 1 on a beat pulse, 2 on a downbeat pulse.
+int metronomePulseState(Song* song)
+{
+	if (!song || !song->isPlaying() || !song->metronome().active())
+	{
+		return 0;
+	}
+	const int beatsPerBar = std::max(1, song->getTimeSigModel().getNumerator());
+	const int ticksPerBeat = std::max(1, song->ticksPerBar() / beatsPerBar);
+	const int pulseWindow = std::max(1, ticksPerBeat / 4);
+	const int tickInBeat = song->getBeatTicks();
+	if (tickInBeat < 0 || tickInBeat >= pulseWindow)
+	{
+		return 0;
+	}
+	return song->getBeat() == 0 ? 2 : 1;
+}
+
 namespace
 {
 
@@ -312,18 +330,16 @@ void updateMetronomeButtonVisual(ToolButton* button)
 	if (active)
 	{
 		state = MetronomeVisualState::Armed;
-		if (song->isPlaying())
+		switch (metronomePulseState(song))
 		{
-			const int beatsPerBar = std::max(1, song->getTimeSigModel().getNumerator());
-			const int ticksPerBeat = std::max(1, song->ticksPerBar() / beatsPerBar);
-			const int tickInBeat = song->getTicks();
-			const int pulseWindow = std::max(1, ticksPerBeat / 4);
-			if (tickInBeat >= 0 && tickInBeat < pulseWindow)
-			{
-				state = (song->getBeat() == 0)
-					? MetronomeVisualState::PulseDownbeat
-					: MetronomeVisualState::PulseBeat;
-			}
+		case 2:
+			state = MetronomeVisualState::PulseDownbeat;
+			break;
+		case 1:
+			state = MetronomeVisualState::PulseBeat;
+			break;
+		default:
+			break;
 		}
 	}
 
