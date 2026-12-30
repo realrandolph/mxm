@@ -201,6 +201,8 @@ WorkspaceLayoutSnapshot WorkspaceLayoutController::captureCurrentLayout() const
 
 	const auto bindings = collectWindows();
 	QMdiArea* area = m_mainWindow ? m_mainWindow->workspace() : nullptr;
+	QWidget* viewport = (area && area->viewport()) ? area->viewport() : nullptr;
+	const QPoint viewportOrigin = viewport ? viewport->mapToGlobal(QPoint(0, 0)) : QPoint(0, 0);
 
 	// Build stacking order map from MDI area.
 	QHash<SubWindow*, int> zMap;
@@ -225,19 +227,34 @@ WorkspaceLayoutSnapshot WorkspaceLayoutController::captureCurrentLayout() const
 
 		WorkspaceWindowEntry entry;
 		entry.id = binding.id;
-		entry.visible = win->isVisible() || (win->widget() && win->widget()->isVisible());
-		entry.maximized = win->isMaximized();
-		entry.minimized = win->isMinimized();
 		entry.detached = win->isDetached();
 		entry.zOrder = zMap.value(win, 0);
 
-		const QRect normalGeom = (entry.detached && win->widget())
-			? win->widget()->geometry()
-			: win->getTrueNormalGeometry();
+		QRect normalGeom;
+		if (entry.detached && win->widget())
+		{
+			QWidget* top = win->widget();
+			const Qt::WindowStates state = top->windowState();
+			entry.visible = top->isVisible();
+			entry.maximized = state.testFlag(Qt::WindowMaximized);
+			entry.minimized = state.testFlag(Qt::WindowMinimized);
+			normalGeom = top->normalGeometry();
+			if (!normalGeom.isValid()) { normalGeom = top->geometry(); }
+			normalGeom = WorkspaceLayoutSnapshot::globalRectToViewport(normalGeom, viewportOrigin);
+		}
+		else
+		{
+			entry.visible = win->isVisible() || (win->widget() && win->widget()->isVisible());
+			entry.maximized = win->isMaximized();
+			entry.minimized = win->isMinimized();
+			normalGeom = win->getTrueNormalGeometry();
+		}
+
 		WorkspaceLayoutSnapshot::setRelativeGeometry(entry, normalGeom, effectiveVp);
 		snapshot.windows.append(entry);
 
-		if (activeSub && activeSub == win && entry.visible)
+		const bool detachedActive = entry.detached && win->widget() && win->widget()->isActiveWindow();
+		if (entry.visible && ((activeSub && activeSub == win) || detachedActive))
 		{
 			snapshot.activeWindowId = entry.id;
 		}
@@ -276,6 +293,10 @@ void WorkspaceLayoutController::applySnapshotNow(const WorkspaceLayoutSnapshot& 
 
 	m_applyingLayout = true;
 
+	QMdiArea* area = m_mainWindow->workspace();
+	QWidget* viewport = area->viewport();
+	const QPoint viewportOrigin = viewport ? viewport->mapToGlobal(QPoint(0, 0)) : QPoint(0, 0);
+
 	const auto bindings = collectWindows();
 	QHash<QString, SubWindow*> byId;
 	for (const auto& b : bindings)
@@ -298,44 +319,97 @@ void WorkspaceLayoutController::applySnapshotNow(const WorkspaceLayoutSnapshot& 
 		const QSize minSize = minimumContentSizeFor(win, role);
 		const QRect targetRect = WorkspaceLayoutSnapshot::resolveWindowRect(entry, vp, minSize);
 
-		if (entry.detached || win->isDetached())
+		// Transition detach state before applying geometry/state so both
+		// attached<->detached directions restore into the right coordinate space.
+		if (entry.detached && !win->isDetached())
 		{
-			// Leave detached top-level windows untouched (avoid calling setVisible/raise
-			// on a hidden MDI wrapper).
-			if (win->isDetached() && win->widget())
+			win->setDetached(true);
+		}
+		else if (!entry.detached && win->isDetached())
+		{
+			win->setDetached(false);
+		}
+
+		if (win->isDetached() && win->widget())
+		{
+			// Detached windows are top-level widgets: geometry and window state
+			// belong to the child widget and use global screen coordinates.
+			QWidget* top = win->widget();
+			const QRect targetGlobal =
+				WorkspaceLayoutSnapshot::viewportRectToGlobal(targetRect, viewportOrigin);
+			const Qt::WindowStates baseState =
+				top->windowState() & ~(Qt::WindowMaximized | Qt::WindowMinimized);
+
+			// Always clear maximized/minimized before setting normal geometry.
+			top->setWindowState(baseState);
+			top->setGeometry(targetGlobal);
+			win->setTrackedNormalGeometry(targetRect);
+
+			Qt::WindowStates desiredState = baseState;
+			if (entry.maximized) { desiredState |= Qt::WindowMaximized; }
+			else if (entry.minimized) { desiredState |= Qt::WindowMinimized; }
+
+			if (!entry.visible)
 			{
-				win->widget()->setVisible(entry.visible);
-				if (entry.visible && !entry.minimized)
+				top->setWindowState(desiredState);
+				top->setVisible(false);
+			}
+			else if (entry.minimized)
+			{
+				top->setWindowState(desiredState);
+				if (!top->isVisible())
 				{
-					win->widget()->raise();
+					top->setVisible(true);
+					top->setWindowState(desiredState);
 				}
+			}
+			else
+			{
+				top->setWindowState(baseState);
+				top->setVisible(true);
+				if (entry.maximized)
+				{
+					top->setWindowState(baseState | Qt::WindowMaximized);
+				}
+				top->raise();
 			}
 			continue;
 		}
 
-		// Always clear maximized/minimized before setting normal geometry.
-		auto baseState = win->windowState() & ~(Qt::WindowMaximized | Qt::WindowMinimized);
+		// Attached subwindow: geometry is relative to the MDI viewport and
+		// window state belongs to the QMdiSubWindow wrapper.
+		const Qt::WindowStates baseState =
+			win->windowState() & ~(Qt::WindowMaximized | Qt::WindowMinimized);
 		win->setProgrammaticWindowState(baseState);
 		win->setProgrammaticGeometry(targetRect);
 
-		if (entry.maximized)
+		Qt::WindowStates desiredState = baseState;
+		if (entry.maximized) { desiredState |= Qt::WindowMaximized; }
+		else if (entry.minimized) { desiredState |= Qt::WindowMinimized; }
+
+		if (!entry.visible)
 		{
-			win->setProgrammaticWindowState(baseState | Qt::WindowMaximized);
+			win->setProgrammaticWindowState(desiredState);
+			win->setVisible(false);
 		}
 		else if (entry.minimized)
 		{
-			win->setProgrammaticWindowState(baseState | Qt::WindowMinimized);
+			win->setProgrammaticWindowState(desiredState);
+			if (!win->isVisible())
+			{
+				// Re-show, then re-assert minimized in case showing un-minimizes on this platform.
+				win->setVisible(true);
+				win->setProgrammaticWindowState(desiredState);
+			}
 		}
-
-		if (entry.visible && entry.minimized)
+		else
 		{
-			// Keep minimized state intact; avoid setVisible(true) which can un-minimize on some platforms.
-			continue;
-		}
-
-		win->setVisible(entry.visible);
-		if (entry.visible)
-		{
+			win->setProgrammaticWindowState(baseState);
+			win->setVisible(true);
+			if (entry.maximized)
+			{
+				win->setProgrammaticWindowState(baseState | Qt::WindowMaximized);
+			}
 			win->raise();
 		}
 	}
@@ -343,10 +417,21 @@ void WorkspaceLayoutController::applySnapshotNow(const WorkspaceLayoutSnapshot& 
 	// Restore active window focus if it is visible.
 	if (!snapshot.activeWindowId.isEmpty())
 	{
-		if (SubWindow* activeWin = byId.value(snapshot.activeWindowId, nullptr);
-			activeWin && !activeWin->isDetached() && activeWin->isVisible() && !activeWin->isMinimized())
+		if (SubWindow* activeWin = byId.value(snapshot.activeWindowId, nullptr))
 		{
-			m_mainWindow->workspace()->setActiveSubWindow(activeWin);
+			if (activeWin->isDetached() && activeWin->widget())
+			{
+				QWidget* top = activeWin->widget();
+				if (top->isVisible() && !(top->windowState() & Qt::WindowMinimized))
+				{
+					top->raise();
+					top->activateWindow();
+				}
+			}
+			else if (!activeWin->isDetached() && activeWin->isVisible() && !activeWin->isMinimized())
+			{
+				area->setActiveSubWindow(activeWin);
+			}
 		}
 	}
 

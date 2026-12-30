@@ -790,6 +790,18 @@ void WorkspaceLayoutSnapshot::setRelativeGeometry(WorkspaceWindowEntry& entry,
 	entry.refHeight = safeH;
 }
 
+QRect WorkspaceLayoutSnapshot::globalRectToViewport(const QRect& globalRect,
+	const QPoint& viewportGlobalOrigin)
+{
+	return QRect(globalRect.topLeft() - viewportGlobalOrigin, globalRect.size());
+}
+
+QRect WorkspaceLayoutSnapshot::viewportRectToGlobal(const QRect& viewportRect,
+	const QPoint& viewportGlobalOrigin)
+{
+	return QRect(viewportRect.topLeft() + viewportGlobalOrigin, viewportRect.size());
+}
+
 WorkspaceWindowRole WorkspaceLayoutSnapshot::roleForWindowId(const QString& id)
 {
 	if (id == QStringLiteral("songeditor"))       { return WorkspaceWindowRole::SongEditor; }

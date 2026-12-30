@@ -26,6 +26,7 @@
 #define MXM_WORKSPACE_LAYOUT_H
 
 #include <QJsonObject>
+#include <QPoint>
 #include <QRect>
 #include <QSize>
 #include <QString>
@@ -118,6 +119,16 @@ struct MXM_EXPORT WorkspaceLayoutSnapshot
 	static void setRelativeGeometry(WorkspaceWindowEntry& entry,
 		const QRect& geometry,
 		const QSize& viewportSize);
+
+	//! Converts top-level window geometry in global screen coordinates into
+	//! workspace-viewport coordinates, given the viewport's global top-left.
+	static QRect globalRectToViewport(const QRect& globalRect,
+		const QPoint& viewportGlobalOrigin);
+
+	//! Inverse of globalRectToViewport(): maps viewport-relative geometry back
+	//! to global screen coordinates for detached top-level windows.
+	static QRect viewportRectToGlobal(const QRect& viewportRect,
+		const QPoint& viewportGlobalOrigin);
 
 	//! Returns the canonical role for a stable subwindow ID.
 	static WorkspaceWindowRole roleForWindowId(const QString& id);

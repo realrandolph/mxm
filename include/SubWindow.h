@@ -76,6 +76,7 @@ public:
 	void updateTitleBar();
 	void setProgrammaticGeometry(const QRect& rect);
 	void setProgrammaticWindowState(Qt::WindowStates state);
+	void setTrackedNormalGeometry(const QRect& rect) { m_trackedNormalGeom = rect; }
 
 public slots:
 	void detach();

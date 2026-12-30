@@ -412,6 +412,46 @@ private slots:
 		QVERIFY(resolved.height() >= 140);
 	}
 
+	void testDetachedGeometryCoordinateConversionAndSnapshotRoundTrip()
+	{
+		const QPoint viewportOrigin(120, 80);
+		const QSize viewportSize(1280, 760);
+		const QRect viewportRect(160, 95, 640, 380);
+		const QRect globalRect =
+			WorkspaceLayoutSnapshot::viewportRectToGlobal(viewportRect, viewportOrigin);
+		QCOMPARE(globalRect, QRect(280, 175, 640, 380));
+		QCOMPARE(WorkspaceLayoutSnapshot::globalRectToViewport(globalRect, viewportOrigin), viewportRect);
+
+		// Raw conversion preserves off-viewport geometries; normalization happens separately.
+		const QRect offscreenViewport(-80, -40, 300, 200);
+		const QRect offscreenGlobal =
+			WorkspaceLayoutSnapshot::viewportRectToGlobal(offscreenViewport, viewportOrigin);
+		QCOMPARE(WorkspaceLayoutSnapshot::globalRectToViewport(offscreenGlobal, viewportOrigin), offscreenViewport);
+
+		WorkspaceWindowEntry detached;
+		detached.id = QStringLiteral("pianoroll");
+		detached.visible = true;
+		detached.maximized = true;
+		detached.detached = true;
+		detached.zOrder = 2;
+		WorkspaceLayoutSnapshot::setRelativeGeometry(detached, viewportRect, viewportSize);
+
+		const QRect resolved =
+			WorkspaceLayoutSnapshot::resolveWindowRect(detached, viewportSize, QSize(100, 80));
+		QCOMPARE(resolved, viewportRect);
+		QCOMPARE(WorkspaceLayoutSnapshot::viewportRectToGlobal(resolved, viewportOrigin), globalRect);
+
+		WorkspaceLayoutSnapshot snapshot;
+		snapshot.activeWindowId = detached.id;
+		snapshot.windows = {detached};
+
+		QDomDocument doc;
+		const QDomElement root = snapshot.toXml(doc, QStringLiteral("layout"));
+		doc.appendChild(root);
+		QCOMPARE(WorkspaceLayoutSnapshot::fromXml(root), snapshot);
+		QCOMPARE(WorkspaceLayoutSnapshot::fromJson(snapshot.toJson()), snapshot);
+	}
+
 	void testTilerMixerCapAndUltrawideSideCap()
 	{
 		auto spec = [](const char* id, WorkspaceWindowRole role, QSize minSize) {
