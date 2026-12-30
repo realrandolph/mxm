@@ -74,6 +74,16 @@ void writeFile(const QString& path, const QByteArray& bytes)
 	f.close();
 }
 
+QByteArray readFileBytes(const QString& path)
+{
+	QFile f(path);
+	if (!f.open(QIODevice::ReadOnly))
+	{
+		return {};
+	}
+	return f.readAll();
+}
+
 void createLegacyGitHistoryRepo(const QString& legacyRepoPath, const QByteArray& xml, const QString& label)
 {
 	git_libgit2_init();
@@ -306,6 +316,85 @@ private slots:
 		QCOMPARE(mxm::ProjectStoragePaths::resolveForProject(projA).projectDir, locA.projectDir);
 		QCOMPARE(mxm::ProjectStoragePaths::resolveForProject(projB).projectDir, locB.projectDir);
 		QCOMPARE(mxm::ProjectStoragePaths::resolveForProject(projC).projectDir, locC.projectDir);
+	}
+
+	void commitPreviewedLocationMaterializesExactPreview()
+	{
+		QTemporaryDir appData;
+		QTemporaryDir root;
+		QVERIFY(appData.isValid() && root.isValid());
+		mxm::ProjectStoragePaths::ScopedDataRootOverride guard(appData.path());
+
+		const QString projectPath = root.filePath(QStringLiteral("Folder/Track.mmp"));
+		writeFile(projectPath, makeProjectXml(120, QStringLiteral("Track")));
+
+		const auto preview = mxm::ProjectStoragePaths::resolveReadOnlyLookup(projectPath);
+		QVERIFY(preview.isValid());
+		QVERIFY(!QFileInfo::exists(preview.projectDir));
+
+		QString err;
+		const auto committed = mxm::ProjectStoragePaths::commitPreviewedLocation(projectPath, preview, {}, &err);
+		QVERIFY2(committed.isValid(), qPrintable(err));
+		QCOMPARE(committed.directoryName, preview.directoryName);
+		QCOMPARE(committed.normalizedKey, preview.normalizedKey);
+		QCOMPARE(committed.projectDir, preview.projectDir);
+		QCOMPARE(committed.historyDir, preview.historyDir);
+		QCOMPARE(committed.identityFile, preview.identityFile);
+		QVERIFY(QFileInfo::exists(preview.projectDir));
+		QVERIFY(QFileInfo::exists(preview.identityFile));
+		QCOMPARE(mxm::ProjectStoragePaths::resolveForProject(projectPath).projectDir, preview.projectDir);
+	}
+
+	void commitPreviewedLocationRejectsStalePreviewWithoutSideEffects()
+	{
+		QTemporaryDir appData;
+		QTemporaryDir root;
+		QVERIFY(appData.isValid() && root.isValid());
+		mxm::ProjectStoragePaths::ScopedDataRootOverride guard(appData.path());
+
+		const QString projA = root.filePath(QStringLiteral("FolderA/Track.mmp"));
+		const QString projB = root.filePath(QStringLiteral("FolderB/Track.mmp"));
+		writeFile(projA, makeProjectXml(120, QStringLiteral("TrackA")));
+		writeFile(projB, makeProjectXml(121, QStringLiteral("TrackB")));
+
+		const auto previewA = mxm::ProjectStoragePaths::resolveReadOnlyLookup(projA);
+		QVERIFY(previewA.isValid());
+		QCOMPARE(previewA.directoryName, QStringLiteral("Track"));
+		QVERIFY(!QFileInfo::exists(previewA.projectDir));
+
+		// Concurrent resolution of another project claims the previewed directory.
+		QString resolveErr;
+		const auto locB = mxm::ProjectStoragePaths::resolveForProject(projB, {}, &resolveErr);
+		QVERIFY2(locB.isValid(), qPrintable(resolveErr));
+		QCOMPARE(locB.directoryName, previewA.directoryName);
+		QCOMPARE(locB.projectDir, previewA.projectDir);
+
+		const QString registryPath = mxm::ProjectStoragePaths::registryFilePath();
+		const QByteArray registryBefore = readFileBytes(registryPath);
+		const QByteArray identityBBefore = readFileBytes(locB.identityFile);
+		QVERIFY(!registryBefore.isEmpty());
+		QVERIFY(!identityBBefore.isEmpty());
+		const QString historyRoot = mxm::ProjectStoragePaths::projectHistoryRoot();
+		const QStringList rootEntriesBefore = QDir(historyRoot).entryList(
+			QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System,
+			QDir::Name);
+
+		QString commitErr;
+		const auto committedA = mxm::ProjectStoragePaths::commitPreviewedLocation(projA, previewA, {}, &commitErr);
+		QVERIFY(!committedA.isValid());
+		QVERIFY(!commitErr.isEmpty());
+
+		QCOMPARE(readFileBytes(registryPath), registryBefore);
+		QCOMPARE(readFileBytes(locB.identityFile), identityBBefore);
+		const QStringList rootEntriesAfter = QDir(historyRoot).entryList(
+			QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System,
+			QDir::Name);
+		QCOMPARE(rootEntriesAfter, rootEntriesBefore);
+
+		// No fresh directory was allocated or created for A on the failed commit.
+		const auto locAAfter = mxm::ProjectStoragePaths::resolveReadOnlyLookup(projA);
+		QVERIFY(locAAfter.directoryName != previewA.directoryName);
+		QVERIFY(!QFileInfo::exists(locAAfter.projectDir));
 	}
 
 	void readOnlyProjectDirectoryAndBundledDemoSucceedWithoutSidecars()

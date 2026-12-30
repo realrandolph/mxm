@@ -613,7 +613,8 @@ PackageImportResult ProjectPackageService::importPackage(
 	if (!historyEntries.empty())
 	{
 		// Preview after the project file has been written so path
-		// canonicalization and identity keys match resolveForProject().
+		// canonicalization and identity keys match resolution, then commit the
+		// exact previewed location under the registry lock.
 		const ProjectStorageLocation previewStorageLoc =
 			ProjectStoragePaths::resolveReadOnlyLookup(extractedProjectPath);
 		if (!previewStorageLoc.isValid())
@@ -657,8 +658,8 @@ PackageImportResult ProjectPackageService::importPackage(
 		}
 
 		QString storageErr;
-		const ProjectStorageLocation storageLoc = ProjectStoragePaths::resolveForProject(
-			extractedProjectPath, {}, &storageErr);
+		const ProjectStorageLocation storageLoc = ProjectStoragePaths::commitPreviewedLocation(
+			extractedProjectPath, previewStorageLoc, {}, &storageErr);
 		if (!storageLoc.isValid())
 		{
 			transaction.rollback();
@@ -668,14 +669,6 @@ PackageImportResult ProjectPackageService::importPackage(
 			return result;
 		}
 		const QString targetHistoryDir = QDir::cleanPath(storageLoc.historyDir);
-		if (QDir::cleanPath(storageLoc.projectDir) != QDir::cleanPath(previewStorageLoc.projectDir)
-			|| QDir::cleanPath(storageLoc.identityFile) != QDir::cleanPath(previewStorageLoc.identityFile)
-			|| targetHistoryDir != previewHistoryDir)
-		{
-			transaction.rollback();
-			result.userErrorMessage = QStringLiteral("The Project History folder changed while importing the project.");
-			return result;
-		}
 		transaction.recordMissingDirectories(QDir::cleanPath(storageLoc.projectDir));
 		transaction.recordMissingDirectories(targetHistoryDir);
 		if (!QDir().mkpath(targetHistoryDir))

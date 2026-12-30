@@ -424,6 +424,62 @@ StorageDirectorySelection selectStorageDirectoryLocked(
 	return { allocateUniqueDirectoryName(canonicalPath, historyRoot, entries), true };
 }
 
+ProjectStorageLocation materializeResolvedSelectionLocked(
+	const QFileInfo& projectInfo,
+	const QString& canonicalPath,
+	const QString& historyRoot,
+	const QString& key,
+	const StorageDirectorySelection& selection,
+	QMap<QString, RegistryEntry>& entries,
+	qint64 nowMs,
+	QString* errorOut)
+{
+	RegistryEntry entry;
+	if (!selection.isNew)
+	{
+		entry = entries.value(key);
+		entry.directoryName = selection.directoryName;
+		entry.canonicalPath = canonicalPath;
+		entry.updatedAtMs = nowMs;
+		if (entry.displayName.isEmpty())
+		{
+			entry.displayName = projectInfo.completeBaseName().isEmpty()
+				? QStringLiteral("Project")
+				: projectInfo.completeBaseName();
+		}
+	}
+	else
+	{
+		entry.directoryName = selection.directoryName;
+		entry.canonicalPath = canonicalPath;
+		entry.displayName = projectInfo.completeBaseName().isEmpty()
+			? QStringLiteral("Project")
+			: projectInfo.completeBaseName();
+		entry.createdAtMs = nowMs;
+		entry.updatedAtMs = nowMs;
+	}
+
+	const ProjectStorageLocation loc = buildLocation(historyRoot, entry.directoryName, key);
+	if (!QDir().mkpath(loc.projectDir))
+	{
+		if (errorOut)
+		{
+			*errorOut = ProjectStoragePaths::unwritableAppDataErrorMessage(loc.projectDir);
+		}
+		return {};
+	}
+	if (!writeJsonAtomically(loc.identityFile, identityToJson(key, entry), errorOut))
+	{
+		return {};
+	}
+	entries.insert(key, entry);
+	if (!saveRegistryLocked(historyRoot, entries, errorOut))
+	{
+		return {};
+	}
+	return loc;
+}
+
 bool looksLikeGitRepository(const QString& repoPath)
 {
 	const QDir dir(repoPath);
@@ -719,55 +775,8 @@ ProjectStorageLocation ProjectStoragePaths::resolveForProject(
 	QMap<QString, RegistryEntry> entries = loadRegistryAndRecoverLocked(historyRoot, { key });
 	const StorageDirectorySelection selection = selectStorageDirectoryLocked(
 		canonicalPath, historyRoot, key, entries);
-	RegistryEntry entry;
-
-	if (!selection.isNew)
-	{
-		entry = entries.value(key);
-		entry.directoryName = selection.directoryName;
-		entry.canonicalPath = canonicalPath;
-		entry.updatedAtMs = nowMs;
-		if (entry.displayName.isEmpty())
-		{
-			entry.displayName = fi.completeBaseName().isEmpty()
-				? QStringLiteral("Project")
-				: fi.completeBaseName();
-		}
-	}
-	else
-	{
-		entry.directoryName = selection.directoryName;
-		entry.canonicalPath = canonicalPath;
-		entry.displayName = fi.completeBaseName().isEmpty()
-			? QStringLiteral("Project")
-			: fi.completeBaseName();
-		entry.createdAtMs = nowMs;
-		entry.updatedAtMs = nowMs;
-	}
-
-	const ProjectStorageLocation loc = buildLocation(historyRoot, entry.directoryName, key);
-
-	if (!QDir().mkpath(loc.projectDir))
-	{
-		if (errorOut)
-		{
-			*errorOut = unwritableAppDataErrorMessage(loc.projectDir);
-		}
-		return {};
-	}
-
-	if (!writeJsonAtomically(loc.identityFile, identityToJson(key, entry), errorOut))
-	{
-		return {};
-	}
-
-	entries.insert(key, entry);
-	if (!saveRegistryLocked(historyRoot, entries, errorOut))
-	{
-		return {};
-	}
-
-	return loc;
+	return materializeResolvedSelectionLocked(
+		fi, canonicalPath, historyRoot, key, selection, entries, nowMs, errorOut);
 }
 
 ProjectStorageLocation ProjectStoragePaths::resolveReadOnlyLookup(
@@ -791,6 +800,72 @@ ProjectStorageLocation ProjectStoragePaths::resolveReadOnlyLookup(
 	const StorageDirectorySelection selection = selectStorageDirectoryLocked(
 		canonicalPath, historyRoot, key, entries);
 	return buildLocation(historyRoot, selection.directoryName, key);
+}
+
+ProjectStorageLocation ProjectStoragePaths::commitPreviewedLocation(
+	const QString& projectFilePath,
+	const ProjectStorageLocation& preview,
+	const QString& dataRootOverride,
+	QString* errorOut)
+{
+	if (projectFilePath.isEmpty())
+	{
+		if (errorOut)
+		{
+			*errorOut = QStringLiteral("Please save the project to a file before using Project History.");
+		}
+		return {};
+	}
+
+	const QFileInfo fi(projectFilePath);
+	const QString canonicalPath = fi.canonicalFilePath().isEmpty()
+		? QDir::cleanPath(fi.absoluteFilePath())
+		: fi.canonicalFilePath();
+	const QString key = normalizeProjectPathKey(projectFilePath);
+	const QString historyRoot = projectHistoryRoot(dataRootOverride);
+	const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+
+	const ProjectStorageLocation expected = preview.directoryName.isEmpty()
+		? ProjectStorageLocation{}
+		: buildLocation(historyRoot, preview.directoryName, key);
+	if (!preview.isValid() || expected.directoryName.isEmpty()
+		|| preview.normalizedKey != key
+		|| QDir::cleanPath(preview.projectDir) != QDir::cleanPath(expected.projectDir)
+		|| QDir::cleanPath(preview.historyDir) != QDir::cleanPath(expected.historyDir)
+		|| QDir::cleanPath(preview.workingStateFile) != QDir::cleanPath(expected.workingStateFile)
+		|| QDir::cleanPath(preview.identityFile) != QDir::cleanPath(expected.identityFile))
+	{
+		if (errorOut)
+		{
+			*errorOut = QStringLiteral("The Project History folder preview is not valid for this project.");
+		}
+		return {};
+	}
+
+	std::lock_guard<std::mutex> lock(g_registryMutex);
+	QMap<QString, RegistryEntry> entries = loadRegistryAndRecoverLocked(historyRoot, { key });
+	const StorageDirectorySelection selection = selectStorageDirectoryLocked(
+		canonicalPath, historyRoot, key, entries);
+	if (selection.directoryName != preview.directoryName)
+	{
+		if (errorOut)
+		{
+			*errorOut = QStringLiteral("The Project History folder changed while importing the project.");
+		}
+		return {};
+	}
+
+	if (!QDir().mkpath(historyRoot))
+	{
+		if (errorOut)
+		{
+			*errorOut = unwritableAppDataErrorMessage(historyRoot);
+		}
+		return {};
+	}
+
+	return materializeResolvedSelectionLocked(
+		fi, canonicalPath, historyRoot, key, selection, entries, nowMs, errorOut);
 }
 
 ProjectStorageLocation ProjectStoragePaths::createUnsavedProjectLocation(

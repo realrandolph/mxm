@@ -121,6 +121,18 @@ public:
 		const QString& projectFilePath,
 		const QString& dataRootOverride = {});
 
+	//! Materializes the exact location previously returned by
+	//! resolveReadOnlyLookup(). Re-validates under the registry lock that
+	//! resolution still selects that directory before creating directories,
+	//! writing the identity file, or updating the registry. On mismatch (for
+	//! example, a concurrent resolution claimed the directory), fails without
+	//! modifying the filesystem or registry.
+	static ProjectStorageLocation commitPreviewedLocation(
+		const QString& projectFilePath,
+		const ProjectStorageLocation& preview,
+		const QString& dataRootOverride = {},
+		QString* errorOut = nullptr);
+
 	//! Creates a readable ephemeral storage location under Unsaved/ for a new
 	//! unsaved project session.
 	static ProjectStorageLocation createUnsavedProjectLocation(
