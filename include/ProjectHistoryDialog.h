@@ -44,6 +44,7 @@ class QWidget;
 namespace mxm
 {
 
+class ProjectSessionController;
 class ProjectWorkingState;
 
 namespace gui
@@ -61,13 +62,12 @@ public:
 	bool hasChanged() const { return m_hasChanged; }
 	void setWorkingState(ProjectWorkingState* workingState);
 	void setHistoryService(ProjectHistoryService* historyService);
+	void setSessionController(ProjectSessionController* sessionController);
 	void refresh();
 
 signals:
 	void historyChanged();
 	void visibilityChanged(bool visible);
-	void projectRestoreStarting();
-	void projectRestoreFinished();
 
 protected:
 	void showEvent(QShowEvent* event) override;
@@ -84,6 +84,7 @@ private:
 	void updateButtonStates();
 	void showNotice(const QString& message, bool isError = false);
 	void markChanged();
+	void flushCurrentStateIntoWorkingState();
 
 	void onNewRemixClicked();
 	void onRemixComboActivated(int index);
@@ -96,10 +97,10 @@ private:
 	QString selectedVersionId() const;
 	const ProjectVersionEntry* findVersionEntry(const QString& versionId) const;
 	QString currentProjectPath() const;
-	bool loadRestoredXmlIntoSong(const QByteArray& xmlBytes, const QString& canonicalProjectPath, QString* errorOut);
 
 	ProjectWorkingState* m_workingState = nullptr;
 	ProjectHistoryService* m_externalHistoryService = nullptr;
+	ProjectSessionController* m_sessionController = nullptr;
 	ProjectHistoryService m_ownedHistoryService;
 	std::vector<ProjectVariation> m_remixes;
 	std::vector<ProjectVersionEntry> m_versions;

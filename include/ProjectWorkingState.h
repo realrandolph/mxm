@@ -311,6 +311,12 @@ public:
 	bool resetBranchWorkingState(const QString& branchName,
 		const QByteArray& savedXml,
 		QString* errorOut = nullptr);
+	//! Copies a branch snapshot and its entity rows into a new backup branch
+	//! without changing the active branch. Returns the backup branch name, or
+	//! an empty string on failure.
+	QString backupBranchState(const QString& branchName = {},
+		const QString& backupPrefix = QStringLiteral("backup"),
+		QString* errorOut = nullptr);
 
 	bool reassociateProjectPath(const QString& newCanonicalPath,
 		bool isCopyOrSaveAs,

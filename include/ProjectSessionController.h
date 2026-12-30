@@ -114,8 +114,7 @@ public:
 	quint64 requestOpenPackage(const QString& packagePath);
 	quint64 requestOpenForeignImport(const ImportReport& report);
 	quint64 requestResumeRecovery(const RecoverableWorkingState& recovery);
-	quint64 requestSwitchRemix(const QString& remixName,
-		const QByteArray& outgoingLiveXml = {});
+	quint64 requestSwitchRemix(const QString& remixName);
 	quint64 requestRestoreVersion(const QByteArray& restoredXml,
 		const QString& canonicalPath,
 		const QString& assetBaseDir = {});
@@ -176,6 +175,7 @@ private:
 	void setState(ProjectLifecycleState newState, quint64 generationId);
 	void captureAndEnqueueEdits(bool allowCachedPluginState);
 	void publishCleanSummary(quint64 generationId);
+	void restoreEditCaptureAfterLoad(quint64 generationId);
 
 	ProjectLifecycleState m_state = ProjectLifecycleState::Idle;
 	quint64 m_currentGeneration = 0;
@@ -187,6 +187,8 @@ private:
 
 	QTimer m_editCaptureTimer;
 	bool m_suppressEditCapture = false;
+	bool m_loadSuppressionActive = false;
+	bool m_suppressEditCaptureBeforeLoad = false;
 
 	std::shared_ptr<ProjectWorkingState> m_workingState;
 	std::shared_ptr<ProjectHistoryService> m_historyService;

@@ -32,6 +32,7 @@
 #include <QSqlQuery>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QVariant>
 
 #include "Engine.h"
 #include "ConfigManager.h"
@@ -73,6 +74,30 @@ QByteArray makeProjectXml(int bpm, const QString& trackName, bool includeOrgChil
 		"</lmms-project>\n")
 		.arg(trackName);
 
+	return xml.toUtf8();
+}
+
+QByteArray makeLargeProjectXml(int trackCount)
+{
+	QString xml = QStringLiteral(
+		"<?xml version=\"1.0\"?>\n"
+		"<lmms-project version=\"31\" type=\"song\" creator=\"MXM\" creatorversion=\"1.0\">\n"
+		"  <head bpm=\"120\" timesig_numerator=\"4\" timesig_denominator=\"4\" mastervol=\"100\" masterpitch=\"0\"/>\n"
+		"  <song>\n"
+		"    <trackcontainer type=\"song\">\n");
+	for (int i = 0; i < trackCount; ++i)
+	{
+		xml += QStringLiteral(
+			"      <track type=\"0\" name=\"Track%1\">\n"
+			"        <instrumenttrack/>\n"
+			"        <midiclip pos=\"0\" len=\"192\"/>\n"
+			"      </track>\n").arg(i);
+	}
+	xml += QStringLiteral(
+		"    </trackcontainer>\n"
+		"    <mixer/>\n"
+		"  </song>\n"
+		"</lmms-project>\n");
 	return xml.toUtf8();
 }
 
@@ -745,6 +770,235 @@ private slots:
 		QCOMPARE(light.dirtySinceSave, true);
 		QCOMPARE(light.semanticSchemaVersion, mxm::ProjectSemanticDiff::kSemanticSchemaVersion);
 		reopened.close();
+	}
+
+	void remixSwitchRestoresTargetBranchAndPayload()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+		const QString projectPath = tmp.filePath(QStringLiteral("remixes.mmp"));
+		writeRawFile(projectPath, makeProjectXml(110, QStringLiteral("BaseMarker")));
+		const QString storePath = mxm::ProjectWorkingState::storePathForProject(projectPath);
+		ScopedStoreCleanup cleanup{storePath};
+
+		mxm::ProjectSessionController controller;
+		QSignalSpy readySpy(&controller, &mxm::ProjectSessionController::projectReady);
+		QSignalSpy failedSpy(&controller, &mxm::ProjectSessionController::projectFailed);
+		controller.requestOpenFile(projectPath, true, false);
+		QTRY_VERIFY_WITH_TIMEOUT(readySpy.count() == 1 || failedSpy.count() == 1, 20000);
+		QCOMPARE(failedSpy.count(), 0);
+
+		mxm::ProjectWorkingState* ws = controller.workingState();
+		mxm::ProjectHistoryService* history = controller.historyService();
+		QVERIFY(ws != nullptr);
+		QVERIFY(ws->isOpen());
+		QVERIFY(history != nullptr);
+		QVERIFY(history->isInitialized());
+
+		const auto remixA = history->createVariation(QStringLiteral("Remix A"), *ws, tmp.path());
+		QVERIFY2(remixA.success, qPrintable(remixA.userErrorMessage));
+		const QString remixABranch = history->currentInternalBranchName();
+		const QByteArray remixAXml = makeProjectXml(121, QStringLiteral("RemixAMarker"));
+		QVERIFY(ws->waitForSequence(ws->enqueueStateUpdate(remixAXml)));
+		QVERIFY(ws->flush());
+
+		const auto toMain = history->switchVariation(QStringLiteral("Main"), *ws, tmp.path());
+		QVERIFY2(toMain.success, qPrintable(toMain.userErrorMessage));
+		const auto remixB = history->createVariation(QStringLiteral("Remix B"), *ws, tmp.path());
+		QVERIFY2(remixB.success, qPrintable(remixB.userErrorMessage));
+		const QByteArray remixBXml = makeProjectXml(133, QStringLiteral("RemixBMarker"));
+		QVERIFY(ws->waitForSequence(ws->enqueueStateUpdate(remixBXml)));
+		QVERIFY(ws->flush());
+		const auto backToMain = history->switchVariation(QStringLiteral("Main"), *ws, tmp.path());
+		QVERIFY2(backToMain.success, qPrintable(backToMain.userErrorMessage));
+		QVERIFY(history->currentVariationName() != QStringLiteral("Remix A"));
+
+		const quint64 gen = controller.requestSwitchRemix(QStringLiteral("Remix A"));
+		QTRY_VERIFY_WITH_TIMEOUT(readySpy.count() == 2 || failedSpy.count() == 1, 20000);
+		QCOMPARE(failedSpy.count(), 0);
+		QCOMPARE(controller.currentGeneration(), gen);
+		QCOMPARE(history->currentInternalBranchName(), remixABranch);
+		QCOMPARE(ws->status().activeBranch, remixABranch);
+
+		const auto targetSnap = ws->readBranchSnapshot();
+		QVERIFY(targetSnap.has_value());
+		QVERIFY(targetSnap->stateXml.contains("RemixAMarker"));
+		QVERIFY(!targetSnap->stateXml.contains("RemixBMarker"));
+		QCOMPARE(ws->status().differsFromSaved, true);
+		QVERIFY(controller.metadata().differsFromSaved);
+
+		const QByteArray appliedXml = mxm::Engine::getSong()->saveProjectToByteArray(true);
+		QVERIFY(appliedXml.contains("RemixAMarker"));
+		QVERIFY(!appliedXml.contains("RemixBMarker"));
+
+		controller.shutdownAsyncOrWait(true);
+	}
+
+	void failedAndCancelledOpensPreserveSessionAndEditCapture()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+		const QString projectA = tmp.filePath(QStringLiteral("project-a.mmp"));
+		writeRawFile(projectA, makeProjectXml(120, QStringLiteral("ProjectA")));
+		const QString storeA = mxm::ProjectWorkingState::storePathForProject(projectA);
+		ScopedStoreCleanup cleanupA{storeA};
+
+		mxm::ProjectSessionController controller;
+		QSignalSpy readySpy(&controller, &mxm::ProjectSessionController::projectReady);
+		QSignalSpy failedSpy(&controller, &mxm::ProjectSessionController::projectFailed);
+		QSignalSpy cancelledSpy(&controller, &mxm::ProjectSessionController::projectCancelled);
+		controller.requestOpenFile(projectA, true, false);
+		QTRY_VERIFY_WITH_TIMEOUT(readySpy.count() == 1 || failedSpy.count() == 1, 20000);
+		QCOMPARE(failedSpy.count(), 0);
+
+		mxm::ProjectWorkingState* oldWs = controller.workingState();
+		mxm::ProjectHistoryService* oldHistory = controller.historyService();
+		QVERIFY(oldWs != nullptr);
+		QVERIFY(oldWs->isOpen());
+		QVERIFY(oldHistory != nullptr);
+		const QString oldStorePath = oldWs->storeFilePath();
+
+		QByteArray editXml = makeProjectXml(130, QStringLiteral("EditAfterFailure"));
+		int captures = 0;
+		controller.setLiveSnapshotProvider(
+			[&](bool, bool) -> mxm::ProjectSessionController::LiveSnapshotCapture {
+				mxm::ProjectSessionController::LiveSnapshotCapture capture;
+				capture.isIncremental = false;
+				capture.hasChanges = true;
+				capture.fullXml = editXml;
+				++captures;
+				return capture;
+			});
+
+		// Non-same-store failed open must keep the old working state/history usable.
+		const QString missingB = tmp.filePath(QStringLiteral("missing-b.mmp"));
+		controller.requestOpenFile(missingB, true, false);
+		QTRY_VERIFY_WITH_TIMEOUT(failedSpy.count() == 1 || readySpy.count() == 2, 20000);
+		QCOMPARE(failedSpy.count(), 1);
+		QCOMPARE(controller.workingState(), oldWs);
+		QVERIFY(oldWs->isOpen());
+		QCOMPARE(controller.historyService(), oldHistory);
+		QCOMPARE(oldWs->storeFilePath(), oldStorePath);
+
+		controller.notifyProjectEdited();
+		QTRY_VERIFY_WITH_TIMEOUT(captures >= 1, 2000);
+		QVERIFY(oldWs->flush());
+		QVERIFY(oldWs->readBranchSnapshot().has_value());
+		QVERIFY(oldWs->readBranchSnapshot()->stateXml.contains("EditAfterFailure"));
+
+		editXml = makeProjectXml(131, QStringLiteral("EditAfterSyncFlush"));
+		const int capturesBeforeFlush = captures;
+		controller.notifyProjectEdited();
+		controller.flushPendingEditsSync();
+		QCOMPARE(captures, capturesBeforeFlush + 1);
+		QVERIFY(oldWs->readBranchSnapshot()->stateXml.contains("EditAfterSyncFlush"));
+
+		// Same-store failed reload must also restore edit capture suppression.
+		QVERIFY(QFile::remove(projectA));
+		editXml = makeProjectXml(132, QStringLiteral("EditAfterSameStoreFailure"));
+		const int capturesBeforeSameStore = captures;
+		controller.requestDiscardChanges(projectA, false);
+		QTRY_VERIFY_WITH_TIMEOUT(failedSpy.count() == 2 || readySpy.count() == 2, 20000);
+		QCOMPARE(failedSpy.count(), 2);
+		QCOMPARE(controller.workingState(), oldWs);
+		QVERIFY(oldWs->isOpen());
+		QCOMPARE(controller.historyService(), oldHistory);
+		controller.notifyProjectEdited();
+		controller.flushPendingEditsSync();
+		QCOMPARE(captures, capturesBeforeSameStore + 1);
+		QVERIFY(oldWs->readBranchSnapshot()->stateXml.contains("EditAfterSameStoreFailure"));
+
+		// Cancelled open must dispose its replacement state but retain the old session.
+		const QString projectC = tmp.filePath(QStringLiteral("cancel-c.mmp"));
+		writeRawFile(projectC, makeLargeProjectXml(5000));
+		editXml = makeProjectXml(134, QStringLiteral("EditAfterCancel"));
+		controller.requestOpenFile(projectC, true, false);
+		controller.requestCancel();
+		QTRY_VERIFY_WITH_TIMEOUT(
+			cancelledSpy.count() == 1 || failedSpy.count() >= 3 || readySpy.count() >= 2,
+			20000);
+		QCOMPARE(cancelledSpy.count(), 1);
+		QCOMPARE(failedSpy.count(), 2);
+		QCOMPARE(readySpy.count(), 1);
+		QCOMPARE(controller.workingState(), oldWs);
+		QVERIFY(oldWs->isOpen());
+		QCOMPARE(controller.historyService(), oldHistory);
+
+		const int capturesBeforeCancel = captures;
+		controller.notifyProjectEdited();
+		controller.flushPendingEditsSync();
+		QCOMPARE(captures, capturesBeforeCancel + 1);
+		QVERIFY(oldWs->readBranchSnapshot()->stateXml.contains("EditAfterCancel"));
+
+		controller.shutdownAsyncOrWait(true);
+	}
+
+	void externalFileEditPreservesDirtyWorkingBranchBackup()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+		const QString projectPath = tmp.filePath(QStringLiteral("external.mmp"));
+		const QByteArray baseXml = makeProjectXml(120, QStringLiteral("OriginalBase"));
+		const QByteArray dirtyXml = makeProjectXml(142, QStringLiteral("UnsavedBeforeExternal"));
+		const QByteArray externalXml = makeProjectXml(155, QStringLiteral("ExternalDiskEdit"));
+		writeRawFile(projectPath, baseXml);
+		const QString storePath = mxm::ProjectWorkingState::storePathForProject(projectPath);
+		ScopedStoreCleanup cleanup{storePath};
+
+		{
+			mxm::ProjectWorkingState seed;
+			QString err;
+			QVERIFY2(seed.open(storePath, projectPath, &err), qPrintable(err));
+			bool differs = false;
+			QVERIFY2(seed.applyAtomicBaselineAndState(
+				baseXml, projectPath, 0, dirtyXml, {}, {}, &differs, &err),
+				qPrintable(err));
+			QVERIFY(differs);
+			seed.close();
+		}
+		writeRawFile(projectPath, externalXml);
+
+		mxm::ProjectSessionController controller;
+		QSignalSpy readySpy(&controller, &mxm::ProjectSessionController::projectReady);
+		QSignalSpy failedSpy(&controller, &mxm::ProjectSessionController::projectFailed);
+		controller.requestOpenFile(projectPath, true, false);
+		QTRY_VERIFY_WITH_TIMEOUT(readySpy.count() == 1 || failedSpy.count() == 1, 20000);
+		QCOMPARE(failedSpy.count(), 0);
+		const mxm::ProjectTransitionResult result =
+			readySpy.at(0).at(0).value<mxm::ProjectTransitionResult>();
+		QVERIFY(!result.warnings.isEmpty());
+
+		mxm::ProjectWorkingState* ws = controller.workingState();
+		QVERIFY(ws != nullptr);
+		QVERIFY(ws->isOpen());
+		const QStringList branches = ws->listBranches();
+		QVERIFY(branches.contains(QStringLiteral("main")));
+		QString backupBranch;
+		for (const QString& branch : branches)
+		{
+			if (branch != QStringLiteral("main"))
+			{
+				backupBranch = branch;
+				break;
+			}
+		}
+		QVERIFY(!backupBranch.isEmpty());
+		QVERIFY(backupBranch.startsWith(QStringLiteral("external-edit-backup-")));
+		const QString warningText = result.warnings.join(QStringLiteral(" "));
+		QVERIFY2(warningText.contains(backupBranch), qPrintable(warningText));
+
+		const auto backupSnap = ws->readBranchSnapshot(backupBranch);
+		QVERIFY(backupSnap.has_value());
+		QVERIFY(backupSnap->stateXml.contains("UnsavedBeforeExternal"));
+		QCOMPARE(backupSnap->dirtySinceSave, true);
+
+		const auto activeSnap = ws->readBranchSnapshot();
+		QVERIFY(activeSnap.has_value());
+		QVERIFY(activeSnap->stateXml.contains("ExternalDiskEdit"));
+		QVERIFY(!activeSnap->stateXml.contains("UnsavedBeforeExternal"));
+		QCOMPARE(ws->status().differsFromSaved, false);
+
+		controller.shutdownAsyncOrWait(true);
 	}
 };
 

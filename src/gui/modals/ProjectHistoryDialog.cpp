@@ -52,6 +52,7 @@
 #include <QVBoxLayout>
 
 #include "Engine.h"
+#include "ProjectSessionController.h"
 #include "ProjectWorkingState.h"
 #include "Song.h"
 #include "UiTheme.h"
@@ -348,6 +349,27 @@ void ProjectHistoryDialog::setHistoryService(ProjectHistoryService* historyServi
 	m_externalHistoryService = historyService;
 }
 
+void ProjectHistoryDialog::setSessionController(ProjectSessionController* sessionController)
+{
+	m_sessionController = sessionController;
+}
+
+void ProjectHistoryDialog::flushCurrentStateIntoWorkingState()
+{
+	if (m_sessionController)
+	{
+		m_sessionController->flushPendingEditsSync();
+		return;
+	}
+	Song* song = Engine::getSong();
+	const QByteArray currentXml = song ? song->saveProjectToByteArray(true) : QByteArray();
+	if (!currentXml.isEmpty() && m_workingState && m_workingState->isOpen())
+	{
+		const quint64 seq = m_workingState->enqueueStateUpdate(currentXml);
+		m_workingState->waitForSequence(seq);
+	}
+}
+
 void ProjectHistoryDialog::refresh()
 {
 	if (historyService().isInitialized())
@@ -633,13 +655,7 @@ void ProjectHistoryDialog::onNewRemixClicked()
 		return;
 	}
 
-	Song* song = Engine::getSong();
-	const QByteArray currentXml = song ? song->saveProjectToByteArray(true) : QByteArray();
-	if (!currentXml.isEmpty() && m_workingState->isOpen())
-	{
-		const quint64 seq = m_workingState->enqueueStateUpdate(currentXml);
-		m_workingState->waitForSequence(seq);
-	}
+	flushCurrentStateIntoWorkingState();
 
 	const HistoryOperationResult res = historyService().createVariation(
 		name.trimmed(),
@@ -668,41 +684,15 @@ void ProjectHistoryDialog::onRemixComboActivated(int index)
 	{
 		return;
 	}
-
-	const QString canonicalPath = currentProjectPath();
-	Song* song = Engine::getSong();
-	const QByteArray currentXml = song ? song->saveProjectToByteArray(true) : QByteArray();
-	if (!currentXml.isEmpty() && m_workingState->isOpen())
+	if (!m_sessionController)
 	{
-		const quint64 seq = m_workingState->enqueueStateUpdate(currentXml);
-		m_workingState->waitForSequence(seq);
-	}
-
-	const HistoryOperationResult res = historyService().switchVariation(
-		targetName,
-		*m_workingState,
-		QFileInfo(canonicalPath).absolutePath());
-	if (!res.success)
-	{
-		showNotice(res.userErrorMessage, true);
+		showNotice(tr("Project session controller is not available."), true);
 		populateRemixes();
 		return;
 	}
 
-	if (!res.restoredProjectXml.isEmpty())
-	{
-		QString loadErr;
-		if (!loadRestoredXmlIntoSong(res.restoredProjectXml, canonicalPath, &loadErr))
-		{
-			showNotice(loadErr, true);
-			populateRemixes();
-			return;
-		}
-	}
-
-	showNotice(res.userMessage, false);
-	markChanged();
-	refreshAll();
+	flushCurrentStateIntoWorkingState();
+	m_sessionController->requestSwitchRemix(targetName);
 }
 
 void ProjectHistoryDialog::onEditMetadataClicked()
@@ -784,13 +774,7 @@ void ProjectHistoryDialog::onCompareWithCurrentClicked()
 		return;
 	}
 
-	Song* song = Engine::getSong();
-	const QByteArray currentXml = song ? song->saveProjectToByteArray(true) : QByteArray();
-	if (!currentXml.isEmpty() && m_workingState->isOpen())
-	{
-		const quint64 seq = m_workingState->enqueueStateUpdate(currentXml);
-		m_workingState->waitForSequence(seq);
-	}
+	flushCurrentStateIntoWorkingState();
 
 	const SemanticComparisonResult cmp = historyService().compareWithCurrent(versionId, *m_workingState);
 	if (!cmp.success)
@@ -836,14 +820,14 @@ void ProjectHistoryDialog::onRestoreSelectedClicked()
 		return;
 	}
 
-	const QString canonicalPath = currentProjectPath();
-	Song* song = Engine::getSong();
-	const QByteArray currentXml = song ? song->saveProjectToByteArray(true) : QByteArray();
-	if (!currentXml.isEmpty() && m_workingState->isOpen())
+	if (!m_sessionController)
 	{
-		const quint64 seq = m_workingState->enqueueStateUpdate(currentXml);
-		m_workingState->waitForSequence(seq);
+		showNotice(tr("Project session controller is not available."), true);
+		return;
 	}
+
+	const QString canonicalPath = currentProjectPath();
+	flushCurrentStateIntoWorkingState();
 
 	const HistoryOperationResult res = historyService().restoreVersion(
 		versionId,
@@ -858,12 +842,13 @@ void ProjectHistoryDialog::onRestoreSelectedClicked()
 
 	if (!res.restoredProjectXml.isEmpty())
 	{
-		QString loadErr;
-		if (!loadRestoredXmlIntoSong(res.restoredProjectXml, canonicalPath, &loadErr))
-		{
-			showNotice(loadErr, true);
-			return;
-		}
+		const QString assetBaseDir = canonicalPath.isEmpty()
+			? QString()
+			: QFileInfo(canonicalPath).absolutePath();
+		m_sessionController->requestRestoreVersion(
+			res.restoredProjectXml,
+			canonicalPath,
+			assetBaseDir);
 	}
 
 	if (!res.missingAssets.isEmpty())
@@ -906,14 +891,14 @@ void ProjectHistoryDialog::onCreateRemixFromSelectedClicked()
 		return;
 	}
 
-	const QString canonicalPath = currentProjectPath();
-	Song* song = Engine::getSong();
-	const QByteArray currentXml = song ? song->saveProjectToByteArray(true) : QByteArray();
-	if (!currentXml.isEmpty() && m_workingState->isOpen())
+	if (!m_sessionController)
 	{
-		const quint64 seq = m_workingState->enqueueStateUpdate(currentXml);
-		m_workingState->waitForSequence(seq);
+		showNotice(tr("Project session controller is not available."), true);
+		return;
 	}
+
+	const QString canonicalPath = currentProjectPath();
+	flushCurrentStateIntoWorkingState();
 
 	const HistoryOperationResult res = historyService().createRemixFromVersion(
 		versionId,
@@ -926,15 +911,8 @@ void ProjectHistoryDialog::onCreateRemixFromSelectedClicked()
 		return;
 	}
 
-	if (!res.restoredProjectXml.isEmpty())
-	{
-		QString loadErr;
-		if (!loadRestoredXmlIntoSong(res.restoredProjectXml, canonicalPath, &loadErr))
-		{
-			showNotice(loadErr, true);
-			return;
-		}
-	}
+	m_sessionController->requestSwitchRemix(
+		res.variationName.isEmpty() ? remixName.trimmed() : res.variationName);
 
 	showNotice(res.userMessage, false);
 	markChanged();
@@ -978,43 +956,6 @@ void ProjectHistoryDialog::onListContextMenuRequested(const QPoint& pos)
 	{
 		onCreateRemixFromSelectedClicked();
 	}
-}
-
-bool ProjectHistoryDialog::loadRestoredXmlIntoSong(const QByteArray& xmlBytes,
-	const QString& canonicalProjectPath,
-	QString* errorOut)
-{
-	Song* song = Engine::getSong();
-	if (!song)
-	{
-		if (errorOut)
-		{
-			*errorOut = tr("No active project is currently loaded.");
-		}
-		return false;
-	}
-
-	emit projectRestoreStarting();
-	const QString assetBaseDir = canonicalProjectPath.isEmpty()
-		? QString()
-		: QFileInfo(canonicalProjectPath).absolutePath();
-	const ProjectApplyResult applyResult = song->applyProjectPayload(
-		xmlBytes,
-		canonicalProjectPath,
-		assetBaseDir,
-		/*isDirty=*/true);
-	emit projectRestoreFinished();
-	if (!applyResult.success)
-	{
-		if (errorOut)
-		{
-			*errorOut = applyResult.errorMessage.isEmpty()
-				? tr("Could not load the restored version.")
-				: applyResult.errorMessage;
-		}
-		return false;
-	}
-	return true;
 }
 
 } // namespace mxm::gui

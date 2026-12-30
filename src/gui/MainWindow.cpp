@@ -2449,6 +2449,7 @@ void MainWindow::onProjectHistory()
 		m_historyDialog->setHistoryService(hs);
 		m_historyDialog->refresh();
 	}
+	m_historyDialog->setSessionController(m_sessionController);
 
 	m_historyDialog->show();
 	m_historyDialog->raise();
@@ -2633,30 +2634,14 @@ void MainWindow::refreshProjectContextToolbar()
 void MainWindow::onRemixSwitchRequested(const QString& remixName)
 {
 	ProjectHistoryService* hs = historyService();
-	ProjectWorkingState* ws = workingState();
-	if (!m_sessionController || !hs || !hs->isInitialized() || !ws)
+	if (!m_sessionController || !hs || !hs->isInitialized() || !workingState())
 	{
 		refreshProjectContextToolbar();
 		return;
 	}
 
 	m_sessionController->flushPendingEditsSync();
-	QByteArray liveXml;
-	if (ws->isOpen())
-	{
-		const DirtyWorkingEntities dirty = takeDirtyWorkingEntities();
-		if (dirty.fullSnapshotRequired || !dirty.entityKeys.isEmpty())
-		{
-			liveXml = snapshotCurrentSongXml(nullptr, true);
-			if (!liveXml.isEmpty())
-			{
-				const quint64 seq = ws->enqueueStateUpdate(liveXml);
-				ws->waitForSequence(seq);
-			}
-		}
-	}
-
-	m_sessionController->requestSwitchRemix(remixName, liveXml);
+	m_sessionController->requestSwitchRemix(remixName);
 }
 
 void MainWindow::onNewRemixRequested()
