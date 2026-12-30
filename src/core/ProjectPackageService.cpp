@@ -113,6 +113,113 @@ QString resolveMxmVersionString()
 	return ProjectSchema::schemaVersion();
 }
 
+struct PendingPackageWrite
+{
+	QString relativePath;
+	QString targetPath;
+	const QByteArray* bytes = nullptr;
+};
+
+class PackageImportTransaction
+{
+public:
+	bool captureFileState(const QString& path, QString* errorOut)
+	{
+		if (m_backedUpPaths.contains(path) || m_createdFiles.contains(path))
+		{
+			return true;
+		}
+		const QFileInfo info(path);
+		if (info.isDir())
+		{
+			if (errorOut)
+			{
+				*errorOut = QStringLiteral("Cannot replace a folder while extracting the package: %1").arg(path);
+			}
+			return false;
+		}
+		if (!info.exists())
+		{
+			m_createdFiles.append(path);
+			return true;
+		}
+		QByteArray originalBytes;
+		if (!ArchiveUtil::readAllBytes(path, originalBytes, errorOut))
+		{
+			return false;
+		}
+		m_backups.push_back({path, std::move(originalBytes)});
+		m_backedUpPaths.append(path);
+		return true;
+	}
+
+	void recordMissingDirectories(const QString& directoryPath)
+	{
+		QString current = QDir::cleanPath(QFileInfo(directoryPath).absoluteFilePath());
+		QStringList missing;
+		while (!current.isEmpty() && !QFileInfo::exists(current))
+		{
+			missing.append(current);
+			const QString parent = QFileInfo(current).absolutePath();
+			if (parent == current)
+			{
+				break;
+			}
+			current = parent;
+		}
+		for (qsizetype i = missing.size() - 1; i >= 0; --i)
+		{
+			if (!m_createdDirs.contains(missing.at(i)))
+			{
+				m_createdDirs.append(missing.at(i));
+			}
+		}
+	}
+
+	bool writeFile(const QString& path, const QByteArray& bytes, QString* errorOut)
+	{
+		if (!captureFileState(path, errorOut))
+		{
+			return false;
+		}
+		recordMissingDirectories(QFileInfo(path).absolutePath());
+		return ArchiveUtil::writeBytesAtomically(path, bytes, errorOut);
+	}
+
+	void rollback()
+	{
+		for (const Backup& backup : m_backups)
+		{
+			QString ignoredError;
+			ArchiveUtil::writeBytesAtomically(backup.path, backup.bytes, &ignoredError);
+		}
+		for (const QString& path : m_createdFiles)
+		{
+			QFile::remove(path);
+		}
+		QStringList dirs = m_createdDirs;
+		std::sort(dirs.begin(), dirs.end(), [](const QString& left, const QString& right) {
+			return left.size() > right.size();
+		});
+		for (const QString& dir : dirs)
+		{
+			QDir().rmdir(dir);
+		}
+	}
+
+private:
+	struct Backup
+	{
+		QString path;
+		QByteArray bytes;
+	};
+
+	std::vector<Backup> m_backups;
+	QStringList m_backedUpPaths;
+	QStringList m_createdFiles;
+	QStringList m_createdDirs;
+};
+
 } // namespace
 
 bool ProjectPackageService::isPackageFile(const QString& filePath)
@@ -448,72 +555,60 @@ PackageImportResult ProjectPackageService::importPackage(
 	}
 
 	const QString absDestDir = QDir::cleanPath(QFileInfo(destinationDir.trimmed()).absoluteFilePath());
-	const bool destExisted = QDir(absDestDir).exists();
-	if (!QDir().mkpath(absDestDir))
-	{
-		result.userErrorMessage = QStringLiteral("Could not create the destination folder.");
-		return result;
-	}
-
-	QStringList createdFiles;
-	auto rollback = [&]()
-	{
-		for (const QString& path : createdFiles)
-		{
-			QFile::remove(path);
-		}
-		if (!destExisted)
-		{
-			QDir(absDestDir).removeRecursively();
-		}
-	};
 
 	const QString extractedProjectPath = QDir(absDestDir).filePath(projectName + QStringLiteral(".mmp"));
 	if (!ArchiveUtil::isPathWithinDirectory(extractedProjectPath, absDestDir))
 	{
-		rollback();
 		result.userErrorMessage = QStringLiteral("The package project name is not safe to extract.");
 		return result;
 	}
 
-	const bool projectExisted = QFileInfo::exists(extractedProjectPath);
-	if (!ArchiveUtil::writeBytesAtomically(extractedProjectPath, *projectBytesPtr, &err))
-	{
-		rollback();
-		result.userErrorMessage = err;
-		return result;
-	}
-	if (!projectExisted)
-	{
-		createdFiles.append(extractedProjectPath);
-	}
-
+	std::vector<PendingPackageWrite> resourceWrites;
+	resourceWrites.reserve(resourceEntries.size());
 	for (const auto& [entryName, dataPtr] : resourceEntries)
 	{
 		const QString rel = entryName.mid(static_cast<qsizetype>(std::strlen(kResourcesPrefix)));
 		if (!ArchiveUtil::isSafeRelativeArchivePath(rel))
 		{
-			rollback();
 			result.userErrorMessage = QStringLiteral("This package contains an unsafe resource path and cannot be extracted.");
 			return result;
 		}
 		const QString outPath = QDir(absDestDir).filePath(entryName);
 		if (!ArchiveUtil::isPathWithinDirectory(outPath, absDestDir))
 		{
-			rollback();
 			result.userErrorMessage = QStringLiteral("This package contains a resource path outside the destination folder.");
 			return result;
 		}
-		const bool outExisted = QFileInfo::exists(outPath);
-		if (!ArchiveUtil::writeBytesAtomically(outPath, *dataPtr, &err))
+		resourceWrites.push_back({rel, outPath, dataPtr});
+	}
+
+	ProjectStorageLocation previewStorageLoc;
+	std::vector<PendingPackageWrite> historyWrites;
+	historyWrites.reserve(historyEntries.size());
+	if (!historyEntries.empty())
+	{
+		previewStorageLoc = ProjectStoragePaths::resolveReadOnlyLookup(extractedProjectPath);
+		if (!previewStorageLoc.isValid())
 		{
-			rollback();
-			result.userErrorMessage = err;
+			result.userErrorMessage = QStringLiteral("Could not resolve the Project History folder for the imported project.");
 			return result;
 		}
-		if (!outExisted)
+		const QString previewHistoryDir = QDir::cleanPath(previewStorageLoc.historyDir);
+		for (const auto& [entryName, dataPtr] : historyEntries)
 		{
-			createdFiles.append(outPath);
+			const QString rel = entryName.mid(static_cast<qsizetype>(std::strlen(kHistoryPrefix)));
+			if (!ArchiveUtil::isSafeRelativeArchivePath(rel))
+			{
+				result.userErrorMessage = QStringLiteral("This package contains an unsafe history path and cannot be extracted.");
+				return result;
+			}
+			const QString outPath = QDir(previewHistoryDir).filePath(rel);
+			if (!ArchiveUtil::isPathWithinDirectory(outPath, previewHistoryDir))
+			{
+				result.userErrorMessage = QStringLiteral("This package contains a history path outside the destination folder.");
+				return result;
+			}
+			historyWrites.push_back({rel, outPath, dataPtr});
 		}
 	}
 
@@ -526,53 +621,73 @@ PackageImportResult ProjectPackageService::importPackage(
 		}
 	}
 
-	bool historyRestored = false;
-	if (!historyEntries.empty())
+	PackageImportTransaction transaction;
+	if (!transaction.writeFile(extractedProjectPath, *projectBytesPtr, &err))
 	{
+		transaction.rollback();
+		result.userErrorMessage = err;
+		return result;
+	}
+
+	for (const PendingPackageWrite& write : resourceWrites)
+	{
+		if (!transaction.writeFile(write.targetPath, *write.bytes, &err))
+		{
+			transaction.rollback();
+			result.userErrorMessage = err;
+			return result;
+		}
+	}
+
+	bool historyRestored = false;
+	if (!historyWrites.empty())
+	{
+		const QString registryPath = ProjectStoragePaths::registryFilePath();
+		transaction.recordMissingDirectories(QFileInfo(registryPath).absolutePath());
+		transaction.recordMissingDirectories(previewStorageLoc.projectDir);
+		transaction.recordMissingDirectories(previewStorageLoc.historyDir);
+		if (!transaction.captureFileState(registryPath, &err)
+			|| !transaction.captureFileState(previewStorageLoc.identityFile, &err))
+		{
+			transaction.rollback();
+			result.userErrorMessage = err;
+			return result;
+		}
+
 		QString storageErr;
 		const ProjectStorageLocation storageLoc = ProjectStoragePaths::resolveForProject(
 			extractedProjectPath, {}, &storageErr);
 		if (!storageLoc.isValid())
 		{
-			rollback();
+			transaction.rollback();
 			result.userErrorMessage = storageErr.isEmpty()
 				? QStringLiteral("Could not create the Project History folder for the imported project.")
 				: storageErr;
 			return result;
 		}
 		const QString targetHistoryDir = QDir::cleanPath(storageLoc.historyDir);
+		transaction.recordMissingDirectories(targetHistoryDir);
 		if (!QDir().mkpath(targetHistoryDir))
 		{
-			rollback();
+			transaction.rollback();
 			result.userErrorMessage = ProjectStoragePaths::unwritableAppDataErrorMessage(targetHistoryDir);
 			return result;
 		}
-		for (const auto& [entryName, dataPtr] : historyEntries)
+		for (const PendingPackageWrite& write : historyWrites)
 		{
-			const QString rel = entryName.mid(static_cast<qsizetype>(std::strlen(kHistoryPrefix)));
-			if (!ArchiveUtil::isSafeRelativeArchivePath(rel))
+			const QString outPath = QDir(targetHistoryDir).filePath(write.relativePath);
+			if (!ArchiveUtil::isSafeRelativeArchivePath(write.relativePath)
+				|| !ArchiveUtil::isPathWithinDirectory(outPath, targetHistoryDir))
 			{
-				rollback();
-				result.userErrorMessage = QStringLiteral("This package contains an unsafe history path and cannot be extracted.");
-				return result;
-			}
-			const QString outPath = QDir(targetHistoryDir).filePath(rel);
-			if (!ArchiveUtil::isPathWithinDirectory(outPath, targetHistoryDir))
-			{
-				rollback();
+				transaction.rollback();
 				result.userErrorMessage = QStringLiteral("This package contains a history path outside the destination folder.");
 				return result;
 			}
-			const bool outExisted = QFileInfo::exists(outPath);
-			if (!ArchiveUtil::writeBytesAtomically(outPath, *dataPtr, &err))
+			if (!transaction.writeFile(outPath, *write.bytes, &err))
 			{
-				rollback();
+				transaction.rollback();
 				result.userErrorMessage = err;
 				return result;
-			}
-			if (!outExisted)
-			{
-				createdFiles.append(outPath);
 			}
 			historyRestored = true;
 		}

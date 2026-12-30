@@ -280,6 +280,67 @@ private slots:
 		QVERIFY(altVersions.size() >= 1);
 	}
 
+	void failedImportPreservesExistingDestinationAndHistoryFiles()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+
+		const QString destDir = tmp.filePath(QStringLiteral("existing-destination"));
+		const QString projectPath = QDir(destDir).filePath(QStringLiteral("project.mmp"));
+		const QByteArray originalProjectBytes = QByteArray("ORIGINAL PROJECT BYTES");
+		const QByteArray originalResourceBytes = QByteArray("ORIGINAL RESOURCE BYTES");
+		writeBytes(projectPath, originalProjectBytes);
+		const QString existingResourcePath = QDir(destDir).filePath(QStringLiteral("resources/a-existing.wav"));
+		writeBytes(existingResourcePath, originalResourceBytes);
+
+		mxm::ProjectStorageLocation storageLoc;
+		{
+			QString storageErr;
+			storageLoc = mxm::ProjectStoragePaths::resolveForProject(projectPath, {}, &storageErr);
+			QVERIFY2(storageLoc.isValid(), qPrintable(storageErr));
+		}
+		const QByteArray originalHistoryBytes = QByteArray("ORIGINAL HISTORY BYTES");
+		const QString existingHistoryPath = QDir(storageLoc.historyDir).filePath(QStringLiteral("a-existing"));
+		writeBytes(existingHistoryPath, originalHistoryBytes);
+		const QByteArray originalRegistryBytes = readBytes(mxm::ProjectStoragePaths::registryFilePath());
+		const QByteArray originalIdentityBytes = readBytes(storageLoc.identityFile);
+
+		const QString packagePath = tmp.filePath(QStringLiteral("failing-later.mxmp"));
+		const std::vector<mxm::ZipWriteEntry> entries = {
+			{ QStringLiteral("project.mmp"), makeSampleProjectXml(140, QStringLiteral("resources/a-existing.wav")) },
+			{ QStringLiteral("package-manifest.json"), QByteArray("{\"format\":\"mxm-package\",\"projectName\":\"project\",\"assetCount\":3}") },
+			{ QStringLiteral("resources/a-existing.wav"), QByteArray("PACKAGE RESOURCE BYTES") },
+			{ QStringLiteral("resources/b-new.wav"), QByteArray("NEW RESOURCE BYTES") },
+			{ QStringLiteral("resources/c-newdir/added.wav"), QByteArray("NEW NESTED RESOURCE BYTES") },
+			{ QStringLiteral("history/a-existing"), QByteArray("PACKAGE HISTORY BYTES") },
+			{ QStringLiteral("history/a-existing/child"), QByteArray("BLOCKED HISTORY BYTES") },
+		};
+		QString zipErr;
+		QVERIFY2(mxm::ArchiveUtil::writeZipAtomically(packagePath, entries, &zipErr), qPrintable(zipErr));
+
+		const auto imported = mxm::ProjectPackageService::importPackage(packagePath, destDir);
+		QVERIFY(!imported.success);
+		QVERIFY(!imported.userErrorMessage.isEmpty());
+
+		QCOMPARE(readBytes(projectPath), originalProjectBytes);
+		QCOMPARE(readBytes(existingResourcePath), originalResourceBytes);
+		QVERIFY(!QFileInfo::exists(QDir(destDir).filePath(QStringLiteral("resources/b-new.wav"))));
+		QVERIFY(!QFileInfo::exists(QDir(destDir).filePath(QStringLiteral("resources/c-newdir"))));
+		const QStringList destEntries = QDir(destDir).entryList(
+			QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System,
+			QDir::Name);
+		QCOMPARE(destEntries, QStringList({ QStringLiteral("project.mmp"), QStringLiteral("resources") }));
+		const QStringList resourceEntries = QDir(QDir(destDir).filePath(QStringLiteral("resources"))).entryList(
+			QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System,
+			QDir::Name);
+		QCOMPARE(resourceEntries, QStringList({ QStringLiteral("a-existing.wav") }));
+
+		QCOMPARE(readBytes(existingHistoryPath), originalHistoryBytes);
+		QVERIFY(!QFileInfo::exists(QDir(storageLoc.historyDir).filePath(QStringLiteral("a-existing/child"))));
+		QCOMPARE(readBytes(mxm::ProjectStoragePaths::registryFilePath()), originalRegistryBytes);
+		QCOMPARE(readBytes(storageLoc.identityFile), originalIdentityBytes);
+	}
+
 	void rejectsPathTraversalInMaliciousArchive()
 	{
 		QTemporaryDir tmp;
