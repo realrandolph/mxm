@@ -48,10 +48,12 @@
 #include "Mixer.h"
 #include "NativeProjectBuilder.h"
 #include "Note.h"
+#include "PathUtil.h"
 #include "ProjectImportService.h"
 #include "ProjectPackageService.h"
 #include "ProjectSessionController.h"
 #include "ProjectStoragePaths.h"
+#include "SampleClip.h"
 #include "SampleTrack.h"
 #include "Song.h"
 #include "TimePos.h"
@@ -637,6 +639,13 @@ private slots:
 			QString::fromLatin1(AbletonImportAdapter::kAdapterId), zipPath);
 		QVERIFY(rep.ok);
 
+		QDomDocument importDoc;
+		QVERIFY(importDoc.setContent(rep.nativeProjectXml));
+		const QDomNodeList importedClips = importDoc.elementsByTagName(QStringLiteral("sampleclip"));
+		QCOMPARE(importedClips.size(), 1);
+		QCOMPARE(importedClips.at(0).toElement().attribute(QStringLiteral("src")),
+			QStringLiteral("local:resources/kick.wav"));
+
 		// Promote staged assets into persistent MXM-managed directory.
 		QString managedAssetsDir;
 		QVERIFY(ProjectImportService::promoteStagedAssetsToManagedDir(
@@ -665,6 +674,18 @@ private slots:
 		QVERIFY(midiClip != nullptr);
 		QCOMPARE(midiClip->notes().size(), std::size_t{2});
 
+		QVERIFY2(!song->errorSummary().contains(QStringLiteral("Sample not found")),
+			qPrintable(song->errorSummary()));
+		auto* audioTrack = dynamic_cast<SampleTrack*>(song->tracks()[1]);
+		QVERIFY(audioTrack != nullptr);
+		QCOMPARE(audioTrack->getClips().size(), std::size_t{1});
+		auto* sampleClip = dynamic_cast<SampleClip*>(audioTrack->getClips()[0]);
+		QVERIFY(sampleClip != nullptr);
+		QVERIFY(sampleClip->sample().buffer() != nullptr);
+		QVERIFY(!sampleClip->sample().buffer()->empty());
+		QVERIFY(!sampleClip->sampleFile().isEmpty());
+		QVERIFY(QFileInfo::exists(PathUtil::toAbsolute(sampleClip->sampleFile())));
+
 		// Save to .mmp, .mmpz, and .mxmp.
 		const QString mmpPath = tmp.filePath(QStringLiteral("saved.mmp"));
 		QVERIFY(song->saveProjectFile(mmpPath, false));
@@ -686,6 +707,17 @@ private slots:
 		QTRY_COMPARE_WITH_TIMEOUT(readySpy.count(), 1, 10000);
 		QCOMPARE(song->getTempo(), 128);
 		QCOMPARE(song->tracks().size(), std::size_t{2});
+		QVERIFY2(!song->errorSummary().contains(QStringLiteral("Sample not found")),
+			qPrintable(song->errorSummary()));
+		auto* reopenedAudioTrack = dynamic_cast<SampleTrack*>(song->tracks()[1]);
+		QVERIFY(reopenedAudioTrack != nullptr);
+		QCOMPARE(reopenedAudioTrack->getClips().size(), std::size_t{1});
+		auto* reopenedSampleClip = dynamic_cast<SampleClip*>(reopenedAudioTrack->getClips()[0]);
+		QVERIFY(reopenedSampleClip != nullptr);
+		QVERIFY(reopenedSampleClip->sample().buffer() != nullptr);
+		QVERIFY(!reopenedSampleClip->sample().buffer()->empty());
+		QVERIFY(!reopenedSampleClip->sampleFile().isEmpty());
+		QVERIFY(QFileInfo::exists(PathUtil::toAbsolute(reopenedSampleClip->sampleFile())));
 	}
 
 	void nativeDeviceTranslationAndLoadThrough()
@@ -781,6 +813,13 @@ private slots:
 		QVERIFY(xmlStr.contains(QStringLiteral("<LOMMControls ")));
 		QVERIFY(xmlStr.contains(QStringLiteral("<SlewDistortionControls ")));
 
+		QDomDocument importDoc;
+		QVERIFY(importDoc.setContent(rep.nativeProjectXml));
+		const QDomNodeList afpNodes = importDoc.elementsByTagName(QStringLiteral("audiofileprocessor"));
+		QCOMPARE(afpNodes.size(), 1);
+		QCOMPARE(afpNodes.at(0).toElement().attribute(QStringLiteral("src")),
+			QStringLiteral("local:resources/snare.wav"));
+
 		// Promote staged sample & load through live Song via ProjectSessionController!
 		QString managedAssetsDir;
 		QVERIFY(ProjectImportService::promoteStagedAssetsToManagedDir(
@@ -817,6 +856,18 @@ private slots:
 		QVERIFY(fmTrack->instrument() != nullptr);
 		QCOMPARE(QString::fromUtf8(fmTrack->instrument()->descriptor()->name), QStringLiteral("opulenz"));
 
+		auto audioFileProcessorSrc = [](Instrument* instrument) {
+			QDomDocument settingsDoc;
+			QDomElement settingsEl = settingsDoc.createElement(QStringLiteral("audiofileprocessor"));
+			instrument->saveSettings(settingsDoc, settingsEl);
+			return settingsEl.attribute(QStringLiteral("src"));
+		};
+		const QString loadedAfpSrc = audioFileProcessorSrc(fxTrack->instrument());
+		QVERIFY2(!loadedAfpSrc.isEmpty(), "AudioFileProcessor did not load the imported sample");
+		QVERIFY(QFileInfo::exists(PathUtil::toAbsolute(loadedAfpSrc)));
+		QVERIFY2(!song->errorSummary().contains(QStringLiteral("Sample not found")),
+			qPrintable(song->errorSummary()));
+
 		// Expect 13 real native effects (11 stock + StereoEnhancer from StereoGain width + 1 flattened rack Reverb).
 		const auto& fxList = fxTrack->audioBusHandle()->effects()->effects();
 		QCOMPARE(fxList.size(), std::size_t{13});
@@ -836,6 +887,13 @@ private slots:
 		auto* reopenedTrack = dynamic_cast<InstrumentTrack*>(song->tracks()[0]);
 		QVERIFY(reopenedTrack != nullptr);
 		QCOMPARE(reopenedTrack->audioBusHandle()->effects()->effects().size(), std::size_t{13});
+		QVERIFY(reopenedTrack->instrument() != nullptr);
+		QCOMPARE(QString::fromUtf8(reopenedTrack->instrument()->descriptor()->name), QStringLiteral("audiofileprocessor"));
+		const QString reopenedAfpSrc = audioFileProcessorSrc(reopenedTrack->instrument());
+		QVERIFY2(!reopenedAfpSrc.isEmpty(), "AudioFileProcessor sample did not survive save/reopen");
+		QVERIFY(QFileInfo::exists(PathUtil::toAbsolute(reopenedAfpSrc)));
+		QVERIFY2(!song->errorSummary().contains(QStringLiteral("Sample not found")),
+			qPrintable(song->errorSummary()));
 #endif
 	}
 

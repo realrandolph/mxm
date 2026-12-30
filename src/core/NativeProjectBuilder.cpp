@@ -29,6 +29,7 @@
 
 #include <QDomDocument>
 #include <QDomElement>
+#include <QFileInfo>
 #include <QIODevice>
 #include <QTextStream>
 #include <QtGlobal>
@@ -36,6 +37,7 @@
 #include "DataFile.h"
 #include "Engine.h"
 #include "Ladspa2MXM.h"
+#include "PathUtil.h"
 #include "ProjectSchema.h"
 
 namespace mxm
@@ -51,6 +53,18 @@ QString formatFloat(double value)
 		return QStringLiteral("0");
 	}
 	return QString::number(value, 'g', 6);
+}
+
+QString localAssetReference(const QString& relativePath)
+{
+	const QString path = QString(relativePath).replace(QLatin1Char('\\'), QLatin1Char('/'));
+	if (path.isEmpty()
+		|| QFileInfo(path).isAbsolute()
+		|| PathUtil::baseLookup(path) != PathUtil::Base::Absolute)
+	{
+		return path;
+	}
+	return PathUtil::basePrefix(PathUtil::Base::LocalDir) + path;
 }
 
 bool isValidHexColor(const QString& color)
@@ -944,7 +958,7 @@ NativeProjectBuilder::PluginMatch NativeProjectBuilder::makeSampleInstrument(
 	pm.hostDescriptorName = QStringLiteral("audiofileprocessor");
 	pm.controlElementName = QStringLiteral("audiofileprocessor");
 	pm.format = PluginFormat::Native;
-	pm.params.insert(QStringLiteral("src"), stagedSampleRelativePath);
+	pm.params.insert(QStringLiteral("src"), localAssetReference(stagedSampleRelativePath));
 	pm.params.insert(QStringLiteral("looped"), looped ? QStringLiteral("1") : QStringLiteral("0"));
 	pm.params.insert(QStringLiteral("sframe"), formatFloat(std::clamp(startNorm, 0.0f, 0.999f)));
 	pm.params.insert(QStringLiteral("eframe"), formatFloat(std::clamp(endNorm, 0.001f, 1.0f)));
@@ -1185,7 +1199,7 @@ QByteArray NativeProjectBuilder::buildXml(QString* errorOut) const
 				clipEl.setAttribute(QStringLiteral("off"), QString::number(std::max(0, clip.offTicks)));
 				clipEl.setAttribute(QStringLiteral("muted"), clip.muted ? QStringLiteral("1") : QStringLiteral("0"));
 				clipEl.setAttribute(QStringLiteral("autoresize"), QStringLiteral("0"));
-				clipEl.setAttribute(QStringLiteral("src"), clip.srcRelativePath);
+				clipEl.setAttribute(QStringLiteral("src"), localAssetReference(clip.srcRelativePath));
 				clipEl.setAttribute(QStringLiteral("sample_rate"), QString::number(std::max(8000, clip.sampleRate)));
 				clipEl.setAttribute(QStringLiteral("channels"), QString::number(std::max(1, clip.channels)));
 				if (isValidHexColor(clip.colorHex))
