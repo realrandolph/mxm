@@ -628,6 +628,7 @@ MainWindow::MainWindow() :
 		});
 	connect(m_sessionController, &ProjectSessionController::projectReady, this,
 		[this](const ProjectTransitionResult& result) {
+			finishLoadProgressUi();
 			applySessionMetadata(result.metadata);
 			resetWindowTitle();
 			refreshProjectContextToolbar();
@@ -2665,7 +2666,9 @@ void MainWindow::ensureLoadProgressDialog()
 	m_loadProgressDialog = new QProgressDialog(tr("Preparing project..."), tr("Cancel"), 0, 0, this);
 	m_loadProgressDialog->setWindowTitle(tr("Loading Project"));
 	m_loadProgressDialog->setWindowModality(Qt::WindowModal);
-	m_loadProgressDialog->setMinimumDuration(0);
+	// The delayed show timer controls when progress appears. Keep
+	// QProgressDialog's own auto-show timer from popping it up earlier.
+	m_loadProgressDialog->setMinimumDuration(60 * 60 * 1000);
 	m_loadProgressDialog->setAutoClose(false);
 	m_loadProgressDialog->setAutoReset(false);
 	m_loadCancelButton = new QPushButton(tr("Cancel"), m_loadProgressDialog);
@@ -3034,29 +3037,34 @@ void MainWindow::onSwitchToDiskRequested()
 	const QString displayName = info.fileName().isEmpty()
 		? tr("project file")
 		: info.fileName();
-	QMessageBox box(QMessageBox::Warning,
-		tr("Switch to Disk Version?"),
-		tr("The project file \"%1\" was modified on disk outside MXM.\n\n"
-			"Switch to the disk version and choose what to do with your current project state:").arg(displayName),
-		QMessageBox::NoButton,
-		this);
-	QPushButton* discardButton = box.addButton(tr("Discard && Switch"), QMessageBox::DestructiveRole);
-	QPushButton* remixButton = box.addButton(tr("Save Remix && Switch"), QMessageBox::ActionRole);
-	QPushButton* cancelButton = box.addButton(QMessageBox::Cancel);
-	discardButton->setToolTip(tr("Discard unsaved changes and switch to the disk version."));
-	remixButton->setToolTip(tr("Save unsaved changes as a new remix, then switch to the disk version."));
-	remixButton->setProperty("role", QStringLiteral("primary"));
-	box.setDefaultButton(cancelButton);
-	box.setEscapeButton(cancelButton);
-	box.exec();
+	bool switchRequested = false;
+	bool saveUnsavedAsRemix = false;
+	{
+		QMessageBox box(QMessageBox::Warning,
+			tr("Switch to Disk Version?"),
+			tr("The project file \"%1\" was modified on disk outside MXM.\n\n"
+				"Switch to the disk version and choose what to do with your current project state:").arg(displayName),
+			QMessageBox::NoButton,
+			this);
+		QPushButton* discardButton = box.addButton(tr("Discard && Switch"), QMessageBox::DestructiveRole);
+		QPushButton* remixButton = box.addButton(tr("Save Remix && Switch"), QMessageBox::ActionRole);
+		QPushButton* cancelButton = box.addButton(QMessageBox::Cancel);
+		discardButton->setToolTip(tr("Discard unsaved changes and switch to the disk version."));
+		remixButton->setToolTip(tr("Save unsaved changes as a new remix, then switch to the disk version."));
+		remixButton->setProperty("role", QStringLiteral("primary"));
+		box.setDefaultButton(cancelButton);
+		box.setEscapeButton(cancelButton);
+		box.exec();
 
-	if (box.clickedButton() == discardButton)
-	{
-		performSwitchToDisk(false);
+		switchRequested = (box.clickedButton() == discardButton || box.clickedButton() == remixButton);
+		saveUnsavedAsRemix = (box.clickedButton() == remixButton);
 	}
-	else if (box.clickedButton() == remixButton)
+
+	if (switchRequested)
 	{
-		performSwitchToDisk(true);
+		// Let the dialog fully finish closing/destroying before the async
+		// transition can create any progress dialog.
+		performSwitchToDisk(saveUnsavedAsRemix);
 	}
 }
 
@@ -3067,6 +3075,7 @@ void MainWindow::performSwitchToDisk(bool saveUnsavedAsRemix)
 		statusBar()->showMessage(tr("A project transition is already in progress. Please wait for it to finish."), 4000);
 		return;
 	}
+	finishLoadProgressUi();
 	Song* song = Engine::getSong();
 	QString path = song ? song->projectFileName() : QString();
 	if (path.isEmpty())
