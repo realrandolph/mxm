@@ -128,6 +128,8 @@ public:
 		const QString& canonicalPath = {});
 	quint64 requestDiscardChanges(const QString& canonicalPath,
 		bool inPlaceIfPossible = true);
+	quint64 requestSwitchToDiskVersion(const QString& canonicalPath,
+		bool saveUnsavedAsRemix);
 
 	// Metadata & cache helpers
 	void updateCachedMetadata(const ProjectSessionMetadata& meta);

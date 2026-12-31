@@ -47,7 +47,8 @@ enum class ProjectSourceKind
 	VersionRestore,
 	DiscardReload,
 	CreateRemix,
-	CreateRemixFromVersion
+	CreateRemixFromVersion,
+	SwitchToDisk
 };
 
 enum class ProjectLifecycleState
@@ -110,7 +111,8 @@ struct PendingHistoryCommit
 		SwitchVariation,
 		RestoreVersion,
 		CreateVariation,
-		CreateRemixFromVersion
+		CreateRemixFromVersion,
+		SaveUnsavedAsRemix
 	};
 
 	Kind kind = Kind::None;
@@ -133,6 +135,7 @@ struct ProjectOpenRequest
 	QString historyVersionId;
 	QString newRemixName;
 	QByteArray directPayloadXml;
+	bool saveUnsavedAsRemix = false;
 	bool saveHistorySafetyCheckpoint = true;
 	bool forceTakeLock = false;
 	bool addToRecent = true;

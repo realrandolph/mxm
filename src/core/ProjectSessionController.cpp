@@ -454,6 +454,7 @@ quint64 ProjectSessionController::openProject(const ProjectOpenRequest& request)
 			|| req.sourceKind == ProjectSourceKind::DiscardReload
 			|| req.sourceKind == ProjectSourceKind::CreateRemix
 			|| req.sourceKind == ProjectSourceKind::CreateRemixFromVersion
+			|| req.sourceKind == ProjectSourceKind::SwitchToDisk
 			|| pathsReferToSameFile(m_workingState->canonicalProjectPath(), targetCanonical));
 
 	std::shared_ptr<ProjectWorkingState> targetWorkingState;
@@ -752,6 +753,33 @@ quint64 ProjectSessionController::requestDiscardChanges(
 	req.sourceKind = ProjectSourceKind::DiscardReload;
 	req.canonicalProjectPath = canonicalPath;
 	req.requestedPath = canonicalPath;
+	req.addToRecent = false;
+	req.allowRecovery = false;
+	return openProject(req);
+}
+
+quint64 ProjectSessionController::requestSwitchToDiskVersion(const QString& canonicalPath,
+	bool saveUnsavedAsRemix)
+{
+	flushPendingEditsSync();
+	if (m_workingState && m_workingState->isOpen())
+	{
+		m_workingState->flush();
+	}
+	QString resolvedPath = canonicalPath;
+	if (resolvedPath.isEmpty())
+	{
+		resolvedPath = m_metadata.canonicalProjectPath;
+	}
+	if (resolvedPath.isEmpty() && m_workingState)
+	{
+		resolvedPath = m_workingState->canonicalProjectPath();
+	}
+	ProjectOpenRequest req;
+	req.sourceKind = ProjectSourceKind::SwitchToDisk;
+	req.canonicalProjectPath = resolvedPath;
+	req.requestedPath = resolvedPath;
+	req.saveUnsavedAsRemix = saveUnsavedAsRemix;
 	req.addToRecent = false;
 	req.allowRecovery = false;
 	return openProject(req);
@@ -1255,22 +1283,7 @@ PreparedProject ProjectSessionController::prepareProjectSync(
 		{
 			// Check whether opening/migrating the store safely repaired a legacy false-dirty DB.
 			const bool stillDirtyAfterMigration = targetWorkingState->status().differsFromSaved;
-			if (stillDirtyAfterMigration && diskModifiedExternally)
-			{
-				QString backupError;
-				const QString backupBranch = targetWorkingState->backupBranchState(
-					{}, QStringLiteral("external-edit-backup"), &backupError);
-				if (backupBranch.isEmpty())
-				{
-					return fail(QObject::tr(
-						"The project file was modified outside MXM, and the unsaved working changes could not be preserved safely: %1")
-						.arg(backupError));
-				}
-				prepared.warnings.append(QObject::tr(
-					"The project file was modified outside MXM. Unsaved working changes were preserved in working-state recovery branch \"%1\" rather than applied over the newer file.")
-					.arg(backupBranch));
-			}
-			else if (request.allowRecovery && stillDirtyAfterMigration)
+			if (request.allowRecovery && stillDirtyAfterMigration)
 			{
 				if (callbacks.onPhase)
 				{
@@ -1289,6 +1302,12 @@ PreparedProject ProjectSessionController::prepareProjectSync(
 					usedWorkingState = true;
 				}
 			}
+		}
+
+		if (usedWorkingState && diskModifiedExternally)
+		{
+			prepared.warnings.append(QObject::tr(
+				"The project file was modified outside MXM. Your unsaved working changes were kept; use Switch to Disk to load the disk version."));
 		}
 
 		if (!usedWorkingState)
@@ -1554,6 +1573,123 @@ PreparedProject ProjectSessionController::prepareProjectSync(
 			targetHistoryService,
 			canonicalPath,
 			{},
+			targetWorkingState,
+			false,
+			prepared.warnings,
+			prepared.telemetry);
+		break;
+	}
+	case ProjectSourceKind::SwitchToDisk:
+	{
+		if (callbacks.onPhase)
+		{
+			callbacks.onPhase(QObject::tr("Loading disk version..."));
+		}
+		const QString canonicalPath = effectiveCanonicalPath.isEmpty()
+			? effectivePath
+			: effectiveCanonicalPath;
+		const QFileInfo fileInfo(canonicalPath);
+		QString readError;
+		const QByteArray diskXml = readAndDecodeProjectFile(
+			canonicalPath, prepared.telemetry, &readError);
+		if (diskXml.isEmpty())
+		{
+			return fail(readError.isEmpty()
+				? QObject::tr("The project file on disk is empty.")
+				: readError);
+		}
+		if (checkCancelled(cancelFlag, callbacks))
+		{
+			prepared.telemetry.prepareMs = totalTimer.elapsed();
+			return prepared;
+		}
+
+		const QString baselineSha = computeCanonicalSha256(diskXml);
+		const qint64 baselineMtimeMs = fileInfo.lastModified().toMSecsSinceEpoch();
+		const QString storePath = ProjectWorkingState::storePathForProject(canonicalPath);
+		if (!openStore(storePath, canonicalPath) || !targetWorkingState || !targetWorkingState->isOpen())
+		{
+			return fail(QObject::tr("Working state is not available for switching to the disk version."));
+		}
+
+		prepared.canonicalProjectPath = canonicalPath;
+		prepared.assetResolutionBase = request.assetResolutionBase.isEmpty()
+			? fileInfo.absolutePath()
+			: request.assetResolutionBase;
+		prepared.storePath = storePath;
+		prepared.baselineXml = diskXml;
+		prepared.payloadXml = diskXml;
+		prepared.baselineSha256 = baselineSha;
+		prepared.payloadSha256 = baselineSha;
+		prepared.baselineMtimeMs = baselineMtimeMs;
+		prepared.isDirty = false;
+		prepared.addToRecent = false;
+
+		if (request.saveUnsavedAsRemix)
+		{
+			if (!targetHistoryService)
+			{
+				return fail(QObject::tr("Project history is not available for saving unsaved changes as a remix."));
+			}
+			if (!targetHistoryService->isInitialized())
+			{
+				QString historyError;
+				if (!targetHistoryService->openHistory(canonicalPath, &historyError))
+				{
+					return fail(historyError.isEmpty()
+						? QObject::tr("Project history could not be opened for this project.")
+						: historyError);
+				}
+			}
+
+			const QString baseName = request.newRemixName.trimmed().isEmpty()
+				? QObject::tr("Unsaved Remix %1").arg(
+					QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH-mm-ss")))
+				: request.newRemixName.trimmed();
+			QString candidate = baseName;
+			HistoryOperationResult preview;
+			for (int suffix = 2; suffix < 1000; ++suffix)
+			{
+				preview = targetHistoryService->previewCreateVariation(candidate, *targetWorkingState);
+				if (preview.success)
+				{
+					break;
+				}
+				if (!preview.userErrorMessage.contains(QStringLiteral("already exists"), Qt::CaseInsensitive))
+				{
+					return fail(preview.userErrorMessage.isEmpty()
+						? QObject::tr("Could not prepare the remix for unsaved changes.")
+						: preview.userErrorMessage);
+				}
+				candidate = QStringLiteral("%1 (%2)").arg(baseName).arg(suffix);
+			}
+			if (!preview.success)
+			{
+				return fail(QObject::tr("Could not find an available name for the unsaved-changes remix."));
+			}
+
+			const QString oldBranch = targetHistoryService->currentInternalBranchName();
+			if (oldBranch.isEmpty())
+			{
+				return fail(QObject::tr("Could not determine the active project remix."));
+			}
+			prepared.historyCommit.kind = PendingHistoryCommit::Kind::SaveUnsavedAsRemix;
+			prepared.historyCommit.remixName = candidate;
+			prepared.historyCommit.targetVariationName = oldBranch;
+			prepared.historyCommit.projectDir =
+				resolveHistoryProjectDir(canonicalPath, request.assetResolutionBase);
+		}
+
+		prepared.metadata.canonicalProjectPath = canonicalPath;
+		prepared.metadata.storePath = storePath;
+		prepared.metadata.differsFromSaved = false;
+		prepared.metadata.lastSavedMtimeMs = baselineMtimeMs;
+		prepared.metadata.activeRemix = targetWorkingState->activeBranch();
+		populateMetadataFromHistory(
+			prepared.metadata,
+			targetHistoryService,
+			canonicalPath,
+			diskXml,
 			targetWorkingState,
 			false,
 			prepared.warnings,
@@ -2057,6 +2193,30 @@ void ProjectSessionController::applyPreparedProject(
 					pending.remixName,
 					*commitWorkingState,
 					pending.projectDir);
+				break;
+			case PendingHistoryCommit::Kind::SaveUnsavedAsRemix:
+				commitRes = commitHistory->createVariation(
+					pending.remixName, *commitWorkingState, pending.projectDir);
+				if (commitRes.success)
+				{
+					HistoryOperationResult backRes = commitHistory->switchVariation(
+						pending.targetVariationName, *commitWorkingState, pending.projectDir);
+					if (!backRes.success)
+					{
+						const QString backError = backRes.userErrorMessage;
+						commitRes = backRes;
+						commitRes.userErrorMessage = tr(
+							"Saved unsaved changes as remix \"%1\", but could not restore the previous remix state: %2")
+							.arg(pending.remixName, backError);
+					}
+					else
+					{
+						commitRes = backRes;
+						commitRes.userMessage = tr(
+							"Saved unsaved changes as remix \"%1\" and loaded the disk version.")
+							.arg(pending.remixName);
+					}
+				}
 				break;
 			case PendingHistoryCommit::Kind::None:
 				break;

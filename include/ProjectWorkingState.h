@@ -166,6 +166,14 @@ struct SavePublicationResult
 	quint64 publishedSeq = 0;
 };
 
+enum class CanonicalFileState
+{
+	Unknown,
+	Unchanged,
+	Modified,
+	Missing
+};
+
 struct RecoverableWorkingState
 {
 	QString storePath;
@@ -300,6 +308,12 @@ public:
 		bool withResources = false,
 		bool forceOverwriteExternal = false);
 
+	//! Compares the canonical project file on disk with the persisted baseline
+	//! file identity recorded for this working-state store.
+	CanonicalFileState checkCanonicalFileState(const QString& targetFilePath,
+		QString* diskSha256Out = nullptr,
+		QString* errorOut = nullptr) const;
+
 	bool switchBranchState(const QString& targetBranch,
 		const QByteArray& fallbackXmlIfMissing,
 		QByteArray* restoredXmlOut,
@@ -315,13 +329,6 @@ public:
 	bool resetBranchWorkingState(const QString& branchName,
 		const QByteArray& savedXml,
 		QString* errorOut = nullptr);
-	//! Copies a branch snapshot and its entity rows into a new backup branch
-	//! without changing the active branch. Returns the backup branch name, or
-	//! an empty string on failure.
-	QString backupBranchState(const QString& branchName = {},
-		const QString& backupPrefix = QStringLiteral("backup"),
-		QString* errorOut = nullptr);
-
 	bool reassociateProjectPath(const QString& newCanonicalPath,
 		bool isCopyOrSaveAs,
 		QString* newStorePathOut = nullptr,

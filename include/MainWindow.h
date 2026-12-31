@@ -59,6 +59,7 @@ namespace gui
 // Returns 0 when no pulse is active, 1 on a beat pulse, 2 on a downbeat pulse.
 MXM_EXPORT int metronomePulseState(Song* song);
 
+class ExternalModificationBar;
 class PluginView;
 class PluginBrowser;
 class ProjectContextToolbarWidget;
@@ -254,6 +255,12 @@ private:
 	}
 	void onRemixSwitchRequested(const QString& remixName);
 	void onNewRemixRequested();
+	void checkProjectFileForExternalModification(bool forceDiskRead = false);
+	void resetExternalModificationTracking();
+	void applyExternalModificationBarState();
+	bool resolveExternalModificationForSave();
+	void onSwitchToDiskRequested();
+	void performSwitchToDisk(bool saveUnsavedAsRemix);
 
 	class MovableQMdiArea : public QMdiArea
 	{
@@ -300,6 +307,15 @@ private:
 	QBasicTimer m_updateTimer;
 	QTimer m_autoSaveTimer;
 	QTimer m_loadProgressDelayTimer;
+	QTimer m_externalFileCheckTimer;
+	ExternalModificationBar* m_externalModificationBar = nullptr;
+	QString m_externalObservedPath;
+	qint64 m_externalObservedMtimeMs = -1;
+	qint64 m_externalObservedSize = -1;
+	bool m_externalModificationActive = false;
+	bool m_externalWarningDismissed = false;
+	bool m_externalDiskMissing = false;
+	QString m_externalModificationFingerprint;
 
 	friend class GuiApplication;
 

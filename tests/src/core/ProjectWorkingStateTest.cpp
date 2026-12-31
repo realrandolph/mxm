@@ -287,6 +287,40 @@ private slots:
 		ws.close();
 	}
 
+	void canonicalFileStateDetectsExternalChanges()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+
+		const QString projectPath = tmp.filePath(QStringLiteral("state.mmp"));
+		const QString storePath = mxm::ProjectWorkingState::storePathForProject(projectPath, tmp.path());
+		const QByteArray initialXml = makeProjectXml(120, QStringLiteral("Base"));
+		const QByteArray externalXml = makeProjectXml(145, QStringLiteral("External"));
+		writeRawFile(projectPath, initialXml);
+
+		mxm::ProjectWorkingState ws;
+		QVERIFY(ws.open(storePath, projectPath));
+		QCOMPARE(ws.checkCanonicalFileState(projectPath), mxm::CanonicalFileState::Unknown);
+		QVERIFY(ws.setSavedBaseline(initialXml, projectPath));
+		QCOMPARE(ws.checkCanonicalFileState(projectPath), mxm::CanonicalFileState::Unchanged);
+
+		writeRawFile(projectPath, externalXml);
+		QString diskSha;
+		QString error;
+		QCOMPARE(ws.checkCanonicalFileState(projectPath, &diskSha, &error),
+			mxm::CanonicalFileState::Modified);
+		QVERIFY2(error.isEmpty(), qPrintable(error));
+		QVERIFY(!diskSha.isEmpty());
+		QVERIFY(diskSha != mxm::ProjectWorkingState::readLightweightMetadata(storePath).savedBaselineSha256);
+
+		QVERIFY(QFile::remove(projectPath));
+		QCOMPARE(ws.checkCanonicalFileState(projectPath), mxm::CanonicalFileState::Missing);
+
+		writeRawFile(projectPath, initialXml);
+		QCOMPARE(ws.checkCanonicalFileState(projectPath), mxm::CanonicalFileState::Unchanged);
+		ws.close();
+	}
+
 	void netChangesAndUndoneEdits()
 	{
 		QTemporaryDir tmp;

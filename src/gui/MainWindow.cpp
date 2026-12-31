@@ -68,6 +68,7 @@
 #include "embed.h"
 #include "Engine.h"
 #include "ExportProjectDialog.h"
+#include "ExternalModificationBar.h"
 #include "FileBrowser.h"
 #include "FileDialog.h"
 #include "Metronome.h"
@@ -469,6 +470,7 @@ MainWindow::MainWindow() :
 	m_pluginBrowser(nullptr),
 	m_autoSaveTimer( this ),
 	m_loadProgressDelayTimer( this ),
+	m_externalFileCheckTimer( this ),
 	m_viewMenu( nullptr ),
 	m_metronomeToggle( 0 ),
 	m_sessionController(new ProjectSessionController(this)),
@@ -510,6 +512,13 @@ MainWindow::MainWindow() :
 				|| state == ProjectLifecycleState::Idle)
 			{
 				finishLoadProgressUi();
+			}
+			if (m_externalModificationBar)
+			{
+				m_externalModificationBar->setBusy(
+					state == ProjectLifecycleState::Preparing
+					|| state == ProjectLifecycleState::Applying
+					|| state == ProjectLifecycleState::Finalizing);
 			}
 		});
 	connect(m_sessionController, &ProjectSessionController::progressChanged, this,
@@ -626,6 +635,7 @@ MainWindow::MainWindow() :
 					}
 				}
 			}
+			checkProjectFileForExternalModification(true);
 		});
 	connect(m_sessionController, &ProjectSessionController::projectFailed, this,
 		[this](const ProjectTransitionResult& result) {
@@ -646,6 +656,10 @@ MainWindow::MainWindow() :
 			if (result.sourceKind == ProjectSourceKind::DiscardReload)
 			{
 				title = tr("Could Not Reload Project");
+			}
+			else if (result.sourceKind == ProjectSourceKind::SwitchToDisk)
+			{
+				title = tr("Could Not Load Disk Version");
 			}
 			QMessageBox::warning(this, title, msg);
 		});
@@ -754,11 +768,29 @@ MainWindow::MainWindow() :
 	m_metronomeToggle->hide();
 	updateMetronomeButtonVisual(m_metronomeToggle);
 
+	m_externalModificationBar = new ExternalModificationBar(main_widget);
+	connect(m_externalModificationBar, &ExternalModificationBar::switchToDiskRequested,
+		this, &MainWindow::onSwitchToDiskRequested);
+	connect(m_externalModificationBar, &ExternalModificationBar::dismissRequested,
+		this, [this] {
+			m_externalWarningDismissed = true;
+			applyExternalModificationBarState();
+		});
 	vbox->addWidget( m_toolBar );
+	vbox->addWidget( m_externalModificationBar );
 	vbox->addWidget( w );
 	setCentralWidget( main_widget );
 
 	m_updateTimer.start( 1000 / 60, this );  // 60 fps
+	m_externalFileCheckTimer.setInterval(1200);
+	connect(&m_externalFileCheckTimer, &QTimer::timeout, this, [this] {
+		if (!m_sessionController || m_sessionController->isBusy())
+		{
+			return;
+		}
+		checkProjectFileForExternalModification(false);
+	});
+	m_externalFileCheckTimer.start();
 
 	if (ConfigManager::inst()->value("ui", "enableautosave").toInt())
 	{
@@ -1446,7 +1478,7 @@ bool MainWindow::saveProject()
 	{
 		return( saveProjectAs() );
 	}
-	else if( this->guiSaveProject() )
+	else if( resolveExternalModificationForSave() && this->guiSaveProject() )
 	{
 		if( getSession() == SessionState::Recover )
 		{
@@ -2410,6 +2442,7 @@ void MainWindow::handleSaveResult(QString const & filename, bool songSavedSucces
 				m_sessionController->metadata());
 		}
 
+		resetExternalModificationTracking();
 		resetWindowTitle();
 		refreshProjectContextToolbar();
 		if (m_historyDialog && m_historyDialog->isVisible())
@@ -2758,6 +2791,243 @@ void MainWindow::onNewRemixRequested()
 	refreshProjectContextToolbar();
 }
 
+void MainWindow::resetExternalModificationTracking()
+{
+	m_externalObservedPath.clear();
+	m_externalObservedMtimeMs = -1;
+	m_externalObservedSize = -1;
+	m_externalModificationActive = false;
+	m_externalWarningDismissed = false;
+	m_externalDiskMissing = false;
+	m_externalModificationFingerprint.clear();
+	if (m_externalModificationBar)
+	{
+		m_externalModificationBar->hideWarning();
+	}
+}
+
+void MainWindow::applyExternalModificationBarState()
+{
+	if (!m_externalModificationBar)
+	{
+		return;
+	}
+	if (!m_externalModificationActive || m_externalWarningDismissed)
+	{
+		m_externalModificationBar->hideWarning();
+		return;
+	}
+
+	const QFileInfo info(m_externalObservedPath);
+	const QString displayName = info.fileName().isEmpty()
+		? tr("project file")
+		: info.fileName();
+	const QString message = m_externalDiskMissing
+		? tr("The project file \"%1\" is no longer on disk.").arg(displayName)
+		: tr("The project file \"%1\" was modified on disk outside MXM.").arg(displayName);
+	const bool busy = m_sessionController && m_sessionController->isBusy();
+	m_externalModificationBar->showWarning(message, !m_externalDiskMissing);
+	m_externalModificationBar->setBusy(busy);
+}
+
+void MainWindow::checkProjectFileForExternalModification(bool forceDiskRead)
+{
+	ProjectWorkingState* ws = workingState();
+	Song* song = Engine::getSong();
+	QString canonicalPath;
+	if (song && !song->projectFileName().isEmpty())
+	{
+		canonicalPath = QFileInfo(song->projectFileName()).absoluteFilePath();
+	}
+	if (canonicalPath.isEmpty() && m_sessionController)
+	{
+		const QString metaPath = m_sessionController->metadata().canonicalProjectPath;
+		if (!metaPath.isEmpty())
+		{
+			canonicalPath = QFileInfo(metaPath).absoluteFilePath();
+		}
+	}
+	if (!ws || !ws->isOpen() || canonicalPath.isEmpty())
+	{
+		resetExternalModificationTracking();
+		return;
+	}
+
+	const QFileInfo info(canonicalPath);
+	const bool exists = info.exists();
+	const qint64 mtimeMs = exists ? info.lastModified().toMSecsSinceEpoch() : -1;
+	const qint64 size = exists ? info.size() : -1;
+	const bool sameObserved = m_externalObservedPath == canonicalPath
+		&& m_externalObservedMtimeMs == mtimeMs
+		&& m_externalObservedSize == size;
+	if (!forceDiskRead && sameObserved)
+	{
+		return;
+	}
+
+	QString diskSha;
+	QString error;
+	const CanonicalFileState state = ws->checkCanonicalFileState(canonicalPath, &diskSha, &error);
+	const bool modified = state == CanonicalFileState::Modified
+		|| state == CanonicalFileState::Missing;
+	const QString fingerprint = state == CanonicalFileState::Missing
+		? QStringLiteral("missing")
+		: (diskSha.isEmpty() ? QStringLiteral("unreadable") : diskSha);
+	if (modified)
+	{
+		if (m_externalModificationFingerprint != fingerprint)
+		{
+			m_externalModificationFingerprint = fingerprint;
+			m_externalWarningDismissed = false;
+		}
+		m_externalModificationActive = true;
+		m_externalDiskMissing = state == CanonicalFileState::Missing;
+	}
+	else
+	{
+		m_externalModificationActive = false;
+		m_externalDiskMissing = false;
+		m_externalWarningDismissed = false;
+		m_externalModificationFingerprint.clear();
+	}
+
+	m_externalObservedPath = canonicalPath;
+	m_externalObservedMtimeMs = mtimeMs;
+	m_externalObservedSize = size;
+	applyExternalModificationBarState();
+}
+
+bool MainWindow::resolveExternalModificationForSave()
+{
+	checkProjectFileForExternalModification(true);
+	if (!m_externalModificationActive)
+	{
+		return true;
+	}
+
+	m_externalWarningDismissed = false;
+	applyExternalModificationBarState();
+
+	const QFileInfo info(m_externalObservedPath);
+	const QString displayName = info.fileName().isEmpty()
+		? tr("project file")
+		: info.fileName();
+	const QString text = m_externalDiskMissing
+		? tr("The project file \"%1\" is no longer on disk.\n\n"
+			"Resolve this before saving:").arg(displayName)
+		: tr("The project file \"%1\" was modified on disk outside MXM since it was last opened or saved.\n\n"
+			"Resolve this before saving:").arg(displayName);
+
+	QMessageBox box(QMessageBox::Warning,
+		tr("Project File Modified on Disk"),
+		text,
+		QMessageBox::NoButton,
+		this);
+	QPushButton* overwriteButton = box.addButton(tr("Overwrite Disk"), QMessageBox::DestructiveRole);
+	QPushButton* remixButton = box.addButton(tr("Save Remix && Load Disk"), QMessageBox::ActionRole);
+	QPushButton* discardButton = box.addButton(tr("Discard && Load Disk"), QMessageBox::DestructiveRole);
+	QPushButton* cancelButton = box.addButton(QMessageBox::Cancel);
+	overwriteButton->setToolTip(tr("Save your current project over the newer file on disk."));
+	remixButton->setToolTip(tr("Save your current state as a new remix, then load the disk version."));
+	discardButton->setToolTip(tr("Discard your current changes and load the disk version."));
+	box.setDefaultButton(cancelButton);
+	box.setEscapeButton(cancelButton);
+	box.exec();
+
+	if (box.clickedButton() == overwriteButton)
+	{
+		return true;
+	}
+	if (box.clickedButton() == remixButton)
+	{
+		performSwitchToDisk(true);
+		return false;
+	}
+	if (box.clickedButton() == discardButton)
+	{
+		performSwitchToDisk(false);
+		return false;
+	}
+	return false;
+}
+
+void MainWindow::onSwitchToDiskRequested()
+{
+	if (!m_externalModificationActive)
+	{
+		checkProjectFileForExternalModification(true);
+	}
+	if (!m_externalModificationActive)
+	{
+		return;
+	}
+	if (m_sessionController && m_sessionController->isBusy())
+	{
+		statusBar()->showMessage(tr("A project transition is already in progress. Please wait for it to finish."), 4000);
+		return;
+	}
+	if (m_externalDiskMissing)
+	{
+		QMessageBox::information(this,
+			tr("Disk Version Unavailable"),
+			tr("The project file is no longer present on disk, so there is no disk version to load."));
+		return;
+	}
+
+	m_externalWarningDismissed = false;
+	applyExternalModificationBarState();
+
+	const QFileInfo info(m_externalObservedPath);
+	const QString displayName = info.fileName().isEmpty()
+		? tr("project file")
+		: info.fileName();
+	QMessageBox box(QMessageBox::Warning,
+		tr("Switch to Disk Version?"),
+		tr("The project file \"%1\" was modified on disk outside MXM.\n\n"
+			"Switch to the disk version and choose what to do with your current project state:").arg(displayName),
+		QMessageBox::NoButton,
+		this);
+	QPushButton* discardButton = box.addButton(tr("Discard && Switch"), QMessageBox::DestructiveRole);
+	QPushButton* remixButton = box.addButton(tr("Save Remix && Switch"), QMessageBox::ActionRole);
+	QPushButton* cancelButton = box.addButton(QMessageBox::Cancel);
+	discardButton->setToolTip(tr("Discard unsaved changes and switch to the disk version."));
+	remixButton->setToolTip(tr("Save unsaved changes as a new remix, then switch to the disk version."));
+	remixButton->setProperty("role", QStringLiteral("primary"));
+	box.setDefaultButton(cancelButton);
+	box.setEscapeButton(cancelButton);
+	box.exec();
+
+	if (box.clickedButton() == discardButton)
+	{
+		performSwitchToDisk(false);
+	}
+	else if (box.clickedButton() == remixButton)
+	{
+		performSwitchToDisk(true);
+	}
+}
+
+void MainWindow::performSwitchToDisk(bool saveUnsavedAsRemix)
+{
+	if (!m_sessionController || m_sessionController->isBusy())
+	{
+		statusBar()->showMessage(tr("A project transition is already in progress. Please wait for it to finish."), 4000);
+		return;
+	}
+	Song* song = Engine::getSong();
+	QString path = song ? song->projectFileName() : QString();
+	if (path.isEmpty())
+	{
+		path = m_sessionController->metadata().canonicalProjectPath;
+	}
+	if (path.isEmpty())
+	{
+		return;
+	}
+	m_sessionController->flushPendingEditsSync();
+	m_sessionController->requestSwitchToDiskVersion(QFileInfo(path).absoluteFilePath(), saveUnsavedAsRemix);
+}
+
 void MainWindow::updateWorkingStateFromDiskBaseline(const QString& projectFilePath)
 {
 	ProjectWorkingState* ws = workingState();
@@ -2866,6 +3136,7 @@ void MainWindow::onRevertToSavedProject()
 			meta);
 	}
 
+	resetExternalModificationTracking();
 	refreshProjectContextToolbar();
 	resetWindowTitle();
 	if (m_historyDialog && m_historyDialog->isVisible())

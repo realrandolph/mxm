@@ -960,7 +960,7 @@ private slots:
 		controller.shutdownAsyncOrWait(true);
 	}
 
-	void externalFileEditPreservesDirtyWorkingBranchBackup()
+	void externalFileEditKeepsDirtyWorkingStateAndFlagsDiskChange()
 	{
 		QTemporaryDir tmp;
 		QVERIFY(tmp.isValid());
@@ -993,37 +993,159 @@ private slots:
 		QCOMPARE(failedSpy.count(), 0);
 		const mxm::ProjectTransitionResult result =
 			readySpy.at(0).at(0).value<mxm::ProjectTransitionResult>();
-		QVERIFY(!result.warnings.isEmpty());
+		const QString warningText = result.warnings.join(QStringLiteral(" "));
+		QVERIFY2(warningText.contains(QStringLiteral("modified outside MXM")), qPrintable(warningText));
+
+		const QByteArray liveXml = mxm::Engine::getSong()->saveProjectToByteArray(true);
+		QVERIFY(liveXml.contains("UnsavedBeforeExternal"));
+		QVERIFY(!liveXml.contains("ExternalDiskEdit"));
 
 		mxm::ProjectWorkingState* ws = controller.workingState();
 		QVERIFY(ws != nullptr);
 		QVERIFY(ws->isOpen());
-		const QStringList branches = ws->listBranches();
-		QVERIFY(branches.contains(QStringLiteral("main")));
-		QString backupBranch;
-		for (const QString& branch : branches)
-		{
-			if (branch != QStringLiteral("main"))
-			{
-				backupBranch = branch;
-				break;
-			}
-		}
-		QVERIFY(!backupBranch.isEmpty());
-		QVERIFY(backupBranch.startsWith(QStringLiteral("external-edit-backup-")));
-		const QString warningText = result.warnings.join(QStringLiteral(" "));
-		QVERIFY2(warningText.contains(backupBranch), qPrintable(warningText));
+		QCOMPARE(ws->listBranches(), QStringList{ QStringLiteral("main") });
+		const auto activeSnap = ws->readBranchSnapshot();
+		QVERIFY(activeSnap.has_value());
+		QVERIFY(activeSnap->stateXml.contains("UnsavedBeforeExternal"));
+		QCOMPARE(activeSnap->dirtySinceSave, true);
+		QCOMPARE(ws->status().differsFromSaved, true);
 
-		const auto backupSnap = ws->readBranchSnapshot(backupBranch);
-		QVERIFY(backupSnap.has_value());
-		QVERIFY(backupSnap->stateXml.contains("UnsavedBeforeExternal"));
-		QCOMPARE(backupSnap->dirtySinceSave, true);
+		QString diskSha;
+		QString diskErr;
+		QCOMPARE(ws->checkCanonicalFileState(projectPath, &diskSha, &diskErr),
+			mxm::CanonicalFileState::Modified);
+		QVERIFY2(diskErr.isEmpty(), qPrintable(diskErr));
+		QCOMPARE(diskSha, canonicalSha256(externalXml));
 
+		controller.shutdownAsyncOrWait(true);
+	}
+
+	void switchToDiskSaveRemixPreservesUnsavedChangesAndLoadsDiskVersion()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+		const QString projectPath = tmp.filePath(QStringLiteral("switch-remix.mmp"));
+		const QByteArray baseXml = makeProjectXml(120, QStringLiteral("DiskBase"));
+		const QByteArray dirtyXml = makeProjectXml(142, QStringLiteral("UnsavedLocalEdit"));
+		const QByteArray externalXml = makeProjectXml(155, QStringLiteral("ExternalDiskEdit"));
+		writeRawFile(projectPath, baseXml);
+		const QString storePath = mxm::ProjectWorkingState::storePathForProject(projectPath);
+		ScopedStoreCleanup cleanup{storePath};
+
+		mxm::ProjectSessionController controller;
+		QSignalSpy readySpy(&controller, &mxm::ProjectSessionController::projectReady);
+		QSignalSpy failedSpy(&controller, &mxm::ProjectSessionController::projectFailed);
+		controller.requestOpenFile(projectPath, true, false);
+		QTRY_VERIFY_WITH_TIMEOUT(readySpy.count() == 1 || failedSpy.count() == 1, 20000);
+		QCOMPARE(failedSpy.count(), 0);
+		mxm::ProjectWorkingState* ws = controller.workingState();
+		QVERIFY(ws != nullptr);
+		QVERIFY(ws->isOpen());
+		QVERIFY(ws->waitForSequence(ws->enqueueStateUpdate(dirtyXml)));
+		QVERIFY(ws->flush());
+		QCOMPARE(ws->status().differsFromSaved, true);
+		writeRawFile(projectPath, externalXml);
+
+		controller.requestSwitchToDiskVersion(projectPath, true);
+		QTRY_VERIFY_WITH_TIMEOUT(readySpy.count() == 2 || failedSpy.count() == 1, 20000);
+		QCOMPARE(failedSpy.count(), 0);
+		QCOMPARE(readySpy.count(), 2);
+		const mxm::ProjectTransitionResult result =
+			readySpy.at(1).at(0).value<mxm::ProjectTransitionResult>();
+		QVERIFY2(result.userMessage.contains(QStringLiteral("Saved unsaved changes as remix")),
+			qPrintable(result.userMessage));
+
+		const QByteArray liveXml = mxm::Engine::getSong()->saveProjectToByteArray(true);
+		QVERIFY(liveXml.contains("ExternalDiskEdit"));
+		QVERIFY(!liveXml.contains("UnsavedLocalEdit"));
+		QCOMPARE(ws->activeBranch(), QStringLiteral("main"));
 		const auto activeSnap = ws->readBranchSnapshot();
 		QVERIFY(activeSnap.has_value());
 		QVERIFY(activeSnap->stateXml.contains("ExternalDiskEdit"));
-		QVERIFY(!activeSnap->stateXml.contains("UnsavedBeforeExternal"));
+		QCOMPARE(activeSnap->dirtySinceSave, false);
 		QCOMPARE(ws->status().differsFromSaved, false);
+		const mxm::LightweightWorkingMetadata light =
+			mxm::ProjectWorkingState::readLightweightMetadata(storePath);
+		QCOMPARE(light.savedBaselineSha256, canonicalSha256(externalXml));
+		QString diskErr;
+		QCOMPARE(ws->checkCanonicalFileState(projectPath, nullptr, &diskErr),
+			mxm::CanonicalFileState::Unchanged);
+		QVERIFY2(diskErr.isEmpty(), qPrintable(diskErr));
+
+		mxm::ProjectHistoryService* history = controller.historyService();
+		QVERIFY(history != nullptr);
+		QVERIFY(history->isInitialized());
+		const auto variations = history->listVariations(ws);
+		QCOMPARE(variations.size(), std::size_t{2});
+		QString remixName;
+		for (const auto& variation : variations)
+		{
+			if (variation.name.compare(QStringLiteral("Main"), Qt::CaseInsensitive) != 0)
+			{
+				remixName = variation.name;
+				const auto remixSnap = ws->readBranchSnapshot(variation.internalBranchName);
+				QVERIFY(remixSnap.has_value());
+				QVERIFY(remixSnap->stateXml.contains("UnsavedLocalEdit"));
+				QCOMPARE(remixSnap->dirtySinceSave, false);
+			}
+		}
+		QVERIFY2(remixName.startsWith(QStringLiteral("Unsaved Remix ")), qPrintable(remixName));
+		const auto versions = history->listVersions(remixName);
+		QVERIFY(!versions.empty());
+		const auto savedRemixXml = history->inspectVersionXml(versions.front().internalId);
+		QVERIFY(savedRemixXml.has_value());
+		QVERIFY(savedRemixXml->contains("UnsavedLocalEdit"));
+
+		controller.shutdownAsyncOrWait(true);
+	}
+
+	void switchToDiskDiscardLoadsDiskVersionAndClearsDirtyState()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+		const QString projectPath = tmp.filePath(QStringLiteral("switch-discard.mmp"));
+		const QByteArray baseXml = makeProjectXml(120, QStringLiteral("DiskBase"));
+		const QByteArray dirtyXml = makeProjectXml(142, QStringLiteral("UnsavedLocalEdit"));
+		const QByteArray externalXml = makeProjectXml(155, QStringLiteral("ExternalDiskEdit"));
+		writeRawFile(projectPath, baseXml);
+		const QString storePath = mxm::ProjectWorkingState::storePathForProject(projectPath);
+		ScopedStoreCleanup cleanup{storePath};
+
+		mxm::ProjectSessionController controller;
+		QSignalSpy readySpy(&controller, &mxm::ProjectSessionController::projectReady);
+		QSignalSpy failedSpy(&controller, &mxm::ProjectSessionController::projectFailed);
+		controller.requestOpenFile(projectPath, true, false);
+		QTRY_VERIFY_WITH_TIMEOUT(readySpy.count() == 1 || failedSpy.count() == 1, 20000);
+		QCOMPARE(failedSpy.count(), 0);
+		mxm::ProjectWorkingState* ws = controller.workingState();
+		QVERIFY(ws != nullptr);
+		QVERIFY(ws->isOpen());
+		QVERIFY(ws->waitForSequence(ws->enqueueStateUpdate(dirtyXml)));
+		QVERIFY(ws->flush());
+		writeRawFile(projectPath, externalXml);
+
+		controller.requestSwitchToDiskVersion(projectPath, false);
+		QTRY_VERIFY_WITH_TIMEOUT(readySpy.count() == 2 || failedSpy.count() == 1, 20000);
+		QCOMPARE(failedSpy.count(), 0);
+		QCOMPARE(readySpy.count(), 2);
+
+		const QByteArray liveXml = mxm::Engine::getSong()->saveProjectToByteArray(true);
+		QVERIFY(liveXml.contains("ExternalDiskEdit"));
+		QVERIFY(!liveXml.contains("UnsavedLocalEdit"));
+		const auto activeSnap = ws->readBranchSnapshot();
+		QVERIFY(activeSnap.has_value());
+		QVERIFY(activeSnap->stateXml.contains("ExternalDiskEdit"));
+		QVERIFY(!activeSnap->stateXml.contains("UnsavedLocalEdit"));
+		QCOMPARE(activeSnap->dirtySinceSave, false);
+		QCOMPARE(ws->status().differsFromSaved, false);
+		const mxm::LightweightWorkingMetadata light =
+			mxm::ProjectWorkingState::readLightweightMetadata(storePath);
+		QCOMPARE(light.savedBaselineSha256, canonicalSha256(externalXml));
+		QCOMPARE(ws->checkCanonicalFileState(projectPath),
+			mxm::CanonicalFileState::Unchanged);
+		mxm::ProjectHistoryService* history = controller.historyService();
+		QVERIFY(history != nullptr);
+		QCOMPARE(history->listVariations(ws).size(), std::size_t{1});
 
 		controller.shutdownAsyncOrWait(true);
 	}

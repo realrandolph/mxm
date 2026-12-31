@@ -2170,6 +2170,54 @@ SavePublicationResult ProjectWorkingState::publishToCanonicalFile(const QString&
 	return result;
 }
 
+CanonicalFileState ProjectWorkingState::checkCanonicalFileState(const QString& targetFilePath,
+	QString* diskSha256Out,
+	QString* errorOut) const
+{
+	if (diskSha256Out)
+	{
+		diskSha256Out->clear();
+	}
+	if (errorOut)
+	{
+		errorOut->clear();
+	}
+
+	QString expectedSha;
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		expectedSha = m_savedBaselineSha256;
+	}
+	if (expectedSha.isEmpty() || targetFilePath.isEmpty())
+	{
+		return CanonicalFileState::Unknown;
+	}
+	if (!QFileInfo::exists(targetFilePath))
+	{
+		return CanonicalFileState::Missing;
+	}
+
+	QString readErr;
+	const QByteArray diskXml = readProjectFileAsXml(targetFilePath, &readErr);
+	if (diskXml.isEmpty())
+	{
+		if (errorOut)
+		{
+			*errorOut = readErr.isEmpty()
+				? tr("Project file %1 is empty.").arg(targetFilePath)
+				: readErr;
+		}
+		return CanonicalFileState::Modified;
+	}
+
+	const QString diskSha = computeCanonicalSha256(diskXml);
+	if (diskSha256Out)
+	{
+		*diskSha256Out = diskSha;
+	}
+	return diskSha == expectedSha ? CanonicalFileState::Unchanged : CanonicalFileState::Modified;
+}
+
 bool ProjectWorkingState::switchBranchState(const QString& targetBranch,
 	const QByteArray& fallbackXmlIfMissing,
 	QByteArray* restoredXmlOut,
@@ -2499,152 +2547,6 @@ bool ProjectWorkingState::resetBranchWorkingState(const QString& branchName,
 		return false;
 	}
 	return true;
-}
-
-QString ProjectWorkingState::backupBranchState(const QString& branchName,
-	const QString& backupPrefix,
-	QString* errorOut)
-{
-	if (!flush())
-	{
-		if (errorOut) { *errorOut = tr("Could not flush working state before creating a backup branch."); }
-		return {};
-	}
-
-	QString dbPath;
-	QString sourceBranch;
-	{
-		std::lock_guard<std::mutex> lock(m_mutex);
-		if (!m_open)
-		{
-			if (errorOut) { *errorOut = tr("Working-state store is not open."); }
-			return {};
-		}
-		dbPath = m_storeFilePath;
-		sourceBranch = branchName.isEmpty() ? m_activeBranch : branchName;
-	}
-
-	const QString prefix = backupPrefix.trimmed().isEmpty()
-		? QStringLiteral("backup")
-		: backupPrefix.trimmed();
-	const QString baseName = QStringLiteral("%1-%2").arg(
-		prefix,
-		QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyyMMdd-HHmmss")));
-
-	QString backupName;
-	QString err;
-	const QString conn = uniqueConnectionName("mxm_ws_backup");
-	{
-		QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), conn);
-		db.setDatabaseName(dbPath);
-		if (!db.open())
-		{
-			err = db.lastError().text();
-		}
-		else
-		{
-			configurePragmas(db, nullptr);
-			bool inTransaction = false;
-			if (!db.transaction())
-			{
-				err = db.lastError().text();
-			}
-			else
-			{
-				inTransaction = true;
-				QSqlQuery sourceCheck(db);
-				sourceCheck.prepare(QStringLiteral(
-					"SELECT 1 FROM branch_state WHERE branch_name = :b;"));
-				sourceCheck.bindValue(QStringLiteral(":b"), sourceBranch);
-				if (!sourceCheck.exec() || !sourceCheck.next())
-				{
-					err = sourceCheck.lastError().isValid()
-						? sourceCheck.lastError().text()
-						: tr("Working-state branch '%1' was not found.").arg(sourceBranch);
-				}
-				else
-				{
-					QString candidate = baseName;
-					int suffix = 2;
-					while (true)
-					{
-						QSqlQuery existsQuery(db);
-						existsQuery.prepare(QStringLiteral(
-							"SELECT 1 FROM branch_state WHERE branch_name = :b;"));
-						existsQuery.bindValue(QStringLiteral(":b"), candidate);
-						if (!existsQuery.exec())
-						{
-							err = existsQuery.lastError().text();
-							break;
-						}
-						if (!existsQuery.next())
-						{
-							break;
-						}
-						candidate = QStringLiteral("%1-%2").arg(baseName).arg(suffix++);
-					}
-
-					if (err.isEmpty())
-					{
-						QSqlQuery copyState(db);
-						copyState.prepare(QStringLiteral(
-							"INSERT INTO branch_state "
-							"(branch_name, committed_seq, format_version, state_xml, canonical_sha256, "
-							"asset_manifest_json, opaque_plugin_summary, dirty_since_save, updated_at_ms) "
-							"SELECT :dst, committed_seq, format_version, state_xml, canonical_sha256, "
-							"asset_manifest_json, opaque_plugin_summary, dirty_since_save, updated_at_ms "
-							"FROM branch_state WHERE branch_name = :src;"));
-						copyState.bindValue(QStringLiteral(":dst"), candidate);
-						copyState.bindValue(QStringLiteral(":src"), sourceBranch);
-						if (!copyState.exec())
-						{
-							err = copyState.lastError().text();
-						}
-						else
-						{
-							QSqlQuery copyEntities(db);
-							copyEntities.prepare(QStringLiteral(
-								"INSERT INTO working_objects "
-								"(branch_name, entity_key, kind, sort_order, payload_blob, sha256, updated_at_ms) "
-								"SELECT :dst, entity_key, kind, sort_order, payload_blob, sha256, updated_at_ms "
-								"FROM working_objects WHERE branch_name = :src;"));
-							copyEntities.bindValue(QStringLiteral(":dst"), candidate);
-							copyEntities.bindValue(QStringLiteral(":src"), sourceBranch);
-							if (!copyEntities.exec())
-							{
-								err = copyEntities.lastError().text();
-							}
-							else
-							{
-								backupName = candidate;
-							}
-						}
-					}
-				}
-			}
-
-			if (!backupName.isEmpty())
-			{
-				if (!db.commit())
-				{
-					err = db.lastError().text();
-					backupName.clear();
-				}
-			}
-			else if (inTransaction)
-			{
-				db.rollback();
-			}
-			db.close();
-		}
-	}
-	QSqlDatabase::removeDatabase(conn);
-
-	if (backupName.isEmpty() && errorOut)
-	{
-		*errorOut = err.isEmpty() ? tr("Could not back up working-state branch.") : err;
-	}
-	return backupName;
 }
 
 bool ProjectWorkingState::reassociateProjectPath(const QString& newCanonicalPath,

@@ -38,6 +38,7 @@
 #include <QPushButton>
 #include <QScrollBar>
 #include <QSet>
+#include <QSignalSpy>
 #include <QSplitter>
 #include <QTest>
 #include <QFileSystemModel>
@@ -46,6 +47,7 @@
 #include <QToolButton>
 #include <QTreeView>
 #include <QTreeWidget>
+#include <QVBoxLayout>
 #include <QWidget>
 
 #include "AudioChannelLayout.h"
@@ -54,6 +56,7 @@
 #include "ComboBoxModel.h"
 #include "ControlLayout.h"
 #include "Engine.h"
+#include "ExternalModificationBar.h"
 #include "Knob.h"
 #include "LcdSpinBox.h"
 #include "LcdWidget.h"
@@ -188,6 +191,57 @@ private slots:
 			QCOMPARE(buttons[i]->geometry(), initialRects[i]);
 			QVERIFY(!panels[i]->isVisible());
 		}
+	}
+
+	void externalModificationBarShowsWarningAndActions()
+	{
+		QWidget host;
+		auto* layout = new QVBoxLayout(&host);
+		auto* bar = new ExternalModificationBar(&host);
+		layout->addWidget(bar);
+		host.resize(900, 120);
+		host.show();
+		QVERIFY(QTest::qWaitForWindowExposed(&host));
+		QCoreApplication::processEvents();
+
+		QVERIFY(!bar->isVisible());
+		QVERIFY(!bar->isWarningShown());
+		bar->showWarning(QStringLiteral("The project file \"demo.mmp\" was modified on disk outside MXM."));
+		QCoreApplication::processEvents();
+		QVERIFY(bar->isVisible());
+		QVERIFY(bar->isWarningShown());
+		QVERIFY(bar->message().contains(QStringLiteral("demo.mmp")));
+
+		auto* cue = bar->findChild<QLabel*>(QStringLiteral("externalModificationCue"));
+		auto* switchButton = bar->findChild<QPushButton*>(QStringLiteral("externalModificationSwitchButton"));
+		auto* dismissButton = bar->findChild<QPushButton*>(QStringLiteral("externalModificationDismissButton"));
+		QVERIFY(cue != nullptr);
+		QVERIFY(switchButton != nullptr);
+		QVERIFY(dismissButton != nullptr);
+		QVERIFY(cue->text().contains(QStringLiteral("WARN")));
+		QVERIFY(!switchButton->accessibleName().isEmpty());
+		QVERIFY(!switchButton->toolTip().isEmpty());
+		QVERIFY(!dismissButton->accessibleName().isEmpty());
+		QVERIFY(switchButton->isVisible());
+
+		QSignalSpy switchSpy(bar, &ExternalModificationBar::switchToDiskRequested);
+		QSignalSpy dismissSpy(bar, &ExternalModificationBar::dismissRequested);
+		switchButton->click();
+		dismissButton->click();
+		QCOMPARE(switchSpy.count(), 1);
+		QCOMPARE(dismissSpy.count(), 1);
+
+		bar->setBusy(true);
+		QVERIFY(!switchButton->isEnabled());
+		QVERIFY(!dismissButton->isEnabled());
+		bar->setBusy(false);
+		QVERIFY(switchButton->isEnabled());
+
+		bar->showWarning(QStringLiteral("Project file is missing."), false);
+		QVERIFY(!switchButton->isVisible());
+		bar->hideWarning();
+		QVERIFY(!bar->isVisible());
+		QVERIFY(!bar->isWarningShown());
 	}
 
 	void proceduralNeonWidgetsRenderCleanly()
