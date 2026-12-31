@@ -56,6 +56,9 @@ struct ProjectVersionEntry
 	qint64 createdAtMs = 0;
 	bool isAutomaticCheckpoint = false;
 	bool isCurrent = false;
+	bool isBranchOrigin = false;
+	QString originRemixName;
+	int originVersionNumber = 0;
 	int assetCount = 0;
 	int missingAssetCount = 0;
 };
@@ -105,7 +108,11 @@ struct HistoryOperationResult
 	bool success = false;
 	QString versionId;
 	QString variationName;
+	QString internalBranchName;
 	QByteArray restoredProjectXml;
+	QByteArray assetManifestJson;
+	bool restoredDirtySinceSave = false;
+	bool alreadyOnTarget = false;
 	QStringList missingAssets;
 	QString userMessage;
 	QString userErrorMessage;
@@ -163,10 +170,15 @@ public:
 		QString* userErrorOut = nullptr);
 
 	std::vector<ProjectVersionEntry> listVersions(const QString& variationName = {}) const;
+	std::vector<ProjectVersionEntry> listVersionsForRemixView(const QString& variationName = {}) const;
 
 	std::optional<QByteArray> inspectVersionXml(const QString& versionId,
 		QString* userErrorOut = nullptr) const;
 	std::optional<AssetManifest> inspectVersionAssetManifest(const QString& versionId) const;
+
+	//! Read-only preview used by asynchronous session transitions before Song apply.
+	HistoryOperationResult previewVersionRestore(const QString& versionId,
+		const QString& projectDir = {}) const;
 
 	HistoryOperationResult restoreVersion(const QString& versionId,
 		ProjectWorkingState& workingState,
@@ -175,14 +187,33 @@ public:
 
 	std::vector<ProjectVariation> listVariations(const ProjectWorkingState* workingState = nullptr) const;
 
+	//! Read-only preview of creating a remix from the current working state.
+	HistoryOperationResult previewCreateVariation(const QString& variationName,
+		const ProjectWorkingState& workingState) const;
+
 	HistoryOperationResult createVariation(const QString& variationName,
 		ProjectWorkingState& workingState,
 		const QString& projectDir = {});
+
+	//! Creates a new remix containing an externally modified disk version
+	//! without changing the active remix or project HEAD.
+	HistoryOperationResult createExternalRemix(const QString& variationName,
+		const QByteArray& externalProjectXml,
+		ProjectWorkingState& workingState,
+		const QString& projectDir = {});
+
+	//! Read-only preview of creating a remix from a historical version.
+	HistoryOperationResult previewCreateRemixFromVersion(const QString& versionId,
+		const QString& remixName) const;
 
 	HistoryOperationResult createRemixFromVersion(const QString& versionId,
 		const QString& remixName,
 		ProjectWorkingState& workingState,
 		const QString& projectDir = {});
+
+	//! Read-only preview of switching remixes without touching working state or HEAD.
+	HistoryOperationResult previewVariationSwitch(const QString& variationName,
+		const ProjectWorkingState& workingState) const;
 
 	HistoryOperationResult switchVariation(const QString& variationName,
 		ProjectWorkingState& workingState,
@@ -215,6 +246,8 @@ private:
 	QStringList listInternalBranches() const;
 	QString variationDisplayNameForBranch(const QString& branchName) const;
 	void saveVariationDisplayName(const QString& branchName, const QString& displayName) const;
+	void saveVariationOriginCommit(const QString& branchName, const QString& originCommitId) const;
+	QString readVariationOriginCommit(const QString& branchName) const;
 	QString resolveBranchForVariationName(const QString& variationName) const;
 	QString readCurrentBranch() const;
 	QString readHeadId() const;

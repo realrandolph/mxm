@@ -507,6 +507,14 @@ void Lv2Proc::copyModelsToCore()
 	{
 		Lv2Proc* m_proc;
 		uint32_t m_portIndex;
+		void visit(Lv2Ports::Control& ctrl) override
+		{
+			if (m_portIndex < m_proc->m_outputControlCount)
+			{
+				m_proc->m_outputControlValues[m_portIndex].store(
+					ctrl.m_val, std::memory_order_release);
+			}
+		}
 		void visit(Lv2Ports::AtomSeq& atomPort) override
 		{
 			if (m_proc->m_uiEventsActive.load(std::memory_order_acquire))
@@ -622,7 +630,19 @@ bool Lv2Proc::uiControlValue(uint32_t portIndex, float& value) const
 {
 	if (portIndex >= m_ports.size()) { return false; }
 	const auto control = Lv2Ports::dcast<Lv2Ports::Control>(m_ports[portIndex].get());
-	if (!control || control->m_flow != Lv2Ports::Flow::Input || !control->m_connectedModel)
+	if (!control)
+	{
+		return false;
+	}
+	if (control->m_flow == Lv2Ports::Flow::Output)
+	{
+		if (portIndex >= m_outputControlCount) { return false; }
+		const float outVal = m_outputControlValues[portIndex].load(std::memory_order_acquire);
+		if (!std::isfinite(outVal)) { return false; }
+		value = outVal;
+		return true;
+	}
+	if (control->m_flow != Lv2Ports::Flow::Input || !control->m_connectedModel)
 	{
 		return false;
 	}
@@ -955,11 +975,13 @@ void Lv2Proc::createPort(std::size_t portNum)
 				}
 
 			} // if m_flow == Input
-			else if (meta.m_flow == Lv2Ports::Flow::Output
-				&& lilv_port_has_property(m_plugin, lilvPort, uri(LV2_CORE__reportsLatency).get()))
+			else if (meta.m_flow == Lv2Ports::Flow::Output)
 			{
 				ctrl->m_val = 0.0f;
-				m_latencyPort = ctrl;
+				if (lilv_port_has_property(m_plugin, lilvPort, uri(LV2_CORE__reportsLatency).get()))
+				{
+					m_latencyPort = ctrl;
+				}
 			}
 			port = ctrl;
 			break;
@@ -1067,6 +1089,13 @@ void Lv2Proc::createPorts()
 	m_latencySamples.store(0, std::memory_order_relaxed);
 	std::size_t maxPorts = lilv_plugin_get_num_ports(m_plugin);
 	m_ports.resize(maxPorts);
+	m_outputControlCount = maxPorts;
+	m_outputControlValues = std::make_unique<std::atomic<float>[]>(maxPorts);
+	for (std::size_t i = 0; i < maxPorts; ++i)
+	{
+		m_outputControlValues[i].store(
+			std::numeric_limits<float>::quiet_NaN(), std::memory_order_relaxed);
+	}
 
 	for (std::size_t portNum = 0; portNum < maxPorts; ++portNum)
 	{

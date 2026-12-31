@@ -26,6 +26,7 @@
 #define MXM_GUI_MAIN_WINDOW_H
 
 #include <array>
+#include <atomic>
 #include <memory>
 
 #include <QBasicTimer>
@@ -50,10 +51,15 @@ namespace mxm
 {
 
 class ProjectHistoryService;
+class Song;
 
 namespace gui
 {
 
+// Returns 0 when no pulse is active, 1 on a beat pulse, 2 on a downbeat pulse.
+MXM_EXPORT int metronomePulseState(Song* song);
+
+class ExternalModificationBar;
 class PluginView;
 class PluginBrowser;
 class ProjectContextToolbarWidget;
@@ -61,6 +67,7 @@ class ProjectHistoryDialog;
 class SideBar;
 class SubWindow;
 class ToolButton;
+class WorkspaceLayoutController;
 
 
 class MainWindow : public QMainWindow
@@ -75,6 +82,11 @@ public:
 	QWidget* toolBar()
 	{
 		return m_toolBar;
+	}
+
+	ToolButton* metronomeButton() const
+	{
+		return m_metronomeToggle;
 	}
 
 	//! Creates the shared recording-status overlay shown inside an editor.
@@ -163,8 +175,7 @@ public:
 	static void saveWidgetState( QWidget * _w, QDomElement & _de );
 	static void restoreWidgetState( QWidget * _w, const QDomElement & _de );
 	void setAllSubWindowsDetached(bool detached);
-	void applyDefaultWorkspaceLayout(bool revealDefaults = false);
-	void resetDefaultWorkspaceLayout();
+	WorkspaceLayoutController* layoutController() const { return m_layoutController; }
 	ProjectSessionController* sessionController() const { return m_sessionController; }
 	ProjectWorkingState* workingState() const
 	{
@@ -223,7 +234,6 @@ private:
 	void finalize();
 
 	void toggleWindow( QWidget *window, bool forceShow = false );
-	void scheduleWorkspaceLayout();
 
 	void exportProject(bool multiExport = false);
 	void handleSaveResult(QString const & filename, bool songSavedSuccessfully);
@@ -233,7 +243,7 @@ private:
 	QByteArray snapshotCurrentSongXml(QString* errorOut = nullptr, bool allowCachedPluginState = false) const;
 	void applySessionMetadata(const ProjectSessionMetadata& metadata);
 	void refreshMetadataFromHistoryService();
-	void refreshProjectContextToolbar(bool snapshotLiveSong = false);
+	void refreshProjectContextToolbar();
 	void refreshHistoryMetadataCache();
 	void updateWindowToolButtons();
 	void ensureLoadProgressDialog();
@@ -245,6 +255,12 @@ private:
 	}
 	void onRemixSwitchRequested(const QString& remixName);
 	void onNewRemixRequested();
+	void checkProjectFileForExternalModification(bool forceDiskRead = false);
+	void resetExternalModificationTracking();
+	void applyExternalModificationBarState();
+	bool resolveExternalModificationForSave();
+	void onSwitchToDiskRequested();
+	void performSwitchToDisk(bool saveUnsavedAsRemix);
 
 	class MovableQMdiArea : public QMdiArea
 	{
@@ -266,8 +282,8 @@ private:
 
 	QWidget * m_toolBar;
 	QGridLayout * m_toolBarLayout;
-	bool m_autoTileWorkspace = true;
-	bool m_applyingDefaultLayout = false;
+	int m_nextToolBarCol = 2;
+	WorkspaceLayoutController* m_layoutController = nullptr;
 
 	struct keyModifiers
 	{
@@ -290,8 +306,16 @@ private:
 
 	QBasicTimer m_updateTimer;
 	QTimer m_autoSaveTimer;
-	QTimer m_contextRefreshTimer;
 	QTimer m_loadProgressDelayTimer;
+	QTimer m_externalFileCheckTimer;
+	ExternalModificationBar* m_externalModificationBar = nullptr;
+	QString m_externalObservedPath;
+	qint64 m_externalObservedMtimeMs = -1;
+	qint64 m_externalObservedSize = -1;
+	bool m_externalModificationActive = false;
+	bool m_externalWarningDismissed = false;
+	bool m_externalDiskMissing = false;
+	QString m_externalModificationFingerprint;
 
 	friend class GuiApplication;
 
@@ -308,11 +332,11 @@ private:
 	QPushButton* m_loadCancelButton = nullptr;
 	bool m_loadWaitCursorActive = false;
 	quint64 m_activeLoadGeneration = 0;
+	std::shared_ptr<std::atomic<bool>> m_activeImportCancelFlag;
 	bool m_cachedHasHistory = false;
 	QString m_cachedActiveRemix;
 	QStringList m_cachedRemixNames;
 	int m_cachedVersionNumber = 0;
-	NetChangeSummary m_cachedNetChanges;
 
 	SessionState m_session;
 	
@@ -327,6 +351,7 @@ private slots:
 	void onExportProject();
 	void onExportProjectTracks();
 	void onImportProject();
+	void importForeignProject(const QString& adapterId);
 	void onProjectHistory();
 	void onProjectPortability();
 	void onRevertToSavedProject();

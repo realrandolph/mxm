@@ -29,6 +29,7 @@
 #include <QDir>
 #include <QDirIterator>
 #include <QFileInfo>
+#include <QUrl>
 
 #include "Engine.h"
 #include "Ladspa2MXM.h"
@@ -50,6 +51,51 @@ QString categoryForType(Plugin::Type type)
 	return type == Plugin::Type::Instrument ? PluginCatalog::tr("Instrument") : PluginCatalog::tr("Effect");
 }
 
+QString lexicalDedupeKey(const QString& path)
+{
+	QString cleaned = QDir::cleanPath(path.trimmed());
+#ifdef MXM_BUILD_WIN32
+	cleaned = cleaned.toLower();
+#endif
+	return cleaned;
+}
+
+bool isPathUnderRootLexical(const QString& candidatePath, const QString& rootPath)
+{
+	if (candidatePath.isEmpty() || rootPath.isEmpty()) { return false; }
+	QString candidate = candidatePath;
+	if (candidate.startsWith(QLatin1String("file://"), Qt::CaseInsensitive))
+	{
+		candidate = QUrl(candidate).toLocalFile();
+	}
+	const QString normCandidate = lexicalDedupeKey(candidate);
+	const QString normRoot = lexicalDedupeKey(rootPath);
+	if (normCandidate.isEmpty() || normRoot.isEmpty()) { return false; }
+	if (normCandidate == normRoot) { return true; }
+	const QString prefix = normRoot.endsWith(QLatin1Char('/'))
+		? normRoot : normRoot + QLatin1Char('/');
+	return normCandidate.startsWith(prefix);
+}
+
+void deduplicateAndSortEntries(std::vector<PluginCatalogEntry>& entries)
+{
+	std::vector<PluginCatalogEntry> deduplicated;
+	deduplicated.reserve(entries.size());
+	std::unordered_set<std::string> seenIds;
+	for (auto& entry : entries)
+	{
+		const std::string key = entry.id.toLower().toStdString();
+		if (key.empty() || !seenIds.insert(key).second) { continue; }
+		deduplicated.push_back(std::move(entry));
+	}
+	std::sort(deduplicated.begin(), deduplicated.end(),
+		[](const PluginCatalogEntry& a, const PluginCatalogEntry& b) {
+			const int cmp = QString::compare(a.name, b.name, Qt::CaseInsensitive);
+			return cmp != 0 ? cmp < 0 : a.id < b.id;
+		});
+	entries = std::move(deduplicated);
+}
+
 } // namespace
 
 PluginCatalog& PluginCatalog::instance()
@@ -61,12 +107,10 @@ PluginCatalog& PluginCatalog::instance()
 PluginCatalog::PluginCatalog(QObject* parent)
 	: QObject(parent)
 {
-	connect(&WorkstationPaths::instance(), &WorkstationPaths::pathsChanged, this,
-		[this](LibraryCategory category) {
-			if (const auto fmt = formatForLibraryCategory(category)) { rescan(*fmt); }
+	connect(&WorkstationPaths::instance(), &WorkstationPaths::pathsDelta, this,
+		[this](LibraryCategory category, const QStringList& added, const QStringList& removed) {
+			applyPathsDelta(category, added, removed);
 		});
-	connect(&WorkstationPaths::instance(), &WorkstationPaths::pluginPathsChanged, this,
-		[this]() { rescan(); });
 }
 
 QString PluginCatalog::formatLabel(PluginFormat format)
@@ -136,6 +180,93 @@ void PluginCatalog::rescan(std::optional<PluginFormat> format)
 	scanInternal(true, format);
 }
 
+void PluginCatalog::applyPathsDelta(
+	LibraryCategory category, const QStringList& added, const QStringList& removed)
+{
+	const auto fmt = formatForLibraryCategory(category);
+	if (!fmt) { return; }
+	if (added.isEmpty() && removed.isEmpty()) { return; }
+
+	bool hasClapProvider = false;
+	{
+		std::lock_guard lock(m_mutex);
+		if (m_shutdownCompleted) { return; }
+		hasClapProvider = m_providers.find(PluginFormat::Clap) != m_providers.end();
+	}
+
+	if (*fmt == PluginFormat::Clap && !hasClapProvider)
+	{
+		std::vector<PluginCatalogEntry> addedEntries;
+		for (const QString& root : added)
+		{
+			collectClapRootEntries(root, addedEntries);
+		}
+		bool changed = false;
+		{
+			std::lock_guard lock(m_mutex);
+			if (m_shutdownCompleted) { return; }
+			if (!removed.isEmpty())
+			{
+				changed = pruneEntriesForRootsLocked(PluginFormat::Clap, removed);
+			}
+			if (!addedEntries.empty())
+			{
+				m_entries.insert(m_entries.end(),
+					std::make_move_iterator(addedEntries.begin()),
+					std::make_move_iterator(addedEntries.end()));
+				deduplicateAndSortEntries(m_entries);
+				changed = true;
+			}
+		}
+		if (changed) { emit catalogUpdated(); }
+		return;
+	}
+
+	if (added.isEmpty() && !removed.isEmpty())
+	{
+		bool changed = false;
+		{
+			std::lock_guard lock(m_mutex);
+			if (m_shutdownCompleted) { return; }
+			changed = pruneEntriesForRootsLocked(*fmt, removed);
+		}
+		if (changed) { emit catalogUpdated(); }
+		return;
+	}
+
+	rescan(*fmt);
+}
+
+bool PluginCatalog::pruneEntriesForRootsLocked(PluginFormat format, const QStringList& removedRoots)
+{
+	const QString fmtKey = formatLabel(format).toLower();
+	const QString missingPrefix = QStringLiteral("missing-root:%1:").arg(fmtKey);
+	const std::size_t beforeCount = m_entries.size();
+	m_entries.erase(
+		std::remove_if(m_entries.begin(), m_entries.end(),
+			[&](const PluginCatalogEntry& entry) {
+				if (entry.format != format) { return false; }
+				const bool isMissingRoot = entry.id.startsWith(missingPrefix);
+				const bool isClapEntry = (format == PluginFormat::Clap)
+					&& entry.id.startsWith(QLatin1String("clap:"));
+				if (!isMissingRoot && !isClapEntry && entry.location.isEmpty()) { return false; }
+				for (const QString& root : removedRoots)
+				{
+					if (isMissingRoot && entry.id == missingPrefix + lexicalDedupeKey(root))
+					{
+						return true;
+					}
+					if (isPathUnderRootLexical(entry.location, root))
+					{
+						return true;
+					}
+				}
+				return false;
+			}),
+		m_entries.end());
+	return m_entries.size() != beforeCount;
+}
+
 void PluginCatalog::scanInternal(bool forceRescan, std::optional<PluginFormat> targetFormat)
 {
 	{
@@ -170,23 +301,10 @@ void PluginCatalog::scanInternal(bool forceRescan, std::optional<PluginFormat> t
 	collectVst2AndClapPathDiagnostics(collected);
 
 	// Deduplicate by canonical identity, preserving first-seen deterministic precedence.
-	std::vector<PluginCatalogEntry> deduplicated;
-	deduplicated.reserve(collected.size());
-	std::unordered_set<std::string> seenIds;
-	for (auto& entry : collected)
-	{
-		const std::string key = entry.id.toLower().toStdString();
-		if (key.empty() || !seenIds.insert(key).second) { continue; }
-		deduplicated.push_back(std::move(entry));
-	}
-	std::sort(deduplicated.begin(), deduplicated.end(),
-		[](const PluginCatalogEntry& a, const PluginCatalogEntry& b) {
-			const int cmp = QString::compare(a.name, b.name, Qt::CaseInsensitive);
-			return cmp != 0 ? cmp < 0 : a.id < b.id;
-		});
+	deduplicateAndSortEntries(collected);
 	{
 		std::lock_guard lock(m_mutex);
-		m_entries = std::move(deduplicated);
+		m_entries = std::move(collected);
 	}
 	m_scanning.store(false, std::memory_order_release);
 	emit catalogUpdated();
@@ -321,6 +439,38 @@ void PluginCatalog::collectLv2Entries(bool forceRescan, std::vector<PluginCatalo
 #endif
 }
 
+void PluginCatalog::collectClapRootEntries(
+	const QString& root, std::vector<PluginCatalogEntry>& out) const
+{
+	const QFileInfo fi(root);
+	if (!fi.exists() || !fi.isDir() || !fi.isReadable())
+	{
+		out.push_back(PluginCatalogEntry{
+			.id = QStringLiteral("missing-root:clap:%1").arg(WorkstationPaths::canonicalDedupeKey(root)),
+			.name = tr("Missing %1 search folder").arg(formatLabel(PluginFormat::Clap)),
+			.format = PluginFormat::Clap,
+			.pluginType = Plugin::Type::Undefined,
+			.status = PluginStatus::Unavailable,
+			.location = root,
+			.diagnostic = tr("Configured directory does not exist or is unreadable.") });
+		return;
+	}
+	QDirIterator it(root, { QStringLiteral("*.clap") },
+		QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+	while (it.hasNext())
+	{
+		const QString clapPath = WorkstationPaths::normalizePath(it.next());
+		out.push_back(PluginCatalogEntry{
+			.id = QStringLiteral("clap:%1").arg(WorkstationPaths::canonicalDedupeKey(clapPath)),
+			.name = QFileInfo(clapPath).completeBaseName(),
+			.format = PluginFormat::Clap,
+			.pluginType = Plugin::Type::Undefined,
+			.status = PluginStatus::Unavailable,
+			.location = clapPath,
+			.diagnostic = tr("CLAP plugin detected; native CLAP hosting is pending (#6).") });
+	}
+}
+
 void PluginCatalog::collectVst2AndClapPathDiagnostics(std::vector<PluginCatalogEntry>& out) const
 {
 	auto& wp = WorkstationPaths::instance();
@@ -351,19 +501,7 @@ void PluginCatalog::collectVst2AndClapPathDiagnostics(std::vector<PluginCatalogE
 	if (hasClapProvider) { return; }
 	for (const QString& root : wp.resolvedPaths(LibraryCategory::Clap, true))
 	{
-		QDirIterator it(root, { QStringLiteral("*.clap") }, QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
-		while (it.hasNext())
-		{
-			const QString clapPath = WorkstationPaths::normalizePath(it.next());
-			out.push_back(PluginCatalogEntry{
-				.id = QStringLiteral("clap:%1").arg(WorkstationPaths::canonicalDedupeKey(clapPath)),
-				.name = QFileInfo(clapPath).completeBaseName(),
-				.format = PluginFormat::Clap,
-				.pluginType = Plugin::Type::Undefined,
-				.status = PluginStatus::Unavailable,
-				.location = clapPath,
-				.diagnostic = tr("CLAP plugin detected; native CLAP hosting is pending (#6).") });
-		}
+		collectClapRootEntries(root, out);
 	}
 }
 

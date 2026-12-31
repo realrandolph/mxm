@@ -228,6 +228,7 @@ MixerChannelView::MixerChannelView(QWidget* parent, MixerView* mixerView, int ch
 	m_renameLineEdit->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
 	m_renameLineEdit->setReadOnly(true);
 	m_renameLineEdit->setAccessibleName(tr("Mixer channel name"));
+	m_renameLineEdit->setToolTip(tr("Double-click to rename channel"));
 	m_renameLineEdit->setAttribute(Qt::WA_TransparentForMouseEvents, true);
 	m_renameLineEdit->installEventFilter(this);
 
@@ -475,7 +476,6 @@ void MixerChannelView::contextMenuEvent(QContextMenuEvent*)
 
 void MixerChannelView::paintEvent(QPaintEvent*)
 {
-	static constexpr auto innerBorderSize = 3;
 	static constexpr auto outerBorderSize = 1;
 
 	const auto channel = this->mixerChannel();
@@ -490,23 +490,19 @@ void MixerChannelView::paintEvent(QPaintEvent*)
 	}
 	else { painter.fillRect(rect(), isActive ? backgroundActive().color() : painter.background().color()); }
 
-	// inner border
-	painter.setPen(isActive ? strokeInnerActive() : strokeInnerInactive());
-	painter.drawRect(1, 1, width - innerBorderSize, height - innerBorderSize);
-
-	// outer border
+	// Single hairline outer border for cleaner matte channel surfaces
 	painter.setPen(isActive ? strokeOuterActive() : strokeOuterInactive());
 	painter.drawRect(0, 0, width - outerBorderSize, height - outerBorderSize);
 
 	// Glowing neon top bar + ambient downward light spill on active channel strip
 	if (isActive)
 	{
-		QLinearGradient spill(0, 2, 0, 22);
+		QLinearGradient spill(0, 1, 0, 20);
 		spill.setColorAt(0.0, theme::withAlpha(theme::neonCyan(), 58));
 		spill.setColorAt(0.45, theme::withAlpha(theme::neonCyan(), 18));
 		spill.setColorAt(1.0, Qt::transparent);
-		painter.fillRect(QRectF(2, 2, width - 4, 20), spill);
-		theme::drawNeonLine(painter, QLineF(2, 1.5, width - 3, 1.5), theme::neonCyan(), 2.2, 1.35);
+		painter.fillRect(QRectF(1, 1, width - 2, 19), spill);
+		theme::drawNeonLine(painter, QLineF(1, 1.5, width - 2, 1.5), theme::neonCyan(), 2.2, 1.35);
 	}
 }
 
@@ -560,6 +556,7 @@ void MixerChannelView::renameFinished()
 	m_renameLineEdit->deselect();
 	m_renameLineEdit->setReadOnly(true);
 	m_renameLineEdit->setAccessibleName(tr("Mixer channel name"));
+	m_renameLineEdit->setToolTip(tr("Double-click to rename channel"));
 	m_renameLineEdit->setAttribute(Qt::WA_TransparentForMouseEvents, true);
 
 	auto newName = m_renameLineEdit->text();
@@ -654,8 +651,9 @@ QString MixerChannelView::elideName(const QString& name)
 void MixerChannelView::updateToolTip()
 {
 	const auto channel = mixerChannel();
-	setToolTip(QStringLiteral("%1\n%2").arg(channel->m_name,
-		channel->channelLayout().displayName()));
+	setToolTip(QStringLiteral("%1\n%2\n%3").arg(channel->m_name,
+		channel->channelLayout().displayName(),
+		tr("Double-click to rename")));
 }
 
 void MixerChannelView::updateChannelLayoutUi()
@@ -674,7 +672,7 @@ void MixerChannelView::updateChannelLayoutUi()
 	else if (layout.isDiscrete()) { badgeText = QStringLiteral("%1ch").arg(layout.channels()); }
 	else { badgeText = layout.toString(); }
 
-	m_layoutBadge->setText(badgeText);
+	m_layoutBadge->setText(badgeText + QStringLiteral(" \u25BE"));
 	m_layoutBadge->setToolTip(tr("Channel layout: %1\nClick to change layout").arg(layout.displayName()));
 
 	const bool surround = layout.channels() > DEFAULT_CHANNELS;

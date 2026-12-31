@@ -53,6 +53,7 @@
 #include "Song.h"
 #include "SubWindow.h"
 #include "TrackContainer.h" // For TrackContainer::TrackList typedef
+#include "UiTheme.h"
 #include "embed.h"
 
 namespace mxm::gui
@@ -82,6 +83,30 @@ MixerView::MixerView(Mixer* mixer) :
 	// Set margins
 	ml->setContentsMargins(0, 4, 0, 0);
 
+	// Left section: routing context bar above master + scrollable channel strips
+	auto* channelsPane = new QWidget(this);
+	auto* channelsPaneLayout = new QVBoxLayout(channelsPane);
+	channelsPaneLayout->setContentsMargins(0, 0, 0, 0);
+	channelsPaneLayout->setSpacing(2);
+
+	auto* routingContextLabel = new QLabel(channelsPane);
+	routingContextLabel->setObjectName(QStringLiteral("mixerRoutingContextLabel"));
+	routingContextLabel->setFont(theme::microLegendFont(font(), 9, true));
+	routingContextLabel->setStyleSheet(
+		QStringLiteral("color: %1; background: transparent; padding: 1px 6px;")
+			.arg(theme::cssColor(theme::textSecondary())));
+	routingContextLabel->setAccessibleName(tr("Active send source channel"));
+	routingContextLabel->setToolTip(
+		tr("Send controls across the top row route audio from the selected channel to other channels."));
+	channelsPaneLayout->addWidget(routingContextLabel);
+
+	auto* stripsRow = new QHBoxLayout();
+	stripsRow->setContentsMargins(0, 0, 0, 0);
+	stripsRow->setSpacing(4);
+	channelsPaneLayout->addLayout(stripsRow, 1);
+
+	ml->addWidget(channelsPane, 1);
+
 	// Channel area
 	m_channelAreaWidget = new QWidget;
 	chLayout = new QHBoxLayout(m_channelAreaWidget);
@@ -105,7 +130,7 @@ MixerView::MixerView(Mixer* mixer) :
 
 	m_racksLayout->addWidget(m_mixerChannelViews[0]->m_effectRackView);
 
-	ml->addWidget(masterView, 0);
+	stripsRow->addWidget(masterView, 0);
 
 	auto mixerChannelSize = masterView->sizeHint();
 
@@ -143,10 +168,10 @@ MixerView::MixerView(Mixer* mixer) :
 	int const scrollBarExtent = style()->pixelMetric(QStyle::PM_ScrollBarExtent);
 	channelArea->setMinimumHeight(mixerChannelSize.height() + scrollBarExtent);
 
-	ml->addWidget(channelArea, 1);
+	stripsRow->addWidget(channelArea, 1);
 
 	// show the add new mixer channel button
-	auto newChannelBtn = new QPushButton(embed::getIconPixmap("new_channel"), QString(), this);
+	auto newChannelBtn = new QPushButton(embed::getIconPixmap("new_channel"), tr("ADD"), this);
 	newChannelBtn->setObjectName("newChannelBtn");
 	newChannelBtn->setToolTip(tr("Add mixer channel"));
 	newChannelBtn->setAccessibleName(tr("Add mixer channel"));
@@ -154,7 +179,7 @@ MixerView::MixerView(Mixer* mixer) :
 	newChannelBtn->setFixedWidth(mixerChannelSize.width());
 	newChannelBtn->setFocusPolicy(Qt::NoFocus);
 	connect(newChannelBtn, SIGNAL(clicked()), this, SLOT(addNewChannel()));
-	ml->addWidget(newChannelBtn, 0);
+	stripsRow->addWidget(newChannelBtn, 0);
 
 
 	// add the stacked layout for the effect racks of mixer channels
@@ -338,6 +363,14 @@ void MixerView::setCurrentMixerChannel(MixerChannelView* channel)
 	// select
 	m_currentMixerChannel = channel;
 	m_racksLayout->setCurrentWidget(m_mixerChannelViews[channel->channelIndex()]->m_effectRackView);
+
+	// update routing context badge for the send/receive row
+	if (auto* routingLabel = findChild<QLabel*>(QStringLiteral("mixerRoutingContextLabel")))
+	{
+		const auto idx = channel->channelIndex();
+		const auto name = getMixer()->mixerChannel(idx)->m_name;
+		routingLabel->setText(tr("\u25B8 SENDS FROM: %1 (%2)").arg(idx).arg(name));
+	}
 
 	// set up send knob
 	for (int i = 0; i < m_mixerChannelViews.size(); ++i)
@@ -546,7 +579,11 @@ void MixerView::keyPressEvent(QKeyEvent * e)
 	switch(e->key())
 	{
 		case Qt::Key_Delete:
-			deleteChannel(m_currentMixerChannel->channelIndex());
+			if (m_currentMixerChannel && m_currentMixerChannel->channelIndex() != 0
+				&& m_currentMixerChannel->confirmRemoval(m_currentMixerChannel->channelIndex()))
+			{
+				deleteChannel(m_currentMixerChannel->channelIndex());
+			}
 			break;
 		case Qt::Key_Left:
 			if (e->modifiers() & Qt::AltModifier)

@@ -32,6 +32,7 @@
 #include <QLineEdit>
 #include <QPushButton>
 #include <QSignalBlocker>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 #include "AutomatableButton.h"
@@ -66,6 +67,7 @@
 #include "PluginFactory.h"
 #include "PluginView.h"
 #include "RecordButton.h"
+#include "SideBar.h"
 #include "Song.h"
 #include "StringPairDrag.h"
 #include "SubWindow.h"
@@ -124,6 +126,16 @@ InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
 
 	// set up left/right arrows for changing instrument
 	m_leftRightNav = new LeftRightNav(this);
+	m_leftRightNav->setToolTip(tr("Switch to previous or next instrument track"));
+	m_leftRightNav->setAccessibleName(tr("Previous and next instrument track"));
+	const auto navButtons = m_leftRightNav->findChildren<QPushButton*>();
+	if (navButtons.size() >= 2)
+	{
+		navButtons[0]->setToolTip(tr("Previous instrument track"));
+		navButtons[0]->setAccessibleName(tr("Previous instrument track"));
+		navButtons[1]->setToolTip(tr("Next instrument track"));
+		navButtons[1]->setAccessibleName(tr("Next instrument track"));
+	}
 	connect( m_leftRightNav, SIGNAL(onNavLeft()), this,
 						SLOT(viewPrevInstrument()));
 	connect( m_leftRightNav, SIGNAL(onNavRight()), this,
@@ -240,21 +252,51 @@ InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
 	basicControlsLayout->addWidget(label, 1, 7);
 	basicControlsLayout->setAlignment( label, labelAlignment );
 
-	auto saveSettingsBtn = new QPushButton(embed::getIconPixmap("project_save"), QString());
+	auto loadPresetBtn = new QPushButton(embed::getIconPixmap("preset_file"), QString());
+	loadPresetBtn->setFixedSize(28, 28);
+	loadPresetBtn->setIconSize(QSize(16, 16));
+	loadPresetBtn->setStyleSheet(QStringLiteral("padding: 2px;"));
+	loadPresetBtn->setToolTip(tr("Browse instruments and saved sounds"));
+	loadPresetBtn->setAccessibleName(tr("Load instrument preset"));
+	connect(loadPresetBtn, &QPushButton::clicked, this, []() {
+		if (auto* mw = getGUI()->mainWindow())
+		{
+			if (auto* sideBar = mw->findChild<SideBar*>())
+			{
+				for (QToolButton* btn : sideBar->tabButtons())
+				{
+					if (btn->text().compare(tr("Instrument Plugins"), Qt::CaseInsensitive) == 0)
+					{
+						if (!btn->isChecked()) { btn->click(); }
+						break;
+					}
+				}
+			}
+		}
+	});
+
+	basicControlsLayout->addWidget(loadPresetBtn, 0, 8);
+	basicControlsLayout->setAlignment(loadPresetBtn, widgetAlignment);
+
+	label = makeControlLabel(tr("LOAD"));
+	basicControlsLayout->addWidget(label, 1, 8);
+	basicControlsLayout->setAlignment(label, labelAlignment);
+
+	auto saveSettingsBtn = new QPushButton(embed::getIconPixmap("preset_file"), QString());
 	saveSettingsBtn->setFixedSize(28, 28);
 	saveSettingsBtn->setIconSize(QSize(16, 16));
 	saveSettingsBtn->setStyleSheet(QStringLiteral("padding: 2px;"));
 
 	connect( saveSettingsBtn, SIGNAL(clicked()), this, SLOT(saveSettingsBtnClicked()));
 
-	saveSettingsBtn->setToolTip(tr("Save current instrument track settings in a preset file"));
+	saveSettingsBtn->setToolTip(tr("Save current instrument settings as a preset file (not Save Project)"));
 	saveSettingsBtn->setAccessibleName(tr("Save instrument preset"));
 
-	basicControlsLayout->addWidget(saveSettingsBtn, 0, 8);
+	basicControlsLayout->addWidget(saveSettingsBtn, 0, 9);
 	basicControlsLayout->setAlignment(saveSettingsBtn, widgetAlignment);
 
 	label = makeControlLabel(tr("SAVE"));
-	basicControlsLayout->addWidget(label, 1, 8);
+	basicControlsLayout->addWidget(label, 1, 9);
 	basicControlsLayout->setAlignment( label, labelAlignment );
 
 	generalSettingsLayout->addLayout( basicControlsLayout );
@@ -269,7 +311,7 @@ InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
 	m_surroundPannerContainer->hide();
 
 
-	m_tabWidget = new TabWidget( "", this, true, true );
+	m_tabWidget = new TabWidget( "", this, false, true );
 	// "-1" :
 	// in "TabWidget::addTab", under "Position tab's window", the widget is
 	// moved up by 1 pixel
@@ -300,11 +342,11 @@ InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
 	m_tuningView = new InstrumentTuningView(m_track, m_tabWidget);
 
 
-	m_tabWidget->addTab(m_ssView, tr("Envelope, filter & LFO"), "env_lfo_tab", 1);
-	m_tabWidget->addTab(m_instrumentFunctionsView, tr("Chord stacking & arpeggio"), "func_tab", 2);
-	m_tabWidget->addTab(m_effectView, tr("Effects"), "fx_tab", 3);
+	m_tabWidget->addTab(m_ssView, tr("Env"), "env_lfo_tab", 1);
+	m_tabWidget->addTab(m_instrumentFunctionsView, tr("Arp"), "func_tab", 2);
+	m_tabWidget->addTab(m_effectView, tr("FX"), "fx_tab", 3);
 	m_tabWidget->addTab(m_midiView, tr("MIDI"), "midi_tab", 4);
-	m_tabWidget->addTab(m_tuningView, tr("Tuning and transposition"), "tuning_tab", 5);
+	m_tabWidget->addTab(m_tuningView, tr("Tuning"), "tuning_tab", 5);
 
 	// setup piano-widget
 	m_pianoView = new PianoView( this );
@@ -347,7 +389,8 @@ InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
 	auto recordChannelLabel = new QLabel(tr("MIDI CH"), recordControls);
 	recordChannelLabel->setBuddy(m_recordChannelComboBox);
 	recordChannelLabel->setFont(theme::microLegendFont(font(), 9, true));
-	recordChannelLabel->setStyleSheet(QStringLiteral("color: #8f9db2; background: transparent;"));
+	recordChannelLabel->setStyleSheet(QStringLiteral("color: %1; background: transparent;")
+		.arg(theme::cssColor(theme::textSecondary())));
 	recordChannelLabel->setToolTip(m_recordChannelComboBox->toolTip());
 	recordControlsLayout->addWidget(recordChannelLabel);
 	recordControlsLayout->addWidget(m_recordChannelComboBox);

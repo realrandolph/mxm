@@ -29,7 +29,11 @@
 #include "KeyboardShortcuts.h"
 #include "StringPairDrag.h"
 #include "Track.h"
+#include "TrackContainer.h"
 #include "TrackView.h"
+#include "UiTheme.h"
+
+#include <algorithm>
 
 #include <QPainter>
 #include <QPixmap>
@@ -122,6 +126,30 @@ void TrackGrip::paintEvent(QPaintEvent*)
 	// Paint the pixmap
 	auto r = rect().marginsRemoved(QMargins(c_margin, c_margin, c_margin, c_margin));
 	p.drawTiledPixmap(r, m_isGrabbed ? *s_grabbedPixmap : *s_releasedPixmap);
+
+	// Draw continuous vertical group rail(s) along the left edge so membership
+	// inside a Track Group is unmistakable without shifting timeline alignment.
+	if (Track* track = m_trackView->getTrack())
+	{
+		if (TrackContainer* tc = track->trackContainer())
+		{
+			if (!track->groupId().isEmpty() && tc->findTrackGroup(track->groupId()))
+			{
+				const int railCount = std::clamp(tc->groupDepthById(track->groupId()) + 1, 1, 3);
+				const QColor baseRail = theme::semanticColor(theme::SemanticState::Selection);
+				constexpr int alphas[3] = {255, 185, 125};
+				for (int i = 0; i < railCount; ++i)
+				{
+					QColor rail = baseRail;
+					rail.setAlpha(alphas[i]);
+					const int x = (i == 0) ? 0 : 1 + i * 3;
+					const int w = (i == 0) ? 3 : 2;
+					if (x + w > width()) { break; }
+					p.fillRect(x, 0, w, height(), rail);
+				}
+			}
+		}
+	}
 }
 
 } // namespace mxm::gui

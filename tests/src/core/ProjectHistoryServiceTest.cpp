@@ -30,6 +30,7 @@
 #include <QTest>
 
 #include "ProjectHistoryService.h"
+#include "ProjectStoragePaths.h"
 #include "ProjectWorkingState.h"
 
 namespace
@@ -137,7 +138,20 @@ class ProjectHistoryServiceTest : public QObject
 {
 	Q_OBJECT
 
+	QTemporaryDir m_appDataRoot;
+
 private slots:
+	void initTestCase()
+	{
+		QVERIFY(m_appDataRoot.isValid());
+		mxm::ProjectStoragePaths::setDataRootOverride(m_appDataRoot.path());
+	}
+
+	void cleanupTestCase()
+	{
+		mxm::ProjectStoragePaths::setDataRootOverride({});
+	}
+
 	void initializeCreateVersionsAndVerifyStandardGitRepo()
 	{
 		QTemporaryDir tmp;
@@ -337,6 +351,61 @@ private slots:
 
 		// Canonical .mmp remains untouched.
 		QCOMPARE(readRawFile(projectPath), v1Xml);
+	}
+
+	void failedRestoreClearsSuccessFieldsAndPreservesHistory()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+
+		const QString projectPath = tmp.filePath(QStringLiteral("restore-fail.mmp"));
+		const QString samplePath = tmp.filePath(QStringLiteral("missing-vocal.wav"));
+		writeRawFile(samplePath, QByteArrayLiteral("RIFFtest"));
+		const QByteArray v1Xml = makeProjectXml(120, QStringLiteral("Lead"), 1, samplePath);
+		writeRawFile(projectPath, v1Xml);
+
+		mxm::ProjectWorkingState ws;
+		const QString storePath = mxm::ProjectWorkingState::storePathForProject(projectPath, tmp.path());
+		QString err;
+		QVERIFY2(ws.open(storePath, projectPath, &err), qPrintable(err));
+		QVERIFY(ws.setSavedBaseline(v1Xml, projectPath, 1000));
+
+		mxm::ProjectHistoryService history;
+		QVERIFY2(history.initializeHistory(projectPath, v1Xml, &ws, &err), qPrintable(err));
+		const auto initialList = history.listVersions();
+		QCOMPARE(static_cast<int>(initialList.size()), 1);
+		const QString v1Id = initialList[0].internalId;
+
+		const QByteArray unsavedEdit = makeProjectXml(142, QStringLiteral("Unsaved Synth"), 3);
+		QVERIFY(ws.waitForSequence(ws.enqueueStateUpdate(unsavedEdit)));
+		QVERIFY(ws.flush());
+		QVERIFY(QFile::remove(samplePath));
+
+		// Force the provisional safety-checkpoint snapshot write to fail after the
+		// preview has already produced success message and missingAssets.
+		const QString repoProjectPath =
+			QDir(history.historyRepositoryPath()).filePath(QStringLiteral("project.mmp"));
+		QVERIFY(QFile::remove(repoProjectPath));
+		QVERIFY(QDir().mkpath(repoProjectPath));
+
+		const auto failed = history.restoreVersion(v1Id, ws, tmp.path(), true);
+		QVERIFY(!failed.success);
+		QVERIFY(failed.userMessage.isEmpty());
+		QVERIFY(failed.missingAssets.isEmpty());
+		QVERIFY(failed.restoredProjectXml.isEmpty());
+		QVERIFY(!failed.userErrorMessage.isEmpty());
+
+		// History and unpublished working edits remain intact.
+		const auto afterList = history.listVersions();
+		QCOMPARE(static_cast<int>(afterList.size()), 1);
+		QCOMPARE(afterList[0].internalId, v1Id);
+		const auto snap = ws.readBranchSnapshot();
+		QVERIFY(snap.has_value());
+		QVERIFY(snap->stateXml.contains("Unsaved Synth"));
+		QCOMPARE(snap->dirtySinceSave, true);
+
+		QDir(repoProjectPath).removeRecursively();
+		ws.close();
 	}
 
 	void semanticComparisonProducesMusicalDiffs()
@@ -542,6 +611,282 @@ private slots:
 
 		const auto vars = history.listVariations(&ws);
 		QCOMPARE(static_cast<int>(vars.size()), 3);
+	}
+
+	void remixViewOrdersOldestToNewestWithBranchOriginAnchor()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+
+		const QString projectPath = tmp.filePath(QStringLiteral("remix-order.mmp"));
+		const QByteArray mainV1Xml = makeProjectXml(120, QStringLiteral("Drums"), 1);
+		writeRawFile(projectPath, mainV1Xml);
+
+		mxm::ProjectWorkingState ws;
+		const QString storePath = mxm::ProjectWorkingState::storePathForProject(projectPath, tmp.path());
+		QString err;
+		QVERIFY2(ws.open(storePath, projectPath, &err), qPrintable(err));
+		QVERIFY(ws.setSavedBaseline(mainV1Xml, projectPath, 1000));
+
+		mxm::ProjectHistoryService history;
+		QVERIFY2(history.ensureInitialized(projectPath, mainV1Xml, &ws, &err), qPrintable(err));
+
+		const auto mainV2 = history.recordSave(makeProjectXml(121, QStringLiteral("Drums"), 2), ws, tmp.path(), QStringLiteral("Main two"));
+		QVERIFY2(mainV2.success, qPrintable(mainV2.userErrorMessage));
+		const auto mainV3 = history.recordSave(makeProjectXml(122, QStringLiteral("Drums"), 3), ws, tmp.path(), QStringLiteral("Main three"));
+		QVERIFY2(mainV3.success, qPrintable(mainV3.userErrorMessage));
+
+		// Root remix (Main) shows its own saves newest at top -> oldest at bottom, no branch origin.
+		const auto mainView = history.listVersionsForRemixView(QStringLiteral("Main"));
+		QCOMPARE(static_cast<int>(mainView.size()), 3);
+		QCOMPARE(mainView[0].versionNumber, 3);
+		QCOMPARE(mainView[1].versionNumber, 2);
+		QCOMPARE(mainView[2].versionNumber, 1);
+		for (const auto& entry : mainView)
+		{
+			QVERIFY(!entry.isBranchOrigin);
+		}
+		const QString mainV1Id = mainView[2].internalId;
+
+		// Create Remix B from Main v3 and add two saves (v2, v3).
+		const auto remixB = history.createVariation(QStringLiteral("Remix B"), ws, tmp.path());
+		QVERIFY2(remixB.success, qPrintable(remixB.userErrorMessage));
+
+		const auto remixBV1Only = history.listVersionsForRemixView(QStringLiteral("Remix B"));
+		QCOMPARE(static_cast<int>(remixBV1Only.size()), 2);
+		QCOMPARE(remixBV1Only[0].versionNumber, 1);
+		QCOMPARE(remixBV1Only[0].variationName, QStringLiteral("Remix B"));
+		QVERIFY(!remixBV1Only[0].isBranchOrigin);
+		QVERIFY(remixBV1Only[1].isBranchOrigin);
+		QCOMPARE(remixBV1Only[1].internalId, mainV3.versionId);
+		QCOMPARE(remixBV1Only[1].originRemixName, QStringLiteral("Main"));
+		QCOMPARE(remixBV1Only[1].originVersionNumber, 3);
+
+		const auto bV2 = history.recordSave(makeProjectXml(126, QStringLiteral("Bass"), 2), ws, tmp.path(), QStringLiteral("B two"));
+		QVERIFY2(bV2.success, qPrintable(bV2.userErrorMessage));
+		const auto bV3 = history.recordSave(makeProjectXml(128, QStringLiteral("Bass"), 3), ws, tmp.path(), QStringLiteral("B three"));
+		QVERIFY2(bV3.success, qPrintable(bV3.userErrorMessage));
+
+		const auto remixBView = history.listVersionsForRemixView();
+		QCOMPARE(static_cast<int>(remixBView.size()), 4);
+		// Top -> bottom: Remix B v3, Remix B v2, Remix B v1, Main v3 (branch origin)
+		QCOMPARE(remixBView[0].versionNumber, 3);
+		QCOMPARE(remixBView[0].variationName, QStringLiteral("Remix B"));
+		QVERIFY(remixBView[0].isCurrent);
+		QVERIFY(!remixBView[0].isBranchOrigin);
+
+		QCOMPARE(remixBView[1].versionNumber, 2);
+		QCOMPARE(remixBView[1].variationName, QStringLiteral("Remix B"));
+		QVERIFY(!remixBView[1].isBranchOrigin);
+
+		QCOMPARE(remixBView[2].versionNumber, 1);
+		QCOMPARE(remixBView[2].variationName, QStringLiteral("Remix B"));
+		QVERIFY(!remixBView[2].isBranchOrigin);
+
+		QVERIFY(remixBView[3].isBranchOrigin);
+		QCOMPARE(remixBView[3].internalId, mainV3.versionId);
+		QCOMPARE(remixBView[3].originRemixName, QStringLiteral("Main"));
+		QCOMPARE(remixBView[3].originVersionNumber, 3);
+
+		// Remix D branched from Remix B v3 should anchor on Remix B v3 (not Main).
+		const auto remixD = history.createVariation(QStringLiteral("Remix D"), ws, tmp.path());
+		QVERIFY2(remixD.success, qPrintable(remixD.userErrorMessage));
+		const auto dV2 = history.recordSave(makeProjectXml(134, QStringLiteral("Lead"), 2), ws, tmp.path(), QStringLiteral("D two"));
+		QVERIFY2(dV2.success, qPrintable(dV2.userErrorMessage));
+
+		const auto remixDView = history.listVersionsForRemixView(QStringLiteral("Remix D"));
+		QCOMPARE(static_cast<int>(remixDView.size()), 3);
+		QCOMPARE(remixDView[0].versionNumber, 2);
+		QCOMPARE(remixDView[1].versionNumber, 1);
+		QVERIFY(remixDView[2].isBranchOrigin);
+		QCOMPARE(remixDView[2].internalId, bV3.versionId);
+		QCOMPARE(remixDView[2].originRemixName, QStringLiteral("Remix B"));
+		QCOMPARE(remixDView[2].originVersionNumber, 3);
+
+		// Remix C branched from historical Main v1 should anchor on Main v1.
+		const auto remixC = history.createRemixFromVersion(mainV1Id, QStringLiteral("Remix C"), ws, tmp.path());
+		QVERIFY2(remixC.success, qPrintable(remixC.userErrorMessage));
+		const auto remixCView = history.listVersionsForRemixView(QStringLiteral("Remix C"));
+		QCOMPARE(static_cast<int>(remixCView.size()), 2);
+		QCOMPARE(remixCView[0].versionNumber, 1);
+		QCOMPARE(remixCView[0].variationName, QStringLiteral("Remix C"));
+		QVERIFY(remixCView[1].isBranchOrigin);
+		QCOMPARE(remixCView[1].internalId, mainV1Id);
+		QCOMPARE(remixCView[1].originRemixName, QStringLiteral("Main"));
+		QCOMPARE(remixCView[1].originVersionNumber, 1);
+
+		// Verify legacy repo fallback when mxm.variation.*.origin is absent.
+		int exitCode = -1;
+		runRawGit(history.historyRepositoryPath(),
+			{QStringLiteral("config"), QStringLiteral("--unset"), QStringLiteral("mxm.variation.variation-remix-b.origin")},
+			&exitCode);
+		QCOMPARE(exitCode, 0);
+
+		const auto fallbackBView = history.listVersionsForRemixView(QStringLiteral("Remix B"));
+		QCOMPARE(static_cast<int>(fallbackBView.size()), 4);
+		QCOMPARE(fallbackBView[0].versionNumber, 3);
+		QCOMPARE(fallbackBView[1].versionNumber, 2);
+		QCOMPARE(fallbackBView[2].versionNumber, 1);
+		QVERIFY(fallbackBView[3].isBranchOrigin);
+		QCOMPARE(fallbackBView[3].internalId, mainV3.versionId);
+		QCOMPARE(fallbackBView[3].originRemixName, QStringLiteral("Main"));
+		QCOMPARE(fallbackBView[3].originVersionNumber, 3);
+	}
+	void createExternalRemixPreservesExternalVersionWithoutChangingActiveRemix()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+
+		const QString projectPath = tmp.filePath(QStringLiteral("external-remix.mmp"));
+		const QByteArray baseXml = makeProjectXml(120, QStringLiteral("MainBase"));
+		const QByteArray dirtyXml = makeProjectXml(135, QStringLiteral("LocalDirty"));
+		const QByteArray externalXml = makeProjectXml(155, QStringLiteral("ExternalDiskVersion"), 2);
+		writeRawFile(projectPath, baseXml);
+
+		mxm::ProjectWorkingState ws;
+		const QString storePath = mxm::ProjectWorkingState::storePathForProject(projectPath, tmp.path());
+		QString err;
+		QVERIFY2(ws.open(storePath, projectPath, &err), qPrintable(err));
+		QVERIFY(ws.setSavedBaseline(baseXml, projectPath, 1000));
+
+		mxm::ProjectHistoryService history;
+		QVERIFY2(history.initializeHistory(projectPath, baseXml, &ws, &err), qPrintable(err));
+		QVERIFY(ws.waitForSequence(ws.enqueueStateUpdate(dirtyXml)));
+		QVERIFY(ws.flush());
+
+		const auto result = history.createExternalRemix(
+			QStringLiteral("External Snapshot"), externalXml, ws, tmp.path());
+		QVERIFY2(result.success, qPrintable(result.userErrorMessage));
+		QCOMPARE(result.variationName, QStringLiteral("External Snapshot"));
+		QVERIFY(!result.internalBranchName.isEmpty());
+
+		// Active remix, HEAD, and local unsaved working state must be untouched.
+		QCOMPARE(history.currentVariationName(), QStringLiteral("Main"));
+		QCOMPARE(ws.activeBranch(), QStringLiteral("main"));
+		const auto mainSnap = ws.readBranchSnapshot();
+		QVERIFY(mainSnap.has_value());
+		QVERIFY(mainSnap->stateXml.contains("LocalDirty"));
+		QCOMPARE(mainSnap->dirtySinceSave, true);
+
+		const auto externalSnap = ws.readBranchSnapshot(result.internalBranchName);
+		QVERIFY(externalSnap.has_value());
+		QVERIFY(externalSnap->stateXml.contains("ExternalDiskVersion"));
+		QCOMPARE(externalSnap->dirtySinceSave, false);
+
+		const auto variations = history.listVariations(&ws);
+		QCOMPARE(static_cast<int>(variations.size()), 2);
+		bool foundExternal = false;
+		for (const auto& variation : variations)
+		{
+			if (variation.name == QStringLiteral("External Snapshot"))
+			{
+				foundExternal = true;
+				QVERIFY(!variation.isCurrent);
+				QVERIFY(!variation.hasUnpublishedWorkingChanges);
+				QCOMPARE(variation.currentVersionNumber, 1);
+			}
+			else
+			{
+				QCOMPARE(variation.name, QStringLiteral("Main"));
+				QVERIFY(variation.isCurrent);
+				QVERIFY(variation.hasUnpublishedWorkingChanges);
+			}
+		}
+		QVERIFY(foundExternal);
+
+		const auto versions = history.listVersions(QStringLiteral("External Snapshot"));
+		QVERIFY(!versions.empty());
+		const auto externalXmlOpt = history.inspectVersionXml(versions.front().internalId);
+		QVERIFY(externalXmlOpt.has_value());
+		QVERIFY(externalXmlOpt->contains("ExternalDiskVersion"));
+
+		// A duplicate display name gets a unique suffix without disturbing the first.
+		const auto duplicate = history.createExternalRemix(
+			QStringLiteral("External Snapshot"), externalXml, ws, tmp.path());
+		QVERIFY2(duplicate.success, qPrintable(duplicate.userErrorMessage));
+		QCOMPARE(duplicate.variationName, QStringLiteral("External Snapshot (2)"));
+		QVERIFY(duplicate.internalBranchName != result.internalBranchName);
+
+		ws.close();
+	}
+
+	void previewsAreReadOnlyBeforeCommit()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+
+		const QString projectPath = tmp.filePath(QStringLiteral("preview-readonly.mmp"));
+		const QByteArray v1Xml = makeProjectXml(120, QStringLiteral("V1Marker"), 1);
+		writeRawFile(projectPath, v1Xml);
+
+		mxm::ProjectWorkingState ws;
+		const QString storePath = mxm::ProjectWorkingState::storePathForProject(projectPath, tmp.path());
+		QString err;
+		QVERIFY2(ws.open(storePath, projectPath, &err), qPrintable(err));
+		QVERIFY(ws.setSavedBaseline(v1Xml, projectPath, 1000));
+
+		mxm::ProjectHistoryService history;
+		QVERIFY2(history.initializeHistory(projectPath, v1Xml, &ws, &err), qPrintable(err));
+
+		const QByteArray v2Xml = makeProjectXml(132, QStringLiteral("V2Marker"), 2);
+		const auto saved2 = history.recordSave(v2Xml, ws, tmp.path(), QStringLiteral("Second"));
+		QVERIFY2(saved2.success, qPrintable(saved2.userErrorMessage));
+
+		const auto remixA = history.createVariation(QStringLiteral("Remix A"), ws, tmp.path());
+		QVERIFY2(remixA.success, qPrintable(remixA.userErrorMessage));
+		const auto backToMain = history.switchVariation(QStringLiteral("Main"), ws, tmp.path());
+		QVERIFY2(backToMain.success, qPrintable(backToMain.userErrorMessage));
+
+		const QByteArray dirtyXml = makeProjectXml(150, QStringLiteral("DirtyPreview"));
+		QVERIFY(ws.waitForSequence(ws.enqueueStateUpdate(dirtyXml)));
+		QVERIFY(ws.flush());
+
+		const QString oldBranch = history.currentInternalBranchName();
+		const auto versionsBefore = history.listVersions();
+		QVERIFY(!versionsBefore.empty());
+		const QString oldHeadId = versionsBefore.front().internalId;
+		const auto variationsBefore = history.listVariations(&ws);
+		const auto snapshotBefore = ws.readBranchSnapshot();
+		QVERIFY(snapshotBefore.has_value());
+		QVERIFY(snapshotBefore->stateXml.contains("DirtyPreview"));
+
+		const auto switchPreview = history.previewVariationSwitch(QStringLiteral("Remix A"), ws);
+		QVERIFY2(switchPreview.success, qPrintable(switchPreview.userErrorMessage));
+		QCOMPARE(switchPreview.internalBranchName, QStringLiteral("variation/remix-a"));
+		QVERIFY(!switchPreview.restoredProjectXml.isEmpty());
+
+		const auto restorePreview = history.previewVersionRestore(saved2.versionId, tmp.path());
+		QVERIFY2(restorePreview.success, qPrintable(restorePreview.userErrorMessage));
+		QVERIFY(restorePreview.restoredProjectXml.contains("V2Marker"));
+
+		const auto createPreview = history.previewCreateVariation(QStringLiteral("Remix B"), ws);
+		QVERIFY2(createPreview.success, qPrintable(createPreview.userErrorMessage));
+		QVERIFY(createPreview.restoredProjectXml.contains("DirtyPreview"));
+
+		const auto fromVersionPreview =
+			history.previewCreateRemixFromVersion(saved2.versionId, QStringLiteral("Remix C"));
+		QVERIFY2(fromVersionPreview.success, qPrintable(fromVersionPreview.userErrorMessage));
+		QVERIFY(fromVersionPreview.restoredProjectXml.contains("V2Marker"));
+
+		// None of the previews may mutate working state, branches, or HEAD.
+		QCOMPARE(ws.activeBranch(), oldBranch);
+		QCOMPARE(history.currentInternalBranchName(), oldBranch);
+		const auto snapshotAfter = ws.readBranchSnapshot();
+		QVERIFY(snapshotAfter.has_value());
+		QVERIFY(snapshotAfter->stateXml.contains("DirtyPreview"));
+		QCOMPARE(snapshotAfter->dirtySinceSave, true);
+		const auto versionsAfter = history.listVersions();
+		QCOMPARE(static_cast<int>(versionsAfter.size()), static_cast<int>(versionsBefore.size()));
+		QCOMPARE(versionsAfter.front().internalId, oldHeadId);
+		const auto variationsAfter = history.listVariations(&ws);
+		QCOMPARE(static_cast<int>(variationsAfter.size()), static_cast<int>(variationsBefore.size()));
+		for (const auto& variation : variationsAfter)
+		{
+			QVERIFY(variation.name != QStringLiteral("Remix B"));
+			QVERIFY(variation.name != QStringLiteral("Remix C"));
+		}
+
+		ws.close();
 	}
 };
 

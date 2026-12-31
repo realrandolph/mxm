@@ -208,34 +208,36 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open, QWidget* parent) :
 
 	// Vertical layout.
 	auto vlayout = new QVBoxLayout(this);
-	vlayout->setSpacing(0);
-	vlayout->setContentsMargins(0, 0, 0, 0);
+	vlayout->setSpacing(theme::SpaceMD);
+	vlayout->setContentsMargins(theme::SpaceMD, theme::SpaceMD, theme::SpaceMD, theme::SpaceMD);
 
 	// Horizontal layout.
 	auto hlayout = new QHBoxLayout(main_w);
-	hlayout->setSpacing(0);
+	hlayout->setSpacing(theme::SpaceMD);
 	hlayout->setContentsMargins(0, 0, 0, 0);
 
 	// Tab bar for the main tabs.
 	m_tabBar = new TabBar(main_w, QBoxLayout::TopToBottom);
 	m_tabBar->setExclusive(true);
-	m_tabBar->setMinimumWidth(96);
+	m_tabBar->setMinimumWidth(104);
 
 	// Settings widget.
 	auto settings_w = new QWidget(main_w);
 
 	QVBoxLayout * settingsLayout = new QVBoxLayout(settings_w);
+	settingsLayout->setContentsMargins(0, 0, 0, 0);
+	settingsLayout->setSpacing(theme::SpaceSM);
 
 	// General widget.
 	auto general_w = new QWidget(settings_w);
 	auto general_layout = new QVBoxLayout(general_w);
-	general_layout->setSpacing(10);
+	general_layout->setSpacing(theme::SpaceMD);
 	general_layout->setContentsMargins(0, 0, 0, 0);
 	labelWidget(general_w, tr("General"));
 
 	// General scroll area.
 	auto generalScroll = new QScrollArea(general_w);
-	generalScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
+	generalScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
 	generalScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 
 	// General controls widget.
@@ -243,8 +245,8 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open, QWidget* parent) :
 
 	// Path selectors layout.
 	auto generalControlsLayout = new QVBoxLayout;
-	generalControlsLayout->setSpacing(10);
-	generalControlsLayout->setContentsMargins(0, 0, 0, 0);
+	generalControlsLayout->setSpacing(theme::SpaceMD);
+	generalControlsLayout->setContentsMargins(0, 0, theme::SpaceXS, 0);
 
 	auto addCheckBox = [this](const QString& text, QWidget* parent, QBoxLayout* layout,
 		bool* value, bool restart) -> QCheckBox* {
@@ -258,8 +260,8 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open, QWidget* parent) :
 		return checkBox;
 	};
 
-	// GUI tab.
-	QGroupBox * guiGroupBox = new QGroupBox(tr("Graphical user interface (GUI)"), generalControls);
+	// Interface group.
+	QGroupBox * guiGroupBox = new QGroupBox(tr("Interface"), generalControls);
 	QVBoxLayout * guiGroupLayout = new QVBoxLayout(guiGroupBox);
 
 	addCheckBox(tr("Enable tooltips"), guiGroupBox, guiGroupLayout, &m_tooltips, true);
@@ -267,10 +269,10 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open, QWidget* parent) :
 	addCheckBox(tr("Enable all note labels in piano roll"), guiGroupBox, guiGroupLayout, &m_printNoteLabels, false);
 	addCheckBox(tr("Show fader ticks"), guiGroupBox, guiGroupLayout, &m_showFaderTicks, false);
 	addCheckBox(tr("Enable compact track buttons"), guiGroupBox, guiGroupLayout, &m_compactTrackButtons, true);
-	addCheckBox(tr("Enable one instrument-track-window mode"), guiGroupBox, guiGroupLayout, &m_oneInstrumentTrackWindow, true);
+	addCheckBox(tr("Show only one instrument window at a time"), guiGroupBox, guiGroupLayout, &m_oneInstrumentTrackWindow, true);
 	addCheckBox(tr("Show sidebar on the right-hand side"), guiGroupBox, guiGroupLayout, &m_sideBarOnRight, true);
 	addCheckBox(tr("Let sample previews continue when mouse is released"), guiGroupBox, guiGroupLayout, &m_letPreviewsFinish, false);
-	addCheckBox(tr("Mute automation tracks during solo"), guiGroupBox, guiGroupLayout, &m_soloLegacyBehavior, false);
+	addCheckBox(tr("Mute automation when soloing a track"), guiGroupBox, guiGroupLayout, &m_soloLegacyBehavior, false);
 	addCheckBox(tr("Show warning when deleting tracks"), guiGroupBox, guiGroupLayout, &m_trackDeletionWarning, false);
 	addCheckBox(tr("Show warning when deleting a mixer channel that is in use"), guiGroupBox, guiGroupLayout,
 		&m_mixerChannelDeletionWarning, false);
@@ -303,9 +305,7 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open, QWidget* parent) :
 
 	generalControlsLayout->addWidget(guiGroupBox);
 
-	generalControlsLayout->addSpacing(10);
-
-	// Projects tab.
+	// Projects group.
 	QGroupBox * projectsGroupBox = new QGroupBox(tr("Projects"), generalControls);
 	QVBoxLayout * projectsGroupLayout = new QVBoxLayout(projectsGroupBox);
 
@@ -315,9 +315,7 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open, QWidget* parent) :
 
 	generalControlsLayout->addWidget(projectsGroupBox);
 
-	generalControlsLayout->addSpacing(10);
-
-	// Language tab.
+	// Language group.
 	QGroupBox * languageGroupBox = new QGroupBox(tr("Language"), generalControls);
 	QVBoxLayout * languageGroupLayout = new QVBoxLayout(languageGroupBox);
 
@@ -364,7 +362,6 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open, QWidget* parent) :
 		});
 
 	generalControlsLayout->addWidget(languageGroupBox);
-	generalControlsLayout->addSpacing(10);
 
 	// General layout ordering.
 	generalControlsLayout->addStretch();
@@ -534,18 +531,14 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open, QWidget* parent) :
 	connect(m_audioInterfaces, &QComboBox::textActivated, this, &SetupDialog::audioInterfaceChanged);
 
 	auto sampleRateBox = new QGroupBox{tr("Sample rate"), audioControls};
-
-	m_sampleRateSlider = new QSlider{Qt::Horizontal};
-	m_sampleRateSlider->setTickPosition(QSlider::TicksBelow);
-
-	auto sampleRateAutoCheckBox = new QCheckBox{tr("Use system sample rate"), sampleRateBox};
-	sampleRateAutoCheckBox->setChecked(m_sampleRateAuto);
-
-	auto sampleRateLabel = new QLabel{sampleRateBox};
 	auto sampleRateLayout = new QVBoxLayout{sampleRateBox};
-	sampleRateLayout->addWidget(sampleRateAutoCheckBox);
-	sampleRateLayout->addWidget(m_sampleRateSlider);
-	sampleRateLayout->addWidget(sampleRateLabel);
+	sampleRateLayout->setSpacing(theme::SpaceSM);
+
+	m_sampleRateSlider = nullptr;
+	auto* sampleRateCombo = new QComboBox{sampleRateBox};
+	sampleRateCombo->setObjectName(QStringLiteral("sampleRateCombo"));
+	sampleRateCombo->setAccessibleName(tr("Sample rate"));
+	sampleRateCombo->addItem(tr("System default"), 0);
 
 	std::vector<int> sampleRates(SUPPORTED_SAMPLERATES.begin(), SUPPORTED_SAMPLERATES.end());
 	if (m_sampleRate > 0 && std::find(sampleRates.begin(), sampleRates.end(), m_sampleRate) == sampleRates.end())
@@ -553,38 +546,41 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open, QWidget* parent) :
 		sampleRates.push_back(m_sampleRate);
 		std::sort(sampleRates.begin(), sampleRates.end());
 	}
-	m_sampleRateSlider->setRange(0, static_cast<int>(sampleRates.size()) - 1);
-	m_sampleRateSlider->setEnabled(!m_sampleRateAuto);
+	for (const int sr : sampleRates)
+	{
+		const auto khz = QString::number(static_cast<double>(sr) / 1000.0, 'g', 4);
+		sampleRateCombo->addItem(tr("%1 kHz").arg(khz), sr);
+	}
+	const int initialSrIdx = m_sampleRateAuto ? 0 : std::max(0, sampleRateCombo->findData(m_sampleRate));
+	sampleRateCombo->setCurrentIndex(initialSrIdx);
+	sampleRateLayout->addWidget(sampleRateCombo);
 
+	auto* sampleRateLabel = new QLabel{sampleRateBox};
+	sampleRateLabel->setStyleSheet(QStringLiteral("color: %1; font-size: %2px;")
+		.arg(theme::cssColor(theme::textSecondary()))
+		.arg(theme::FontSizeCaption));
 	auto updateSampleRateLabel = [this, sampleRateLabel]
 	{
 		sampleRateLabel->setText(m_sampleRateAuto
-			? tr("System sample rate will be detected at startup")
-			: tr("Sample rate: %1").arg(m_sampleRate));
+			? tr("System sample rate will be detected at startup.")
+			: tr("Fixed sample rate: %1 kHz").arg(QString::number(static_cast<double>(m_sampleRate) / 1000.0, 'g', 4)));
 	};
+	updateSampleRateLabel();
+	sampleRateLayout->addWidget(sampleRateLabel);
 
-	auto setSampleRate = [this, sampleRates, updateSampleRateLabel](int sampleRate)
+	connect(sampleRateCombo, qOverload<int>(&QComboBox::currentIndexChanged), this,
+		[this, sampleRateCombo, updateSampleRateLabel](int index)
 	{
-		const auto it = std::find(sampleRates.begin(), sampleRates.end(), sampleRate);
-		const auto index = it == sampleRates.end() ? 0 : std::distance(sampleRates.begin(), it);
-
-		m_sampleRate = sampleRates[index];
-		m_sampleRateSlider->setValue(index);
-		updateSampleRateLabel();
-	};
-
-	setSampleRate(m_sampleRate);
-
-	connect(m_sampleRateSlider, &QSlider::valueChanged, this, &SetupDialog::showRestartWarning);
-
-	connect(m_sampleRateSlider, &QSlider::valueChanged, this,
-		[setSampleRate, sampleRates](int value) { setSampleRate(sampleRates[value]); });
-
-	connect(sampleRateAutoCheckBox, &QCheckBox::toggled, this,
-		[this, updateSampleRateLabel](bool enabled)
-	{
-		m_sampleRateAuto = enabled;
-		m_sampleRateSlider->setEnabled(!enabled);
+		const int selected = sampleRateCombo->itemData(index).toInt();
+		if (selected <= 0)
+		{
+			m_sampleRateAuto = true;
+		}
+		else
+		{
+			m_sampleRateAuto = false;
+			m_sampleRate = selected;
+		}
 		updateSampleRateLabel();
 		showRestartWarning();
 	});
@@ -592,29 +588,48 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open, QWidget* parent) :
 	// Buffer size group
 	QGroupBox * bufferSizeBox = new QGroupBox(tr("Buffer size"), audioControls);
 	QVBoxLayout * bufferSizeLayout = new QVBoxLayout(bufferSizeBox);
-	bufferSizeLayout->setSpacing(6);
-	bufferSizeLayout->setContentsMargins(10, 12, 10, 10);
+	bufferSizeLayout->setSpacing(theme::SpaceSM);
+	bufferSizeLayout->setContentsMargins(theme::SpaceMD, theme::SpaceMD, theme::SpaceMD, theme::SpaceMD);
 	QHBoxLayout * bufferSizeSubLayout = new QHBoxLayout();
+	bufferSizeSubLayout->setSpacing(theme::SpaceSM);
 
-	m_bufferSizeSlider = new QSlider(Qt::Horizontal, bufferSizeBox);
-	m_bufferSizeSlider->setRange(1, MAXIMUM_BUFFER_SIZE / BUFFERSIZE_RESOLUTION);
-	m_bufferSizeSlider->setTickInterval(8);
-	m_bufferSizeSlider->setPageStep(8);
-	m_bufferSizeSlider->setValue(m_bufferSize / BUFFERSIZE_RESOLUTION);
-	m_bufferSizeSlider->setTickPosition(QSlider::TicksBelow);
+	m_bufferSizeSlider = nullptr;
+	auto* bufferSizeCombo = new QComboBox(bufferSizeBox);
+	bufferSizeCombo->setObjectName(QStringLiteral("bufferSizeCombo"));
+	bufferSizeCombo->setAccessibleName(tr("Buffer size"));
+	bufferSizeCombo->setFont(theme::tabularMonoFont(theme::FontSizeCaption));
 
-	connect(m_bufferSizeSlider, SIGNAL(valueChanged(int)),
-			this, SLOT(setBufferSize(int)));
-	connect(m_bufferSizeSlider, SIGNAL(valueChanged(int)),
-			this, SLOT(showRestartWarning()));
-	bufferSizeSubLayout->addWidget(m_bufferSizeSlider, 1);
+	const int srForLatency = Engine::audioEngine() ? Engine::audioEngine()->outputSampleRate() : 48000;
+	std::vector<int> bufferPresets{64, 128, 256, 512, 1024, 2048, 4096};
+	if (m_bufferSize > 0 && std::find(bufferPresets.begin(), bufferPresets.end(), m_bufferSize) == bufferPresets.end())
+	{
+		bufferPresets.push_back(m_bufferSize);
+		std::sort(bufferPresets.begin(), bufferPresets.end());
+	}
+	for (const int sz : bufferPresets)
+	{
+		const double ms = srForLatency > 0 ? (1000.0 * sz / srForLatency) : 0.0;
+		bufferSizeCombo->addItem(tr("%1 samples — %2 ms").arg(sz).arg(ms, 0, 'f', 1), sz);
+	}
+	bufferSizeCombo->setCurrentIndex(std::max(0, bufferSizeCombo->findData(m_bufferSize)));
+	bufferSizeSubLayout->addWidget(bufferSizeCombo, 1);
 
-	auto bufferSize_reset_btn = new QPushButton(embed::getIconPixmap("reload"), "", bufferSizeBox);
-	bufferSize_reset_btn->setFixedSize(32, 32);
+	connect(bufferSizeCombo, qOverload<int>(&QComboBox::currentIndexChanged), this,
+		[this, bufferSizeCombo](int index)
+	{
+		const int frames = bufferSizeCombo->itemData(index).toInt();
+		if (frames > 0)
+		{
+			setBufferSize(frames / BUFFERSIZE_RESOLUTION);
+			showRestartWarning();
+		}
+	});
+
+	auto bufferSize_reset_btn = new QPushButton(tr("Reset"), bufferSizeBox);
+	bufferSize_reset_btn->setProperty("role", QStringLiteral("quiet"));
 	connect(bufferSize_reset_btn, SIGNAL(clicked()),
 		this, SLOT(resetBufferSize()));
-	bufferSize_reset_btn->setToolTip(
-		tr("Reset to default value"));
+	bufferSize_reset_btn->setToolTip(tr("Reset buffer size to default (%1 samples)").arg(DEFAULT_BUFFER_SIZE));
 	bufferSize_reset_btn->setAccessibleName(tr("Reset buffer size to default"));
 
 	bufferSizeSubLayout->addWidget(bufferSize_reset_btn);
@@ -622,20 +637,25 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open, QWidget* parent) :
 
 	m_bufferSizeLbl = new QLabel(bufferSizeBox);
 	m_bufferSizeLbl->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
+	m_bufferSizeLbl->setStyleSheet(QStringLiteral("color: %1; font-size: %2px;")
+		.arg(theme::cssColor(theme::textSecondary()))
+		.arg(theme::FontSizeCaption));
 	bufferSizeLayout->addWidget(m_bufferSizeLbl);
 
 	m_bufferSizeWarnLbl = new QLabel(bufferSizeBox);
 	m_bufferSizeWarnLbl->setWordWrap(true);
 	m_bufferSizeWarnLbl->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
+	m_bufferSizeWarnLbl->setStyleSheet(QStringLiteral("color: %1;")
+		.arg(theme::cssColor(theme::semanticColor(theme::SemanticState::Warning))));
 	m_bufferSizeWarnLbl->hide();
 	bufferSizeLayout->addWidget(m_bufferSizeWarnLbl);
 
-	setBufferSize(m_bufferSizeSlider->value());
+	setBufferSize(std::max(1, m_bufferSize / BUFFERSIZE_RESOLUTION));
 
 	const auto otherBox = new QGroupBox(tr("Other"), audioControls);
 	const auto otherBoxLayout = new QVBoxLayout{otherBox};
 
-	const auto enableMixSanitizationCheckbox = addCheckBox(tr("Enable mix sanitization"), otherBox, otherBoxLayout,
+	const auto enableMixSanitizationCheckbox = addCheckBox(tr("Guard against runaway audio spikes"), otherBox, otherBoxLayout,
 		&m_mixSanitization, false);
 	enableMixSanitizationCheckbox->setToolTip(tr("Provides protection from any plugins or tracks that generate "
 												 "corrupted audio, but may negatively impact performance."));
@@ -777,7 +797,7 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open, QWidget* parent) :
 
 	// Paths scroll area.
 	auto pathsScroll = new QScrollArea(paths_w);
-	pathsScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
+	pathsScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
 	pathsScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 
 	// Path selectors widget.
@@ -785,8 +805,8 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open, QWidget* parent) :
 
 	// Path selectors layout.
 	auto pathSelectorsLayout = new QVBoxLayout;
-	pathSelectorsLayout->setSpacing(10);
-	pathSelectorsLayout->setContentsMargins(0, 0, 0, 0);
+	pathSelectorsLayout->setSpacing(theme::SpaceMD);
+	pathSelectorsLayout->setContentsMargins(0, 0, theme::SpaceXS, 0);
 
 	auto addPathEntry = [&](const QString& caption, QString& value, auto browse,
 							const char* pixmap = "project_open") {
@@ -810,7 +830,6 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open, QWidget* parent) :
 		pathEntryLayout->addWidget(selectBtn, 0);
 
 		pathSelectorsLayout->addWidget(pathEntryGroupBox);
-		pathSelectorsLayout->addSpacing(10);
 	};
 
 	auto addDirectoryEntry = [&](const QString& caption, QString& value,
@@ -940,7 +959,6 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open, QWidget* parent) :
 		}
 
 		pathSelectorsLayout->addWidget(sectionBox);
-		pathSelectorsLayout->addSpacing(10);
 	};
 
 	addMultiPathSection(tr("Additional Library Folders"), {
@@ -981,47 +999,49 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open, QWidget* parent) :
 	m_tabBar->setActiveTab(static_cast<int>(tab_to_open));
 
 	// Horizontal layout ordering.
-	hlayout->addSpacing(2);
 	hlayout->addWidget(m_tabBar);
-	hlayout->addSpacing(10);
-	hlayout->addWidget(settings_w);
-	hlayout->addSpacing(10);
+	hlayout->addWidget(settings_w, 1);
 
 	// Extras widget and layout.
 	auto extras_w = new QWidget(this);
 	auto extras_layout = new QHBoxLayout(extras_w);
-	extras_layout->setSpacing(0);
+	extras_layout->setSpacing(theme::SpaceSM);
 	extras_layout->setContentsMargins(0, 0, 0, 0);
 
-	// Restart warning label.
+	// Restart warning label styled with semantic Warning color + text cue.
 	restartWarningLbl = new QLabel(
-			tr("Some changes require restarting."), extras_w);
+		QStringLiteral("%1 · %2").arg(
+			theme::semanticStateCue(theme::SemanticState::Warning),
+			tr("Some changes require restarting MXM.")),
+		extras_w);
+	restartWarningLbl->setStyleSheet(QStringLiteral("color: %1; font-weight: bold;")
+		.arg(theme::cssColor(theme::semanticColor(theme::SemanticState::Warning))));
+	restartWarningLbl->setAccessibleName(tr("Restart required warning"));
 	restartWarningLbl->hide();
 
-	// OK button.
-	auto ok_btn = new QPushButton(embed::getIconPixmap("apply"), tr("OK"), extras_w);
-	connect(ok_btn, SIGNAL(clicked()),
-			this, SLOT(accept()));
-
 	// Cancel button.
-	auto cancel_btn = new QPushButton(embed::getIconPixmap("cancel"), tr("Cancel"), extras_w);
+	auto cancel_btn = new QPushButton(tr("Cancel"), extras_w);
+	cancel_btn->setAccessibleName(tr("Cancel"));
 	connect(cancel_btn, SIGNAL(clicked()),
 			this, SLOT(reject()));
 
+	// OK button.
+	auto ok_btn = new QPushButton(tr("OK"), extras_w);
+	ok_btn->setProperty("role", QStringLiteral("primary"));
+	ok_btn->setDefault(true);
+	ok_btn->setAccessibleName(tr("OK"));
+	connect(ok_btn, SIGNAL(clicked()),
+			this, SLOT(accept()));
+
 	// Extras layout ordering.
-	extras_layout->addSpacing(10);
 	extras_layout->addWidget(restartWarningLbl);
 	extras_layout->addStretch();
-	extras_layout->addWidget(ok_btn);
-	extras_layout->addSpacing(10);
 	extras_layout->addWidget(cancel_btn);
-	extras_layout->addSpacing(10);
+	extras_layout->addWidget(ok_btn);
 
 	// Vertical layout ordering.
 	vlayout->addWidget(main_w, 1);
-	vlayout->addSpacing(10);
 	vlayout->addWidget(extras_w);
-	vlayout->addSpacing(10);
 }
 
 SetupDialog::~SetupDialog()
@@ -1207,29 +1227,20 @@ void SetupDialog::updateBufferSizeWarning(int value)
 
 void SetupDialog::setBufferSize(int value)
 {
-	const int step = DEFAULT_BUFFER_SIZE / BUFFERSIZE_RESOLUTION;
-	if(value > step && value % step)
+	m_bufferSize = std::max(BUFFERSIZE_RESOLUTION, value * BUFFERSIZE_RESOLUTION);
+	if (auto* combo = findChild<QComboBox*>(QStringLiteral("bufferSizeCombo")))
 	{
-		int mod_value = value % step;
-		if(mod_value < step / 2)
+		const int idx = combo->findData(m_bufferSize);
+		if (idx >= 0 && combo->currentIndex() != idx)
 		{
-			m_bufferSizeSlider->setValue(value - mod_value);
+			combo->blockSignals(true);
+			combo->setCurrentIndex(idx);
+			combo->blockSignals(false);
 		}
-		else
-		{
-			m_bufferSizeSlider->setValue(value + step - mod_value);
-		}
-		return;
 	}
-
-	if(m_bufferSizeSlider->value() != value)
-	{
-		m_bufferSizeSlider->setValue(value);
-	}
-
-	m_bufferSize = value * BUFFERSIZE_RESOLUTION;
-	m_bufferSizeLbl->setText(tr("Frames: %1\nLatency: %2 ms").arg(m_bufferSize).arg(
-		1000.0f * m_bufferSize / Engine::audioEngine()->outputSampleRate(), 0, 'f', 1));
+	const int sr = Engine::audioEngine() ? Engine::audioEngine()->outputSampleRate() : 48000;
+	const double latencyMs = sr > 0 ? (1000.0 * m_bufferSize / sr) : 0.0;
+	m_bufferSizeLbl->setText(tr("Frames: %1  ·  Latency: %2 ms").arg(m_bufferSize).arg(latencyMs, 0, 'f', 1));
 	updateBufferSizeWarning(m_bufferSize);
 }
 

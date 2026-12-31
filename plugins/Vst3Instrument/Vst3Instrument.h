@@ -46,6 +46,7 @@ public:
 
 	void saveSettings(QDomDocument& doc, QDomElement& that) override;
 	void loadSettings(const QDomElement& that) override;
+	void loadFile(const QString& _file) override;
 	QString nodeName() const override;
 
 	gui::PluginView* instantiateView(QWidget* parent) override;

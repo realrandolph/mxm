@@ -34,9 +34,11 @@
 #include <QImage>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMdiArea>
 #include <QPushButton>
 #include <QScrollBar>
 #include <QSet>
+#include <QSignalSpy>
 #include <QSplitter>
 #include <QTest>
 #include <QFileSystemModel>
@@ -44,6 +46,8 @@
 #include <QTemporaryDir>
 #include <QToolButton>
 #include <QTreeView>
+#include <QTreeWidget>
+#include <QVBoxLayout>
 #include <QWidget>
 
 #include "AudioChannelLayout.h"
@@ -52,10 +56,12 @@
 #include "ComboBoxModel.h"
 #include "ControlLayout.h"
 #include "Engine.h"
+#include "ExternalModificationBar.h"
 #include "Knob.h"
 #include "LcdSpinBox.h"
 #include "LcdWidget.h"
 #include "LedCheckBox.h"
+#include "MainWindow.h"
 #include "MxmBridge.h"
 #include "FileBrowser.h"
 #include "MultiFolderDialog.h"
@@ -63,10 +69,17 @@
 #include "NeoMultiSwitch.h"
 #include "NeoSlider.h"
 #include "PluginParameterPanel.h"
+#include "ProjectImportReportDialog.h"
+#include "ProjectImportService.h"
 #include "SideBar.h"
 #include "SideBarWidget.h"
+#include "Song.h"
+#include "SubWindow.h"
 #include "SurroundPannerWidget.h"
+#include "TrackContainer.h"
+#include "TrackContainerView.h"
 #include "UiTheme.h"
+#include "WorkspaceLayout.h"
 
 using namespace mxm;
 using namespace mxm::gui;
@@ -178,6 +191,57 @@ private slots:
 			QCOMPARE(buttons[i]->geometry(), initialRects[i]);
 			QVERIFY(!panels[i]->isVisible());
 		}
+	}
+
+	void externalModificationBarShowsWarningAndActions()
+	{
+		QWidget host;
+		auto* layout = new QVBoxLayout(&host);
+		auto* bar = new ExternalModificationBar(&host);
+		layout->addWidget(bar);
+		host.resize(900, 120);
+		host.show();
+		QVERIFY(QTest::qWaitForWindowExposed(&host));
+		QCoreApplication::processEvents();
+
+		QVERIFY(!bar->isVisible());
+		QVERIFY(!bar->isWarningShown());
+		bar->showWarning(QStringLiteral("The project file \"demo.mmp\" was modified on disk outside MXM."));
+		QCoreApplication::processEvents();
+		QVERIFY(bar->isVisible());
+		QVERIFY(bar->isWarningShown());
+		QVERIFY(bar->message().contains(QStringLiteral("demo.mmp")));
+
+		auto* cue = bar->findChild<QLabel*>(QStringLiteral("externalModificationCue"));
+		auto* switchButton = bar->findChild<QPushButton*>(QStringLiteral("externalModificationSwitchButton"));
+		auto* dismissButton = bar->findChild<QPushButton*>(QStringLiteral("externalModificationDismissButton"));
+		QVERIFY(cue != nullptr);
+		QVERIFY(switchButton != nullptr);
+		QVERIFY(dismissButton != nullptr);
+		QVERIFY(cue->text().contains(QStringLiteral("WARN")));
+		QVERIFY(!switchButton->accessibleName().isEmpty());
+		QVERIFY(!switchButton->toolTip().isEmpty());
+		QVERIFY(!dismissButton->accessibleName().isEmpty());
+		QVERIFY(switchButton->isVisible());
+
+		QSignalSpy switchSpy(bar, &ExternalModificationBar::switchToDiskRequested);
+		QSignalSpy dismissSpy(bar, &ExternalModificationBar::dismissRequested);
+		switchButton->click();
+		dismissButton->click();
+		QCOMPARE(switchSpy.count(), 1);
+		QCOMPARE(dismissSpy.count(), 1);
+
+		bar->setBusy(true);
+		QVERIFY(!switchButton->isEnabled());
+		QVERIFY(!dismissButton->isEnabled());
+		bar->setBusy(false);
+		QVERIFY(switchButton->isEnabled());
+
+		bar->showWarning(QStringLiteral("Project file is missing."), false);
+		QVERIFY(!switchButton->isVisible());
+		bar->hideWarning();
+		QVERIFY(!bar->isVisible());
+		QVERIFY(!bar->isWarningShown());
 	}
 
 	void proceduralNeonWidgetsRenderCleanly()
@@ -972,6 +1036,343 @@ private slots:
 			QTest::keyClick(&sw, Qt::Key_Home);
 			QCOMPARE(model.value(), 10);
 		}
+	}
+
+	void projectImportReportDialogAccessibilityLayoutAndRelink()
+	{
+		// 1. Dynamic adapter registry lists Ableton Live with .als and .zip filter.
+		const auto adapters = ProjectImportService::instance().adapters();
+		QVERIFY(!adapters.isEmpty());
+		bool foundAbleton = false;
+		for (const auto& info : adapters)
+		{
+			if (info.id == QStringLiteral("ableton-live"))
+			{
+				foundAbleton = true;
+				QVERIFY(info.displayName.contains(QStringLiteral("Ableton"), Qt::CaseInsensitive));
+				QVERIFY(info.fileDialogFilter.contains(QStringLiteral("*.als"), Qt::CaseInsensitive));
+				QVERIFY(info.fileDialogFilter.contains(QStringLiteral("*.zip"), Qt::CaseInsensitive));
+			}
+		}
+		QVERIFY(foundAbleton);
+
+		// 2. Clean report has no compatibility issues (dialog should be skipped).
+		ImportReport cleanReport;
+		cleanReport.ok = true;
+		cleanReport.sourceDisplayName = QStringLiteral("CleanSet.als");
+		QVERIFY(!cleanReport.hasCompatibilityIssues());
+
+		// 3. Multi-category partial compatibility report.
+		ImportReport report;
+		report.ok = true;
+		report.adapterId = QStringLiteral("ableton-live");
+		report.sourceDisplayName = QStringLiteral("DemoSet.als");
+		report.sourceVersion = QStringLiteral("Ableton Live 12");
+
+		ImportAssetRequirement missingAsset;
+		missingAsset.key = QStringLiteral("asset-kick-1");
+		missingAsset.displayName = QStringLiteral("Kick.wav");
+		missingAsset.originalReference = QStringLiteral("Samples/Recorded/Kick.wav");
+		missingAsset.missing = true;
+		report.assets.push_back(missingAsset);
+
+		report.diagnostics.push_back({
+			ImportDiagnosticSeverity::Warning,
+			ImportDiagnosticCategory::MissingAsset,
+			QStringLiteral("Track 1 · Kick"),
+			QStringLiteral("Kick.wav"),
+			QStringLiteral("Referenced audio file could not be found."),
+			QStringLiteral("asset-kick-1")
+		});
+		report.diagnostics.push_back({
+			ImportDiagnosticSeverity::Warning,
+			ImportDiagnosticCategory::UnavailablePlugin,
+			QStringLiteral("Track 2 · Synth"),
+			QStringLiteral("MissingSynth (VST3)"),
+			QStringLiteral("Plugin is not installed; placeholder instrument will be used."),
+			{}
+		});
+		report.diagnostics.push_back({
+			ImportDiagnosticSeverity::Warning,
+			ImportDiagnosticCategory::UnsupportedFeature,
+			QStringLiteral("Project"),
+			QStringLiteral("Session View"),
+			QStringLiteral("Arrangement View clips are imported; Session clips are omitted."),
+			{}
+		});
+		report.diagnostics.push_back({
+			ImportDiagnosticSeverity::Warning,
+			ImportDiagnosticCategory::PartialConversion,
+			QStringLiteral("Track 1 · Clip 1"),
+			QStringLiteral("Audio Warp"),
+			QStringLiteral("Clip timing is preserved without real-time warp markers."),
+			{}
+		});
+
+		QVERIFY(report.hasCompatibilityIssues());
+
+		ProjectImportReportDialog dialog(report);
+		dialog.show();
+		QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+		QCoreApplication::processEvents();
+
+		// Key controls & accessibility metadata.
+		auto* tree = dialog.findChild<QTreeWidget*>(QStringLiteral("importReportTree"));
+		auto* importBtn = dialog.findChild<QPushButton*>(QStringLiteral("importAnywayButton"));
+		auto* cancelBtn = dialog.findChild<QPushButton*>(QStringLiteral("importCancelButton"));
+		auto* relinkBtn = dialog.findChild<QPushButton*>(QStringLiteral("relinkAssetButton"));
+
+		QVERIFY(tree != nullptr);
+		QVERIFY(importBtn != nullptr);
+		QVERIFY(cancelBtn != nullptr);
+		QVERIFY(relinkBtn != nullptr);
+
+		QVERIFY(!tree->accessibleName().isEmpty());
+		QVERIFY(!tree->toolTip().isEmpty());
+		QVERIFY(!importBtn->accessibleName().isEmpty());
+		QVERIFY(!importBtn->toolTip().isEmpty());
+		QVERIFY(!cancelBtn->accessibleName().isEmpty());
+		QVERIFY(!cancelBtn->toolTip().isEmpty());
+		QVERIFY(!relinkBtn->accessibleName().isEmpty());
+		QVERIFY(!relinkBtn->toolTip().isEmpty());
+
+		// Non-color semantic badges present in tree text.
+		QString allTreeText;
+		for (int i = 0; i < tree->topLevelItemCount(); ++i)
+		{
+			QTreeWidgetItem* group = tree->topLevelItem(i);
+			allTreeText += group->text(0) + QLatin1Char('\n');
+			for (int j = 0; j < group->childCount(); ++j)
+			{
+				allTreeText += group->child(j)->text(0) + QLatin1Char('\n');
+			}
+		}
+		QVERIFY(allTreeText.contains(QStringLiteral("MISSING")));
+		QVERIFY(allTreeText.contains(QStringLiteral("UNAVAILABLE")));
+		QVERIFY(allTreeText.contains(QStringLiteral("UNSUPPORTED")));
+		QVERIFY(allTreeText.contains(QStringLiteral("PARTIAL")));
+		QCOMPARE(tree->topLevelItemCount(), 4);
+
+		// Responsive minimum and wide workstation geometry checks.
+		for (const QSize& sz : { QSize(560, 420), QSize(1100, 760) })
+		{
+			dialog.resize(sz);
+			QCoreApplication::processEvents();
+			QVERIFY(importBtn->isVisible());
+			QVERIFY(cancelBtn->isVisible());
+			QVERIFY(dialog.rect().contains(importBtn->geometry()));
+			QVERIFY(dialog.rect().contains(cancelBtn->geometry()));
+			QVERIFY(tree->height() > 100);
+		}
+
+		// Live relink clears the resolved missing asset group.
+		QVERIFY(dialog.applyRelink(QStringLiteral("asset-kick-1"), QStringLiteral("/tmp/relinked_kick.wav")));
+		QCoreApplication::processEvents();
+		QCOMPARE(dialog.relinkedAssets().value(QStringLiteral("asset-kick-1")),
+			QStringLiteral("/tmp/relinked_kick.wav"));
+		QCOMPARE(tree->topLevelItemCount(), 3);
+		QCOMPARE(dialog.currentReport().missingAssetCount(), 0);
+	}
+
+	void inlineTrackGroupHeadersUseMuteSoloIcons()
+	{
+		class DummyContainer : public TrackContainer
+		{
+		public:
+			QString nodeName() const override { return QStringLiteral("song"); }
+		};
+
+		DummyContainer tc;
+		const QString drumsId = tc.createTrackGroup(QStringLiteral("Drums"));
+		const QString topsId = tc.createTrackGroup(QStringLiteral("Tops"), drumsId);
+		QVERIFY(!drumsId.isEmpty());
+		QVERIFY(!topsId.isEmpty());
+
+		TrackContainerView view(&tc);
+		view.realignTracks();
+
+		// Old disconnected top organization bar must not exist.
+		QVERIFY(view.findChild<QWidget*>(QStringLiteral("trackOrganizationBar")) == nullptr);
+
+		// Inline group header rows must be created inside the scroll layout.
+		const auto headers = view.findChildren<QWidget*>(QStringLiteral("trackGroupHeader"));
+		QCOMPARE(headers.size(), 2);
+
+		for (QWidget* header : headers)
+		{
+			auto* muteBtn = header->findChild<QPushButton*>(QStringLiteral("btn-mute"));
+			auto* soloBtn = header->findChild<QPushButton*>(QStringLiteral("btn-solo"));
+			auto* toggleBtn = header->findChild<QPushButton*>(QStringLiteral("trackGroupToggle"));
+			QVERIFY(muteBtn != nullptr);
+			QVERIFY(soloBtn != nullptr);
+			QVERIFY(toggleBtn != nullptr);
+
+			// Icon-only buttons matching established track mute/solo buttons.
+			QVERIFY(muteBtn->text().isEmpty());
+			QVERIFY(soloBtn->text().isEmpty());
+			QVERIFY(muteBtn->isCheckable());
+			QVERIFY(soloBtn->isCheckable());
+			QVERIFY(!muteBtn->accessibleName().isEmpty());
+			QVERIFY(!soloBtn->accessibleName().isEmpty());
+			QVERIFY(!muteBtn->toolTip().isEmpty());
+			QVERIFY(!soloBtn->toolTip().isEmpty());
+			QVERIFY(!toggleBtn->accessibleName().isEmpty());
+			QVERIFY(!toggleBtn->toolTip().isEmpty());
+		}
+
+		// Collapsing parent group hides child subgroup header row and footers.
+		const auto footers = view.findChildren<QWidget*>(QStringLiteral("trackGroupFooter"));
+		QCOMPARE(footers.size(), 2);
+
+		tc.setTrackGroupCollapsed(drumsId, true);
+		QCoreApplication::processEvents();
+		int visibleHeaders = 0;
+		for (QWidget* header : view.findChildren<QWidget*>(QStringLiteral("trackGroupHeader")))
+		{
+			if (!header->isHidden()) { ++visibleHeaders; }
+		}
+		QCOMPARE(visibleHeaders, 1);
+
+		int visibleFooters = 0;
+		for (QWidget* footer : view.findChildren<QWidget*>(QStringLiteral("trackGroupFooter")))
+		{
+			if (!footer->isHidden()) { ++visibleFooters; }
+		}
+		QCOMPARE(visibleFooters, 0);
+	}
+
+	void detachedSubWindowGeometryPreservesOffscreenScreenPositions()
+	{
+		QMdiArea area;
+		area.resize(1000, 700);
+		area.show();
+		QVERIFY(QTest::qWaitForWindowExposed(&area));
+		QCoreApplication::processEvents();
+
+		auto* content = new QWidget;
+		content->setMinimumSize(120, 80);
+		auto* sub = new SubWindow;
+		sub->setWidget(content);
+		area.addSubWindow(sub);
+		sub->resize(600, 400);
+		sub->show();
+		QCoreApplication::processEvents();
+		QVERIFY(!sub->isDetached());
+
+		sub->setDetached(true);
+		QCoreApplication::processEvents();
+		QVERIFY(sub->isDetached());
+		QWidget* top = sub->widget();
+		QVERIFY(top != nullptr);
+
+		const QPoint viewportOrigin = area.viewport()->mapToGlobal(QPoint(0, 0));
+		const QSize viewportSize = area.viewport()->size();
+		QVERIFY(viewportSize.width() >= 320);
+		QVERIFY(viewportSize.height() >= 240);
+
+		const QVector<QRect> globalTargets = {
+			// Offscreen left/above the workspace.
+			QRect(-260, -180, 720, 460),
+			// Second monitor to the right of the workspace.
+			QRect(viewportOrigin.x() + viewportSize.width() + 480,
+				viewportOrigin.y() + 90, 900, 560),
+			// Oversized beyond the workspace viewport.
+			QRect(viewportOrigin.x() + 30, viewportOrigin.y() + 20,
+				viewportSize.width() + 900, viewportSize.height() + 600),
+		};
+
+		for (const QRect& globalTarget : globalTargets)
+		{
+			top->setGeometry(globalTarget);
+			QCoreApplication::processEvents();
+
+			const QRect viewportRect = WorkspaceLayoutSnapshot::globalRectToViewport(
+				top->normalGeometry(), viewportOrigin);
+			WorkspaceWindowEntry entry;
+			entry.id = QStringLiteral("pianoroll");
+			entry.visible = true;
+			entry.detached = true;
+			WorkspaceLayoutSnapshot::setRelativeGeometry(entry, viewportRect, viewportSize);
+			QVERIFY(entry.hasDetachedGeometry());
+
+			WorkspaceLayoutSnapshot snapshot;
+			snapshot.activeWindowId = entry.id;
+			snapshot.windows = {entry};
+			const WorkspaceLayoutSnapshot restored =
+				WorkspaceLayoutSnapshot::fromJson(snapshot.toJson());
+			const auto* restoredEntry = restored.findWindow(entry.id);
+			QVERIFY(restoredEntry != nullptr);
+			const QRect resolved = WorkspaceLayoutSnapshot::resolveWindowRect(
+				*restoredEntry, viewportSize, QSize(120, 80));
+			QCOMPARE(resolved, viewportRect);
+
+			const QRect appliedGlobal =
+				WorkspaceLayoutSnapshot::viewportRectToGlobal(resolved, viewportOrigin);
+			top->setGeometry(appliedGlobal);
+			QCoreApplication::processEvents();
+			QCOMPARE(top->geometry().topLeft(), appliedGlobal.topLeft());
+			QCOMPARE(top->geometry().size(), appliedGlobal.size());
+		}
+
+		sub->setDetached(false);
+		QCoreApplication::processEvents();
+		QVERIFY(!sub->isDetached());
+	}
+
+	void metronomePulseTracksBeatModeAndTimeSignature()
+	{
+		Song* song = Engine::getSong();
+		QVERIFY(song != nullptr);
+
+		const bool originalActive = song->metronome().active();
+		const int originalNumerator = song->getTimeSigModel().getNumerator();
+		const int originalDenominator = song->getTimeSigModel().getDenominator();
+
+		song->metronome().setActive(true);
+		song->getTimeSigModel().setNumerator(4);
+		song->getTimeSigModel().setDenominator(4);
+		song->playSong();
+
+		// 4/4: 192 ticks/bar, 48 ticks/beat, 12-tick pulse window.
+		song->setPlayPos(0, Song::PlayMode::Song);
+		QCOMPARE(metronomePulseState(song), 2);
+		song->setPlayPos(48, Song::PlayMode::Song);
+		QCOMPARE(metronomePulseState(song), 1);
+		song->setPlayPos(96 + 4, Song::PlayMode::Song);
+		QCOMPARE(metronomePulseState(song), 1);
+		song->setPlayPos(96 + 12, Song::PlayMode::Song);
+		QCOMPARE(metronomePulseState(song), 0);
+		song->setPlayPos(192 + 47, Song::PlayMode::Song);
+		QCOMPARE(metronomePulseState(song), 0);
+		song->setPlayPos(192 + 48, Song::PlayMode::Song);
+		QCOMPARE(metronomePulseState(song), 1);
+
+		// Pattern playback must use the pattern timeline, not the song timeline.
+		song->playPattern();
+		song->setPlayPos(24, Song::PlayMode::Song);
+		song->setPlayPos(48, Song::PlayMode::Pattern);
+		QCOMPARE(metronomePulseState(song), 1);
+
+		// 3/4 bar is 144 ticks; the bar start must pulse as a downbeat.
+		song->playSong();
+		song->getTimeSigModel().setNumerator(3);
+		song->getTimeSigModel().setDenominator(4);
+		song->setPlayPos(144, Song::PlayMode::Song);
+		QCOMPARE(metronomePulseState(song), 2);
+		song->setPlayPos(144 + 48, Song::PlayMode::Song);
+		QCOMPARE(metronomePulseState(song), 1);
+		song->setPlayPos(144 + 48 + 12, Song::PlayMode::Song);
+		QCOMPARE(metronomePulseState(song), 0);
+
+		song->metronome().setActive(false);
+		QCOMPARE(metronomePulseState(song), 0);
+
+		song->stop();
+		song->metronome().setActive(originalActive);
+		song->getTimeSigModel().setNumerator(originalNumerator);
+		song->getTimeSigModel().setDenominator(originalDenominator);
+		song->setPlayPos(0, Song::PlayMode::Song);
+		song->setPlayPos(0, Song::PlayMode::Pattern);
 	}
 };
 

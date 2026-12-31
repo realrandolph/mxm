@@ -26,6 +26,12 @@
 
 #include <QObject>
 #include <QtTest>
+
+#if QT_VERSION >= QT_VERSION_CHECK(6, 3, 0)
+#define MXM_VERIFY_THROWS_EXCEPTION(excType, expr) QVERIFY_THROWS_EXCEPTION(excType, expr)
+#else
+#define MXM_VERIFY_THROWS_EXCEPTION(excType, expr) QVERIFY_EXCEPTION_THROWN(expr, excType)
+#endif
 #include <array>
 #include <iterator>
 
@@ -363,13 +369,13 @@ private slots:
 			// Non-const version
 			auto v = ArrayVector<int, 5>{1, 2, 3};
 			QCOMPARE(v.at(1), 2);
-			QVERIFY_EXCEPTION_THROWN(v.at(3), std::out_of_range);
+			MXM_VERIFY_THROWS_EXCEPTION(std::out_of_range, v.at(3));
 		}
 		{
 			// Const version
 			const auto v = ArrayVector<int, 5>{1, 2, 3};
 			QCOMPARE(v.at(1), 2);
-			QVERIFY_EXCEPTION_THROWN(v.at(3), std::out_of_range);
+			MXM_VERIFY_THROWS_EXCEPTION(std::out_of_range, v.at(3));
 		}
 	}
 
@@ -722,7 +728,7 @@ private slots:
 		{
 			// Too big
 			auto v = ArrayVector<int, 1>{};
-			QVERIFY_EXCEPTION_THROWN(v.resize(2), std::length_error);
+			MXM_VERIFY_THROWS_EXCEPTION(std::length_error, v.resize(2));
 		}
 	}
 
@@ -749,7 +755,7 @@ private slots:
 		{
 			// Too big
 			auto v = ArrayVector<int, 1>{};
-			QVERIFY_EXCEPTION_THROWN(v.resize(2), std::length_error);
+			MXM_VERIFY_THROWS_EXCEPTION(std::length_error, v.resize(2));
 		}
 		{
 			// Ensure the correct value is used

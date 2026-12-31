@@ -44,7 +44,9 @@ class QWidget;
 namespace mxm
 {
 
+class ProjectSessionController;
 class ProjectWorkingState;
+struct ProjectTransitionResult;
 
 namespace gui
 {
@@ -61,13 +63,16 @@ public:
 	bool hasChanged() const { return m_hasChanged; }
 	void setWorkingState(ProjectWorkingState* workingState);
 	void setHistoryService(ProjectHistoryService* historyService);
+	void setSessionController(ProjectSessionController* sessionController);
+	//! Disconnect from the session and clear raw session pointers before deferred deletion.
+	void detachProjectSession();
+	bool isAttachedToProject(ProjectWorkingState* workingState,
+		ProjectHistoryService* historyService) const;
 	void refresh();
 
 signals:
 	void historyChanged();
 	void visibilityChanged(bool visible);
-	void projectRestoreStarting();
-	void projectRestoreFinished();
 
 protected:
 	void showEvent(QShowEvent* event) override;
@@ -84,6 +89,13 @@ private:
 	void updateButtonStates();
 	void showNotice(const QString& message, bool isError = false);
 	void markChanged();
+	void flushCurrentStateIntoWorkingState();
+	bool rejectIfSessionBusy();
+	bool isSessionAttachmentCurrent() const;
+	bool canHandleSessionResult(const ProjectTransitionResult& result) const;
+	void handleSessionProjectReady(const ProjectTransitionResult& result);
+	void handleSessionProjectFailed(const ProjectTransitionResult& result);
+	void handleSessionProjectCancelled(const ProjectTransitionResult& result);
 
 	void onNewRemixClicked();
 	void onRemixComboActivated(int index);
@@ -96,14 +108,16 @@ private:
 	QString selectedVersionId() const;
 	const ProjectVersionEntry* findVersionEntry(const QString& versionId) const;
 	QString currentProjectPath() const;
-	bool loadRestoredXmlIntoSong(const QByteArray& xmlBytes, const QString& canonicalProjectPath, QString* errorOut);
 
 	ProjectWorkingState* m_workingState = nullptr;
 	ProjectHistoryService* m_externalHistoryService = nullptr;
+	ProjectSessionController* m_sessionController = nullptr;
+	ProjectSessionController* m_connectedSessionController = nullptr;
 	ProjectHistoryService m_ownedHistoryService;
 	std::vector<ProjectVariation> m_remixes;
 	std::vector<ProjectVersionEntry> m_versions;
 	bool m_hasChanged = false;
+	bool m_sessionDetached = false;
 
 	QLabel* m_noticeLabel = nullptr;
 

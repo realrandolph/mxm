@@ -264,10 +264,6 @@ public:
 	auto color() const -> const std::optional<QColor>& { return m_color; }
 	void setColor(const std::optional<QColor>& color);
 
-	//! Organizational folder membership (independent of audio mixer routing).
-	const QString& folderId() const { return m_folderId; }
-	void setFolderId(const QString& folderId);
-
 	//! Organizational track group membership (independent of audio mixer routing).
 	const QString& groupId() const { return m_groupId; }
 	void setGroupId(const QString& groupId);
@@ -295,9 +291,9 @@ public:
 		return m_muteGroupTriggers.load(std::memory_order_relaxed);
 	}
 
-	//! Authoritative effective mute state taking track mute, ancestor folder
-	//! mute/solo, and track group mute/solo into account consistently across
-	//! live playback, offline export, and headless rendering.
+	//! Authoritative effective mute state taking track mute and ancestor track
+	//! group mute/solo into account consistently across live playback, offline
+	//! export, and headless rendering.
 	bool isEffectivelyMuted() const;
 
 	//! Stops active sounding voices/samples on this track when choked by
@@ -374,7 +370,6 @@ private:
 	QMutex m_processingLock;
 	
 	std::optional<QColor> m_color;
-	QString m_folderId;
 	QString m_groupId;
 	std::atomic<int> m_muteGroup{0};
 	std::atomic<std::uint32_t> m_muteGroupTriggers{0};

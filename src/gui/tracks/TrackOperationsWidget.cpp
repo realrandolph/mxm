@@ -25,8 +25,6 @@
 #include "TrackOperationsWidget.h"
 
 #include <QHBoxLayout>
-#include <QInputDialog>
-#include <QLineEdit>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
@@ -57,8 +55,8 @@ TrackOperationsWidget::TrackOperationsWidget(TrackView* parent)
 	: QWidget(parent)
 	, m_trackView(parent)
 {
-	setToolTip(tr("Press <%1> while clicking on move-grip "
-				"to begin a new drag'n'drop action." ).arg(UI_CTRL_KEY) );
+	setToolTip(tr("Drag the grip to reorder tracks. Hold <%1> and drag to duplicate.")
+				.arg(UI_CTRL_KEY));
 
 	auto toMenu = new QMenu(this);
 	connect( toMenu, SIGNAL(aboutToShow()), this, SLOT(updateMenu()));
@@ -82,7 +80,8 @@ TrackOperationsWidget::TrackOperationsWidget(TrackView* parent)
 	operationsLayout->setSpacing(2);
 
 	m_trackOps = new QPushButton(operationsWidget);
-	m_trackOps->setFocusPolicy( Qt::NoFocus );
+	m_trackOps->setObjectName(QStringLiteral("btn-track-ops"));
+	m_trackOps->setFocusPolicy( Qt::StrongFocus );
 	m_trackOps->setMenu( toMenu );
 	m_trackOps->setToolTip(tr("Actions"));
 	m_trackOps->setAccessibleName(tr("Track actions"));
@@ -264,56 +263,64 @@ void TrackOperationsWidget::updateMenu()
 		TrackContainer* tc = track->trackContainer();
 		QMenu* orgMenu = toMenu->addMenu(tr("Organize"));
 
-		const auto addMembershipMenu = [this, track](QMenu* parent,
-			const QString& title, const QString& newActionText, const QString& dialogTitle,
-			const QString& prompt, const QString& defaultName, const QString& removeActionText,
-			const QString& currentId, const auto& entries,
-			void (Track::*assign)(const QString&), auto createEntry)
+		// --- Unified Group submenu (collapsible, nested, organizational only) ---
+		QMenu* groupMenu = orgMenu->addMenu(tr("Group"));
+		const QString currentGroupId = track->groupId();
+		groupMenu->addAction(tr("New Group..."), this, [this, tc, track]()
 		{
-			QMenu* menu = parent->addMenu(title);
-			menu->addAction(newActionText, this,
-				[this, track, assign, createEntry, dialogTitle, prompt, defaultName]()
+			const QString name = TrackContainerView::promptGroupName(
+				window(),
+				tr("New Track Group"),
+				tr("Group name:"),
+				tr("Group"),
+				tr("Create"),
+				tr("Create the new track group and add this track to it"),
+				tr("Cancel without creating a group"));
+			if (name.isEmpty()) { return; }
+			const QString id = tc->createTrackGroup(name);
+			track->saveJournallingState(false);
+			track->setGroupId(id);
+			track->restoreJournallingState();
+		});
+		if (!currentGroupId.isEmpty())
+		{
+			groupMenu->addAction(tr("New Subgroup..."), this, [this, tc, track, currentGroupId]()
+			{
+				const QString name = TrackContainerView::promptGroupName(
+					window(),
+					tr("New Subgroup"),
+					tr("Subgroup name:"),
+					tr("Subgroup"),
+					tr("Create"),
+					tr("Create the new subgroup inside the current group"),
+					tr("Cancel without creating a subgroup"));
+				if (name.isEmpty()) { return; }
+				const QString id = tc->createTrackGroup(name, currentGroupId);
+				track->saveJournallingState(false);
+				track->setGroupId(id);
+				track->restoreJournallingState();
+			});
+			groupMenu->addAction(tr("Remove from Group"), this, [track]()
+			{
+				track->setGroupId({});
+			});
+		}
+		if (!tc->trackGroups().empty())
+		{
+			groupMenu->addSeparator();
+			for (const auto& group : tc->trackGroups())
+			{
+				const int depth = tc->groupDepthById(group.id);
+				const QString label = QString(depth * 2, QLatin1Char(' ')) + group.name;
+				const QString id = group.id;
+				QAction* act = groupMenu->addAction(label, this, [track, id]()
 				{
-					bool ok = false;
-					const QString name = QInputDialog::getText(
-						this, dialogTitle, prompt, QLineEdit::Normal, defaultName, &ok);
-					if (!ok || name.trimmed().isEmpty()) { return; }
-					// create*() snapshots the pre-edit state, including this
-					// track's membership, so avoid a second intermediate checkpoint.
-					const QString id = createEntry(name.trimmed());
-					track->saveJournallingState(false);
-					(track->*assign)(id);
-					track->restoreJournallingState();
+					track->setGroupId(id);
 				});
-			if (!currentId.isEmpty())
-			{
-				menu->addAction(removeActionText, this,
-					[track, assign]() { (track->*assign)({}); });
+				act->setCheckable(true);
+				act->setChecked(currentGroupId == id);
 			}
-			if (!entries.empty())
-			{
-				menu->addSeparator();
-				for (const auto& entry : entries)
-				{
-					const QString id = entry.id;
-					QAction* act = menu->addAction(entry.name, this,
-						[track, assign, id]() { (track->*assign)(id); });
-					act->setCheckable(true);
-					act->setChecked(currentId == id);
-				}
-			}
-		};
-
-		addMembershipMenu(orgMenu, tr("Folder"), tr("New Folder..."),
-			tr("New Track Folder"), tr("Folder name:"), tr("Folder"),
-			tr("Remove from Folder"), track->folderId(), tc->folders(),
-			&Track::setFolderId,
-			[tc, track](const QString& name) { return tc->createFolder(name, track->folderId()); });
-		addMembershipMenu(orgMenu, tr("Track Group"), tr("New Group..."),
-			tr("New Track Group"), tr("Group name:"), tr("Group"),
-			tr("Remove from Group"), track->groupId(), tc->trackGroups(),
-			&Track::setGroupId,
-			[tc](const QString& name) { return tc->createTrackGroup(name); });
+		}
 
 		// --- Mute Group submenu (1..16) ---
 		QMenu* muteGroupMenu = orgMenu->addMenu(tr("Mute Group (Choke)"));

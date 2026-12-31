@@ -270,6 +270,16 @@ public:
 		return &m_useMasterPitchModel;
 	}
 
+	enum class PluginLoadState
+	{
+		Ok,
+		Missing,
+		Excluded
+	};
+
+	PluginLoadState pluginLoadState() const { return m_pluginLoadState; }
+	QString pluginStatusDetail() const { return m_pluginStatusDetail; }
+
 	void setPreviewMode( const bool );
 
 	bool isPreviewMode() const
@@ -339,6 +349,8 @@ private:
 	NotePlayHandleList m_processHandles;
 
 	Instrument * m_instrument = nullptr;
+	PluginLoadState m_pluginLoadState = PluginLoadState::Ok;
+	QString m_pluginStatusDetail;
 
 	FloatModel m_pitchModel;
 	IntModel m_pitchRangeModel;

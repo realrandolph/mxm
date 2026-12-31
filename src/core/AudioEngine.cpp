@@ -1171,6 +1171,29 @@ void AudioEngine::removePlayHandle(PlayHandle * ph)
 void AudioEngine::removePlayHandlesOfTypes(Track * track, PlayHandle::Types types)
 {
 	requestChangeInModel();
+	// Atomically drain m_newPlayHandles so removing matching handles cannot
+	// race with concurrent lockless push() calls from other threads.
+	LocklessListElement* pending = m_newPlayHandles.popList();
+	while (pending)
+	{
+		LocklessListElement* next = pending->next;
+		PlayHandle* ph = pending->value;
+		m_newPlayHandles.free(pending);
+		if (ph && ph->isFromTrack(track) && (ph->type() & types)
+			&& (!ph->affinityMatters() || ph->affinity() == QThread::currentThread()))
+		{
+			if (ph->type() == PlayHandle::Type::NotePlayHandle)
+			{
+				NotePlayHandleManager::release(static_cast<NotePlayHandle*>(ph));
+			}
+			else { delete ph; }
+		}
+		else if (ph)
+		{
+			m_newPlayHandles.push(ph);
+		}
+		pending = next;
+	}
 	const bool renderingThread = isRenderingThread();
 	PlayHandleList::Iterator it = m_playHandles.begin();
 	while( it != m_playHandles.end() )

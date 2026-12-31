@@ -29,6 +29,7 @@
 
 #include <QMdiSubWindow>
 #include <QString>
+#include <QVector>
 
 #include "mxm_export.h"
 
@@ -67,7 +68,7 @@ public:
 	int frameWidth() const;
 	bool isDetachable() const { return m_isDetachable; }
 	void setDetachable(bool on) { m_isDetachable = on; }
-	bool isDetached() const { return widget()->windowFlags().testFlag(Qt::Window); }
+	bool isDetached() const { return widget() && widget()->windowFlags().testFlag(Qt::Window); }
 	void setDetached(bool on);
 
 	// TODO Needed to update the title bar when replacing instruments.
@@ -75,6 +76,7 @@ public:
 	void updateTitleBar();
 	void setProgrammaticGeometry(const QRect& rect);
 	void setProgrammaticWindowState(Qt::WindowStates state);
+	void setTrackedNormalGeometry(const QRect& rect) { m_trackedNormalGeom = rect; }
 
 public slots:
 	void detach();
@@ -113,6 +115,10 @@ protected:
 
 	void showEvent(QShowEvent* e) override;
 
+	void mousePressEvent(QMouseEvent* event) override;
+	void mouseMoveEvent(QMouseEvent* event) override;
+	void mouseReleaseEvent(QMouseEvent* event) override;
+
 	//! @brief Override of QMdiSubWindow's event filter.
 	//!
 	//! This is not how regular eventFilters work, it is never installed explicitly. Instead, it is installed by Qt and
@@ -122,11 +128,9 @@ protected:
 
 signals:
 	void focusLost();
-	void userGeometryChanged();
 
 private:
 	const QSize m_buttonSize;
-	const int m_titleBarHeight;
 	QPushButton * m_closeBtn;
 	QPushButton * m_maximizeBtn;
 	QPushButton * m_restoreBtn;
@@ -139,7 +143,13 @@ private:
 	QLabel * m_windowTitle;
 	bool m_hasFocus;
 	bool m_isDetachable;
-	bool m_programmaticGeometry = false;
+	bool m_resizeSnapLeft = false;
+	bool m_resizeSnapRight = false;
+	bool m_resizeSnapTop = false;
+	bool m_resizeSnapBottom = false;
+	bool m_applyingSnap = false;
+	QVector<QRect> m_resizeSnapSiblings;
+	QSize m_resizeSnapViewportSize;
 
 	//! @brief Stores the given text into the given label.
 	//!
@@ -149,7 +159,6 @@ private:
 	//! @param text The text which will be stored (and if needed broken down) into the QLabel.
 	static void elideText( QLabel *label, QString text );
 	bool isNormalWindowState() const;
-	void notifyUserGeometryChanged();
 
 	//! Our title bar needs buttons for maximize/restore and close in the right upper corner.
 	//! We check if the subwindow is maximizable and put the buttons on the right positions.

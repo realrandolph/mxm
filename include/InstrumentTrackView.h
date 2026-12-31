@@ -29,6 +29,7 @@
 
 #include "InstrumentTrack.h"
 
+class QLabel;
 class QToolButton;
 
 
@@ -97,12 +98,14 @@ private slots:
 
 private:
 	static QPixmap determinePixmap(InstrumentTrack* instrumentTrack);
+	void updatePluginStatusBadge();
 
 private:
 	InstrumentTrackWindow * m_window;
 
 	// widgets in track-settings-widget
 	TrackLabelButton * m_tlb;
+	QLabel * m_pluginStatusBadge = nullptr;
 	MixerChannelLcdSpinBox* m_mixerChannelNumber;
 	Knob * m_volumeKnob;
 	Knob * m_panningKnob;

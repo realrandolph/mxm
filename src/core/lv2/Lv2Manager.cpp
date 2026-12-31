@@ -128,7 +128,11 @@ const std::set<std::string_view> Lv2Manager::unstablePlugins =
 	"http://drobilla.net/plugins/blop/triangle",
 
 	// unstable
-	"urn:juced:DrumSynth"
+	"urn:juced:DrumSynth",
+
+	// Upstream crash in calf-plugins 0.90.3 (EOL): instantiating Wavetable
+	// after Monosynth or Organ segfaults inside calf.so run().
+	"http://calf.sourceforge.net/plugins/Wavetable"
 };
 
 const std::set<std::string_view> Lv2Manager::pluginsOnlyUsefulWithUi =
@@ -373,11 +377,9 @@ void Lv2Manager::beginPluginIndexing()
 	}
 	const QString cacheDirectory = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
 	state.cachePath = cacheDirectory.isEmpty() ? QString() : cacheDirectory + "/lv2-plugin-index.json";
-	state.hostFingerprint = QString("schema=%1;ui=%2;period=%3;blocked=%4")
+	state.hostFingerprint = QString("schema=%1;ui=%2")
 		.arg(PluginIndexSchema)
-		.arg(m_wantUi)
-		.arg(Engine::audioEngine()->framesPerPeriod())
-		.arg(ConfigManager::enableBlockedPlugins());
+		.arg(m_wantUi);
 	for (const auto& feature : m_supportedFeatureURIs)
 	{
 		state.hostFingerprint += ";" + QString::fromUtf8(feature.data(), feature.size());
@@ -421,10 +423,18 @@ bool Lv2Manager::indexPluginBatch(std::size_t maxPlugins)
 		const bool cachedTypeIsValid = cachedType == static_cast<int>(Plugin::Type::Instrument) ||
 			cachedType == static_cast<int>(Plugin::Type::Effect) ||
 			cachedType == static_cast<int>(Plugin::Type::Undefined);
+		const bool policyBlocked = !ConfigManager::enableBlockedPlugins()
+			&& (Lv2Manager::pluginIsUnstable(pluginUri.c_str())
+				|| (!m_wantUi && Lv2Manager::pluginIsOnlyUsefulWithUi(pluginUri.c_str()))
+				|| (Engine::audioEngine()->framesPerPeriod() <= 32
+					&& Lv2Manager::pluginIsUnstableWithBuffersizeLessEqual32(pluginUri.c_str())));
 		const bool cacheHit = !fingerprint.isEmpty() &&
 			cached.value("bundle").toString() == fingerprint &&
 			cachedTypeIsValid && cached.value("valid").isBool() &&
-			cached.value("blocked").isBool();
+			cached.value("blocked").isBool() &&
+			// Re-check only plugins whose cached blocked state disagrees with the
+			// current exclusion policy (e.g. removed from unstablePlugins).
+			!(cached.value("blocked").toBool() && !policyBlocked);
 		if (cacheHit) { ++state.cacheHits; }
 
 		Plugin::Type type;
@@ -437,6 +447,17 @@ bool Lv2Manager::indexPluginBatch(std::size_t maxPlugins)
 			valid = cached.value("valid").toBool();
 			isBlocked = cached.value("blocked").toBool();
 			diagnostic = cached.value("diagnostic").toString();
+			// Apply newly added exclusions directly to the cached entry without
+			// rebuilding the entire LV2 plugin cache.
+			if (policyBlocked && !isBlocked)
+			{
+				isBlocked = true;
+				valid = false;
+				const QString blockedDesc = PluginIssue(PluginIssueType::Blocked).description();
+				diagnostic = diagnostic.isEmpty()
+					? blockedDesc
+					: diagnostic + QStringLiteral("; ") + blockedDesc;
+			}
 		}
 		else
 		{

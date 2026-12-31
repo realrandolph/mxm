@@ -176,10 +176,6 @@ void Track::saveTrack(QDomDocument& doc, QDomElement& element, bool presetMode)
 
 	if (!presetMode)
 	{
-		if (!m_folderId.isEmpty())
-		{
-			element.setAttribute("folderId", m_folderId);
-		}
 		if (!m_groupId.isEmpty())
 		{
 			element.setAttribute("groupId", m_groupId);
@@ -233,15 +229,13 @@ void Track::loadTrack(const QDomElement& element, bool presetMode)
 	bool membershipChanged = false;
 	if (!presetMode)
 	{
-		const QString oldFolderId = m_folderId;
 		const QString oldGroupId = m_groupId;
 		const int oldMuteGroup = muteGroup();
 		{
 			const auto guard = AudioEngine::modelChangesGuard();
 			loadOrganizationSettings(element);
 		}
-		membershipChanged = oldFolderId != m_folderId
-			|| oldGroupId != m_groupId
+		membershipChanged = oldGroupId != m_groupId
 			|| oldMuteGroup != muteGroup();
 	}
 	if (membershipChanged && m_trackContainer
@@ -564,8 +558,19 @@ void Track::setColor(const std::optional<QColor>& color)
 
 void Track::loadOrganizationSettings(const QDomElement& element)
 {
-	m_folderId = element.attribute("folderId");
-	m_groupId = element.attribute("groupId");
+	// Prefer unified groupId; fall back to legacy folderId for older projects.
+	QString groupId = element.attribute("groupId");
+	if (groupId.isEmpty())
+	{
+		groupId = element.attribute("folderId");
+	}
+	// Drop dangling group IDs referencing nonexistent groups so creating a new
+	// group can never silently adopt orphaned tracks.
+	if (!groupId.isEmpty() && m_trackContainer && !m_trackContainer->findTrackGroup(groupId))
+	{
+		groupId.clear();
+	}
+	m_groupId = groupId;
 	m_muteGroup.store(std::clamp(element.attribute("muteGroup", "0").toInt(), 0, MaxMuteGroups),
 		std::memory_order_relaxed);
 }
@@ -591,16 +596,6 @@ void Track::notifyOrganizationChanged()
 	if (auto* song = Engine::getSong()) { song->setModified(); }
 	emit organizationChanged();
 	if (m_trackContainer) { emit m_trackContainer->organizationChanged(); }
-}
-
-void Track::setFolderId(const QString& folderId)
-{
-	if (m_folderId == folderId) { return; }
-	const auto guard = AudioEngine::modelChangesGuard();
-	if (m_folderId == folderId) { return; }
-	addJournalCheckPoint();
-	m_folderId = folderId;
-	notifyOrganizationChanged();
 }
 
 void Track::setGroupId(const QString& groupId)

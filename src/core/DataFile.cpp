@@ -30,6 +30,7 @@
 #include <cmath>
 #include <map>
 
+#include <QCoreApplication>
 #include <QDebug>
 #include <QFile>
 #include <QFileInfo>
@@ -37,6 +38,7 @@
 #include <QMessageBox>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QThread>
 
 #include "base64.h"
 #include "ConfigManager.h"
@@ -2114,7 +2116,10 @@ void DataFile::findProblematicLadspaPlugins()
 		}
 	}
 
-	if (numberOfProblematicPlugins > 0)
+	if (numberOfProblematicPlugins > 0
+		&& gui::getGUI() != nullptr
+		&& QCoreApplication::instance() != nullptr
+		&& QThread::currentThread() == QCoreApplication::instance()->thread())
 	{
 		QMessageBox::warning(nullptr, QObject::tr("LADSPA plugins"),
 			QObject::tr("The project contains %1 LADSPA plugin(s) which might have not been restored correctly! Please check the project.").arg(numberOfProblematicPlugins));
@@ -2232,33 +2237,6 @@ void DataFile::loadData( const QByteArray & _data, const QString & _sourceFile )
 	}
 
 	if (root.hasAttribute("creatorversion"))
-	{
-		using gui::SongEditor;
-
-		// Older projects remain readable and are migrated by upgrade() below, so
-		// only warn when a project comes from a newer major/minor release. Bundled
-		// templates are maintained with MXM and are not user project migrations.
-		ProjectVersion createdWith = root.attribute("creatorversion");
-		ProjectVersion openedWith = MXM_VERSION;
-
-		if (createdWith.setCompareType(ProjectVersion::CompareType::Minor)
-		 >  openedWith.setCompareType(ProjectVersion::CompareType::Minor)
-		 && !_sourceFile.endsWith(".mpt", Qt::CaseInsensitive)
-		 && gui::getGUI() != nullptr && root.attribute("type") == "song"
-		){
-			auto projectType = _sourceFile.endsWith(".mpt") ?
-				SongEditor::tr("template") : SongEditor::tr("project");
-
-			gui::TextFloat::displayMessage(
-				SongEditor::tr("Version difference"),
-				SongEditor::tr("This %1 was created with MXM %2")
-				.arg(projectType).arg(createdWith.getVersion()),
-				embed::getIconPixmap("whatsthis", 24, 24),
-				2500
-			);
-		}
-	}
-
 	// Perform upgrade routines
 	if (m_fileVersion < UPGRADE_METHODS.size()) { upgrade(); }
 

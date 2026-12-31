@@ -25,6 +25,7 @@
 #ifndef MXM_GUI_TRACK_CONTAINER_VIEW_H
 #define MXM_GUI_TRACK_CONTAINER_VIEW_H
 
+#include <QHash>
 #include <QVector>
 #include <QScrollArea>
 #include <QWidget>
@@ -36,7 +37,6 @@
 #include "TimePos.h"
 
 
-class QHBoxLayout;
 class QVBoxLayout;
 
 namespace mxm
@@ -152,9 +152,16 @@ public:
 
 	RubberBand *rubberBand() const;
 
+	static QString promptGroupName(QWidget* parent,
+		const QString& title,
+		const QString& label,
+		const QString& defaultName,
+		const QString& okText,
+		const QString& okTooltip,
+		const QString& cancelTooltip);
+
 public slots:
 	void realignTracks();
-	void refreshOrganizationBar();
 	mxm::gui::TrackView * createTrackView( mxm::Track * _t );
 	void deleteTrackView( mxm::gui::TrackView * _tv );
 
@@ -195,8 +202,8 @@ private:
 
 	scrollArea * m_scrollArea;
 	QVBoxLayout * m_scrollLayout;
-	QWidget* m_orgBar = nullptr;
-	QHBoxLayout* m_orgBarLayout = nullptr;
+	QHash<QString, QWidget*> m_groupHeaders;
+	QHash<QString, QWidget*> m_groupFooters;
 
 	float m_ppb;
 

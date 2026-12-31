@@ -46,6 +46,7 @@ SET(MXM_SRCS
 	gui/StringPairDrag.cpp
 	gui/SubWindow.cpp
 	gui/ToolPluginView.cpp
+	gui/WorkspaceLayoutController.cpp
 
 	gui/clips/AutomationClipView.cpp
 	gui/clips/ClipView.cpp
@@ -87,6 +88,7 @@ SET(MXM_SRCS
 	gui/modals/FileDialog.cpp
 	gui/modals/MultiFolderDialog.cpp
 	gui/modals/ProjectHistoryDialog.cpp
+	gui/modals/ProjectImportReportDialog.cpp
 	gui/modals/ProjectPortabilityDialog.cpp
 	gui/modals/RenameDialog.cpp
 	gui/modals/SetupDialog.cpp
@@ -111,6 +113,7 @@ SET(MXM_SRCS
 	gui/widgets/CaptionMenu.cpp
 	gui/widgets/ComboBox.cpp
 	gui/widgets/Draggable.cpp
+	gui/widgets/ExternalModificationBar.cpp
 	gui/widgets/Fader.cpp
 	gui/widgets/FloatModelEditorBase.cpp
 	gui/widgets/Graph.cpp

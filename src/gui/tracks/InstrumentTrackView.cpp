@@ -31,6 +31,7 @@
 #include <QApplication>
 #include <QDragEnterEvent>
 #include <QHBoxLayout>
+#include <QLabel>
 #include <QMdiArea>
 #include <QMdiSubWindow>
 #include <QMenu>
@@ -53,6 +54,8 @@
 #include "RecordButton.h"
 #include "Song.h"
 #include "TrackLabelButton.h"
+#include "UiTheme.h"
+#include "embed.h"
 
 
 namespace mxm::gui
@@ -154,7 +157,16 @@ InstrumentTrackView::InstrumentTrackView( InstrumentTrack * _it, TrackContainerV
 	auto layout = new QHBoxLayout();
 	layout->setContentsMargins(0, 0, 0, 0);
 	layout->setSpacing(0);
+	m_pluginStatusBadge = new QLabel(getTrackSettingsWidget());
+	m_pluginStatusBadge->setFixedSize(18, 18);
+	m_pluginStatusBadge->setAlignment(Qt::AlignCenter);
+	m_pluginStatusBadge->setFont(theme::microLegendFont(font()));
+	m_pluginStatusBadge->hide();
+	updatePluginStatusBadge();
+
 	layout->addWidget(m_tlb, 0, Qt::AlignVCenter);
+	layout->addSpacing(gap);
+	layout->addWidget(m_pluginStatusBadge, 0, Qt::AlignVCenter);
 	layout->addSpacing(gap);
 	layout->addWidget(m_recordButton, 0, Qt::AlignVCenter);
 	layout->addSpacing(gap);
@@ -296,6 +308,51 @@ void InstrumentTrackView::onInstrumentChanged()
 {
 	// Check if an instrument has been loaded, if not disable the track label button to prevent opening an empty instrument window.
 	m_tlb->setEnabled(model()->m_instrument != nullptr);
+	updatePluginStatusBadge();
+}
+
+void InstrumentTrackView::updatePluginStatusBadge()
+{
+	if (!m_pluginStatusBadge || !model()) { return; }
+
+	const auto state = model()->pluginLoadState();
+	if (state == InstrumentTrack::PluginLoadState::Ok)
+	{
+		m_pluginStatusBadge->hide();
+		m_pluginStatusBadge->setToolTip(QString());
+		m_pluginStatusBadge->setAccessibleName(QString());
+		return;
+	}
+
+	const bool excluded = (state == InstrumentTrack::PluginLoadState::Excluded);
+	const theme::SemanticState semState = excluded
+		? theme::SemanticState::Error
+		: theme::SemanticState::Warning;
+	const char* iconName = excluded ? "cancel" : "uhoh";
+	const QPixmap icon = embed::getIconPixmap(iconName, 14, 14);
+	if (!icon.isNull())
+	{
+		m_pluginStatusBadge->setPixmap(icon);
+	}
+	else
+	{
+		m_pluginStatusBadge->setText(excluded ? QStringLiteral("×") : QStringLiteral("!"));
+	}
+
+	m_pluginStatusBadge->setStyleSheet(QStringLiteral(
+		"background: %1; border: 1px solid %2; border-radius: 3px;")
+		.arg(theme::cssColor(theme::recessedBg()),
+			theme::cssColor(theme::semanticColor(semState))));
+	const QString detail = model()->pluginStatusDetail().isEmpty()
+		? (excluded
+			? tr("Plugin excluded (blocked for stability).")
+			: tr("Plugin not installed or could not be loaded."))
+		: model()->pluginStatusDetail();
+	m_pluginStatusBadge->setToolTip(detail);
+	m_pluginStatusBadge->setAccessibleName(excluded
+		? tr("Plugin excluded")
+		: tr("Plugin missing"));
+	m_pluginStatusBadge->show();
 }
 
 

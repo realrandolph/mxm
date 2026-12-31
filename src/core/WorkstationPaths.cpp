@@ -132,6 +132,51 @@ QStringList normalizePathsForCategory(LibraryCategory category, const QStringLis
 	});
 }
 
+struct PathDelta
+{
+	QStringList added;
+	QStringList removed;
+	bool isEmpty() const { return added.isEmpty() && removed.isEmpty(); }
+};
+
+PathDelta computePathDelta(const QStringList& before, const QStringList& after)
+{
+	PathDelta delta;
+	QSet<QString> beforeKeys;
+	for (const QString& p : before)
+	{
+		const QString key = WorkstationPaths::canonicalDedupeKey(p);
+		if (!key.isEmpty()) { beforeKeys.insert(key); }
+	}
+	QSet<QString> afterKeys;
+	for (const QString& p : after)
+	{
+		const QString key = WorkstationPaths::canonicalDedupeKey(p);
+		if (!key.isEmpty()) { afterKeys.insert(key); }
+	}
+	QSet<QString> seenAdded;
+	for (const QString& p : after)
+	{
+		const QString key = WorkstationPaths::canonicalDedupeKey(p);
+		if (!key.isEmpty() && !beforeKeys.contains(key) && !seenAdded.contains(key))
+		{
+			seenAdded.insert(key);
+			delta.added.append(p);
+		}
+	}
+	QSet<QString> seenRemoved;
+	for (const QString& p : before)
+	{
+		const QString key = WorkstationPaths::canonicalDedupeKey(p);
+		if (!key.isEmpty() && !afterKeys.contains(key) && !seenRemoved.contains(key))
+		{
+			seenRemoved.insert(key);
+			delta.removed.append(p);
+		}
+	}
+	return delta;
+}
+
 } // namespace
 
 WorkstationPaths& WorkstationPaths::instance()
@@ -442,16 +487,25 @@ QList<LibraryCategory> WorkstationPaths::setAdditionalPathsBatch(
 {
 	QList<LibraryCategory> changed;
 	QList<LibraryCategory> changedPlugins;
+	QList<QPair<LibraryCategory, PathDelta>> deltas;
 	auto* cfg = ConfigManager::inst();
 	for (auto it = updates.cbegin(); it != updates.cend(); ++it)
 	{
 		const LibraryCategory category = it.key();
+		const QStringList oldAdditional = additionalPaths(category);
 		const QStringList cleaned = normalizePathsForCategory(category, it.value());
-		if (cleaned == additionalPaths(category)) { continue; }
+		if (cleaned == oldAdditional) { continue; }
+		const QStringList oldResolved = resolvedPaths(category, false);
 		if (cfg != nullptr)
 		{
 			cfg->setValue(QStringLiteral("paths"), configItemName(category),
 				cleaned.join(QDir::listSeparator()));
+		}
+		const QStringList newResolved = resolvedPaths(category, false);
+		PathDelta delta = computePathDelta(oldResolved, newResolved);
+		if (!delta.isEmpty())
+		{
+			deltas.append({ category, std::move(delta) });
 		}
 		changed.append(category);
 		if (isPluginCategory(category)) { changedPlugins.append(category); }
@@ -460,6 +514,10 @@ QList<LibraryCategory> WorkstationPaths::setAdditionalPathsBatch(
 
 	if (saveConfig && cfg != nullptr) { cfg->saveConfigFile(); }
 
+	for (const auto& [category, delta] : deltas)
+	{
+		emit pathsDelta(category, delta.added, delta.removed);
+	}
 	for (LibraryCategory category : changed)
 	{
 		if (!isPluginCategory(category)) { emit pathsChanged(category); }

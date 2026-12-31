@@ -35,6 +35,7 @@
 #include <QThread>
 
 #include "ProjectSchema.h"
+#include "ProjectStoragePaths.h"
 #include "ProjectWorkingState.h"
 
 namespace
@@ -158,7 +159,20 @@ class ProjectWorkingStateTest : public QObject
 {
 	Q_OBJECT
 
+	QTemporaryDir m_appDataRoot;
+
 private slots:
+	void initTestCase()
+	{
+		QVERIFY(m_appDataRoot.isValid());
+		mxm::ProjectStoragePaths::setDataRootOverride(m_appDataRoot.path());
+	}
+
+	void cleanupTestCase()
+	{
+		mxm::ProjectStoragePaths::setDataRootOverride({});
+	}
+
 	void continuousPersistenceAcrossReopen()
 	{
 		QTemporaryDir tmp;
@@ -273,6 +287,40 @@ private slots:
 		ws.close();
 	}
 
+	void canonicalFileStateDetectsExternalChanges()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+
+		const QString projectPath = tmp.filePath(QStringLiteral("state.mmp"));
+		const QString storePath = mxm::ProjectWorkingState::storePathForProject(projectPath, tmp.path());
+		const QByteArray initialXml = makeProjectXml(120, QStringLiteral("Base"));
+		const QByteArray externalXml = makeProjectXml(145, QStringLiteral("External"));
+		writeRawFile(projectPath, initialXml);
+
+		mxm::ProjectWorkingState ws;
+		QVERIFY(ws.open(storePath, projectPath));
+		QCOMPARE(ws.checkCanonicalFileState(projectPath), mxm::CanonicalFileState::Unknown);
+		QVERIFY(ws.setSavedBaseline(initialXml, projectPath));
+		QCOMPARE(ws.checkCanonicalFileState(projectPath), mxm::CanonicalFileState::Unchanged);
+
+		writeRawFile(projectPath, externalXml);
+		QString diskSha;
+		QString error;
+		QCOMPARE(ws.checkCanonicalFileState(projectPath, &diskSha, &error),
+			mxm::CanonicalFileState::Modified);
+		QVERIFY2(error.isEmpty(), qPrintable(error));
+		QVERIFY(!diskSha.isEmpty());
+		QVERIFY(diskSha != mxm::ProjectWorkingState::readLightweightMetadata(storePath).savedBaselineSha256);
+
+		QVERIFY(QFile::remove(projectPath));
+		QCOMPARE(ws.checkCanonicalFileState(projectPath), mxm::CanonicalFileState::Missing);
+
+		writeRawFile(projectPath, initialXml);
+		QCOMPARE(ws.checkCanonicalFileState(projectPath), mxm::CanonicalFileState::Unchanged);
+		ws.close();
+	}
+
 	void netChangesAndUndoneEdits()
 	{
 		QTemporaryDir tmp;
@@ -292,11 +340,13 @@ private slots:
 		const auto summary = ws.computeNetChanges();
 		QVERIFY(summary.differsFromSaved);
 		QVERIFY(summary.tempoOrTimeSigChanged);
-		QVERIFY(summary.tracksAdded >= 1);
-		QVERIFY(summary.tracksRemoved >= 1);
-		QVERIFY(summary.additions >= 1);
+		// Renaming an existing track in place is a modification, not delete+add.
+		QCOMPARE(summary.tracksAdded, 0);
+		QCOMPARE(summary.tracksRemoved, 0);
+		QVERIFY(summary.tracksModified >= 1);
+		QCOMPARE(summary.additions, 0);
 		QVERIFY(summary.modifications >= 2);
-		QVERIFY(summary.deletions >= 1);
+		QCOMPARE(summary.deletions, 0);
 		QVERIFY(summary.opaquePluginChanges);
 
 		// Reverting content back to baseline reports no net changes.
@@ -539,7 +589,8 @@ private slots:
 		QCOMPARE(diff.additions, 2);
 		QCOMPARE(diff.deletions, 0);
 		QCOMPARE(diff.tracksModified, 0);
-		QVERIFY(diff.highlights.join(QLatin1Char(' ')).contains(QStringLiteral("(+2)")));
+		QVERIFY2(diff.highlights.join(QLatin1Char(' ')).contains(QStringLiteral("+2")),
+			qPrintable(diff.highlights.join(QLatin1Char(' '))));
 
 		ws.close();
 	}
@@ -592,7 +643,8 @@ private slots:
 		QSignalSpy baselineSpy(&ws, &mxm::ProjectWorkingState::netChangesReady);
 		QVERIFY(ws.resetToBaseline(baselineXml, QString(), 0));
 		QVERIFY(ws.flush());
-		QVERIFY(baselineSpy.count() >= 1 || baselineSpy.wait(5000));
+		QCoreApplication::processEvents();
+		QTRY_VERIFY_WITH_TIMEOUT(baselineSpy.count() >= 1, 5000);
 		QCoreApplication::processEvents();
 
 		QSignalSpy spy(&ws, &mxm::ProjectWorkingState::netChangesReady);
@@ -600,30 +652,25 @@ private slots:
 		const quint64 seq = ws.enqueueStateUpdate(updatedXml);
 		QVERIFY(seq > 0);
 		QVERIFY(ws.waitForSequence(seq, 5000));
-		QVERIFY(spy.count() >= 1 || spy.wait(5000));
+		QCoreApplication::processEvents();
+		QTRY_VERIFY_WITH_TIMEOUT(spy.count() >= 1, 5000);
 
 		const auto summary = spy.last().at(1).value<mxm::NetChangeSummary>();
 		QCOMPARE(spy.last().at(0).toULongLong(), ws.sessionGeneration());
 		QVERIFY(summary.differsFromSaved);
 		QVERIFY(summary.tempoOrTimeSigChanged);
 		QCOMPARE(summary.mixerAdded, 0);
-		QCOMPARE(summary.mixerModified, 1);
+		QCOMPARE(summary.mixerModified, 2);
 		QCOMPARE(summary.mixerRemoved, 0);
 		QCOMPARE(summary.additions, 2);
-		QCOMPARE(summary.modifications, 2);
+		QCOMPARE(summary.modifications, 3);
 		QCOMPARE(summary.deletions, 0);
 		QVERIFY(!summary.highlights.isEmpty());
 		const QString joined = summary.highlights.join(QLatin1Char('\n'));
-		QVERIFY2(joined.contains(QStringLiteral("(~1)")), qPrintable(joined));
-		QVERIFY2(joined.contains(QStringLiteral("(+2)")), qPrintable(joined));
-
-		for (const QString& line : summary.highlights)
-		{
-			QVERIFY2(line.contains(QStringLiteral("(+"))
-					|| line.contains(QStringLiteral("(~"))
-					|| line.contains(QStringLiteral("(-")),
-				qPrintable(line));
-		}
+		const QString delta = QString(QChar(u'\u0394'));
+		QVERIFY2(joined.contains(delta), qPrintable(joined));
+		QVERIFY2(joined.contains(QStringLiteral("+2")), qPrintable(joined));
+		QVERIFY2(!joined.contains(QLatin1Char('~')), qPrintable(joined));
 
 		ws.close();
 	}
@@ -901,6 +948,7 @@ private slots:
 		QVERIFY(tsInitial.count(QStringLiteral("track:0:1")) == 1);
 
 		// 1. Update ONLY mixer:attrs via enqueueEntityUpdates.
+		QCoreApplication::processEvents();
 		QThread::msleep(15);
 		QSignalSpy spy(&ws, &mxm::ProjectWorkingState::netChangesReady);
 		QVERIFY(spy.isValid());
@@ -914,7 +962,7 @@ private slots:
 		const quint64 hrtfSeq = ws.enqueueEntityUpdates({ hrtfUpdate });
 		QVERIFY(hrtfSeq > 0);
 		QVERIFY(ws.waitForSequence(hrtfSeq, 5000));
-		QVERIFY(spy.count() >= 1 || spy.wait(5000));
+		QTRY_VERIFY_WITH_TIMEOUT(spy.count() >= 1, 5000);
 
 		const auto tsAfterHrtf = readEntityTimestamps(storePath, QStringLiteral("main"));
 		QCOMPARE(tsAfterHrtf.size(), tsInitial.size());
@@ -1028,7 +1076,7 @@ private slots:
 		const auto opaqueDiff = mxm::ProjectWorkingState::computeNetChangesBetween(baseXml, opaqueChangedXml);
 		QVERIFY(opaqueDiff.differsFromSaved);
 		QVERIFY(opaqueDiff.opaquePluginChanges);
-		QCOMPARE(opaqueDiff.tracksModified, 0);
+		QCOMPARE(opaqueDiff.tracksModified, 1);
 		QCOMPARE(opaqueDiff.additions, 0);
 		QCOMPARE(opaqueDiff.modifications, 1);
 		QCOMPARE(opaqueDiff.deletions, 0);

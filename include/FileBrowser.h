@@ -43,6 +43,7 @@ class QCheckBox;
 class QFileInfo;
 class QLineEdit;
 class QProgressBar;
+class QTimer;
 
 namespace mxm
 {
@@ -147,6 +148,16 @@ public:
 	//! that are expanded in the tree.
 	QList<QString> expandedDirs( QTreeWidgetItem * item = nullptr ) const;
 
+	//! Start a preview of a file item
+	void previewFileItem(FileItem* file);
+	//! If a preview is playing, stop it.
+	void stopPreview();
+	//! Return true if a preview handle is currently active.
+	bool isPreviewPlaying() const;
+
+signals:
+	void previewStateChanged(bool playing);
+
 protected:
 	void contextMenuEvent( QContextMenuEvent * e ) override;
 	void mousePressEvent( QMouseEvent * me ) override;
@@ -161,11 +172,6 @@ protected:
 
 
 private:
-	//! Start a preview of a file item
-	void previewFileItem(FileItem* file);
-	//! If a preview is playing, stop it.
-	void stopPreview();
-
 	void handleFile( FileItem * fi, InstrumentTrack * it );
 	void openInNewInstrumentTrack( TrackContainer* tc, FileItem* item );
 
@@ -176,7 +182,8 @@ private:
 	//! This should only be accessed or modified when m_pphMutex is held
 	PlayHandle* m_previewPlayHandle;
 
-	QRecursiveMutex m_pphMutex;
+	mutable QRecursiveMutex m_pphMutex;
+	QTimer* m_previewPollTimer = nullptr;
 	std::optional<LibraryCategory> m_libraryCategory;
 
 	QList<QAction*> getContextActions(FileItem* item, bool songEditor, QObject* actionParent);

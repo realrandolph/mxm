@@ -128,10 +128,13 @@ signals:
 private:
 	explicit PluginCatalog(QObject* parent = nullptr);
 
+	void applyPathsDelta(LibraryCategory category, const QStringList& added, const QStringList& removed);
 	void scanInternal(bool forceRescan, std::optional<PluginFormat> targetFormat);
 	void collectNativeAndSubPluginEntries(std::vector<PluginCatalogEntry>& out) const;
 	void collectLv2Entries(bool forceRescan, std::vector<PluginCatalogEntry>& out) const;
 	void collectVst2AndClapPathDiagnostics(std::vector<PluginCatalogEntry>& out) const;
+	void collectClapRootEntries(const QString& root, std::vector<PluginCatalogEntry>& out) const;
+	bool pruneEntriesForRootsLocked(PluginFormat format, const QStringList& removedRoots);
 
 	mutable std::mutex m_mutex;
 	std::map<PluginFormat, FormatProvider> m_providers;

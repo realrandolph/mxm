@@ -25,6 +25,9 @@
 #include "MainWindow.h"
 
 #include <algorithm>
+#include <mutex>
+#include <thread>
+#include <vector>
 
 #include <QAction>
 #include <QApplication>
@@ -33,19 +36,18 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QFile>
-#include <QGraphicsOpacityEffect>
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QKeyEvent>
 #include <QKeySequence>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QDesktopServices>
 #include <QDir>
 #include <QDomDocument>
 #include <QDomElement>
 #include <QFileInfo>
-#include <QHashFunctions>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMdiArea>
@@ -66,6 +68,7 @@
 #include "embed.h"
 #include "Engine.h"
 #include "ExportProjectDialog.h"
+#include "ExternalModificationBar.h"
 #include "FileBrowser.h"
 #include "FileDialog.h"
 #include "Metronome.h"
@@ -84,9 +87,14 @@
 #include "ProjectContextToolbarWidget.h"
 #include "ProjectHistoryDialog.h"
 #include "ProjectHistoryService.h"
+#include "ProjectImportReportDialog.h"
+#include "ProjectImportService.h"
 #include "ProjectPackageService.h"
 #include "ProjectPortabilityDialog.h"
+#include "ProjectSemanticDiff.h"
+#include "ProjectStoragePaths.h"
 #include "ProjectWorkingState.h"
+#include "WorkspaceLayoutController.h"
 #include "PluginBrowser.h"
 #include "PluginFactory.h"
 #include "PluginView.h"
@@ -119,6 +127,43 @@ bool revertProjectInPlace(const QByteArray& baselineXml,
 
 namespace
 {
+
+bool isHistoryTransitionSourceKind(ProjectSourceKind sourceKind)
+{
+	return sourceKind == ProjectSourceKind::RemixSwitch
+		|| sourceKind == ProjectSourceKind::VersionRestore
+		|| sourceKind == ProjectSourceKind::CreateRemix
+		|| sourceKind == ProjectSourceKind::CreateRemixFromVersion;
+}
+
+QByteArray readExternalProjectFileXml(const QString& path, QString* errorOut)
+{
+	QFile file(path);
+	if (!file.open(QIODevice::ReadOnly))
+	{
+		if (errorOut)
+		{
+			*errorOut = QObject::tr("Could not read %1: %2").arg(path, file.errorString());
+		}
+		return {};
+	}
+	QByteArray data = file.readAll();
+	file.close();
+	if (path.endsWith(QStringLiteral(".mmpz"), Qt::CaseInsensitive)
+		|| path.endsWith(QStringLiteral(".xptz"), Qt::CaseInsensitive))
+	{
+		const QByteArray decompressed = qUncompress(data);
+		if (!decompressed.isEmpty())
+		{
+			data = decompressed;
+		}
+	}
+	if (data.trimmed().isEmpty() && errorOut)
+	{
+		*errorOut = QObject::tr("The external project file is empty.");
+	}
+	return data;
+}
 
 bool captureWorkingEntityUpdate(const QString& entityKey, WorkingEntityUpdate* out)
 {
@@ -212,8 +257,180 @@ bool captureWorkingEntityUpdate(const QString& entityKey, WorkingEntityUpdate* o
 namespace gui
 {
 
+// Returns 0 when no pulse is active, 1 on a beat pulse, 2 on a downbeat pulse.
+int metronomePulseState(Song* song)
+{
+	if (!song || !song->isPlaying() || !song->metronome().active())
+	{
+		return 0;
+	}
+	const int beatsPerBar = std::max(1, song->getTimeSigModel().getNumerator());
+	const int ticksPerBeat = std::max(1, song->ticksPerBar() / beatsPerBar);
+	const int pulseWindow = std::max(1, ticksPerBeat / 4);
+	const int tickInBeat = song->getBeatTicks();
+	if (tickInBeat < 0 || tickInBeat >= pulseWindow)
+	{
+		return 0;
+	}
+	return song->getBeat() == 0 ? 2 : 1;
+}
+
 namespace
 {
+
+struct TrackedImportThread
+{
+	std::thread thread;
+	std::shared_ptr<std::atomic<bool>> done;
+};
+
+struct ImportThreadRegistry
+{
+	std::mutex mutex;
+	std::vector<TrackedImportThread> threads;
+};
+
+ImportThreadRegistry& importThreadRegistry()
+{
+	static ImportThreadRegistry registry;
+	return registry;
+}
+
+void reapFinishedImportThreads()
+{
+	std::vector<std::thread> toJoin;
+	{
+		auto& reg = importThreadRegistry();
+		std::lock_guard<std::mutex> lock(reg.mutex);
+		auto it = reg.threads.begin();
+		while (it != reg.threads.end())
+		{
+			if (it->done && it->done->load(std::memory_order_acquire))
+			{
+				if (it->thread.joinable())
+				{
+					toJoin.push_back(std::move(it->thread));
+				}
+				it = reg.threads.erase(it);
+			}
+			else
+			{
+				++it;
+			}
+		}
+	}
+	for (auto& t : toJoin)
+	{
+		if (t.joinable()) { t.join(); }
+	}
+}
+
+void joinAllImportThreads()
+{
+	std::vector<std::thread> toJoin;
+	{
+		auto& reg = importThreadRegistry();
+		std::lock_guard<std::mutex> lock(reg.mutex);
+		for (auto& entry : reg.threads)
+		{
+			if (entry.thread.joinable())
+			{
+				toJoin.push_back(std::move(entry.thread));
+			}
+		}
+		reg.threads.clear();
+	}
+	for (auto& t : toJoin)
+	{
+		if (t.joinable()) { t.join(); }
+	}
+}
+
+enum class MetronomeVisualState
+{
+	Off = 0,
+	Armed = 1,
+	PulseBeat = 2,
+	PulseDownbeat = 3
+};
+
+void updateMetronomeButtonVisual(ToolButton* button)
+{
+	if (!button) { return; }
+	Song* song = Engine::getSong();
+	const bool active = song && song->metronome().active();
+	if (button->isChecked() != active)
+	{
+		button->setChecked(active);
+	}
+
+	MetronomeVisualState state = MetronomeVisualState::Off;
+	if (active)
+	{
+		state = MetronomeVisualState::Armed;
+		switch (metronomePulseState(song))
+		{
+		case 2:
+			state = MetronomeVisualState::PulseDownbeat;
+			break;
+		case 1:
+			state = MetronomeVisualState::PulseBeat;
+			break;
+		default:
+			break;
+		}
+	}
+
+	const int stateVal = static_cast<int>(state);
+	if (button->property("metronomeVisualState").isValid()
+		&& button->property("metronomeVisualState").toInt() == stateVal)
+	{
+		return;
+	}
+	button->setProperty("metronomeVisualState", stateVal);
+
+	QColor border = theme::hairline();
+	QColor bg = theme::recessedBg();
+	switch (state)
+	{
+	case MetronomeVisualState::Off:
+		border = theme::hairline();
+		bg = theme::recessedBg();
+		break;
+	case MetronomeVisualState::Armed:
+		border = theme::semanticColor(theme::SemanticState::Selection);
+		bg = theme::withAlpha(theme::semanticColor(theme::SemanticState::Selection), 28);
+		break;
+	case MetronomeVisualState::PulseBeat:
+		border = theme::semanticColor(theme::SemanticState::Active);
+		bg = theme::withAlpha(theme::semanticColor(theme::SemanticState::Active), 64);
+		break;
+	case MetronomeVisualState::PulseDownbeat:
+		border = theme::semanticColor(theme::SemanticState::Warning);
+		bg = theme::withAlpha(theme::semanticColor(theme::SemanticState::Warning), 84);
+		break;
+	}
+
+	button->setStyleSheet(QStringLiteral(
+		"QToolButton#metronomeToggleButton {"
+		"  background: %1;"
+		"  border: 1px solid %2;"
+		"  border-radius: 3px;"
+		"  padding: 4px;"
+		"}"
+		"QToolButton#metronomeToggleButton:hover {"
+		"  background: %3;"
+		"  border-color: %4;"
+		"}"
+		"QToolButton#metronomeToggleButton:focus {"
+		"  border-color: %5;"
+		"}")
+		.arg(theme::cssColor(bg),
+			theme::cssColor(border),
+			theme::cssColor(theme::surfaceBg()),
+			theme::cssColor(theme::hairlineBright()),
+			theme::cssColor(theme::semanticColor(theme::SemanticState::Focus))));
+}
 
 SubWindow* subWindowFor(QWidget* w)
 {
@@ -250,10 +467,10 @@ constexpr WindowTool kWindowTools[] = {
 	{"mixer", "mixer", QT_TRANSLATE_NOOP("mxm::gui::MainWindow", "Mixer"),
 		QT_TRANSLATE_NOOP("mxm::gui::MainWindow", "Mixer"),
 		"1toggleMixerWin()", Qt::Key_5, 5},
-	{"controller", "controller", QT_TRANSLATE_NOOP("mxm::gui::MainWindow", "Show/hide controller rack"),
+	{"controller", "controller", QT_TRANSLATE_NOOP("mxm::gui::MainWindow", "Controller Rack"),
 		QT_TRANSLATE_NOOP("mxm::gui::MainWindow", "Controller Rack"),
 		"1toggleControllerRack()", Qt::Key_6, 6},
-	{"project_notes", "project_notes", QT_TRANSLATE_NOOP("mxm::gui::MainWindow", "Show/hide project notes"),
+	{"project_notes", "project_notes", QT_TRANSLATE_NOOP("mxm::gui::MainWindow", "Project Notes"),
 		QT_TRANSLATE_NOOP("mxm::gui::MainWindow", "Project Notes"),
 		"1toggleProjectNotesWin()", Qt::Key_7, 7},
 };
@@ -281,18 +498,26 @@ MainWindow::MainWindow() :
 	m_toolsMenu( nullptr ),
 	m_pluginBrowser(nullptr),
 	m_autoSaveTimer( this ),
-	m_contextRefreshTimer( this ),
 	m_loadProgressDelayTimer( this ),
+	m_externalFileCheckTimer( this ),
 	m_viewMenu( nullptr ),
 	m_metronomeToggle( 0 ),
 	m_sessionController(new ProjectSessionController(this)),
 	m_session( SessionState::Normal )
 {
 	setAttribute( Qt::WA_DeleteOnClose );
+	m_layoutController = new WorkspaceLayoutController(this);
+	connect(m_layoutController, &WorkspaceLayoutController::feedbackMessage, this,
+		[this](const QString& message, int timeoutMs) {
+			if (statusBar())
+			{
+				statusBar()->showMessage(message, timeoutMs);
+			}
+		});
 	m_loadProgressDelayTimer.setSingleShot(true);
 	m_loadProgressDelayTimer.setInterval(250);
 	connect(&m_loadProgressDelayTimer, &QTimer::timeout, this, [this] {
-		if (m_sessionController && m_sessionController->isBusy())
+		if ((m_sessionController && m_sessionController->isBusy()) || m_activeImportCancelFlag)
 		{
 			ensureLoadProgressDialog();
 			m_loadProgressDialog->show();
@@ -317,62 +542,156 @@ MainWindow::MainWindow() :
 			{
 				finishLoadProgressUi();
 			}
+			if (m_externalModificationBar)
+			{
+				m_externalModificationBar->setBusy(
+					state == ProjectLifecycleState::Preparing
+					|| state == ProjectLifecycleState::Applying
+					|| state == ProjectLifecycleState::Finalizing);
+			}
 		});
 	connect(m_sessionController, &ProjectSessionController::progressChanged, this,
 		[this](quint64 gen, ProjectLifecycleState phase, int current, int total,
 			const QString& label, bool cancellable) {
-			if (!m_sessionController || gen != m_sessionController->currentGeneration())
+			if (!m_sessionController || (gen != 0 && gen != m_sessionController->currentGeneration()))
 			{
 				return;
 			}
 			updateLoadProgressDialog(gen, phase, current, total, label, cancellable);
 		});
+	m_sessionController->setLiveSnapshotProvider(
+		[this](bool allowCachedPluginState, bool hasEntities) -> ProjectSessionController::LiveSnapshotCapture {
+			ProjectSessionController::LiveSnapshotCapture capture;
+			const DirtyWorkingEntities dirty = takeDirtyWorkingEntities();
+			if (!dirty.fullSnapshotRequired && dirty.entityKeys.isEmpty())
+			{
+				// Never trigger a blind full snapshot when there are zero dirty entities.
+				return capture;
+			}
+			if (!dirty.fullSnapshotRequired && !dirty.entityKeys.isEmpty() && hasEntities)
+			{
+				std::vector<WorkingEntityUpdate> updates;
+				updates.reserve(static_cast<std::size_t>(dirty.entityKeys.size()));
+				bool allCaptured = true;
+				{
+					ScopedCachedPluginState cacheGuard(allowCachedPluginState);
+					for (const QString& key : dirty.entityKeys)
+					{
+						WorkingEntityUpdate upd;
+						if (!captureWorkingEntityUpdate(key, &upd))
+						{
+							allCaptured = false;
+							break;
+						}
+						updates.push_back(std::move(upd));
+					}
+				}
+				if (allCaptured && !updates.empty())
+				{
+					capture.isIncremental = true;
+					capture.hasChanges = true;
+					capture.entityUpdates = std::move(updates);
+					return capture;
+				}
+			}
+
+			const QByteArray liveXml = snapshotCurrentSongXml(nullptr, allowCachedPluginState);
+			if (!liveXml.isEmpty())
+			{
+				capture.isIncremental = false;
+				capture.hasChanges = true;
+				capture.fullXml = liveXml;
+			}
+			return capture;
+		});
 	connect(m_sessionController, &ProjectSessionController::metadataChanged, this,
 		[this](const ProjectSessionMetadata& meta) {
+			const bool changed = (m_cachedHasHistory != meta.hasHistory)
+				|| (m_cachedActiveRemix != (meta.activeRemix.isEmpty() ? tr("Main") : meta.activeRemix))
+				|| (m_cachedRemixNames != (meta.remixNames.isEmpty()
+					? QStringList{ meta.activeRemix.isEmpty() ? tr("Main") : meta.activeRemix }
+					: meta.remixNames))
+				|| (m_cachedVersionNumber != (meta.hasHistory ? std::max(1, meta.currentVersionNumber) : 0));
 			applySessionMetadata(meta);
-			refreshProjectContextToolbar(false);
+			if (changed)
+			{
+				refreshProjectContextToolbar();
+			}
 		});
 	connect(m_sessionController, &ProjectSessionController::netChangesReady, this,
-		[this](quint64 gen, const NetChangeSummary& summary) {
+		[this](quint64 gen, const NetChangeSummary&) {
 			if (!m_sessionController || gen != m_sessionController->currentGeneration())
 			{
 				return;
 			}
-			m_cachedNetChanges = summary;
-			refreshProjectContextToolbar(false);
+			refreshProjectContextToolbar();
 		});
 	connect(m_sessionController, &ProjectSessionController::projectReady, this,
 		[this](const ProjectTransitionResult& result) {
-			clearWorkingEntityDirty();
+			finishLoadProgressUi();
 			applySessionMetadata(result.metadata);
 			resetWindowTitle();
-			refreshProjectContextToolbar(false);
+			refreshProjectContextToolbar();
+			if (m_layoutController)
+			{
+				m_layoutController->restoreLayoutForLoadedProject(result.sourceKind);
+			}
+			if (!result.userMessage.isEmpty())
+			{
+				statusBar()->showMessage(result.userMessage, 5000);
+			}
 			if (!result.warnings.isEmpty())
 			{
 				statusBar()->showMessage(result.warnings.join(QStringLiteral(" — ")), 8000);
 			}
-			if (m_historyDialog && m_historyDialog->isVisible())
+			if (m_historyDialog)
 			{
-				if (m_historyDialogWorkingState != workingState())
+				if (!m_historyDialog->isAttachedToProject(workingState(), historyService())
+					|| m_historyDialogWorkingState != workingState())
 				{
+					m_historyDialog->detachProjectSession();
 					m_historyDialog->deleteLater();
 					m_historyDialog = nullptr;
 					m_historyDialogWorkingState = nullptr;
 				}
 				else
 				{
+					m_historyDialog->setWorkingState(workingState());
 					m_historyDialog->setHistoryService(historyService());
-					m_historyDialog->refresh();
+					m_historyDialog->setSessionController(m_sessionController);
+					if (m_historyDialog->isVisible())
+					{
+						m_historyDialog->refresh();
+					}
 				}
 			}
+			checkProjectFileForExternalModification(true);
 		});
 	connect(m_sessionController, &ProjectSessionController::projectFailed, this,
 		[this](const ProjectTransitionResult& result) {
+			const bool historyTransition = isHistoryTransitionSourceKind(result.sourceKind);
 			const QString msg = result.errorMessage.isEmpty()
-				? tr("Could not open the requested project.")
+				? (historyTransition
+					? tr("The project history operation could not be completed.")
+					: tr("Could not open the requested project."))
 				: result.errorMessage;
 			statusBar()->showMessage(msg, 10000);
-			QMessageBox::warning(this, tr("Could Not Open Project"), msg);
+			if (historyTransition)
+			{
+				// Project History operations present their error inline in the
+				// history dialog; avoid a misleading "Could Not Open Project" modal.
+				return;
+			}
+			QString title = tr("Could Not Open Project");
+			if (result.sourceKind == ProjectSourceKind::DiscardReload)
+			{
+				title = tr("Could Not Reload Project");
+			}
+			else if (result.sourceKind == ProjectSourceKind::SwitchToDisk)
+			{
+				title = tr("Could Not Load Disk Version");
+			}
+			QMessageBox::warning(this, title, msg);
 		});
 	connect(m_sessionController, &ProjectSessionController::projectCancelled, this,
 		[this](const ProjectTransitionResult&) {
@@ -412,8 +731,6 @@ MainWindow::MainWindow() :
 
 	auto splitter = new QSplitter(Qt::Horizontal, w);
 	splitter->setChildrenCollapsible(false);
-	connect(sideBar, &SideBar::panelVisibilityChanged, this, &MainWindow::scheduleWorkspaceLayout);
-	connect(splitter, &QSplitter::splitterMoved, this, &MainWindow::scheduleWorkspaceLayout);
 
 	emit initProgress(tr("Preparing plugin browser"));
 	m_pluginBrowser = new PluginBrowser(splitter);
@@ -432,11 +749,6 @@ MainWindow::MainWindow() :
 		confMgr->userSamplesDir() + "*" + confMgr->factorySamplesDir(), FileItem::defaultFilters(), tr("Samples"),
 		embed::getIconPixmap("sample_file"), splitter,
 		confMgr->userSamplesDir(), confMgr->factorySamplesDir(), LibraryCategory::Samples));
-
-	sideBar->appendTab(new FileBrowser(FileBrowser::Type::Normal,
-		confMgr->userPresetsDir() + "*" + confMgr->factoryPresetsDir(), "*.xpf *.cs.xml *.xiz *.lv2", tr("Presets"),
-		embed::getIconPixmap("preset_file"), splitter,
-		confMgr->userPresetsDir(), confMgr->factoryPresetsDir(), LibraryCategory::Presets));
 
 	m_workspace = new MovableQMdiArea(splitter);
 	connect(m_workspace, &QMdiArea::subWindowActivated, this, [this](QMdiSubWindow*) {
@@ -476,11 +788,39 @@ MainWindow::MainWindow() :
 	m_toolBarLayout->setHorizontalSpacing(4);
 	m_toolBarLayout->setVerticalSpacing(3);
 
+	// Created before SongEditor so SongEditor can place it directly inside clockBay.
+	m_metronomeToggle = new ToolButton(embed::getIconPixmap("metronome"),
+		tr("Metronome (Click Track)"), this, SLOT(onToggleMetronome()), m_toolBar);
+	m_metronomeToggle->setObjectName(QStringLiteral("metronomeToggleButton"));
+	m_metronomeToggle->setAccessibleName(tr("Metronome"));
+	m_metronomeToggle->setCheckable(true);
+	m_metronomeToggle->setFixedSize(32, 32);
+	m_metronomeToggle->hide();
+	updateMetronomeButtonVisual(m_metronomeToggle);
+
+	m_externalModificationBar = new ExternalModificationBar(main_widget);
+	connect(m_externalModificationBar, &ExternalModificationBar::switchToDiskRequested,
+		this, &MainWindow::onSwitchToDiskRequested);
+	connect(m_externalModificationBar, &ExternalModificationBar::dismissRequested,
+		this, [this] {
+			m_externalWarningDismissed = true;
+			applyExternalModificationBarState();
+		});
 	vbox->addWidget( m_toolBar );
+	vbox->addWidget( m_externalModificationBar );
 	vbox->addWidget( w );
 	setCentralWidget( main_widget );
 
 	m_updateTimer.start( 1000 / 60, this );  // 60 fps
+	m_externalFileCheckTimer.setInterval(1200);
+	connect(&m_externalFileCheckTimer, &QTimer::timeout, this, [this] {
+		if (!m_sessionController || m_sessionController->isBusy())
+		{
+			return;
+		}
+		checkProjectFileForExternalModification(false);
+	});
+	m_externalFileCheckTimer.start();
 
 	if (ConfigManager::inst()->value("ui", "enableautosave").toInt())
 	{
@@ -491,29 +831,29 @@ MainWindow::MainWindow() :
 	connect( Engine::getSong(), SIGNAL(playbackStateChanged()),
 				this, SLOT(updatePlayPauseIcons()));
 
-	m_contextRefreshTimer.setSingleShot(true);
-	m_contextRefreshTimer.setInterval(400);
-	connect(&m_contextRefreshTimer, &QTimer::timeout, this, [this] {
-		refreshProjectContextToolbar(true);
-	});
-
 	connect(Engine::getSong(), &Song::modified, this, [this] {
 		if (QThread::currentThread() == thread())
 		{
 			resetWindowTitle();
-			m_contextRefreshTimer.start();
+			if (m_sessionController)
+			{
+				m_sessionController->notifyProjectEdited();
+			}
 		}
 	});
 	connect(Engine::getSong(), &Song::projectChanged, this, [this] {
-		if (QThread::currentThread() == thread())
+		if (QThread::currentThread() == thread() && m_sessionController)
 		{
-			m_contextRefreshTimer.start();
+			m_sessionController->notifyProjectEdited();
 		}
 	});
 	connect(Engine::getSong(), &Song::projectFileNameChanged, this, &MainWindow::resetWindowTitle);
 	connect(Engine::getSong(), &Song::recordingStateChanged, this, &MainWindow::updateRecordingStatus);
 	connect(this, &MainWindow::periodicUpdate, this, &MainWindow::updateRecordingStatus);
 	connect(this, &MainWindow::periodicUpdate, this, &MainWindow::updateWindowToolButtons);
+	connect(this, &MainWindow::periodicUpdate, this, [this] {
+		updateMetronomeButtonVisual(m_metronomeToggle);
+	});
 
 	m_stopRecordingAction = new QAction(tr("Stop recording"), this);
 	m_stopRecordingAction->setObjectName(QStringLiteral("stopRecordingAction"));
@@ -543,6 +883,12 @@ MainWindow::MainWindow() :
 
 MainWindow::~MainWindow()
 {
+	if (m_activeImportCancelFlag)
+	{
+		m_activeImportCancelFlag->store(true, std::memory_order_relaxed);
+		m_activeImportCancelFlag.reset();
+	}
+	joinAllImportThreads();
 	finishLoadProgressUi();
 	for( PluginView *view : m_tools )
 	{
@@ -614,6 +960,23 @@ void MainWindow::finalize()
 	addAction(project_menu, "project_save", tr("Save as default template"), &MainWindow::saveProjectAsDefaultTemplate);
 	project_menu->addSeparator();
 	addAction(project_menu, "project_import", tr("Import..."), &MainWindow::onImportProject);
+	QMenu* importProjectMenu = project_menu->addMenu(
+		embed::getIconPixmap("project_import"), tr("Import &Project"));
+	importProjectMenu->setObjectName(QStringLiteral("importProjectMenu"));
+	importProjectMenu->setToolTip(tr("Import a full project from another DAW as an editable MXM project."));
+	const auto importAdapters = ProjectImportService::instance().adapters();
+	for (const auto& adapter : importAdapters)
+	{
+		const QString adapterId = adapter.id;
+		QAction* adapterAction = importProjectMenu->addAction(
+			embed::getIconPixmap("project_import"),
+			tr("%1...").arg(adapter.displayName));
+		adapterAction->setToolTip(tr("Import a %1 project into MXM.").arg(adapter.displayName));
+		adapterAction->setProperty("accessibleName", tr("Import %1 Project").arg(adapter.displayName));
+		connect(adapterAction, &QAction::triggered, this, [this, adapterId] {
+			importForeignProject(adapterId);
+		});
+	}
 	addAction(project_menu, "project_export", tr("E&xport..."), &MainWindow::onExportProject,
 		keySequence(Qt::CTRL, Qt::Key_E));
 	addAction(project_menu, "project_export", tr("Export &Tracks..."), &MainWindow::onExportProjectTracks,
@@ -671,36 +1034,130 @@ void MainWindow::finalize()
 	project_open_recent->setPopupMode(ToolButton::InstantPopup);
 	auto project_save = makeTool("project_save", tr("Save current project"), SLOT(saveProject()));
 	auto project_export = makeTool("project_export", tr("Export current project"), SLOT(onExportProject()));
-	m_metronomeToggle = makeTool("metronome", tr("Metronome"), SLOT(onToggleMetronome()));
-	m_metronomeToggle->setCheckable(true);
-	m_metronomeToggle->setChecked(Engine::getSong()->metronome().active());
 
-	m_toolBarLayout->setColumnMinimumWidth(0, 5);
-	int toolbarCol = 1;
+	// Left navigation bay: two independent rows so the 6 project buttons and
+	// 7 window-toggle buttons share exact left/right edges without cross-row
+	// column width fighting.
+	auto* leftNavBay = new QWidget(m_toolBar);
+	leftNavBay->setObjectName(QStringLiteral("leftNavBay"));
+	auto* leftNavLayout = new QVBoxLayout(leftNavBay);
+	leftNavLayout->setContentsMargins(0, 0, 0, 0);
+	leftNavLayout->setSpacing(4);
+
+	auto* fileRow = new QHBoxLayout();
+	fileRow->setContentsMargins(0, 0, 0, 0);
+	fileRow->setSpacing(3);
+	const QString fileButtonStyle = QStringLiteral(
+		"QToolButton {"
+		"  background: %1;"
+		"  border: 1px solid %2;"
+		"  border-radius: 3px;"
+		"  padding: 2px 4px;"
+		"}"
+		"QToolButton:hover {"
+		"  background: %3;"
+		"  border-color: %4;"
+		"}"
+		"QToolButton:pressed {"
+		"  background: %5;"
+		"  border-color: %6;"
+		"}"
+		"QToolButton:focus {"
+		"  border-color: %7;"
+		"}"
+		"QToolButton::menu-indicator {"
+		"  subcontrol-origin: padding;"
+		"  subcontrol-position: right bottom;"
+		"  right: 2px;"
+		"  bottom: 2px;"
+		"  width: 7px;"
+		"  height: 7px;"
+		"}")
+		.arg(theme::cssColor(theme::surfaceBg()),
+			theme::cssColor(theme::hairline()),
+			theme::cssColor(theme::hoverBg()),
+			theme::cssColor(theme::hairlineBright()),
+			theme::cssColor(theme::recessedBg()),
+			theme::cssColor(theme::semanticColor(theme::SemanticState::Selection)),
+			theme::cssColor(theme::semanticColor(theme::SemanticState::Focus)));
+
 	for (ToolButton* button : {project_new, project_new_from_template, project_open,
-			project_open_recent, project_save, project_export, m_metronomeToggle})
+			project_open_recent, project_save, project_export})
 	{
-		m_toolBarLayout->addWidget(button, 0, toolbarCol++);
+		button->setParent(leftNavBay);
+		button->setFixedHeight(26);
+		button->setMinimumWidth(28);
+		button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+		button->setStyleSheet(fileButtonStyle);
+		fileRow->addWidget(button, 1);
 	}
+	leftNavLayout->addLayout(fileRow);
 
 	// window-toolbar
-	toolbarCol = 1;
+	const QString windowButtonStyle = QStringLiteral(
+		"QToolButton {"
+		"  background: transparent;"
+		"  border: 1px solid %1;"
+		"  border-radius: 3px;"
+		"  padding: 2px;"
+		"}"
+		"QToolButton:hover {"
+		"  background: %2;"
+		"  border-color: %3;"
+		"}"
+		"QToolButton:focus {"
+		"  border-color: %4;"
+		"}"
+		"QToolButton:checked {"
+		"  background: %5;"
+		"  border: 1px solid %6;"
+		"}"
+		"QToolButton:hover:checked {"
+		"  background: %7;"
+		"  border-color: %4;"
+		"}")
+		.arg(theme::cssColor(theme::hairline()),
+			theme::cssColor(theme::surfaceBg()),
+			theme::cssColor(theme::hairlineBright()),
+			theme::cssColor(theme::semanticColor(theme::SemanticState::Focus)),
+			theme::cssColor(theme::withAlpha(theme::semanticColor(theme::SemanticState::Selection), 34)),
+			theme::cssColor(theme::semanticColor(theme::SemanticState::Selection)),
+			theme::cssColor(theme::withAlpha(theme::semanticColor(theme::SemanticState::Selection), 54)));
+
+	auto* windowRow = new QHBoxLayout();
+	windowRow->setContentsMargins(0, 0, 0, 0);
+	windowRow->setSpacing(3);
+	int winCol = 1;
 	std::size_t winBtnIdx = 0;
 	for (const auto& tool : kWindowTools)
 	{
 		const QString label = QCoreApplication::translate(kMainWindowContext, tool.toolbarLabel);
-		auto* button = makeTool(tool.icon, label + QString(" (Ctrl+%1)").arg(toolbarCol), tool.slot);
+		auto* button = makeTool(tool.icon, label + QString(" (Ctrl+%1)").arg(winCol++), tool.slot);
+		button->setParent(leftNavBay);
+		button->setAccessibleName(label);
 		button->setShortcut(keySequence(Qt::CTRL, tool.key));
 		button->setCheckable(true);
-		auto* opacity = new QGraphicsOpacityEffect(button);
-		opacity->setOpacity(0.5);
-		button->setGraphicsEffect(opacity);
+		button->setFixedSize(28, 26);
+		button->setStyleSheet(windowButtonStyle);
 		if (winBtnIdx < m_windowToolButtons.size())
 		{
 			m_windowToolButtons[winBtnIdx++] = button;
 		}
-		m_toolBarLayout->addWidget(button, 1, toolbarCol++);
+		windowRow->addWidget(button);
 	}
+	leftNavLayout->addLayout(windowRow);
+
+	m_toolBarLayout->setContentsMargins(6, 4, 8, 4);
+	m_toolBarLayout->setHorizontalSpacing(4);
+	m_toolBarLayout->setVerticalSpacing(2);
+	m_toolBarLayout->addWidget(leftNavBay, 0, 0, 2, 1, Qt::AlignVCenter);
+
+	auto* navDivider = new QFrame(m_toolBar);
+	navDivider->setFrameShape(QFrame::VLine);
+	navDivider->setStyleSheet(QStringLiteral("color: %1;").arg(theme::cssColor(theme::hairline())));
+	m_toolBarLayout->addWidget(navDivider, 0, 1, 2, 1, Qt::AlignVCenter);
+	navDivider->setFixedHeight(46);
+
 	m_projectContextToolbar = new ProjectContextToolbarWidget(m_toolBar);
 	connect(m_projectContextToolbar, &ProjectContextToolbarWidget::historyRequested,
 		this, &MainWindow::onProjectHistory);
@@ -708,8 +1165,12 @@ void MainWindow::finalize()
 		this, &MainWindow::onRemixSwitchRequested);
 	connect(m_projectContextToolbar, &ProjectContextToolbarWidget::newRemixRequested,
 		this, &MainWindow::onNewRemixRequested);
-	addWidgetToToolBar(m_projectContextToolbar, -1);
-	m_toolBarLayout->setColumnStretch(100, 1);
+
+	// Transport/console bays added later by SongEditor occupy columns 2..98.
+	// Stretch column 99 keeps Project Remixes anchored strictly at the far right (col 100).
+	m_nextToolBarCol = 2;
+	m_toolBarLayout->setColumnStretch(99, 1);
+	m_toolBarLayout->addWidget(m_projectContextToolbar, 0, 100, 2, 1, Qt::AlignRight | Qt::AlignVCenter);
 
 	// Record that the application has initialized, but use the detected defaults on first launch.
 	if( !ConfigManager::inst()->value( "app", "configured" ).toInt() )
@@ -733,8 +1194,8 @@ void MainWindow::finalize()
 		ConfigManager::inst()->setValue("audioengine", "audiodev", Engine::audioEngine()->audioDevName());
 	}
 
-	// Add editor subwindows; concrete positions are computed proportionally
-	// once the workspace is shown via applyDefaultWorkspaceLayout().
+	// Add editor subwindows; concrete positions are restored authoritatively
+	// by WorkspaceLayoutController once the workspace viewport is ready.
 	addWindowedWidget(getGUI()->automationEditor());
 	addWindowedWidget(getGUI()->patternEditor());
 	addWindowedWidget(getGUI()->pianoRoll());
@@ -785,7 +1246,11 @@ void MainWindow::initializePluginCatalog()
 
 int MainWindow::addWidgetToToolBar( QWidget * _w, int _row, int _col )
 {
-	int col = ( _col == -1 ) ? m_toolBarLayout->columnCount() + 7 : _col;
+	int col = ( _col == -1 ) ? m_nextToolBarCol++ : _col;
+	if (col >= m_nextToolBarCol)
+	{
+		m_nextToolBarCol = col + 1;
+	}
 	if( _w->height() > 32 || _row == -1 )
 	{
 		m_toolBarLayout->addWidget( _w, 0, col, 2, 1 );
@@ -794,6 +1259,7 @@ int MainWindow::addWidgetToToolBar( QWidget * _w, int _row, int _col )
 	{
 		m_toolBarLayout->addWidget( _w, _row, col );
 	}
+
 	return( col );
 }
 
@@ -802,8 +1268,7 @@ int MainWindow::addWidgetToToolBar( QWidget * _w, int _row, int _col )
 
 void MainWindow::addSpacingToToolBar( int _size )
 {
-	m_toolBarLayout->setColumnMinimumWidth( m_toolBarLayout->columnCount() +
-								7, _size );
+	m_toolBarLayout->setColumnMinimumWidth( m_nextToolBarCol++, _size );
 }
 
 
@@ -831,131 +1296,21 @@ SubWindow* MainWindow::addWindowedWidget(QWidget *w, Qt::WindowFlags windowFlags
 	}
 
 	m_workspace->addSubWindow(win);
-	connect(win, &SubWindow::userGeometryChanged, this, [this]() {
-		if (!m_applyingDefaultLayout) { m_autoTileWorkspace = false; }
-	});
 	return win;
-}
-
-void MainWindow::scheduleWorkspaceLayout()
-{
-	if (!m_autoTileWorkspace) { return; }
-	QTimer::singleShot(0, this, [this] {
-		if (m_autoTileWorkspace) { applyDefaultWorkspaceLayout(); }
-	});
-}
-
-void MainWindow::applyDefaultWorkspaceLayout(bool revealDefaults)
-{
-	if (!m_workspace || !m_workspace->viewport()) { return; }
-	const QSize vp = m_workspace->viewport()->size();
-	if (vp.width() < 320 || vp.height() < 240) { return; }
-
-	auto* gui = getGUI();
-	if (!gui) { return; }
-
-	SubWindow* songWin = subWindowFor(gui->songEditor());
-	SubWindow* mixerWin = subWindowFor(gui->mixerView());
-	if (!songWin || !mixerWin) { return; }
-
-	QMdiSubWindow* previousActive = m_workspace->activeSubWindow();
-
-	QList<QMdiSubWindow*> otherVisibleWindows;
-	if (revealDefaults)
-	{
-		for (QMdiSubWindow* subWin : m_workspace->subWindowList(QMdiArea::StackingOrder))
-		{
-			if (subWin && subWin != songWin && subWin != mixerWin && subWin->isVisible())
-			{
-				otherVisibleWindows.append(subWin);
-			}
-		}
-	}
-
-	m_applyingDefaultLayout = true;
-
-	auto placeSubWindow = [revealDefaults](SubWindow* win, const QRect& target) {
-		if (!win || win->isDetached()) { return; }
-		if (revealDefaults)
-		{
-			const auto state = win->windowState();
-			if (state & (Qt::WindowMaximized | Qt::WindowMinimized))
-			{
-				win->setProgrammaticWindowState(
-					state & ~(Qt::WindowMaximized | Qt::WindowMinimized));
-			}
-			win->show();
-			win->setProgrammaticGeometry(target);
-			return;
-		}
-		if (win->isVisible() && !win->isMaximized()
-			&& !win->isMinimized() && !win->isFullScreen())
-		{
-			win->setProgrammaticGeometry(target);
-		}
-	};
-
-	const int w = vp.width();
-	const int h = vp.height();
-	const int minMixerH = std::min(h / 2, std::max(240, mixerWin->minimumSizeHint().height()));
-	const int bottomH = std::clamp(static_cast<int>(h * 0.42), minMixerH, std::max(minMixerH, h - 220));
-	const int topH = std::max(180, h - bottomH);
-
-	// Full-width stacked studio layout: Song Editor (58% top) + Mixer (42% bottom)
-	placeSubWindow(songWin, QRect(0, 0, w, topH));
-	placeSubWindow(mixerWin, QRect(0, topH, w, h - topH));
-
-	if (revealDefaults)
-	{
-		// Keep other already-open subwindows on top of the default editors in
-		// their original stacking order so Layout reset never buries them.
-		for (QMdiSubWindow* otherWin : otherVisibleWindows)
-		{
-			if (otherWin && otherWin->isVisible())
-			{
-				otherWin->raise();
-			}
-		}
-
-		if (!otherVisibleWindows.isEmpty())
-		{
-			if (previousActive && previousActive->isVisible()
-				&& previousActive != songWin && previousActive != mixerWin)
-			{
-				m_workspace->setActiveSubWindow(previousActive);
-			}
-			else
-			{
-				m_workspace->setActiveSubWindow(otherVisibleWindows.last());
-			}
-		}
-		else if (!previousActive || !previousActive->isVisible())
-		{
-			if (songWin->isVisible()) { m_workspace->setActiveSubWindow(songWin); }
-			else if (mixerWin->isVisible()) { m_workspace->setActiveSubWindow(mixerWin); }
-		}
-	}
-
-	m_applyingDefaultLayout = false;
-	updateWindowToolButtons();
-}
-
-void MainWindow::resetDefaultWorkspaceLayout()
-{
-	m_autoTileWorkspace = true;
-	applyDefaultWorkspaceLayout(true);
 }
 
 void MainWindow::showEvent(QShowEvent* se)
 {
 	QMainWindow::showEvent(se);
-	if (m_autoTileWorkspace) { applyDefaultWorkspaceLayout(); }
+	if (m_layoutController)
+	{
+		m_layoutController->applyPendingLayoutIfReady();
+	}
 }
 
 void MainWindow::resizeEvent(QResizeEvent* re)
 {
 	QMainWindow::resizeEvent(re);
-	if (isVisible()) { scheduleWorkspaceLayout(); }
 }
 
 
@@ -1092,72 +1447,21 @@ void MainWindow::saveWidgetState(QWidget* w, QDomElement& de)
 	de.setAttribute("height", normalGeometry.height());
 }
 
-void MainWindow::restoreWidgetState(QWidget* w, const QDomElement& de)
+void MainWindow::restoreWidgetState(QWidget*, const QDomElement&)
 {
-	auto* win = subWindowFor(w);
-	if (!win) { return; }
-
-	QRect normalGeometry{
-		de.attribute("x").toInt(),
-		de.attribute("y").toInt(),
-		de.attribute("width").toInt(),
-		de.attribute("height").toInt(),
-	};
-
-	// Clamp restored geometry inside the visible workspace so projects saved on
-	// different monitors/DPIs never strand subwindows off-screen.
-	if (QMdiArea* area = win->mdiArea(); area && area->viewport())
-	{
-		const QSize vp = area->viewport()->size();
-		if (vp.width() >= 200 && vp.height() >= 200)
-		{
-			if (normalGeometry.width() > 0)
-			{
-				normalGeometry.setWidth(std::min(normalGeometry.width(), vp.width()));
-			}
-			if (normalGeometry.height() > 0)
-			{
-				normalGeometry.setHeight(std::min(normalGeometry.height(), vp.height()));
-			}
-			const int maxX = std::max(0, vp.width() - std::max(120, normalGeometry.width()));
-			const int maxY = std::max(0, vp.height() - std::max(80, normalGeometry.height()));
-			normalGeometry.moveLeft(std::clamp(normalGeometry.x(), 0, maxX));
-			normalGeometry.moveTop(std::clamp(normalGeometry.y(), 0, maxY));
-		}
-	}
-
-	if (auto* mw = getGUI() ? getGUI()->mainWindow() : nullptr)
-	{
-		mw->m_autoTileWorkspace = false;
-	}
-
-	// First restore the window, as attempting to resize a maximized window can cause graphical glitches.
-	win->setProgrammaticWindowState(win->windowState() & ~(Qt::WindowMaximized | Qt::WindowMinimized));
-
-	// Then resize it. `QWidget::setGeometry` adjusts the size if it is invalid / under the minimum size.
-	win->setProgrammaticGeometry(normalGeometry);
-
-	// Set the window to its correct "maximized?" state.
-	auto winState = win->windowState();
-	winState.setFlag(Qt::WindowMaximized, de.attribute("maximized").toInt());
-	win->setProgrammaticWindowState(winState);
-
-	if (const auto visible = de.attribute("visible"); !visible.isEmpty())
-	{
-		win->setVisible(visible.toInt());
-	}
+	// Geometry and visibility restoration is handled authoritatively by
+	// WorkspaceLayoutController after projectReady so competing per-widget
+	// restore calls never override saved or preset workspace layouts.
 }
 
 void MainWindow::createNewProject()
 {
 	if( mayChangeProject(true) )
 	{
-		m_contextRefreshTimer.stop();
 		if (m_sessionController)
 		{
 			m_sessionController->requestNewProject();
 		}
-		resetDefaultWorkspaceLayout();
 	}
 }
 
@@ -1204,7 +1508,7 @@ bool MainWindow::saveProject()
 	{
 		return( saveProjectAs() );
 	}
-	else if( this->guiSaveProject() )
+	else if( resolveExternalModificationForSave() && this->guiSaveProject() )
 	{
 		if( getSession() == SessionState::Recover )
 		{
@@ -1365,14 +1669,6 @@ void MainWindow::updateWindowToolButtons()
 		{
 			button->setChecked(isOpen);
 		}
-		if (auto* opacity = qobject_cast<QGraphicsOpacityEffect*>(button->graphicsEffect()))
-		{
-			const qreal targetOpacity = isOpen ? 1.0 : 0.5;
-			if (!qFuzzyCompare(opacity->opacity(), targetOpacity))
-			{
-				opacity->setOpacity(targetOpacity);
-			}
-		}
 	}
 }
 
@@ -1491,11 +1787,44 @@ void MainWindow::updateViewMenu()
 		tr("Fullscreen") + "\tF11", this, SLOT(toggleFullscreen()));
 	m_viewMenu->addSeparator();
 
-	auto resetLayoutAction = m_viewMenu->addAction(embed::getIconPixmap("restore"),
-		tr("Reset default workspace layout"),
-		this, &MainWindow::resetDefaultWorkspaceLayout);
-	resetLayoutAction->setShortcut(QKeySequence{Qt::CTRL | Qt::SHIFT | Qt::Key_0});
-	resetLayoutAction->setShortcutContext(Qt::ApplicationShortcut);
+	auto* layoutMenu = m_viewMenu->addMenu(tr("Layout"));
+	const bool hasProjectPreset = m_layoutController && m_layoutController->hasProjectLayoutPreset();
+
+	auto* saveGlobalAction = layoutMenu->addAction(tr("Save as Global Layout"));
+	connect(saveGlobalAction, &QAction::triggered, this, [this]() {
+		if (m_layoutController) { m_layoutController->saveAsGlobalLayout(); }
+	});
+
+	auto* saveProjectAction = layoutMenu->addAction(tr("Save as Project Layout"));
+	connect(saveProjectAction, &QAction::triggered, this, [this]() {
+		if (m_layoutController) { m_layoutController->saveAsProjectLayout(); }
+	});
+
+	layoutMenu->addSeparator();
+
+	auto* applyGlobalAction = layoutMenu->addAction(tr("Apply Global Layout"));
+	connect(applyGlobalAction, &QAction::triggered, this, [this]() {
+		if (m_layoutController) { m_layoutController->applyGlobalLayout(); }
+	});
+
+	auto* applyProjectAction = layoutMenu->addAction(tr("Apply Project Layout"));
+	applyProjectAction->setEnabled(hasProjectPreset);
+	connect(applyProjectAction, &QAction::triggered, this, [this]() {
+		if (m_layoutController) { m_layoutController->applyProjectLayout(); }
+	});
+
+	auto* removeProjectAction = layoutMenu->addAction(tr("Remove Project Layout"));
+	removeProjectAction->setEnabled(hasProjectPreset);
+	connect(removeProjectAction, &QAction::triggered, this, [this]() {
+		if (m_layoutController) { m_layoutController->removeProjectLayout(); }
+	});
+
+	layoutMenu->addSeparator();
+
+	auto* tileOpenAction = layoutMenu->addAction(tr("Tile Open Windows"));
+	connect(tileOpenAction, &QAction::triggered, this, [this]() {
+		if (m_layoutController) { m_layoutController->tileOpenWindows(); }
+	});
 
 	m_viewMenu->addSeparator();
 
@@ -1547,6 +1876,7 @@ void MainWindow::updateConfig( QAction * _who )
 void MainWindow::onToggleMetronome()
 {
 	Engine::getSong()->metronome().setActive(m_metronomeToggle->isChecked());
+	updateMetronomeButtonVisual(m_metronomeToggle);
 }
 
 
@@ -1617,7 +1947,6 @@ void MainWindow::closeEvent( QCloseEvent * _ce )
 	}
 	closing = true;
 
-	m_contextRefreshTimer.stop();
 	if (m_historyDialog && m_historyDialog->isVisible())
 	{
 		m_historyDialog->hide();
@@ -1641,11 +1970,6 @@ void MainWindow::closeEvent( QCloseEvent * _ce )
 			&& !dirty.entityKeys.isEmpty()
 			&& ws->activeBranchHasEntities())
 		{
-#if QT_VERSION < QT_VERSION_CHECK(6, 6, 0)
-			qSetGlobalQHashSeed(0);
-#else
-			QHashSeed::setDeterministicGlobalSeed();
-#endif
 			std::vector<WorkingEntityUpdate> updates;
 			updates.reserve(static_cast<std::size_t>(dirty.entityKeys.size()));
 			bool allCaptured = true;
@@ -1662,11 +1986,6 @@ void MainWindow::closeEvent( QCloseEvent * _ce )
 					updates.push_back(std::move(upd));
 				}
 			}
-#if QT_VERSION < QT_VERSION_CHECK(6, 6, 0)
-			qSetGlobalQHashSeed(-1);
-#else
-			QHashSeed::resetRandomGlobalSeed();
-#endif
 			if (allCaptured && !updates.empty())
 			{
 				const quint64 seq = ws->enqueueEntityUpdates(updates);
@@ -2091,17 +2410,19 @@ void MainWindow::handleSaveResult(QString const & filename, bool songSavedSucces
 {
 	if (songSavedSuccessfully)
 	{
-		m_contextRefreshTimer.stop();
 		TextFloat::displayMessage( tr( "Project saved" ), tr( "The project %1 is now saved.").arg( filename ),
 				embed::getIconPixmap( "project_save", 24, 24 ), 2000 );
 		ConfigManager::inst()->addRecentlyOpenedProject(filename);
 
 		ProjectWorkingState* ws = workingState();
 		ProjectHistoryService* hs = historyService();
+		QByteArray savedXml;
+		qint64 savedMtimeMs = 0;
 		if (ws && !filename.isEmpty())
 		{
 			const QFileInfo info(filename);
-			QByteArray savedXml = snapshotCurrentSongXml();
+			savedMtimeMs = info.exists() ? info.lastModified().toMSecsSinceEpoch() : 0;
+			savedXml = snapshotCurrentSongXml();
 			if (savedXml.isEmpty())
 			{
 				QFile file(filename);
@@ -2117,7 +2438,9 @@ void MainWindow::handleSaveResult(QString const & filename, bool songSavedSucces
 				}
 			}
 
-			if (!ws->isOpen() || ws->canonicalProjectPath() != info.absoluteFilePath())
+			if (!ws->isOpen()
+				|| ProjectStoragePaths::normalizeProjectPathKey(ws->canonicalProjectPath())
+					!= ProjectStoragePaths::normalizeProjectPathKey(info.absoluteFilePath()))
 			{
 				QString openErr;
 				const QString storePath = ProjectWorkingState::storePathForProject(filename);
@@ -2127,31 +2450,31 @@ void MainWindow::handleSaveResult(QString const & filename, bool songSavedSucces
 				}
 			}
 
-			if (ws->isOpen())
+			if (ws->isOpen() && hs && !savedXml.isEmpty())
 			{
-				ws->resetToBaseline(
-					savedXml,
-					info.absoluteFilePath(),
-					info.exists() ? info.lastModified().toMSecsSinceEpoch() : 0);
-				clearWorkingEntityDirty();
-				m_cachedNetChanges = NetChangeSummary{};
-
-				if (hs && !savedXml.isEmpty())
+				hs->ensureInitialized(filename, savedXml, ws);
+				const HistoryOperationResult saveRes = hs->recordSave(
+					savedXml, *ws, info.absolutePath());
+				if (!saveRes.success && !saveRes.userErrorMessage.isEmpty())
 				{
-					hs->ensureInitialized(filename, savedXml, ws);
-					const HistoryOperationResult saveRes = hs->recordSave(
-						savedXml, *ws, info.absolutePath());
-					if (!saveRes.success && !saveRes.userErrorMessage.isEmpty())
-					{
-						statusBar()->showMessage(saveRes.userErrorMessage, 8000);
-					}
+					statusBar()->showMessage(saveRes.userErrorMessage, 8000);
 				}
 			}
 		}
 
-		resetWindowTitle();
 		refreshMetadataFromHistoryService();
-		refreshProjectContextToolbar(false);
+		if (m_sessionController)
+		{
+			m_sessionController->notifySaveSucceeded(
+				QFileInfo(filename).absoluteFilePath(),
+				savedXml,
+				savedMtimeMs,
+				m_sessionController->metadata());
+		}
+
+		resetExternalModificationTracking();
+		resetWindowTitle();
+		refreshProjectContextToolbar();
 		if (m_historyDialog && m_historyDialog->isVisible())
 		{
 			m_historyDialog->refresh();
@@ -2159,6 +2482,10 @@ void MainWindow::handleSaveResult(QString const & filename, bool songSavedSucces
 	}
 	else
 	{
+		if (m_sessionController)
+		{
+			m_sessionController->notifySaveFailed();
+		}
 		TextFloat::displayMessage( tr( "Project NOT saved." ), tr( "The project %1 was not saved!" ).arg(filename),
 				embed::getIconPixmap( "error" ), 4000 );
 	}
@@ -2206,8 +2533,11 @@ void MainWindow::onProjectHistory()
 
 	ProjectWorkingState* ws = workingState();
 	ProjectHistoryService* hs = historyService();
-	if (m_historyDialog && m_historyDialogWorkingState != ws)
+	if (m_historyDialog
+		&& (!m_historyDialog->isAttachedToProject(ws, hs)
+			|| m_historyDialogWorkingState != ws))
 	{
+		m_historyDialog->detachProjectSession();
 		delete m_historyDialog;
 		m_historyDialog = nullptr;
 		m_historyDialogWorkingState = nullptr;
@@ -2220,7 +2550,7 @@ void MainWindow::onProjectHistory()
 		m_historyDialog->setModal(false);
 		connect(m_historyDialog, &ProjectHistoryDialog::historyChanged, this, [this] {
 			refreshMetadataFromHistoryService();
-			refreshProjectContextToolbar(false);
+			refreshProjectContextToolbar();
 		});
 		connect(m_historyDialog, &ProjectHistoryDialog::visibilityChanged, this, [this](bool visible) {
 			if (m_projectContextToolbar)
@@ -2234,6 +2564,7 @@ void MainWindow::onProjectHistory()
 		m_historyDialog->setHistoryService(hs);
 		m_historyDialog->refresh();
 	}
+	m_historyDialog->setSessionController(m_sessionController);
 
 	m_historyDialog->show();
 	m_historyDialog->raise();
@@ -2335,12 +2666,18 @@ void MainWindow::ensureLoadProgressDialog()
 	m_loadProgressDialog = new QProgressDialog(tr("Preparing project..."), tr("Cancel"), 0, 0, this);
 	m_loadProgressDialog->setWindowTitle(tr("Loading Project"));
 	m_loadProgressDialog->setWindowModality(Qt::WindowModal);
-	m_loadProgressDialog->setMinimumDuration(0);
+	// The delayed show timer controls when progress appears. Keep
+	// QProgressDialog's own auto-show timer from popping it up earlier.
+	m_loadProgressDialog->setMinimumDuration(60 * 60 * 1000);
 	m_loadProgressDialog->setAutoClose(false);
 	m_loadProgressDialog->setAutoReset(false);
 	m_loadCancelButton = new QPushButton(tr("Cancel"), m_loadProgressDialog);
 	m_loadProgressDialog->setCancelButton(m_loadCancelButton);
 	connect(m_loadProgressDialog, &QProgressDialog::canceled, this, [this] {
+		if (m_activeImportCancelFlag)
+		{
+			m_activeImportCancelFlag->store(true, std::memory_order_relaxed);
+		}
 		if (m_sessionController)
 		{
 			m_sessionController->requestCancel();
@@ -2392,95 +2729,56 @@ void MainWindow::finishLoadProgressUi()
 	}
 }
 
-void MainWindow::refreshProjectContextToolbar(bool snapshotLiveSong)
+void MainWindow::refreshProjectContextToolbar()
 {
 	if (!m_projectContextToolbar)
 	{
 		return;
 	}
 
-	ProjectWorkingState* ws = workingState();
-	if (snapshotLiveSong && ws && ws->isOpen())
-	{
-		const DirtyWorkingEntities dirty = takeDirtyWorkingEntities();
-		bool enqueuedIncremental = false;
-		if (!dirty.fullSnapshotRequired
-			&& !dirty.entityKeys.isEmpty()
-			&& ws->activeBranchHasEntities())
-		{
-#if QT_VERSION < QT_VERSION_CHECK(6, 6, 0)
-			qSetGlobalQHashSeed(0);
-#else
-			QHashSeed::setDeterministicGlobalSeed();
-#endif
-			std::vector<WorkingEntityUpdate> updates;
-			updates.reserve(static_cast<std::size_t>(dirty.entityKeys.size()));
-			bool allCaptured = true;
-			{
-				ScopedCachedPluginState cacheGuard(true);
-				for (const QString& key : dirty.entityKeys)
-				{
-					WorkingEntityUpdate upd;
-					if (!captureWorkingEntityUpdate(key, &upd))
-					{
-						allCaptured = false;
-						break;
-					}
-					updates.push_back(std::move(upd));
-				}
-			}
-#if QT_VERSION < QT_VERSION_CHECK(6, 6, 0)
-			qSetGlobalQHashSeed(-1);
-#else
-			QHashSeed::resetRandomGlobalSeed();
-#endif
-			if (allCaptured && !updates.empty())
-			{
-				ws->enqueueEntityUpdates(updates);
-				enqueuedIncremental = true;
-			}
-		}
-
-		if (!enqueuedIncremental)
-		{
-			const QByteArray liveXml = snapshotCurrentSongXml(nullptr, true);
-			if (!liveXml.isEmpty())
-			{
-				ws->enqueueStateUpdate(liveXml);
-			}
-		}
-	}
+	const NetChangeSummary summary = m_sessionController
+		? m_sessionController->cachedNetChanges()
+		: NetChangeSummary{};
 
 	m_projectContextToolbar->updateContext(
 		m_cachedHasHistory,
 		m_cachedActiveRemix,
 		m_cachedRemixNames,
 		m_cachedVersionNumber,
-		m_cachedNetChanges);
+		summary);
 }
 
 void MainWindow::onRemixSwitchRequested(const QString& remixName)
 {
 	ProjectHistoryService* hs = historyService();
-	ProjectWorkingState* ws = workingState();
-	if (!m_sessionController || !hs || !hs->isInitialized() || !ws)
+	if (!m_sessionController || !hs || !hs->isInitialized() || !workingState())
 	{
-		refreshProjectContextToolbar(false);
+		refreshProjectContextToolbar();
+		return;
+	}
+	if (m_sessionController->isBusy())
+	{
+		statusBar()->showMessage(tr("A project transition is already in progress. Please wait for it to finish."), 4000);
+		refreshProjectContextToolbar();
 		return;
 	}
 
-	const QByteArray liveXml = snapshotCurrentSongXml();
-	if (!liveXml.isEmpty() && ws->isOpen())
-	{
-		const quint64 seq = ws->enqueueStateUpdate(liveXml);
-		ws->waitForSequence(seq);
-	}
-
-	m_sessionController->requestSwitchRemix(remixName, liveXml);
+	m_sessionController->flushPendingEditsSync();
+	m_sessionController->requestSwitchRemix(remixName);
 }
 
 void MainWindow::onNewRemixRequested()
 {
+	if (!m_sessionController)
+	{
+		return;
+	}
+	if (m_sessionController->isBusy())
+	{
+		statusBar()->showMessage(tr("A project transition is already in progress. Please wait for it to finish."), 4000);
+		return;
+	}
+
 	Song* song = Engine::getSong();
 	if (!song)
 	{
@@ -2502,8 +2800,7 @@ void MainWindow::onNewRemixRequested()
 	}
 
 	ProjectHistoryService* hs = historyService();
-	ProjectWorkingState* ws = workingState();
-	if (!hs || !hs->isInitialized() || !ws)
+	if (!hs || !hs->isInitialized() || !workingState())
 	{
 		return;
 	}
@@ -2521,26 +2818,277 @@ void MainWindow::onNewRemixRequested()
 		return;
 	}
 
-	const QByteArray liveXml = snapshotCurrentSongXml();
-	if (!liveXml.isEmpty() && ws->isOpen())
-	{
-		const quint64 seq = ws->enqueueStateUpdate(liveXml);
-		ws->waitForSequence(seq);
-	}
+	m_sessionController->flushPendingEditsSync();
+	m_sessionController->requestCreateRemix(name.trimmed());
+	refreshProjectContextToolbar();
+}
 
-	const HistoryOperationResult res = hs->createVariation(
-		name.trimmed(),
-		*ws,
-		QFileInfo(song->projectFileName()).absolutePath());
-	if (!res.success)
+void MainWindow::resetExternalModificationTracking()
+{
+	m_externalObservedPath.clear();
+	m_externalObservedMtimeMs = -1;
+	m_externalObservedSize = -1;
+	m_externalModificationActive = false;
+	m_externalWarningDismissed = false;
+	m_externalDiskMissing = false;
+	m_externalModificationFingerprint.clear();
+	if (m_externalModificationBar)
 	{
-		statusBar()->showMessage(res.userErrorMessage, 8000);
+		m_externalModificationBar->hideWarning();
+	}
+}
+
+void MainWindow::applyExternalModificationBarState()
+{
+	if (!m_externalModificationBar)
+	{
+		return;
+	}
+	if (!m_externalModificationActive || m_externalWarningDismissed)
+	{
+		m_externalModificationBar->hideWarning();
 		return;
 	}
 
-	refreshMetadataFromHistoryService();
-	refreshProjectContextToolbar(false);
-	statusBar()->showMessage(res.userMessage, 4000);
+	const QFileInfo info(m_externalObservedPath);
+	const QString displayName = info.fileName().isEmpty()
+		? tr("project file")
+		: info.fileName();
+	const QString message = m_externalDiskMissing
+		? tr("The project file \"%1\" is no longer on disk.").arg(displayName)
+		: tr("The project file \"%1\" was modified on disk outside MXM.").arg(displayName);
+	const bool busy = m_sessionController && m_sessionController->isBusy();
+	m_externalModificationBar->showWarning(message, !m_externalDiskMissing);
+	m_externalModificationBar->setBusy(busy);
+}
+
+void MainWindow::checkProjectFileForExternalModification(bool forceDiskRead)
+{
+	ProjectWorkingState* ws = workingState();
+	Song* song = Engine::getSong();
+	QString canonicalPath;
+	if (song && !song->projectFileName().isEmpty())
+	{
+		canonicalPath = QFileInfo(song->projectFileName()).absoluteFilePath();
+	}
+	if (canonicalPath.isEmpty() && m_sessionController)
+	{
+		const QString metaPath = m_sessionController->metadata().canonicalProjectPath;
+		if (!metaPath.isEmpty())
+		{
+			canonicalPath = QFileInfo(metaPath).absoluteFilePath();
+		}
+	}
+	if (!ws || !ws->isOpen() || canonicalPath.isEmpty())
+	{
+		resetExternalModificationTracking();
+		return;
+	}
+
+	const QFileInfo info(canonicalPath);
+	const bool exists = info.exists();
+	const qint64 mtimeMs = exists ? info.lastModified().toMSecsSinceEpoch() : -1;
+	const qint64 size = exists ? info.size() : -1;
+	const bool sameObserved = m_externalObservedPath == canonicalPath
+		&& m_externalObservedMtimeMs == mtimeMs
+		&& m_externalObservedSize == size;
+	if (!forceDiskRead && sameObserved)
+	{
+		return;
+	}
+
+	QString diskSha;
+	QString error;
+	const CanonicalFileState state = ws->checkCanonicalFileState(canonicalPath, &diskSha, &error);
+	const bool modified = state == CanonicalFileState::Modified
+		|| state == CanonicalFileState::Missing;
+	const QString fingerprint = state == CanonicalFileState::Missing
+		? QStringLiteral("missing")
+		: (diskSha.isEmpty() ? QStringLiteral("unreadable") : diskSha);
+	if (modified)
+	{
+		if (m_externalModificationFingerprint != fingerprint)
+		{
+			m_externalModificationFingerprint = fingerprint;
+			m_externalWarningDismissed = false;
+		}
+		m_externalModificationActive = true;
+		m_externalDiskMissing = state == CanonicalFileState::Missing;
+	}
+	else
+	{
+		m_externalModificationActive = false;
+		m_externalDiskMissing = false;
+		m_externalWarningDismissed = false;
+		m_externalModificationFingerprint.clear();
+	}
+
+	m_externalObservedPath = canonicalPath;
+	m_externalObservedMtimeMs = mtimeMs;
+	m_externalObservedSize = size;
+	applyExternalModificationBarState();
+}
+
+bool MainWindow::resolveExternalModificationForSave()
+{
+	checkProjectFileForExternalModification(true);
+	if (!m_externalModificationActive)
+	{
+		return true;
+	}
+
+	const QString externalPath = m_externalObservedPath;
+	const QFileInfo info(externalPath);
+	const QString displayName = info.fileName().isEmpty()
+		? tr("project file")
+		: info.fileName();
+	const QString text = m_externalDiskMissing
+		? tr("The project file \"%1\" is no longer on disk.\n\n"
+			"Choose how to save the current project:").arg(displayName)
+		: tr("The project file \"%1\" was modified externally on disk since it was last opened or saved.\n\n"
+			"Choose how to save the current project:").arg(displayName);
+
+	QMessageBox box(QMessageBox::Warning,
+		tr("Project File Modified on Disk"),
+		text,
+		QMessageBox::NoButton,
+		this);
+	QPushButton* overwriteButton = box.addButton(tr("Overwrite"), QMessageBox::DestructiveRole);
+	QPushButton* remixButton = m_externalDiskMissing
+		? nullptr
+		: box.addButton(tr("Save, && Create Remix for External"), QMessageBox::ActionRole);
+	QPushButton* cancelButton = box.addButton(QMessageBox::Cancel);
+	overwriteButton->setToolTip(tr("Replace the external disk version with your current project."));
+	if (remixButton)
+	{
+		remixButton->setToolTip(tr(
+			"Save your current project over the disk file and create a new remix preserving the external disk version."));
+	}
+	box.setDefaultButton(cancelButton);
+	box.setEscapeButton(cancelButton);
+	box.exec();
+
+	if (box.clickedButton() == overwriteButton)
+	{
+		return true;
+	}
+	if (remixButton && box.clickedButton() == remixButton)
+	{
+		ProjectWorkingState* ws = workingState();
+		ProjectHistoryService* hs = historyService();
+		if (!ws || !ws->isOpen() || !hs || !hs->isInitialized())
+		{
+			QMessageBox::warning(this,
+				tr("Could Not Create Remix"),
+				tr("Project History is not available for this project."));
+			return false;
+		}
+		QString readError;
+		const QByteArray externalXml = readExternalProjectFileXml(externalPath, &readError);
+		if (externalXml.isEmpty())
+		{
+			QMessageBox::warning(this,
+				tr("Could Not Create Remix"),
+				readError.isEmpty()
+					? tr("The external project file could not be read.")
+					: readError);
+			return false;
+		}
+		const HistoryOperationResult remixResult = hs->createExternalRemix(
+			QString(), externalXml, *ws, QFileInfo(externalPath).absolutePath());
+		if (!remixResult.success)
+		{
+			QMessageBox::warning(this,
+				tr("Could Not Create Remix"),
+				remixResult.userErrorMessage.isEmpty()
+					? tr("The external version could not be preserved as a remix.")
+					: remixResult.userErrorMessage);
+			return false;
+		}
+		statusBar()->showMessage(remixResult.userMessage, 5000);
+		return true;
+	}
+	return false;
+}
+
+void MainWindow::onSwitchToDiskRequested()
+{
+	checkProjectFileForExternalModification(true);
+	if (!m_externalModificationActive)
+	{
+		return;
+	}
+	if (m_sessionController && m_sessionController->isBusy())
+	{
+		statusBar()->showMessage(tr("A project transition is already in progress. Please wait for it to finish."), 4000);
+		return;
+	}
+	if (m_externalDiskMissing)
+	{
+		QMessageBox::information(this,
+			tr("Disk Version Unavailable"),
+			tr("The project file is no longer present on disk, so there is no disk version to load."));
+		return;
+	}
+
+	m_externalWarningDismissed = false;
+	applyExternalModificationBarState();
+
+	const QFileInfo info(m_externalObservedPath);
+	const QString displayName = info.fileName().isEmpty()
+		? tr("project file")
+		: info.fileName();
+	bool switchRequested = false;
+	bool saveUnsavedAsRemix = false;
+	{
+		QMessageBox box(QMessageBox::Warning,
+			tr("Switch to Disk Version?"),
+			tr("The project file \"%1\" was modified on disk outside MXM.\n\n"
+				"Switch to the disk version and choose what to do with your current project state:").arg(displayName),
+			QMessageBox::NoButton,
+			this);
+		QPushButton* discardButton = box.addButton(tr("Discard && Switch"), QMessageBox::DestructiveRole);
+		QPushButton* remixButton = box.addButton(tr("Save Remix && Switch"), QMessageBox::ActionRole);
+		QPushButton* cancelButton = box.addButton(QMessageBox::Cancel);
+		discardButton->setToolTip(tr("Discard unsaved changes and switch to the disk version."));
+		remixButton->setToolTip(tr("Save unsaved changes as a new remix, then switch to the disk version."));
+		remixButton->setProperty("role", QStringLiteral("primary"));
+		box.setDefaultButton(cancelButton);
+		box.setEscapeButton(cancelButton);
+		box.exec();
+
+		switchRequested = (box.clickedButton() == discardButton || box.clickedButton() == remixButton);
+		saveUnsavedAsRemix = (box.clickedButton() == remixButton);
+	}
+
+	if (switchRequested)
+	{
+		// Let the dialog fully finish closing/destroying before the async
+		// transition can create any progress dialog.
+		performSwitchToDisk(saveUnsavedAsRemix);
+	}
+}
+
+void MainWindow::performSwitchToDisk(bool saveUnsavedAsRemix)
+{
+	if (!m_sessionController || m_sessionController->isBusy())
+	{
+		statusBar()->showMessage(tr("A project transition is already in progress. Please wait for it to finish."), 4000);
+		return;
+	}
+	finishLoadProgressUi();
+	Song* song = Engine::getSong();
+	QString path = song ? song->projectFileName() : QString();
+	if (path.isEmpty())
+	{
+		path = m_sessionController->metadata().canonicalProjectPath;
+	}
+	if (path.isEmpty())
+	{
+		return;
+	}
+	m_sessionController->flushPendingEditsSync();
+	m_sessionController->requestSwitchToDiskVersion(QFileInfo(path).absoluteFilePath(), saveUnsavedAsRemix);
 }
 
 void MainWindow::updateWorkingStateFromDiskBaseline(const QString& projectFilePath)
@@ -2575,26 +3123,17 @@ void MainWindow::onRevertToSavedProject()
 		return;
 	}
 
-	QStringList countParts;
-	if (m_cachedNetChanges.additions > 0)
-	{
-		countParts.append(QStringLiteral("+%1").arg(m_cachedNetChanges.additions));
-	}
-	if (m_cachedNetChanges.modifications > 0)
-	{
-		countParts.append(QStringLiteral("~%1").arg(m_cachedNetChanges.modifications));
-	}
-	if (m_cachedNetChanges.deletions > 0)
-	{
-		countParts.append(QStringLiteral("-%1").arg(m_cachedNetChanges.deletions));
-	}
+	const NetChangeSummary netChanges = m_sessionController
+		? m_sessionController->cachedNetChanges()
+		: NetChangeSummary{};
+	const QString countsText = ProjectSemanticDiff::formatChangeCounts(netChanges);
 	const QString remixLabel = m_cachedActiveRemix.trimmed().isEmpty()
 		? tr("Main")
 		: m_cachedActiveRemix.trimmed();
-	const QString scopeLine = countParts.isEmpty()
+	const QString scopeLine = countsText.isEmpty()
 		? tr("Discard all unsaved changes on remix \"%1\"?").arg(remixLabel)
 		: tr("Discard all unsaved changes on remix \"%1\" (%2)?")
-			.arg(remixLabel, countParts.join(QLatin1Char(' ')));
+			.arg(remixLabel, countsText);
 
 	const auto answer = QMessageBox::warning(
 		this,
@@ -2633,7 +3172,6 @@ void MainWindow::onRevertToSavedProject()
 		}
 	}
 
-	m_contextRefreshTimer.stop();
 	song->stop();
 	bool didApplyChanges = false;
 	const bool revertedInPlace = !baselineXml.isEmpty() && !workingXml.isEmpty()
@@ -2646,22 +3184,23 @@ void MainWindow::onRevertToSavedProject()
 		}
 		return;
 	}
-	m_contextRefreshTimer.stop();
 
-	if (ws && ws->isOpen() && !baselineXml.isEmpty())
+	// Rebaseline to the normalized post-discard live snapshot (NOT raw legacy disk XML).
+	const QByteArray postDiscardLiveXml = snapshotCurrentSongXml(nullptr, true);
+	refreshMetadataFromHistoryService();
+	if (m_sessionController)
 	{
+		ProjectSessionMetadata meta = m_sessionController->metadata();
 		const QFileInfo info(projectPath);
-		ws->resetToBaseline(
-			baselineXml,
-			info.absoluteFilePath(),
-			info.exists() ? info.lastModified().toMSecsSinceEpoch() : 0);
-		ws->flush();
+		meta.canonicalProjectPath = info.absoluteFilePath();
+		meta.lastSavedMtimeMs = info.exists() ? info.lastModified().toMSecsSinceEpoch() : 0;
+		m_sessionController->notifyInPlaceDiscardSucceeded(
+			postDiscardLiveXml.isEmpty() ? baselineXml : postDiscardLiveXml,
+			meta);
 	}
 
-	clearWorkingEntityDirty();
-	m_cachedNetChanges = NetChangeSummary{};
-	refreshMetadataFromHistoryService();
-	refreshProjectContextToolbar(false);
+	resetExternalModificationTracking();
+	refreshProjectContextToolbar();
 	resetWindowTitle();
 	if (m_historyDialog && m_historyDialog->isVisible())
 	{
@@ -2691,6 +3230,289 @@ void MainWindow::onImportProject()
 		}
 
 		song->setLoadOnLaunch(false);
+	}
+}
+
+void MainWindow::importForeignProject(const QString& adapterId)
+{
+	if (!m_sessionController)
+	{
+		return;
+	}
+
+	IProjectImportAdapter* adapter = ProjectImportService::instance().findAdapterById(adapterId);
+	if (!adapter)
+	{
+		QMessageBox::warning(this, tr("Import Unavailable"),
+			tr("The requested project import format is not available."));
+		return;
+	}
+
+	const ImportAdapterInfo adapterInfo = adapter->info();
+	const QString filter = adapterInfo.fileDialogFilter.isEmpty()
+		? tr("All Files (*.*)")
+		: adapterInfo.fileDialogFilter;
+
+	FileDialog ofd(this,
+		tr("Import %1 Project").arg(adapterInfo.displayName),
+		ConfigManager::inst()->userProjectsDir(),
+		filter);
+	ofd.setFileMode(FileDialog::ExistingFile);
+	if (ofd.exec() != QDialog::Accepted || ofd.selectedFiles().isEmpty())
+	{
+		return;
+	}
+
+	const QString sourcePath = ofd.selectedFiles().first();
+	if (sourcePath.isEmpty())
+	{
+		return;
+	}
+
+	QVector<ImportCandidate> candidates;
+	QString inspectError;
+	if (!ProjectImportService::instance().inspectCandidates(adapterId, sourcePath, candidates, &inspectError))
+	{
+		QMessageBox::warning(this,
+			tr("Could Not Inspect Project"),
+			inspectError.isEmpty()
+				? tr("The selected file could not be read as a valid %1 project.").arg(adapterInfo.displayName)
+				: inspectError);
+		return;
+	}
+
+	ImportOptions options;
+	if (candidates.size() > 1)
+	{
+		QDialog chooser(this);
+		chooser.setObjectName(QStringLiteral("importCandidateDialog"));
+		chooser.setWindowTitle(tr("Select Project to Import"));
+		chooser.setAccessibleName(tr("Select Project to Import Dialog"));
+		chooser.setMinimumSize(420, 280);
+		chooser.setStyleSheet(QStringLiteral(
+			"QDialog#importCandidateDialog { background-color: %1; color: %2; }"
+			"QListWidget { background-color: %3; border: 1px solid %4; border-radius: 3px; color: %2; }"
+			"QListWidget:focus { border: 1px solid %5; }"
+			"QPushButton { background-color: %6; color: %2; border: 1px solid %4; border-radius: 3px; padding: 5px 12px; }"
+			"QPushButton:focus { border: 1px solid %5; }")
+			.arg(theme::cssColor(theme::chassisBg()),
+				theme::cssColor(theme::textPrimary()),
+				theme::cssColor(theme::recessedBg()),
+				theme::cssColor(theme::hairline()),
+				theme::cssColor(theme::semanticColor(theme::SemanticState::Focus)),
+				theme::cssColor(theme::surfaceBg())));
+
+		auto* layout = new QVBoxLayout(&chooser);
+		layout->setContentsMargins(theme::SpaceLG, theme::SpaceLG, theme::SpaceLG, theme::SpaceLG);
+		layout->setSpacing(theme::SpaceMD);
+
+		auto* promptLabel = new QLabel(
+			tr("This archive contains multiple projects. Choose the one to import:"), &chooser);
+		promptLabel->setWordWrap(true);
+		layout->addWidget(promptLabel);
+
+		auto* listWidget = new QListWidget(&chooser);
+		listWidget->setAccessibleName(tr("Available projects in archive"));
+		listWidget->setToolTip(tr("Select the project to convert into a native MXM project."));
+		for (const auto& candidate : candidates)
+		{
+			auto* item = new QListWidgetItem(candidate.displayName, listWidget);
+			item->setData(Qt::UserRole, candidate.id);
+			if (!candidate.archiveRelativePath.isEmpty())
+			{
+				item->setToolTip(candidate.archiveRelativePath);
+			}
+		}
+		listWidget->setCurrentRow(0);
+		layout->addWidget(listWidget, 1);
+
+		auto* btnRow = new QHBoxLayout();
+		btnRow->addStretch(1);
+		auto* cancelBtn = new QPushButton(tr("Cancel"), &chooser);
+		cancelBtn->setAccessibleName(tr("Cancel project selection"));
+		auto* okBtn = new QPushButton(tr("Import Selected"), &chooser);
+		okBtn->setAccessibleName(tr("Import selected project"));
+		okBtn->setDefault(true);
+		btnRow->addWidget(cancelBtn);
+		btnRow->addWidget(okBtn);
+		layout->addLayout(btnRow);
+
+		connect(cancelBtn, &QPushButton::clicked, &chooser, &QDialog::reject);
+		connect(okBtn, &QPushButton::clicked, &chooser, &QDialog::accept);
+		connect(listWidget, &QListWidget::itemDoubleClicked, &chooser, &QDialog::accept);
+
+		if (chooser.exec() != QDialog::Accepted || !listWidget->currentItem())
+		{
+			return;
+		}
+		options.selectedCandidateId = listWidget->currentItem()->data(Qt::UserRole).toString();
+	}
+	else if (candidates.size() == 1)
+	{
+		options.selectedCandidateId = candidates.front().id;
+	}
+
+	if (m_activeImportCancelFlag)
+	{
+		m_activeImportCancelFlag->store(true, std::memory_order_relaxed);
+	}
+	auto cancelFlag = std::make_shared<std::atomic<bool>>(false);
+	m_activeImportCancelFlag = cancelFlag;
+
+	if (!m_loadWaitCursorActive)
+	{
+		QApplication::setOverrideCursor(Qt::WaitCursor);
+		m_loadWaitCursorActive = true;
+	}
+	updateLoadProgressDialog(
+		0,
+		ProjectLifecycleState::Preparing,
+		0,
+		0,
+		tr("Preparing %1 project...").arg(adapterInfo.displayName),
+		true);
+	m_loadProgressDelayTimer.start();
+
+	reapFinishedImportThreads();
+	auto doneFlag = std::make_shared<std::atomic<bool>>(false);
+	QPointer<MainWindow> self(this);
+	std::thread worker([self, adapterId, sourcePath, options, cancelFlag, doneFlag]() mutable {
+		ProjectLoadCallbacks callbacks;
+		callbacks.isCancelled = [cancelFlag]() {
+			return cancelFlag->load(std::memory_order_relaxed);
+		};
+		callbacks.onPhase = [self, cancelFlag](const QString& label) {
+			if (cancelFlag->load(std::memory_order_relaxed) || !self)
+			{
+				return;
+			}
+			QMetaObject::invokeMethod(self.data(), [self, cancelFlag, label] {
+				if (self && self->m_activeImportCancelFlag == cancelFlag
+					&& !cancelFlag->load(std::memory_order_relaxed))
+				{
+					self->updateLoadProgressDialog(
+						0, ProjectLifecycleState::Preparing, 0, 0, label, true);
+				}
+			}, Qt::QueuedConnection);
+		};
+		callbacks.onProgress = [self, cancelFlag](int current, int total, const QString& label) {
+			if (cancelFlag->load(std::memory_order_relaxed) || !self)
+			{
+				return;
+			}
+			QMetaObject::invokeMethod(self.data(), [self, cancelFlag, current, total, label] {
+				if (self && self->m_activeImportCancelFlag == cancelFlag
+					&& !cancelFlag->load(std::memory_order_relaxed))
+				{
+					self->updateLoadProgressDialog(
+						0, ProjectLifecycleState::Preparing, current, total, label, true);
+				}
+			}, Qt::QueuedConnection);
+		};
+
+		ImportReport report = ProjectImportService::instance().prepareImport(
+			adapterId, sourcePath, options, callbacks);
+
+		if (!self)
+		{
+			ProjectImportService::cleanupStaging(report.stagingDir);
+			doneFlag->store(true, std::memory_order_release);
+			return;
+		}
+
+		QMetaObject::invokeMethod(self.data(), [self, report = std::move(report), cancelFlag]() mutable {
+			if (!self)
+			{
+				ProjectImportService::cleanupStaging(report.stagingDir);
+				return;
+			}
+
+			if (self->m_activeImportCancelFlag == cancelFlag)
+			{
+				self->m_activeImportCancelFlag.reset();
+			}
+			self->finishLoadProgressUi();
+
+			if (report.cancelled || cancelFlag->load(std::memory_order_relaxed))
+			{
+				ProjectImportService::cleanupStaging(report.stagingDir);
+				if (self->statusBar())
+				{
+					self->statusBar()->showMessage(tr("Project import cancelled."), 5000);
+				}
+				return;
+			}
+
+			if (report.fatalError || !report.ok)
+			{
+				ProjectImportService::cleanupStaging(report.stagingDir);
+				const QString msg = report.fatalErrorMessage.isEmpty()
+					? tr("The selected project could not be imported.")
+					: report.fatalErrorMessage;
+				if (self->statusBar())
+				{
+					self->statusBar()->showMessage(msg, 10000);
+				}
+				QMessageBox::warning(self, tr("Could Not Import Project"), msg);
+				return;
+			}
+
+			if (report.hasCompatibilityIssues())
+			{
+				ProjectImportReportDialog dialog(report, self);
+				dialog.setRelinkCallback([](const ImportReport& prior, const QHash<QString, QString>& relinked) {
+					return ProjectImportService::instance().relinkAndRebuild(prior, relinked);
+				});
+				if (dialog.exec() != QDialog::Accepted)
+				{
+					ProjectImportService::cleanupStaging(dialog.currentReport().stagingDir);
+					if (self->statusBar())
+					{
+						self->statusBar()->showMessage(tr("Project import cancelled."), 5000);
+					}
+					return;
+				}
+				report = dialog.currentReport();
+			}
+
+			const QString stagingDirToClean = report.stagingDir;
+			if (!report.assetBaseDir.isEmpty())
+			{
+				QString managedAssetsDir;
+				QString promoteError;
+				if (!ProjectImportService::promoteStagedAssetsToManagedDir(
+						report.assetBaseDir, report.sourceDisplayName, &managedAssetsDir, &promoteError))
+				{
+					ProjectImportService::cleanupStaging(stagingDirToClean);
+					const QString msg = promoteError.isEmpty()
+						? tr("Could not copy imported media into MXM-managed storage.")
+						: promoteError;
+					QMessageBox::warning(self, tr("Could Not Import Project"), msg);
+					return;
+				}
+				ProjectImportService::cleanupStaging(stagingDirToClean);
+				report.assetBaseDir = managedAssetsDir;
+				report.stagingDir.clear();
+			}
+			else if (!stagingDirToClean.isEmpty())
+			{
+				ProjectImportService::cleanupStaging(stagingDirToClean);
+				report.stagingDir.clear();
+			}
+
+			if (self->m_sessionController)
+			{
+				self->m_sessionController->flushPendingEditsSync();
+				self->m_sessionController->requestOpenForeignImport(report);
+			}
+		}, Qt::QueuedConnection);
+
+		doneFlag->store(true, std::memory_order_release);
+	});
+	{
+		auto& reg = importThreadRegistry();
+		std::lock_guard<std::mutex> lock(reg.mutex);
+		reg.threads.push_back(TrackedImportThread{std::move(worker), doneFlag});
 	}
 }
 
