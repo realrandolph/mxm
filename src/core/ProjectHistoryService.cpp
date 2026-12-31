@@ -3021,6 +3021,180 @@ HistoryOperationResult ProjectHistoryService::createVariation(const QString& var
 	return result;
 }
 
+HistoryOperationResult ProjectHistoryService::createExternalRemix(const QString& variationName,
+	const QByteArray& externalProjectXml,
+	ProjectWorkingState& workingState,
+	const QString& projectDir)
+{
+	HistoryOperationResult result;
+	if (!m_initialized)
+	{
+		result.userErrorMessage = QStringLiteral("Project History has not been enabled for this project yet.");
+		return result;
+	}
+	if (externalProjectXml.trimmed().isEmpty())
+	{
+		result.userErrorMessage = QStringLiteral("The external project version contains no data.");
+		return result;
+	}
+
+	const QString oldBranch = readCurrentBranch();
+	if (oldBranch.isEmpty())
+	{
+		result.userErrorMessage = QStringLiteral("Could not determine the active project remix.");
+		return result;
+	}
+	if (workingState.isOpen())
+	{
+		workingState.flush();
+	}
+
+	QDomDocument doc;
+	const QByteArray canonicalXml = canonicalizeProjectXmlBytes(externalProjectXml, &doc);
+	if (doc.isNull())
+	{
+		result.userErrorMessage = QStringLiteral("The external project file could not be read as a valid project.");
+		return result;
+	}
+
+	const QString baseName = variationName.trimmed().isEmpty()
+		? QStringLiteral("External Remix %1").arg(
+			QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH-mm-ss")))
+		: variationName.trimmed();
+	QString displayName = baseName;
+	for (int suffix = 2; branchExists(sanitizeBranchName(displayName)); ++suffix)
+	{
+		displayName = QStringLiteral("%1 (%2)").arg(baseName).arg(suffix);
+	}
+	const QString newBranch = sanitizeBranchName(displayName);
+
+	QString diag;
+	GitRepoPtr repo = openRepo(m_repoPath, &diag);
+	if (!repo)
+	{
+		m_lastDeveloperDiagnostic = diag;
+		result.userErrorMessage = translateBackendError(QStringLiteral("create remix"), diag);
+		return result;
+	}
+
+	GitCommitPtr baseCommit = lookupBranchTipCommit(repo.get(), oldBranch);
+	if (!baseCommit)
+	{
+		diag = lastGitErrorMessage();
+		m_lastDeveloperDiagnostic = diag;
+		result.userErrorMessage = translateBackendError(QStringLiteral("create remix"), diag);
+		return result;
+	}
+
+	const QByteArray newBranchUtf8 = newBranch.toUtf8();
+	git_reference* rawNewRef = nullptr;
+	if (git_branch_create(&rawNewRef, repo.get(), newBranchUtf8.constData(), baseCommit.get(), 0) != 0)
+	{
+		diag = lastGitErrorMessage();
+		m_lastDeveloperDiagnostic = diag;
+		result.userErrorMessage = translateBackendError(QStringLiteral("create remix"), diag);
+		return result;
+	}
+	GitRefPtr newRef(rawNewRef);
+
+	const QByteArray oldRefFull = QStringLiteral("refs/heads/%1").arg(oldBranch).toUtf8();
+	const QByteArray newRefFull = QStringLiteral("refs/heads/%1").arg(newBranch).toUtf8();
+	const auto restoreOldHead = [&]() -> bool {
+		if (git_repository_set_head(repo.get(), oldRefFull.constData()) != 0)
+		{
+			return false;
+		}
+		return checkoutHeadForce(repo.get(), nullptr);
+	};
+	const auto rollbackNewBranch = [&]() {
+		restoreOldHead();
+		git_branch_delete(newRef.get());
+	};
+
+	if (git_repository_set_head(repo.get(), newRefFull.constData()) != 0
+		|| !checkoutHeadForce(repo.get(), &diag))
+	{
+		if (diag.isEmpty())
+		{
+			diag = lastGitErrorMessage();
+		}
+		rollbackNewBranch();
+		m_lastDeveloperDiagnostic = diag;
+		result.userErrorMessage = translateBackendError(QStringLiteral("create remix"), diag);
+		return result;
+	}
+
+	saveVariationDisplayName(newBranch, displayName);
+	if (const git_oid* baseOid = git_commit_id(baseCommit.get()))
+	{
+		QString originDiag;
+		saveVariationOriginCommitOnRepo(repo.get(), newBranch, oidToHex(*baseOid), &originDiag);
+		if (!originDiag.isEmpty())
+		{
+			m_lastDeveloperDiagnostic = originDiag;
+		}
+	}
+
+	const QString resolvedProjectDir = projectDir.isEmpty()
+		? QFileInfo(m_projectFilePath).absolutePath()
+		: projectDir;
+	AssetManifest manifest = ProjectAssetService::discoverAssets(doc, resolvedProjectDir);
+	manifest.projectFilePath = m_projectFilePath;
+
+	QString snapErr;
+	QString initialCommitId;
+	const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+	if (!writeSnapshotFiles(canonicalXml,
+			manifest,
+			QString(),
+			QStringLiteral("External disk version"),
+			displayName,
+			nowMs,
+			false,
+			1,
+			true,
+			QStringLiteral("Version 1"),
+			&snapErr)
+		|| !commitSnapshot(QStringLiteral("v1"), &initialCommitId, &snapErr))
+	{
+		rollbackNewBranch();
+		result.userErrorMessage = snapErr;
+		return result;
+	}
+
+	if (workingState.isOpen())
+	{
+		QString wsErr;
+		if (!workingState.resetBranchWorkingState(newBranch, externalProjectXml, &wsErr))
+		{
+			rollbackNewBranch();
+			m_lastDeveloperDiagnostic = QStringLiteral("WorkingState snapshot failed: %1").arg(wsErr);
+			result.userErrorMessage = translateBackendError(QStringLiteral("create remix"), wsErr);
+			return result;
+		}
+	}
+
+	if (!restoreOldHead())
+	{
+		const QString restoreDiag = lastGitErrorMessage();
+		m_lastDeveloperDiagnostic = restoreDiag;
+		result.userErrorMessage = translateBackendError(QStringLiteral("restore active remix"), restoreDiag);
+		return result;
+	}
+	captureKnownRepositoryState();
+
+	result.success = true;
+	result.versionId = initialCommitId;
+	result.variationName = displayName;
+	result.internalBranchName = newBranch;
+	result.restoredProjectXml = externalProjectXml;
+	result.missingAssets = findMissingAssets(manifest, resolvedProjectDir);
+	result.userMessage = sanitizeUserMessage(
+		QStringLiteral("Created remix \"%1\" for the external project version.").arg(displayName),
+		QStringLiteral("Created a remix for the external project version."));
+	return result;
+}
+
 HistoryOperationResult ProjectHistoryService::previewCreateRemixFromVersion(const QString& versionId,
 	const QString& remixName) const
 {

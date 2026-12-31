@@ -195,6 +195,13 @@ public:
 		ProjectWorkingState& workingState,
 		const QString& projectDir = {});
 
+	//! Creates a new remix containing an externally modified disk version
+	//! without changing the active remix or project HEAD.
+	HistoryOperationResult createExternalRemix(const QString& variationName,
+		const QByteArray& externalProjectXml,
+		ProjectWorkingState& workingState,
+		const QString& projectDir = {});
+
 	//! Read-only preview of creating a remix from a historical version.
 	HistoryOperationResult previewCreateRemixFromVersion(const QString& versionId,
 		const QString& remixName) const;

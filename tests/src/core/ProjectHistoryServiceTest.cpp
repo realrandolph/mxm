@@ -732,6 +732,84 @@ private slots:
 		QCOMPARE(fallbackBView[3].originRemixName, QStringLiteral("Main"));
 		QCOMPARE(fallbackBView[3].originVersionNumber, 3);
 	}
+	void createExternalRemixPreservesExternalVersionWithoutChangingActiveRemix()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+
+		const QString projectPath = tmp.filePath(QStringLiteral("external-remix.mmp"));
+		const QByteArray baseXml = makeProjectXml(120, QStringLiteral("MainBase"));
+		const QByteArray dirtyXml = makeProjectXml(135, QStringLiteral("LocalDirty"));
+		const QByteArray externalXml = makeProjectXml(155, QStringLiteral("ExternalDiskVersion"), 2);
+		writeRawFile(projectPath, baseXml);
+
+		mxm::ProjectWorkingState ws;
+		const QString storePath = mxm::ProjectWorkingState::storePathForProject(projectPath, tmp.path());
+		QString err;
+		QVERIFY2(ws.open(storePath, projectPath, &err), qPrintable(err));
+		QVERIFY(ws.setSavedBaseline(baseXml, projectPath, 1000));
+
+		mxm::ProjectHistoryService history;
+		QVERIFY2(history.initializeHistory(projectPath, baseXml, &ws, &err), qPrintable(err));
+		QVERIFY(ws.waitForSequence(ws.enqueueStateUpdate(dirtyXml)));
+		QVERIFY(ws.flush());
+
+		const auto result = history.createExternalRemix(
+			QStringLiteral("External Snapshot"), externalXml, ws, tmp.path());
+		QVERIFY2(result.success, qPrintable(result.userErrorMessage));
+		QCOMPARE(result.variationName, QStringLiteral("External Snapshot"));
+		QVERIFY(!result.internalBranchName.isEmpty());
+
+		// Active remix, HEAD, and local unsaved working state must be untouched.
+		QCOMPARE(history.currentVariationName(), QStringLiteral("Main"));
+		QCOMPARE(ws.activeBranch(), QStringLiteral("main"));
+		const auto mainSnap = ws.readBranchSnapshot();
+		QVERIFY(mainSnap.has_value());
+		QVERIFY(mainSnap->stateXml.contains("LocalDirty"));
+		QCOMPARE(mainSnap->dirtySinceSave, true);
+
+		const auto externalSnap = ws.readBranchSnapshot(result.internalBranchName);
+		QVERIFY(externalSnap.has_value());
+		QVERIFY(externalSnap->stateXml.contains("ExternalDiskVersion"));
+		QCOMPARE(externalSnap->dirtySinceSave, false);
+
+		const auto variations = history.listVariations(&ws);
+		QCOMPARE(static_cast<int>(variations.size()), 2);
+		bool foundExternal = false;
+		for (const auto& variation : variations)
+		{
+			if (variation.name == QStringLiteral("External Snapshot"))
+			{
+				foundExternal = true;
+				QVERIFY(!variation.isCurrent);
+				QVERIFY(!variation.hasUnpublishedWorkingChanges);
+				QCOMPARE(variation.currentVersionNumber, 1);
+			}
+			else
+			{
+				QCOMPARE(variation.name, QStringLiteral("Main"));
+				QVERIFY(variation.isCurrent);
+				QVERIFY(variation.hasUnpublishedWorkingChanges);
+			}
+		}
+		QVERIFY(foundExternal);
+
+		const auto versions = history.listVersions(QStringLiteral("External Snapshot"));
+		QVERIFY(!versions.empty());
+		const auto externalXmlOpt = history.inspectVersionXml(versions.front().internalId);
+		QVERIFY(externalXmlOpt.has_value());
+		QVERIFY(externalXmlOpt->contains("ExternalDiskVersion"));
+
+		// A duplicate display name gets a unique suffix without disturbing the first.
+		const auto duplicate = history.createExternalRemix(
+			QStringLiteral("External Snapshot"), externalXml, ws, tmp.path());
+		QVERIFY2(duplicate.success, qPrintable(duplicate.userErrorMessage));
+		QCOMPARE(duplicate.variationName, QStringLiteral("External Snapshot (2)"));
+		QVERIFY(duplicate.internalBranchName != result.internalBranchName);
+
+		ws.close();
+	}
+
 	void previewsAreReadOnlyBeforeCommit()
 	{
 		QTemporaryDir tmp;

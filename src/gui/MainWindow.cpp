@@ -136,6 +136,35 @@ bool isHistoryTransitionSourceKind(ProjectSourceKind sourceKind)
 		|| sourceKind == ProjectSourceKind::CreateRemixFromVersion;
 }
 
+QByteArray readExternalProjectFileXml(const QString& path, QString* errorOut)
+{
+	QFile file(path);
+	if (!file.open(QIODevice::ReadOnly))
+	{
+		if (errorOut)
+		{
+			*errorOut = QObject::tr("Could not read %1: %2").arg(path, file.errorString());
+		}
+		return {};
+	}
+	QByteArray data = file.readAll();
+	file.close();
+	if (path.endsWith(QStringLiteral(".mmpz"), Qt::CaseInsensitive)
+		|| path.endsWith(QStringLiteral(".xptz"), Qt::CaseInsensitive))
+	{
+		const QByteArray decompressed = qUncompress(data);
+		if (!decompressed.isEmpty())
+		{
+			data = decompressed;
+		}
+	}
+	if (data.trimmed().isEmpty() && errorOut)
+	{
+		*errorOut = QObject::tr("The external project file is empty.");
+	}
+	return data;
+}
+
 bool captureWorkingEntityUpdate(const QString& entityKey, WorkingEntityUpdate* out)
 {
 	if (!out || entityKey.isEmpty())
@@ -2905,31 +2934,29 @@ bool MainWindow::resolveExternalModificationForSave()
 		return true;
 	}
 
-	m_externalWarningDismissed = false;
-	applyExternalModificationBarState();
-
-	const QFileInfo info(m_externalObservedPath);
+	const QString externalPath = m_externalObservedPath;
+	const QFileInfo info(externalPath);
 	const QString displayName = info.fileName().isEmpty()
 		? tr("project file")
 		: info.fileName();
 	const QString text = m_externalDiskMissing
 		? tr("The project file \"%1\" is no longer on disk.\n\n"
-			"Resolve this before saving:").arg(displayName)
-		: tr("The project file \"%1\" was modified on disk outside MXM since it was last opened or saved.\n\n"
-			"Resolve this before saving:").arg(displayName);
+			"Choose how to save the current project:").arg(displayName)
+		: tr("The project file \"%1\" was modified externally on disk since it was last opened or saved.\n\n"
+			"Choose how to save the current project:").arg(displayName);
 
 	QMessageBox box(QMessageBox::Warning,
 		tr("Project File Modified on Disk"),
 		text,
 		QMessageBox::NoButton,
 		this);
-	QPushButton* overwriteButton = box.addButton(tr("Overwrite Disk"), QMessageBox::DestructiveRole);
-	QPushButton* remixButton = box.addButton(tr("Save Remix && Load Disk"), QMessageBox::ActionRole);
-	QPushButton* discardButton = box.addButton(tr("Discard && Load Disk"), QMessageBox::DestructiveRole);
+	QPushButton* overwriteButton = box.addButton(tr("Overwrite"), QMessageBox::DestructiveRole);
+	QPushButton* remixButton = box.addButton(
+		tr("Save, && Create Remix for External"), QMessageBox::ActionRole);
 	QPushButton* cancelButton = box.addButton(QMessageBox::Cancel);
-	overwriteButton->setToolTip(tr("Save your current project over the newer file on disk."));
-	remixButton->setToolTip(tr("Save your current state as a new remix, then load the disk version."));
-	discardButton->setToolTip(tr("Discard your current changes and load the disk version."));
+	overwriteButton->setToolTip(tr("Replace the external disk version with your current project."));
+	remixButton->setToolTip(tr(
+		"Save your current project over the disk file and create a new remix preserving the external disk version."));
 	box.setDefaultButton(cancelButton);
 	box.setEscapeButton(cancelButton);
 	box.exec();
@@ -2940,13 +2967,39 @@ bool MainWindow::resolveExternalModificationForSave()
 	}
 	if (box.clickedButton() == remixButton)
 	{
-		performSwitchToDisk(true);
-		return false;
-	}
-	if (box.clickedButton() == discardButton)
-	{
-		performSwitchToDisk(false);
-		return false;
+		ProjectWorkingState* ws = workingState();
+		ProjectHistoryService* hs = historyService();
+		if (!ws || !ws->isOpen() || !hs || !hs->isInitialized())
+		{
+			QMessageBox::warning(this,
+				tr("Could Not Create Remix"),
+				tr("Project History is not available for this project."));
+			return false;
+		}
+		QString readError;
+		const QByteArray externalXml = readExternalProjectFileXml(externalPath, &readError);
+		if (externalXml.isEmpty())
+		{
+			QMessageBox::warning(this,
+				tr("Could Not Create Remix"),
+				readError.isEmpty()
+					? tr("The external project file could not be read.")
+					: readError);
+			return false;
+		}
+		const HistoryOperationResult remixResult = hs->createExternalRemix(
+			QString(), externalXml, *ws, QFileInfo(externalPath).absolutePath());
+		if (!remixResult.success)
+		{
+			QMessageBox::warning(this,
+				tr("Could Not Create Remix"),
+				remixResult.userErrorMessage.isEmpty()
+					? tr("The external version could not be preserved as a remix.")
+					: remixResult.userErrorMessage);
+			return false;
+		}
+		statusBar()->showMessage(remixResult.userMessage, 5000);
+		return true;
 	}
 	return false;
 }
