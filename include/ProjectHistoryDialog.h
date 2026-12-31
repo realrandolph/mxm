@@ -91,6 +91,7 @@ private:
 	void markChanged();
 	void flushCurrentStateIntoWorkingState();
 	bool rejectIfSessionBusy();
+	bool isSessionAttachmentCurrent() const;
 	bool canHandleSessionResult(const ProjectTransitionResult& result) const;
 	void handleSessionProjectReady(const ProjectTransitionResult& result);
 	void handleSessionProjectFailed(const ProjectTransitionResult& result);

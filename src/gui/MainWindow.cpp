@@ -2954,12 +2954,16 @@ bool MainWindow::resolveExternalModificationForSave()
 		QMessageBox::NoButton,
 		this);
 	QPushButton* overwriteButton = box.addButton(tr("Overwrite"), QMessageBox::DestructiveRole);
-	QPushButton* remixButton = box.addButton(
-		tr("Save, && Create Remix for External"), QMessageBox::ActionRole);
+	QPushButton* remixButton = m_externalDiskMissing
+		? nullptr
+		: box.addButton(tr("Save, && Create Remix for External"), QMessageBox::ActionRole);
 	QPushButton* cancelButton = box.addButton(QMessageBox::Cancel);
 	overwriteButton->setToolTip(tr("Replace the external disk version with your current project."));
-	remixButton->setToolTip(tr(
-		"Save your current project over the disk file and create a new remix preserving the external disk version."));
+	if (remixButton)
+	{
+		remixButton->setToolTip(tr(
+			"Save your current project over the disk file and create a new remix preserving the external disk version."));
+	}
 	box.setDefaultButton(cancelButton);
 	box.setEscapeButton(cancelButton);
 	box.exec();
@@ -2968,7 +2972,7 @@ bool MainWindow::resolveExternalModificationForSave()
 	{
 		return true;
 	}
-	if (box.clickedButton() == remixButton)
+	if (remixButton && box.clickedButton() == remixButton)
 	{
 		ProjectWorkingState* ws = workingState();
 		ProjectHistoryService* hs = historyService();
@@ -3009,10 +3013,7 @@ bool MainWindow::resolveExternalModificationForSave()
 
 void MainWindow::onSwitchToDiskRequested()
 {
-	if (!m_externalModificationActive)
-	{
-		checkProjectFileForExternalModification(true);
-	}
+	checkProjectFileForExternalModification(true);
 	if (!m_externalModificationActive)
 	{
 		return;

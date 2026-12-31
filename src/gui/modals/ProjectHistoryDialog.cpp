@@ -388,7 +388,7 @@ void ProjectHistoryDialog::setSessionController(ProjectSessionController* sessio
 			this, &ProjectHistoryDialog::handleSessionProjectCancelled);
 		connect(m_sessionController, &ProjectSessionController::stateChanged,
 			this, [this](ProjectLifecycleState, quint64) {
-				if (!m_sessionDetached && m_sessionController)
+				if (isSessionAttachmentCurrent())
 				{
 					updateButtonStates();
 				}
@@ -708,22 +708,23 @@ void ProjectHistoryDialog::updateButtonStates()
 	m_restoreButton->setEnabled(ready && hasSelection && !busy);
 }
 
-bool ProjectHistoryDialog::canHandleSessionResult(const ProjectTransitionResult& result) const
+bool ProjectHistoryDialog::isSessionAttachmentCurrent() const
 {
 	if (m_sessionDetached || !m_sessionController)
 	{
 		return false;
 	}
+	return m_workingState == m_sessionController->workingState()
+		&& m_externalHistoryService == m_sessionController->historyService();
+}
+
+bool ProjectHistoryDialog::canHandleSessionResult(const ProjectTransitionResult& result) const
+{
+	if (!isSessionAttachmentCurrent())
+	{
+		return false;
+	}
 	if (result.generationId != m_sessionController->currentGeneration())
-	{
-		return false;
-	}
-	if (m_workingState && m_sessionController->workingState() != m_workingState)
-	{
-		return false;
-	}
-	if (m_externalHistoryService
-		&& m_sessionController->historyService() != m_externalHistoryService)
 	{
 		return false;
 	}

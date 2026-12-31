@@ -967,7 +967,9 @@ private slots:
 		const QString projectPath = tmp.filePath(QStringLiteral("external.mmp"));
 		const QByteArray baseXml = makeProjectXml(120, QStringLiteral("OriginalBase"));
 		const QByteArray dirtyXml = makeProjectXml(142, QStringLiteral("UnsavedBeforeExternal"));
-		const QByteArray externalXml = makeProjectXml(155, QStringLiteral("ExternalDiskEdit"));
+		// Disk now contains exactly the local dirty content. Recovery must still
+		// report dirty relative to the stored saved baseline, not the external file.
+		const QByteArray externalXml = dirtyXml;
 		writeRawFile(projectPath, baseXml);
 		const QString storePath = mxm::ProjectWorkingState::storePathForProject(projectPath);
 		ScopedStoreCleanup cleanup{storePath};
@@ -998,7 +1000,6 @@ private slots:
 
 		const QByteArray liveXml = mxm::Engine::getSong()->saveProjectToByteArray(true);
 		QVERIFY(liveXml.contains("UnsavedBeforeExternal"));
-		QVERIFY(!liveXml.contains("ExternalDiskEdit"));
 
 		mxm::ProjectWorkingState* ws = controller.workingState();
 		QVERIFY(ws != nullptr);
@@ -1009,6 +1010,8 @@ private slots:
 		QVERIFY(activeSnap->stateXml.contains("UnsavedBeforeExternal"));
 		QCOMPARE(activeSnap->dirtySinceSave, true);
 		QCOMPARE(ws->status().differsFromSaved, true);
+		QCOMPARE(controller.metadata().differsFromSaved, true);
+		QVERIFY(controller.cachedNetChanges().hasChanges());
 
 		QString diskSha;
 		QString diskErr;
@@ -1484,6 +1487,122 @@ private slots:
 		QVERIFY(checkpointXml.has_value());
 		QVERIFY(checkpointXml->contains("UnsavedBeforeRestore"));
 
+		controller.shutdownAsyncOrWait(true);
+	}
+
+	void cleanActiveRemixSurvivesReopenWithoutDiskOverwrite()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+		const QString projectPath = tmp.filePath(QStringLiteral("clean-remix-reopen.mmp"));
+		const QByteArray diskXml = makeProjectXml(120, QStringLiteral("DiskMainMarker"));
+		const QByteArray remixDraftXml = makeProjectXml(132, QStringLiteral("RemixADraftMarker"));
+		writeRawFile(projectPath, diskXml);
+		const QString storePath = mxm::ProjectWorkingState::storePathForProject(projectPath);
+		ScopedStoreCleanup cleanup{storePath};
+		const QString diskSha = canonicalSha256(diskXml);
+
+		{
+			mxm::ProjectSessionController controller;
+			QSignalSpy readySpy(&controller, &mxm::ProjectSessionController::projectReady);
+			QSignalSpy failedSpy(&controller, &mxm::ProjectSessionController::projectFailed);
+			controller.requestOpenFile(projectPath, true, false);
+			QTRY_VERIFY_WITH_TIMEOUT(readySpy.count() == 1 || failedSpy.count() == 1, 20000);
+			QCOMPARE(failedSpy.count(), 0);
+			mxm::ProjectWorkingState* ws = controller.workingState();
+			QVERIFY(ws != nullptr);
+			QVERIFY(ws->isOpen());
+			QVERIFY(ws->waitForSequence(ws->enqueueStateUpdate(remixDraftXml)));
+			QVERIFY(ws->flush());
+
+			controller.requestCreateRemix(QStringLiteral("Remix A"));
+			QTRY_VERIFY_WITH_TIMEOUT(readySpy.count() == 2 || failedSpy.count() == 1, 20000);
+			QCOMPARE(failedSpy.count(), 0);
+			QCOMPARE(readySpy.count(), 2);
+			QCOMPARE(ws->activeBranch(), QStringLiteral("variation/remix-a"));
+			const auto snap = ws->readBranchSnapshot();
+			QVERIFY(snap.has_value());
+			QVERIFY(snap->stateXml.contains("RemixADraftMarker"));
+			QCOMPARE(snap->dirtySinceSave, false);
+			controller.shutdownAsyncOrWait(true);
+		}
+
+		mxm::ProjectSessionController reopened;
+		QSignalSpy readySpy(&reopened, &mxm::ProjectSessionController::projectReady);
+		QSignalSpy failedSpy(&reopened, &mxm::ProjectSessionController::projectFailed);
+		reopened.requestOpenFile(projectPath, true, false);
+		QTRY_VERIFY_WITH_TIMEOUT(readySpy.count() == 1 || failedSpy.count() == 1, 20000);
+		QCOMPARE(failedSpy.count(), 0);
+		QCOMPARE(readySpy.count(), 1);
+		const mxm::ProjectTransitionResult result =
+			readySpy.at(0).at(0).value<mxm::ProjectTransitionResult>();
+		const QString warningText = result.warnings.join(QStringLiteral(" "));
+		QVERIFY2(!warningText.contains(QStringLiteral("modified outside MXM")), qPrintable(warningText));
+
+		const QByteArray liveXml = mxm::Engine::getSong()->saveProjectToByteArray(true);
+		QVERIFY(liveXml.contains("RemixADraftMarker"));
+		QVERIFY(!liveXml.contains("DiskMainMarker"));
+
+		mxm::ProjectWorkingState* ws = reopened.workingState();
+		QVERIFY(ws != nullptr);
+		QVERIFY(ws->isOpen());
+		QCOMPARE(ws->activeBranch(), QStringLiteral("variation/remix-a"));
+		const auto snap = ws->readBranchSnapshot();
+		QVERIFY(snap.has_value());
+		QVERIFY(snap->stateXml.contains("RemixADraftMarker"));
+		QCOMPARE(snap->dirtySinceSave, false);
+		const mxm::LightweightWorkingMetadata light =
+			mxm::ProjectWorkingState::readLightweightMetadata(storePath);
+		QCOMPARE(light.savedBaselineSha256, diskSha);
+		QCOMPARE(ws->checkCanonicalFileState(projectPath),
+			mxm::CanonicalFileState::Unchanged);
+		reopened.shutdownAsyncOrWait(true);
+	}
+
+	void dirtyRemixSwitchUsesTargetBranchSavedBaseline()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+		const QString projectPath = tmp.filePath(QStringLiteral("dirty-remix-baseline.mmp"));
+		const QByteArray baseXml = makeProjectXml(120, QStringLiteral("BaseMarker"));
+		const QByteArray remixV1Xml = makeProjectXml(132, QStringLiteral("RemixV1Marker"));
+		writeRawFile(projectPath, baseXml);
+		const QString storePath = mxm::ProjectWorkingState::storePathForProject(projectPath);
+		ScopedStoreCleanup cleanup{storePath};
+
+		mxm::ProjectSessionController controller;
+		QSignalSpy readySpy(&controller, &mxm::ProjectSessionController::projectReady);
+		QSignalSpy failedSpy(&controller, &mxm::ProjectSessionController::projectFailed);
+		controller.requestOpenFile(projectPath, true, false);
+		QTRY_VERIFY_WITH_TIMEOUT(readySpy.count() == 1 || failedSpy.count() == 1, 20000);
+		QCOMPARE(failedSpy.count(), 0);
+		mxm::ProjectWorkingState* ws = controller.workingState();
+		QVERIFY(ws != nullptr);
+		QVERIFY(ws->isOpen());
+		QVERIFY(ws->waitForSequence(ws->enqueueStateUpdate(remixV1Xml)));
+		QVERIFY(ws->flush());
+		controller.requestCreateRemix(QStringLiteral("Remix A"));
+		QTRY_VERIFY_WITH_TIMEOUT(readySpy.count() == 2 || failedSpy.count() == 1, 20000);
+		QCOMPARE(failedSpy.count(), 0);
+
+		// Make Remix A dirty by editing it back to the exact clean Main content.
+		QVERIFY(ws->waitForSequence(ws->enqueueStateUpdate(baseXml)));
+		QVERIFY(ws->flush());
+		QCOMPARE(ws->status().differsFromSaved, true);
+
+		controller.requestSwitchRemix(QStringLiteral("Main"));
+		QTRY_VERIFY_WITH_TIMEOUT(readySpy.count() == 3 || failedSpy.count() == 1, 20000);
+		QCOMPARE(failedSpy.count(), 0);
+		controller.requestSwitchRemix(QStringLiteral("Remix A"));
+		QTRY_VERIFY_WITH_TIMEOUT(readySpy.count() == 4 || failedSpy.count() == 1, 20000);
+		QCOMPARE(failedSpy.count(), 0);
+		QCOMPARE(readySpy.count(), 4);
+
+		QCOMPARE(ws->status().differsFromSaved, true);
+		QCOMPARE(controller.metadata().differsFromSaved, true);
+		QVERIFY(controller.cachedNetChanges().hasChanges());
+		const QByteArray liveXml = mxm::Engine::getSong()->saveProjectToByteArray(true);
+		QVERIFY(liveXml.contains("BaseMarker"));
 		controller.shutdownAsyncOrWait(true);
 	}
 

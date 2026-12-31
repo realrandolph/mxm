@@ -410,10 +410,12 @@ quint64 ProjectSessionController::openProject(const ProjectOpenRequest& request)
 	pruneFinishedThreads();
 
 	// Cancel any pending debounced capture from the outgoing session.
+	const bool hadPendingEditCapture = m_editCaptureTimer.isActive();
 	m_editCaptureTimer.stop();
 	if (!m_loadSuppressionActive)
 	{
 		m_suppressEditCaptureBeforeLoad = m_suppressEditCapture;
+		m_editCaptureTimerWasActiveBeforeLoad = hadPendingEditCapture;
 		m_loadSuppressionActive = true;
 	}
 	m_suppressEditCapture = true;
@@ -1274,6 +1276,7 @@ PreparedProject ProjectSessionController::prepareProjectSync(
 		prepared.addToRecent = request.addToRecent;
 
 		bool usedWorkingState = false;
+		bool usedCleanActiveRemixSnapshot = false;
 		const bool diskModifiedExternally =
 			lightMeta.exists
 			&& !lightMeta.savedBaselineSha256.isEmpty()
@@ -1303,11 +1306,39 @@ PreparedProject ProjectSessionController::prepareProjectSync(
 				}
 			}
 		}
+		else if (!usedWorkingState && request.allowRecovery && storeOpened && targetWorkingState
+			&& lightMeta.exists && !lightMeta.dirtySinceSave
+			&& !lightMeta.activeBranch.isEmpty()
+			&& lightMeta.activeBranch.compare(QStringLiteral("main"), Qt::CaseInsensitive) != 0)
+		{
+			// A clean remix can legitimately differ from the canonical disk file
+			// (disk still holds Main). Restore the active remix snapshot on reopen
+			// instead of replacing it with the disk project.
+			const auto snap = targetWorkingState->readBranchSnapshot(lightMeta.activeBranch);
+			++prepared.telemetry.snapshotReassemblies;
+			if (snap && !snap->stateXml.isEmpty())
+			{
+				const QString snapSha = snap->canonicalSha256.isEmpty()
+					? computeCanonicalSha256(snap->stateXml)
+					: snap->canonicalSha256;
+				if (snapSha != baselineSha)
+				{
+					prepared.payloadXml = snap->stateXml;
+					prepared.payloadSha256 = snapSha;
+					prepared.isDirty = false;
+					usedWorkingState = true;
+					usedCleanActiveRemixSnapshot = true;
+				}
+			}
+		}
 
 		if (usedWorkingState && diskModifiedExternally)
 		{
-			prepared.warnings.append(QObject::tr(
-				"The project file was modified outside MXM. Your unsaved working changes were kept; use Switch to Disk to load the disk version."));
+			prepared.baselineSha256 = lightMeta.savedBaselineSha256;
+			prepared.baselineMtimeMs = lightMeta.savedBaselineMtimeMs;
+			prepared.warnings.append(usedCleanActiveRemixSnapshot
+				? QObject::tr("The project file was modified outside MXM. The active remix was kept; use Switch to Disk to load the disk version.")
+				: QObject::tr("The project file was modified outside MXM. Your unsaved working changes were kept; use Switch to Disk to load the disk version."));
 		}
 
 		if (!usedWorkingState)
@@ -1934,7 +1965,7 @@ void ProjectSessionController::applyPreparedProject(
 		{
 			disposeWorkingStateAsync(nextWorkingState);
 		}
-		restoreEditCaptureAfterLoad(gen);
+		restoreEditCaptureAfterLoad(gen, true);
 		return;
 	}
 
@@ -1965,7 +1996,7 @@ void ProjectSessionController::applyPreparedProject(
 		transitionResult.telemetry.totalMs = transitionResult.telemetry.prepareMs;
 		m_lastTelemetry = transitionResult.telemetry;
 		setState(ProjectLifecycleState::Cancelled, gen);
-		restoreEditCaptureAfterLoad(gen);
+		restoreEditCaptureAfterLoad(gen, true);
 		logLifecycleTelemetry(transitionResult);
 		emit projectCancelled(transitionResult);
 		return;
@@ -1983,7 +2014,7 @@ void ProjectSessionController::applyPreparedProject(
 		transitionResult.telemetry.totalMs = transitionResult.telemetry.prepareMs;
 		m_lastTelemetry = transitionResult.telemetry;
 		setState(ProjectLifecycleState::Failed, gen);
-		restoreEditCaptureAfterLoad(gen);
+		restoreEditCaptureAfterLoad(gen, true);
 		logLifecycleTelemetry(transitionResult);
 		emit projectFailed(transitionResult);
 		return;
@@ -2002,7 +2033,7 @@ void ProjectSessionController::applyPreparedProject(
 		transitionResult.telemetry.totalMs = transitionResult.telemetry.prepareMs;
 		m_lastTelemetry = transitionResult.telemetry;
 		setState(ProjectLifecycleState::Failed, gen);
-		restoreEditCaptureAfterLoad(gen);
+		restoreEditCaptureAfterLoad(gen, true);
 		logLifecycleTelemetry(transitionResult);
 		emit projectFailed(transitionResult);
 		return;
@@ -2108,7 +2139,7 @@ void ProjectSessionController::applyPreparedProject(
 			transitionResult.telemetry.prepareMs + transitionResult.telemetry.applyModelMs;
 		m_lastTelemetry = transitionResult.telemetry;
 		setState(ProjectLifecycleState::Cancelled, gen);
-		restoreEditCaptureAfterLoad(gen);
+		restoreEditCaptureAfterLoad(gen, true);
 		logLifecycleTelemetry(transitionResult);
 		emit projectCancelled(transitionResult);
 		return;
@@ -2129,7 +2160,7 @@ void ProjectSessionController::applyPreparedProject(
 			transitionResult.telemetry.prepareMs + transitionResult.telemetry.applyModelMs;
 		m_lastTelemetry = transitionResult.telemetry;
 		setState(ProjectLifecycleState::Failed, gen);
-		restoreEditCaptureAfterLoad(gen);
+		restoreEditCaptureAfterLoad(gen, true);
 		logLifecycleTelemetry(transitionResult);
 		emit projectFailed(transitionResult);
 		return;
@@ -2257,7 +2288,7 @@ void ProjectSessionController::applyPreparedProject(
 				+ transitionResult.telemetry.finalizeMs;
 			m_lastTelemetry = transitionResult.telemetry;
 			setState(ProjectLifecycleState::Failed, gen);
-			restoreEditCaptureAfterLoad(gen);
+			restoreEditCaptureAfterLoad(gen, true);
 			logLifecycleTelemetry(transitionResult);
 			emit projectFailed(transitionResult);
 			return;
@@ -2366,18 +2397,62 @@ void ProjectSessionController::applyPreparedProject(
 		// Dirty open (WorkingState, Recovery, VersionRestore, dirty RemixSwitch):
 		// NEVER overwrite the saved baseline with recovered/restored edits!
 		QByteArray baselineXml = prepared.baselineXml;
-		if (baselineXml.isEmpty() && m_workingState && m_workingState->isOpen())
+		bool baselineReconciled = false;
+
+		if (prepared.historyCommit.kind == PendingHistoryCommit::Kind::SwitchVariation
+			&& commitHistory && commitHistory->isInitialized()
+			&& m_workingState && m_workingState->isOpen())
 		{
-			// For VersionRestore / RemixSwitch where prepared.baselineXml was not read
-			// from disk, compare against the store's existing saved baseline once.
+			QString savedReadError;
+			const auto targetSavedXml = commitHistory->readSavedProjectXmlForCurrentBranch(&savedReadError);
+			if (targetSavedXml.has_value() && !targetSavedXml->isEmpty())
+			{
+				const QString savedSha = computeCanonicalSha256(*targetSavedXml);
+				QString applyError;
+				const bool ok = m_workingState->applyAtomicBaselineAndState(
+					*targetSavedXml,
+					prepared.canonicalProjectPath,
+					0,
+					prepared.payloadXml,
+					savedSha,
+					prepared.payloadSha256,
+					nullptr,
+					&applyError,
+					nextBaseRev,
+					{},
+					-1,
+					true);
+				if (!ok && !applyError.isEmpty())
+				{
+					transitionResult.warnings.append(applyError);
+				}
+				NetChangeSummary summary = ProjectSemanticDiff::compare(
+					*targetSavedXml, prepared.payloadXml);
+				summary.baselineRevision = nextBaseRev;
+				summary.workingRevision = 0;
+				summary.pending = false;
+				m_cachedNetChanges = summary;
+				m_metadata.differsFromSaved = summary.hasChanges();
+				baselineReconciled = true;
+			}
+		}
+
+		if (!baselineReconciled && m_workingState && m_workingState->isOpen()
+			&& (baselineXml.isEmpty()
+				|| prepared.sourceKind == ProjectSourceKind::WorkingState))
+		{
+			// For VersionRestore / RemixSwitch where prepared.baselineXml was not
+			// read from disk, or dirty working-state opens whose disk file changed
+			// externally, compare against the store's saved baseline.
 			NetChangeSummary summary = m_workingState->computeNetChanges();
 			summary.baselineRevision = nextBaseRev;
 			summary.workingRevision = 0;
 			summary.pending = false;
 			m_cachedNetChanges = summary;
 			m_metadata.differsFromSaved = summary.hasChanges();
+			baselineReconciled = true;
 		}
-		else
+		if (!baselineReconciled)
 		{
 			NetChangeSummary summary = ProjectSemanticDiff::compare(baselineXml, prepared.payloadXml);
 			summary.baselineRevision = nextBaseRev;
@@ -2527,14 +2602,24 @@ void ProjectSessionController::setState(ProjectLifecycleState newState, quint64 
 	emit stateChanged(newState, generationId);
 }
 
-void ProjectSessionController::restoreEditCaptureAfterLoad(quint64 generationId)
+void ProjectSessionController::restoreEditCaptureAfterLoad(quint64 generationId,
+	bool restorePendingTimer)
 {
 	if (generationId != m_currentGeneration || !m_loadSuppressionActive)
 	{
 		return;
 	}
+	const bool hadPendingTimer = m_editCaptureTimerWasActiveBeforeLoad;
+	m_editCaptureTimerWasActiveBeforeLoad = false;
 	m_suppressEditCapture = m_suppressEditCaptureBeforeLoad;
 	m_loadSuppressionActive = false;
+	if (restorePendingTimer && hadPendingTimer
+		&& !m_suppressEditCapture
+		&& m_workingState && m_workingState->isOpen()
+		&& m_liveSnapshotProvider)
+	{
+		m_editCaptureTimer.start();
+	}
 }
 
 } // namespace mxm
