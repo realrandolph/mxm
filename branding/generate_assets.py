@@ -3,7 +3,7 @@
 
 Sources (source-of-truth, never modified here):
     branding/source/MXM-square.png   1254x1254 RGBA (application icon art)
-    branding/source/MXM-banner.png   1733x907  RGB  (wide project branding)
+    branding/source/MXM-banner.png   1774x887  RGBA (wide project branding)
 
 This script is deterministic: it only downsamples (never upscales) and uses
 ImageMagick's Lanczos filter for high-quality resampling, preserving alpha
@@ -148,24 +148,24 @@ def generate_square_icons():
 def generate_banner_assets():
     tmp = _TMPDIR
 
-    # Splash screens (both themes): banner scaled to 1024px wide
+    # Splash screens (both themes): banner scaled to 1024px wide (2:1 -> 1024x512)
     splash = os.path.join(tmp, "splash.png")
     fit_resize(BANNER, 1024, 536, splash)
     for theme in ("default", "classic"):
         convert(splash, os.path.join(ROOT, "data", "themes", theme, "splash.png"))
 
-    # README header banner (native aspect, 1200px wide)
-    fit_resize(BANNER, 1200, 628,
+    # README header banner (native 2:1 aspect, 1200px wide)
+    fit_resize(BANNER, 1200, 600,
                os.path.join(ROOT, "branding", "README-banner.png"))
 
-    # OpenGraph 1200x630 (1.90476:1): banner is 1.9107:1 -> 1200x628 + 2px pad
+    # OpenGraph 1200x630 (1.90476:1): 2:1 banner fits as 1200x600 + 15px top/bottom pad
     og_fit = os.path.join(tmp, "og-fit.png")
     fit_resize(BANNER, 1200, 630, og_fit)
     convert("-size", "1200x630", "xc:none", og_fit, "-gravity", "center",
             "-composite", "-strip",
             os.path.join(ROOT, "branding", "social", "opengraph-1200x630.png"))
 
-    # GitHub social 1280x640 (2:1): banner is narrower -> transparent side pad
+    # GitHub social 1280x640 (2:1): matches the 2:1 banner exactly
     gh_fit = os.path.join(tmp, "gh-fit.png")
     fit_resize(BANNER, 1280, 640, gh_fit)
     convert("-size", "1280x640", "xc:none", gh_fit, "-gravity", "center",

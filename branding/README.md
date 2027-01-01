@@ -8,7 +8,7 @@ derives every platform/package asset from it.
 | File | Dimensions | Format | Purpose |
 |------|-----------|--------|---------|
 | `source/MXM-square.png` | 1254×1254 | PNG (RGBA) | Application icon / square branding |
-| `source/MXM-banner.png` | 1733×907  | PNG (RGB)  | Wide project branding |
+| `source/MXM-banner.png` | 1774×887  | PNG (RGBA) | Wide project branding |
 
 These two files are the masters. They are never edited, recolored, cropped, or
 recreated here — all derivatives are generated from them by
@@ -57,10 +57,10 @@ document/note artwork).
 
 | Destination | Dimensions | Purpose |
 |-------------|-----------|---------|
-| `branding/README-banner.png` | 1200×628 | Repository README header |
+| `branding/README-banner.png` | 1200×600 | Repository README header |
 | `branding/social/opengraph-1200x630.png` | 1200×630 | OpenGraph social preview (upload manually) |
 | `branding/social/github-social-1280x640.png` | 1280×640 | GitHub repository social preview (upload manually) |
-| `data/themes/{default,classic}/splash.png` | 1024×536 | Qt splash screen (`embed::getIconPixmap("splash")`) |
+| `data/themes/{default,classic}/splash.png` | 1024×512 | Qt splash screen (`embed::getIconPixmap("splash")`) |
 | `cmake/nsis/nsis_branding.bmp` | 150×57 | NSIS installer branding (`CPACK_PACKAGE_ICON`) |
 
 ### Package artwork
@@ -80,8 +80,8 @@ through the web UI. `branding/social/` contains the ready-to-upload assets:
   banner's proportions are preserved (never stretched); the difference is filled
   with transparent padding.
 
-The banner is 1.9107:1, so the OpenGraph image is a near-perfect fit (1 px
-transparent border top/bottom) while the 2:1 GitHub shape pads the sides.
+The banner is 2:1, so the OpenGraph image gets 15 px of transparent padding
+top/bottom while the GitHub 2:1 shape is an exact fit.
 
 ## Notes on attribution
 
