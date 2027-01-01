@@ -30,6 +30,7 @@
 #include <vector>
 
 #include <QAction>
+#include <QActionGroup>
 #include <QApplication>
 #include <QCheckBox>
 #include <QCloseEvent>
@@ -62,6 +63,7 @@
 
 #include "AudioEngine.h"
 #include "AboutDialog.h"
+#include "MxmStyle.h"
 #include "AutomationEditor.h"
 #include "ControllerRackView.h"
 #include "DeprecationHelper.h"
@@ -848,6 +850,8 @@ MainWindow::MainWindow() :
 		}
 	});
 	connect(Engine::getSong(), &Song::projectFileNameChanged, this, &MainWindow::resetWindowTitle);
+	connect(ConfigManager::inst(), &ConfigManager::themeChanged,
+		this, &MainWindow::reloadThemeUi);
 	connect(Engine::getSong(), &Song::recordingStateChanged, this, &MainWindow::updateRecordingStatus);
 	connect(this, &MainWindow::periodicUpdate, this, &MainWindow::updateRecordingStatus);
 	connect(this, &MainWindow::periodicUpdate, this, &MainWindow::updateWindowToolButtons);
@@ -1828,6 +1832,29 @@ void MainWindow::updateViewMenu()
 
 	m_viewMenu->addSeparator();
 
+	auto* themesMenu = m_viewMenu->addMenu(tr("Themes"));
+	auto* themeGroup = new QActionGroup(themesMenu);
+	themeGroup->setExclusive(true);
+	const QList<ConfigManager::ThemeOption> themes = ConfigManager::inst()->availableThemes();
+	for (const ConfigManager::ThemeOption& theme : themes)
+	{
+		QAction* themeAction = themesMenu->addAction(theme.displayName);
+		themeAction->setCheckable(true);
+		themeAction->setChecked(theme.current);
+		themeAction->setData(theme.path);
+		themeGroup->addAction(themeAction);
+		const QString themePath = theme.path;
+		connect(themeAction, &QAction::triggered, this, [this, themePath]() {
+			selectTheme(themePath);
+		});
+	}
+	if (themes.isEmpty())
+	{
+		themesMenu->addAction(tr("No themes available"))->setEnabled(false);
+	}
+
+	m_viewMenu->addSeparator();
+
 	auto detachAllAction = m_viewMenu->addAction(embed::getIconPixmap("detach"),
 		tr("Detach all subwindows"),
 		this, [this]() { setAllSubWindowsDetached(true); });
@@ -2746,6 +2773,29 @@ void MainWindow::refreshProjectContextToolbar()
 		m_cachedRemixNames,
 		m_cachedVersionNumber,
 		summary);
+}
+
+void MainWindow::selectTheme(const QString& themeDirectory)
+{
+	QString error;
+	if (!ConfigManager::inst()->applyThemeDirectory(themeDirectory, &error))
+	{
+		QMessageBox::warning(this,
+			tr("Theme"),
+			error.isEmpty() ? tr("The selected theme could not be applied.") : error);
+	}
+}
+
+void MainWindow::reloadThemeUi(const QString& themeDirectory)
+{
+	MxmStyle::reloadActiveTheme();
+	embed::refreshThemePixmaps();
+	setWindowIcon(embed::getIconPixmap("icon_small"));
+	const QFileInfo info(QDir(themeDirectory).absolutePath());
+	if (!info.fileName().isEmpty())
+	{
+		statusBar()->showMessage(tr("Theme changed to %1").arg(info.fileName()), 3000);
+	}
 }
 
 void MainWindow::onRemixSwitchRequested(const QString& remixName)

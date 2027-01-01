@@ -103,9 +103,7 @@ GuiApplication::GuiApplication()
 		ConfigManager::inst()->createWorkingDir();
 	}
 	// Init style and palette
-	QDir::addSearchPath("artwork", ConfigManager::inst()->themeDir());
-	QDir::addSearchPath("artwork", ConfigManager::inst()->defaultThemeDir());
-	QDir::addSearchPath("artwork", ":/artwork");
+	ConfigManager::inst()->refreshThemeSearchPaths();
 
 	auto mxmstyle = new MxmStyle();
 	QApplication::setStyle(mxmstyle);

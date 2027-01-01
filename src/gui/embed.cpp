@@ -26,22 +26,104 @@
 
 #include <algorithm>
 #include <cmath>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <unordered_map>
 
+#include <QAbstractButton>
+#include <QAction>
+#include <QApplication>
 #include <QColor>
 #include <QDir>
 #include <QGuiApplication>
 #include <QImageReader>
+#include <QLabel>
+#include <QListWidget>
 #include <QPainter>
 #include <QPalette>
 #include <QPixmapCache>
 #include <QResource>
 #include <QScreen>
+#include <QSet>
 #include <QSvgRenderer>
+#include <QTabBar>
+#include <QTableWidget>
+#include <QTreeWidget>
 #include <QWidget>
 
 namespace mxm::embed {
 
 namespace {
+
+struct PixmapSource
+{
+	std::string name;
+	int width = -1;
+	int height = -1;
+	const char* const* xpm = nullptr;
+};
+
+std::mutex g_pixmapSourcesMutex;
+std::unordered_map<qint64, PixmapSource> g_pixmapSources;
+
+auto lookupPixmapSource(const std::unordered_map<qint64, PixmapSource>& sources,
+	const QPixmap& pixmap) -> std::optional<PixmapSource>
+{
+	if (pixmap.isNull())
+	{
+		return std::nullopt;
+	}
+	const auto it = sources.find(pixmap.cacheKey());
+	if (it == sources.end())
+	{
+		return std::nullopt;
+	}
+	return it->second;
+}
+
+auto reloadPixmap(const std::unordered_map<qint64, PixmapSource>& sources,
+	const QPixmap& oldPixmap) -> QPixmap
+{
+	const auto source = lookupPixmapSource(sources, oldPixmap);
+	if (!source.has_value())
+	{
+		return {};
+	}
+	return mxm::embed::getIconPixmap(
+		source->name, source->width, source->height, source->xpm);
+}
+
+auto reloadIcon(const std::unordered_map<qint64, PixmapSource>& sources,
+	const QIcon& oldIcon) -> QIcon
+{
+	if (oldIcon.isNull())
+	{
+		return {};
+	}
+	const QList<QSize> sizes = oldIcon.availableSizes();
+	if (sizes.isEmpty())
+	{
+		return {};
+	}
+	QIcon refreshed;
+	bool changed = false;
+	for (const QSize& size : sizes)
+	{
+		const QPixmap oldPixmap = oldIcon.pixmap(size);
+		QPixmap newPixmap = reloadPixmap(sources, oldPixmap);
+		if (!newPixmap.isNull())
+		{
+			refreshed.addPixmap(newPixmap);
+			changed = true;
+		}
+		else
+		{
+			refreshed.addPixmap(oldPixmap);
+		}
+	}
+	return changed ? refreshed : QIcon{};
+}
 
 auto maxScreenDevicePixelRatio() -> qreal
 {
@@ -138,11 +220,24 @@ auto getIconPixmap(std::string_view name, int width, int height, const char* con
 		: QStringLiteral("%1@%2").arg(pixmapName).arg(dprKey);
 
 	// Return cached pixmap if it exists
-	if (auto pixmap = QPixmap{}; QPixmapCache::find(cacheName, &pixmap)) { return pixmap; }
+	if (auto pixmap = QPixmap{}; QPixmapCache::find(cacheName, &pixmap))
+	{
+		if (!xpm)
+		{
+			std::lock_guard<std::mutex> lock(g_pixmapSourcesMutex);
+			g_pixmapSources[pixmap.cacheKey()] = PixmapSource{std::string(name), width, height, xpm};
+		}
+		return pixmap;
+	}
 
 	// Load the pixmap and cache it before returning
 	const auto pixmap = loadPixmap(pixmapName, width, height, xpm, dpr);
 	QPixmapCache::insert(cacheName, pixmap);
+	if (!xpm && !pixmap.isNull())
+	{
+		std::lock_guard<std::mutex> lock(g_pixmapSourcesMutex);
+		g_pixmapSources[pixmap.cacheKey()] = PixmapSource{std::string(name), width, height, xpm};
+	}
 	return pixmap;
 }
 
@@ -193,6 +288,139 @@ auto getText(std::string_view name) -> QString
 		return {};
 	}
 	return QString::fromUtf8(data);
+}
+
+void refreshThemePixmaps()
+{
+	std::unordered_map<qint64, PixmapSource> oldSources;
+	{
+		std::lock_guard<std::mutex> lock(g_pixmapSourcesMutex);
+		oldSources.swap(g_pixmapSources);
+	}
+	QPixmapCache::clear();
+
+	const QWidgetList widgets = QApplication::allWidgets();
+	QSet<QAction*> actions;
+
+	auto refreshAction = [&](QAction* action) {
+		if (!action || action->icon().isNull())
+		{
+			return;
+		}
+		const QIcon refreshed = reloadIcon(oldSources, action->icon());
+		if (!refreshed.isNull())
+		{
+			action->setIcon(refreshed);
+		}
+	};
+
+	auto refreshItemIcon = [&](const QIcon& icon) -> QIcon {
+		const QIcon refreshed = reloadIcon(oldSources, icon);
+		return refreshed.isNull() ? icon : refreshed;
+	};
+
+	for (QWidget* widget : widgets)
+	{
+		if (!widget)
+		{
+			continue;
+		}
+		if (auto* label = qobject_cast<QLabel*>(widget))
+		{
+			const QPixmap oldPixmap = label->pixmap();
+			QPixmap newPixmap = reloadPixmap(oldSources, oldPixmap);
+			if (!newPixmap.isNull())
+			{
+				label->setPixmap(newPixmap);
+			}
+		}
+		if (auto* button = qobject_cast<QAbstractButton*>(widget))
+		{
+			if (!button->icon().isNull())
+			{
+				const QIcon refreshed = reloadIcon(oldSources, button->icon());
+				if (!refreshed.isNull())
+				{
+					button->setIcon(refreshed);
+				}
+			}
+		}
+		if (widget->isWindow() && !widget->windowIcon().isNull())
+		{
+			const QIcon refreshed = reloadIcon(oldSources, widget->windowIcon());
+			if (!refreshed.isNull())
+			{
+				widget->setWindowIcon(refreshed);
+			}
+		}
+		if (auto* tabs = qobject_cast<QTabBar*>(widget))
+		{
+			for (int i = 0; i < tabs->count(); ++i)
+			{
+				const QIcon icon = tabs->tabIcon(i);
+				if (!icon.isNull())
+				{
+					const QIcon refreshed = reloadIcon(oldSources, icon);
+					if (!refreshed.isNull())
+					{
+						tabs->setTabIcon(i, refreshed);
+					}
+				}
+			}
+		}
+		if (auto* tree = qobject_cast<QTreeWidget*>(widget))
+		{
+			for (int i = 0; i < tree->topLevelItemCount(); ++i)
+			{
+				QTreeWidgetItem* item = tree->topLevelItem(i);
+				for (int col = 0; col < tree->columnCount(); ++col)
+				{
+					item->setIcon(col, refreshItemIcon(item->icon(col)));
+				}
+				for (int j = 0; j < item->childCount(); ++j)
+				{
+					QTreeWidgetItem* child = item->child(j);
+					for (int col = 0; col < tree->columnCount(); ++col)
+					{
+						child->setIcon(col, refreshItemIcon(child->icon(col)));
+					}
+				}
+			}
+		}
+		else if (auto* list = qobject_cast<QListWidget*>(widget))
+		{
+			for (int i = 0; i < list->count(); ++i)
+			{
+				QListWidgetItem* item = list->item(i);
+				item->setIcon(refreshItemIcon(item->icon()));
+			}
+		}
+		else if (auto* table = qobject_cast<QTableWidget*>(widget))
+		{
+			for (int row = 0; row < table->rowCount(); ++row)
+			{
+				for (int col = 0; col < table->columnCount(); ++col)
+				{
+					if (QTableWidgetItem* item = table->item(row, col))
+					{
+						item->setIcon(refreshItemIcon(item->icon()));
+					}
+				}
+			}
+		}
+		for (QAction* action : widget->actions())
+		{
+			actions.insert(action);
+		}
+		for (QAction* action : widget->findChildren<QAction*>())
+		{
+			actions.insert(action);
+		}
+	}
+	for (QAction* action : actions)
+	{
+		refreshAction(action);
+	}
 }
 
 void setBackgroundPixmap(::QWidget* widget, const QPixmap& pixmap)

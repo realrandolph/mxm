@@ -27,6 +27,7 @@
 
 #include "mxmconfig.h"
 
+#include <QList>
 #include <QMap>
 #include <QPair>
 #include <QStringList>
@@ -59,6 +60,13 @@ class MXM_EXPORT ConfigManager : public QObject
 	using UpgradeMethod = void(ConfigManager::*)();
 
 public:
+	struct ThemeOption
+	{
+		QString id;
+		QString displayName;
+		QString path;
+		bool current = false;
+	};
 	static inline ConfigManager * inst()
 	{
 		if(s_instanceOfMe == nullptr )
@@ -192,6 +200,10 @@ public:
 		return m_themeDir;
 	}
 
+	QList<ThemeOption> availableThemes() const;
+	bool applyThemeDirectory(const QString& themeDirectory, QString* errorOut = nullptr);
+	void refreshThemeSearchPaths();
+
 	const QString & backgroundPicFile() const
 	{
 		return m_backgroundPicFile;
@@ -267,6 +279,7 @@ public:
 signals:
 	void valueChanged( QString cls, QString attribute, QString value );
 	void favoritesChanged();
+	void themeChanged(const QString& themeDirectory);
 
 private:
 	static ConfigManager * s_instanceOfMe;

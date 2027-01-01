@@ -255,6 +255,8 @@ private:
 	}
 	void onRemixSwitchRequested(const QString& remixName);
 	void onNewRemixRequested();
+	void selectTheme(const QString& themeDirectory);
+	void reloadThemeUi(const QString& themeDirectory);
 	void checkProjectFileForExternalModification(bool forceDiskRead = false);
 	void resetExternalModificationTracking();
 	void applyExternalModificationBarState();

@@ -40,6 +40,8 @@ public:
 	MxmStyle();
 	~MxmStyle() override = default;
 
+	static void reloadActiveTheme();
+
 	QPalette standardPalette() const override;
 
 	void drawComplexControl(
@@ -63,6 +65,10 @@ public:
 	static QPalette * s_palette;
 
 private:
+	void applyStyleSheet();
+	void updateWatchedStyleFile();
+
+	static MxmStyle* s_activeStyle;
 	QFileSystemWatcher m_styleReloader;
 };
 

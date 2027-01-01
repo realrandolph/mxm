@@ -65,6 +65,9 @@ auto MXM_EXPORT getTintedIconPixmap(
 
 auto MXM_EXPORT getText(std::string_view name) -> QString;
 
+//! Clear the pixmap cache and reload theme-dependent pixmaps/icons on live widgets.
+void MXM_EXPORT refreshThemePixmaps();
+
 //! Fill @a widget with @a pixmap. Replaces the repeated palette boilerplate in plugin views.
 void MXM_EXPORT setBackgroundPixmap(::QWidget* widget, const QPixmap& pixmap);
 

@@ -24,10 +24,13 @@
 
 #include "ConfigManager.h"
 
+#include <algorithm>
+
 #include <QApplication>
 #include <QDir>
 #include <QDomElement>
 #include <QMessageBox>
+#include <QSet>
 #include <QStandardPaths>
 #include <QTextStream>
 
@@ -264,6 +267,146 @@ void ConfigManager::setGIGDir(const QString & gigDir)
 void ConfigManager::setThemeDir(const QString & themeDir)
 {
 	m_themeDir = ensureTrailingSlash(themeDir);
+}
+
+void ConfigManager::refreshThemeSearchPaths()
+{
+	QStringList resourcePaths;
+	if (const char* envThemePath = std::getenv("MXM_THEME_PATH"))
+	{
+		const QString envPath = QString::fromLocal8Bit(envThemePath).trimmed();
+		if (!envPath.isEmpty())
+		{
+			resourcePaths << ensureTrailingSlash(QDir::cleanPath(envPath));
+		}
+	}
+	resourcePaths << m_themeDir << defaultThemeDir();
+	QDir::setSearchPaths("resources", resourcePaths);
+
+	QStringList artworkPaths = resourcePaths;
+	artworkPaths << QStringLiteral(":/artwork");
+	QDir::setSearchPaths("artwork", artworkPaths);
+}
+
+QList<ConfigManager::ThemeOption> ConfigManager::availableThemes() const
+{
+	QList<ThemeOption> result;
+	QSet<QString> seenIds;
+	const QString currentNormalized = ensureTrailingSlash(QDir::cleanPath(m_themeDir));
+	const bool currentIsDefault = currentNormalized == defaultThemeDir();
+
+	auto displayNameForId = [](const QString& id) {
+		QString display;
+		bool capitalize = true;
+		for (const QChar ch : id)
+		{
+			if (ch == QLatin1Char('-') || ch == QLatin1Char('_') || ch == QLatin1Char(' '))
+			{
+				display.append(QLatin1Char(' '));
+				capitalize = true;
+			}
+			else
+			{
+				display.append(capitalize ? ch.toUpper() : ch);
+				capitalize = false;
+			}
+		}
+		return display.trimmed();
+	};
+
+	auto addThemeDirectory = [&](const QString& directoryPath) {
+		if (directoryPath.isEmpty())
+		{
+			return;
+		}
+		const QString cleaned = QDir::cleanPath(QDir(directoryPath).absolutePath());
+		if (!QDir(cleaned).exists()
+			|| !QFileInfo(QDir(cleaned).filePath(QStringLiteral("style.css"))).exists())
+		{
+			return;
+		}
+		const QString id = QFileInfo(cleaned).fileName();
+		const QString idKey = id.toLower();
+		if (id.isEmpty() || seenIds.contains(idKey))
+		{
+			return;
+		}
+		seenIds.insert(idKey);
+		ThemeOption option;
+		option.id = id;
+		option.displayName = displayNameForId(id);
+		option.path = ensureTrailingSlash(cleaned);
+		option.current = ensureTrailingSlash(cleaned) == currentNormalized
+			|| (currentIsDefault && idKey == QStringLiteral("default"));
+		result.append(std::move(option));
+	};
+
+	for (const QString& root : QDir::searchPaths(QStringLiteral("data")))
+	{
+		const QDir themesDir(QDir(root).filePath(QStringLiteral("themes")));
+		if (!themesDir.exists())
+		{
+			continue;
+		}
+		for (const QFileInfo& entry : themesDir.entryInfoList(
+			QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name))
+		{
+			addThemeDirectory(entry.absoluteFilePath());
+		}
+	}
+
+	if (const char* envThemePath = std::getenv("MXM_THEME_PATH"))
+	{
+		addThemeDirectory(QString::fromLocal8Bit(envThemePath));
+	}
+	if (!m_themeDir.startsWith(QStringLiteral("data:/")))
+	{
+		addThemeDirectory(m_themeDir);
+	}
+
+	std::sort(result.begin(), result.end(), [](const ThemeOption& a, const ThemeOption& b) {
+		const bool aDefault = a.id.compare(QStringLiteral("default"), Qt::CaseInsensitive) == 0;
+		const bool bDefault = b.id.compare(QStringLiteral("default"), Qt::CaseInsensitive) == 0;
+		if (aDefault != bDefault)
+		{
+			return aDefault;
+		}
+		return a.displayName.compare(b.displayName, Qt::CaseInsensitive) < 0;
+	});
+	return result;
+}
+
+bool ConfigManager::applyThemeDirectory(const QString& themeDirectory, QString* errorOut)
+{
+	if (errorOut)
+	{
+		errorOut->clear();
+	}
+	const QString cleaned = QDir::cleanPath(QDir(themeDirectory).absolutePath());
+	if (themeDirectory.trimmed().isEmpty()
+		|| !QDir(cleaned).exists()
+		|| !QFileInfo(QDir(cleaned).filePath(QStringLiteral("style.css"))).exists())
+	{
+		if (errorOut)
+		{
+			*errorOut = tr("The selected theme directory does not contain a valid style.css.");
+		}
+		return false;
+	}
+
+	const QString normalized = ensureTrailingSlash(cleaned);
+	if (ensureTrailingSlash(QDir::cleanPath(m_themeDir)) == normalized)
+	{
+		refreshThemeSearchPaths();
+		return true;
+	}
+
+	m_themeDir = normalized;
+	setValue("paths", "theme", m_themeDir);
+	refreshThemeSearchPaths();
+	saveConfigFile();
+	emit themeChanged(m_themeDir);
+	return true;
 }
 
 
@@ -562,12 +705,7 @@ void ConfigManager::loadConfigFile(const QString & configFile)
 #endif // MXM_HAVE_STK
 
 	upgrade();
-
-	QStringList searchPaths;
-	if (std::getenv("MXM_THEME_PATH"))
-		searchPaths << std::getenv("MXM_THEME_PATH");
-	searchPaths << themeDir() << defaultThemeDir();
-	QDir::setSearchPaths("resources", searchPaths);
+	refreshThemeSearchPaths();
 
 	// Create any missing subdirectories in the working dir, but only if the working dir exists
 	if(hasWorkingDir())

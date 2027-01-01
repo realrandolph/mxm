@@ -1110,7 +1110,15 @@ void SetupDialog::accept()
 	conf->setSF2File(QDir::fromNativeSeparators(m_sf2File));
 #endif
 	conf->setGIGDir(QDir::fromNativeSeparators(m_gigDir));
-	conf->setThemeDir(QDir::fromNativeSeparators(m_themeDir));
+	const QString nextThemeDir = QDir::fromNativeSeparators(m_themeDir);
+	if (QFileInfo(QDir(nextThemeDir).filePath(QStringLiteral("style.css"))).exists())
+	{
+		conf->applyThemeDirectory(nextThemeDir, nullptr);
+	}
+	else
+	{
+		conf->setThemeDir(nextThemeDir);
+	}
 	conf->setBackgroundPicFile(QDir::fromNativeSeparators(m_backgroundPicFile));
 
 	// Tell all audio-settings-widgets to save their settings.

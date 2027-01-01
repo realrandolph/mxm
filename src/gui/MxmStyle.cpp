@@ -23,6 +23,7 @@
  */
 
 #include <QApplication>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QIcon>
@@ -41,23 +42,19 @@ namespace mxm::gui
 {
 
 QPalette* MxmStyle::s_palette = nullptr;
+MxmStyle* MxmStyle::s_activeStyle = nullptr;
 
 MxmStyle::MxmStyle()
 	: QProxyStyle()
 {
-	QFile file("resources:style.css");
-	if (file.open(QIODevice::ReadOnly))
-	{
-		qApp->setStyleSheet(file.readAll());
-	}
-
-	m_styleReloader.addPath(QFileInfo{file}.absoluteFilePath());
+	s_activeStyle = this;
+	applyStyleSheet();
 	connect(&m_styleReloader, &QFileSystemWatcher::fileChanged, this,
 		[this](const QString& path)
 		{
 			if (auto reloadFile = QFile{path}; reloadFile.exists() && reloadFile.open(QIODevice::ReadOnly))
 			{
-				qApp->setStyleSheet(reloadFile.readAll());
+				qApp->setStyleSheet(QString::fromUtf8(reloadFile.readAll()));
 				TextFloat::displayMessage(
 					tr("Theme updated"),
 					tr("MXM theme file %1 has been reloaded.").arg(reloadFile.fileName()),
@@ -74,6 +71,42 @@ MxmStyle::MxmStyle()
 	if (s_palette != nullptr) { qApp->setPalette(*s_palette); }
 
 	setBaseStyle(QStyleFactory::create("Fusion"));
+}
+
+void MxmStyle::reloadActiveTheme()
+{
+	if (s_activeStyle)
+	{
+		s_activeStyle->applyStyleSheet();
+	}
+}
+
+void MxmStyle::applyStyleSheet()
+{
+	QFile file(QStringLiteral("resources:style.css"));
+	if (file.open(QIODevice::ReadOnly))
+	{
+		qApp->setStyleSheet(QString::fromUtf8(file.readAll()));
+	}
+	updateWatchedStyleFile();
+}
+
+void MxmStyle::updateWatchedStyleFile()
+{
+	const QStringList watched = m_styleReloader.files();
+	if (!watched.isEmpty())
+	{
+		m_styleReloader.removePaths(watched);
+	}
+	for (const QString& searchPath : QDir::searchPaths(QStringLiteral("resources")))
+	{
+		const QString candidate = QDir(searchPath).filePath(QStringLiteral("style.css"));
+		if (QFileInfo::exists(candidate))
+		{
+			m_styleReloader.addPath(QFileInfo(candidate).absoluteFilePath());
+			break;
+		}
+	}
 }
 
 QPalette MxmStyle::standardPalette() const
