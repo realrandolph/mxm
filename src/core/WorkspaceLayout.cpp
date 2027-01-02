@@ -500,6 +500,15 @@ bool WorkspaceWindowEntry::operator==(const WorkspaceWindowEntry& other) const
 
 // --- WorkspaceLayoutSnapshot ---
 
+bool WorkspaceLayoutSnapshot::hasVisibleWindow() const
+{
+	for (const auto& entry : windows)
+	{
+		if (entry.visible) { return true; }
+	}
+	return false;
+}
+
 const WorkspaceWindowEntry* WorkspaceLayoutSnapshot::findWindow(const QString& id) const
 {
 	for (const auto& entry : windows)

@@ -147,6 +147,18 @@ private slots:
 		QCOMPARE(reloaded, custom);
 	}
 
+	void testVisibilityDetectionForRestorableLayouts()
+	{
+		WorkspaceLayoutSnapshot snapshot = WorkspaceLayoutSnapshot::builtInDefault();
+		QVERIFY(snapshot.hasVisibleWindow());
+
+		for (auto& entry : snapshot.windows)
+		{
+			entry.visible = false;
+		}
+		QVERIFY(!snapshot.hasVisibleWindow());
+	}
+
 	void testProjectLayoutStatesAndSemanticDiffNeutrality()
 	{
 		Song* song = Engine::getSong();

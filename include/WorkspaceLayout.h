@@ -105,6 +105,7 @@ struct MXM_EXPORT WorkspaceLayoutSnapshot
 	QString activeWindowId;
 
 	bool isValid() const { return !windows.isEmpty(); }
+	bool hasVisibleWindow() const;
 	const WorkspaceWindowEntry* findWindow(const QString& id) const;
 	WorkspaceWindowEntry* findWindow(const QString& id);
 
