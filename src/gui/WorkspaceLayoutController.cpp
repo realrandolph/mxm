@@ -235,7 +235,9 @@ WorkspaceLayoutSnapshot WorkspaceLayoutController::captureCurrentLayout() const
 		{
 			QWidget* top = win->widget();
 			const Qt::WindowStates state = top->windowState();
-			entry.visible = top->isVisible();
+			// Use explicit visibility so hiding the main window during shutdown
+			// does not turn every closed window into a hidden window.
+			entry.visible = !top->isHidden();
 			entry.maximized = state.testFlag(Qt::WindowMaximized);
 			entry.minimized = state.testFlag(Qt::WindowMinimized);
 			normalGeom = top->normalGeometry();
@@ -244,7 +246,7 @@ WorkspaceLayoutSnapshot WorkspaceLayoutController::captureCurrentLayout() const
 		}
 		else
 		{
-			entry.visible = win->isVisible() || (win->widget() && win->widget()->isVisible());
+			entry.visible = !win->isHidden();
 			entry.maximized = win->isMaximized();
 			entry.minimized = win->isMinimized();
 			normalGeom = win->getTrueNormalGeometry();
@@ -299,9 +301,30 @@ void WorkspaceLayoutController::applySnapshotNow(const WorkspaceLayoutSnapshot& 
 
 	const auto bindings = collectWindows();
 	QHash<QString, SubWindow*> byId;
+	QSet<QString> snapshotIds;
 	for (const auto& b : bindings)
 	{
 		byId.insert(b.id, b.window);
+	}
+	for (const auto& entry : snapshot.windows)
+	{
+		snapshotIds.insert(entry.id);
+	}
+
+	// Windows omitted from a partial snapshot (for example a legacy project
+	// file) are closed by the restored arrangement.
+	for (const auto& binding : bindings)
+	{
+		SubWindow* win = binding.window;
+		if (!win || snapshotIds.contains(binding.id)) { continue; }
+		if (win->isDetached() && win->widget())
+		{
+			win->widget()->setVisible(false);
+		}
+		else
+		{
+			win->setVisible(false);
+		}
 	}
 
 	// Sort entries by zOrder ascending so raising in order reproduces stacking.
@@ -460,14 +483,18 @@ void WorkspaceLayoutController::restoreLayoutForLoadedProject(ProjectSourceKind 
 		return;
 	}
 
+	auto usableLayout = [](const WorkspaceLayoutSnapshot& snapshot) {
+		return snapshot.isValid() && snapshot.hasVisibleWindow();
+	};
+
 	const Song* song = Engine::getSong();
-	if (song && song->hasCurrentLayoutState() && song->currentLayoutState()->isValid())
+	if (song && song->hasCurrentLayoutState() && usableLayout(*song->currentLayoutState()))
 	{
 		applySnapshot(*song->currentLayoutState());
 		return;
 	}
 
-	if (song && song->hasProjectLayoutPreset() && song->projectLayoutPreset()->isValid())
+	if (song && song->hasProjectLayoutPreset() && usableLayout(*song->projectLayoutPreset()))
 	{
 		applySnapshot(*song->projectLayoutPreset());
 		return;
@@ -478,15 +505,17 @@ void WorkspaceLayoutController::restoreLayoutForLoadedProject(ProjectSourceKind 
 
 void WorkspaceLayoutController::restorePreferredPreset()
 {
+	const WorkspaceLayoutSnapshot globalLayout = WorkspaceLayoutStorage::loadGlobalLayout();
 	const Song* song = Engine::getSong();
-	if (song && song->hasProjectLayoutPreset() && song->projectLayoutPreset()->isValid())
+	if (song && song->hasProjectLayoutPreset() && song->projectLayoutPreset()->isValid()
+		&& song->projectLayoutPreset()->hasVisibleWindow())
 	{
 		applySnapshot(*song->projectLayoutPreset());
 		emit feedbackMessage(tr("Restored project workspace layout preset."), 4000);
 		return;
 	}
 
-	applySnapshot(WorkspaceLayoutStorage::loadGlobalLayout());
+	applySnapshot(globalLayout);
 	emit feedbackMessage(tr("Restored global workspace layout preset."), 4000);
 }
 

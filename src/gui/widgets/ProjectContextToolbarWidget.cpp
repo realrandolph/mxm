@@ -149,6 +149,11 @@ void ProjectContextToolbarWidget::updateContext(bool hasProject,
 	int currentVersionNumber,
 	const NetChangeSummary& netChanges)
 {
+	if (m_loading)
+	{
+		return;
+	}
+
 	const bool isSaved = hasProject && currentVersionNumber > 0;
 	m_hasProject = isSaved;
 	m_activeRemix = activeRemix.trimmed().isEmpty()
@@ -383,6 +388,44 @@ void ProjectContextToolbarWidget::updateContext(bool hasProject,
 	m_versionButton->setAccessibleName(
 		tr("Project Version and History: %1").arg(accessibleSummary));
 	m_versionButton->setAccessibleDescription(tooltip);
+	m_versionButton->updateGeometry();
+	if (m_versionButton->layout())
+	{
+		m_versionButton->layout()->activate();
+	}
+	m_versionButton->adjustSize();
+	updateGeometry();
+}
+
+void ProjectContextToolbarWidget::setLoading(bool loading)
+{
+	if (m_loading == loading)
+	{
+		return;
+	}
+	m_loading = loading;
+	if (!m_loading)
+	{
+		m_versionButton->setEnabled(true);
+		return;
+	}
+
+	if (auto* legend = findChild<QLabel*>(QStringLiteral("projectRemixLegend")))
+	{
+		legend->setVisible(false);
+	}
+	m_remixCombo->setVisible(false);
+	m_versionButton->setEnabled(false);
+	m_versionLabel->setText(tr("Loading project..."));
+	m_additionsLabel->clear();
+	m_additionsLabel->setVisible(false);
+	m_modificationsLabel->clear();
+	m_modificationsLabel->setVisible(false);
+	m_deletionsLabel->clear();
+	m_deletionsLabel->setVisible(false);
+	m_versionButton->setToolTip(tr("Loading project..."));
+	m_versionButton->setAccessibleName(tr("Loading project"));
+	m_versionButton->setAccessibleDescription(tr("Loading project..."));
 	m_versionButton->updateGeometry();
 	if (m_versionButton->layout())
 	{

@@ -54,6 +54,7 @@ public:
 		const QStringList& remixes,
 		int currentVersionNumber,
 		const NetChangeSummary& netChanges);
+	void setLoading(bool loading);
 	void setHistoryOpen(bool open);
 
 signals:
@@ -73,6 +74,7 @@ private:
 	QLabel* m_deletionsLabel = nullptr;
 	QString m_activeRemix;
 	bool m_hasProject = false;
+	bool m_loading = false;
 };
 
 } // namespace mxm::gui

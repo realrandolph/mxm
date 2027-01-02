@@ -76,7 +76,6 @@
 #include "ProjectRenderer.h"
 #include "ProjectSessionController.h"
 #include "ProjectWorkingState.h"
-#include "WorkspaceLayoutController.h"
 #include "RenderManager.h"
 #include "Song.h"
 
@@ -835,13 +834,9 @@ int main( int argc, char * * argv )
 		{
 			getGUI()->mainWindow()->showMaximized();
 		}
-		// The MDI children are visible and the workspace has its final initial size
-		// only after the main window is shown. Apply the global layout preset before
-		// the first paint; opening a project will subsequently apply its own state.
-		if (auto* layoutCtrl = getGUI()->mainWindow()->layoutController())
-		{
-			layoutCtrl->applySnapshot(WorkspaceLayoutStorage::loadGlobalLayout());
-		}
+		// Keep the workspace empty until the initial project (or recovery) is ready
+		// so its authoritative layout is applied directly without an intermediate
+		// global-layout flash.
 		getGUI()->mainWindow()->repaint();
 		QApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
 

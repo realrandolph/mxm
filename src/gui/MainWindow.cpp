@@ -52,6 +52,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMdiArea>
+#include <QMdiSubWindow>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QProgressDialog>
@@ -508,6 +509,9 @@ MainWindow::MainWindow() :
 	m_session( SessionState::Normal )
 {
 	setAttribute( Qt::WA_DeleteOnClose );
+	// Create the status bar before the workspace is first laid out so the
+	// workspace viewport never shrinks underneath restored subwindow geometry.
+	statusBar()->setSizeGripEnabled(false);
 	m_layoutController = new WorkspaceLayoutController(this);
 	connect(m_layoutController, &WorkspaceLayoutController::feedbackMessage, this,
 		[this](const QString& message, int timeoutMs) {
@@ -543,6 +547,11 @@ MainWindow::MainWindow() :
 				|| state == ProjectLifecycleState::Idle)
 			{
 				finishLoadProgressUi();
+				if (m_projectContextToolbar)
+				{
+					m_projectContextToolbar->setLoading(false);
+					refreshProjectContextToolbar();
+				}
 			}
 			if (m_externalModificationBar)
 			{
@@ -1014,6 +1023,10 @@ void MainWindow::finalize()
 
 
 	m_toolsMenu = new QMenu( this );
+	menuBar()->addMenu(m_toolsMenu)->setText(tr("&Tools"));
+	connect(m_toolsMenu, SIGNAL(triggered(QAction*)), this, SLOT(showTool(QAction*)));
+	QAction* loadingToolsAction = m_toolsMenu->addAction(tr("Loading tools..."));
+	loadingToolsAction->setEnabled(false);
 
 
 	// help-popup-menu
@@ -1205,13 +1218,12 @@ void MainWindow::finalize()
 	addWindowedWidget(getGUI()->pianoRoll());
 	addWindowedWidget(getGUI()->songEditor());
 
-	getGUI()->automationEditor()->parentWidget()->hide();
-	getGUI()->patternEditor()->parentWidget()->hide();
-	getGUI()->pianoRoll()->parentWidget()->hide();
-	getGUI()->getControllerRackView()->parentWidget()->hide();
-	getGUI()->getProjectNotes()->parentWidget()->hide();
-	getGUI()->songEditor()->parentWidget()->show();
-	getGUI()->mixerView()->parentWidget()->show();
+	// Keep the workspace empty until the initial project (or recovery) has
+	// loaded and its authoritative layout has been restored.
+	for (QMdiSubWindow* subWindow : workspace()->subWindowList())
+	{
+		if (subWindow) { subWindow->hide(); }
+	}
 
 	// Sensible default launch geometry when no saved window state overrides it
 	if (width() < 960 || height() < 640)
@@ -1226,6 +1238,10 @@ void MainWindow::finalize()
 	}
 
 	updateWindowToolButtons();
+	if (m_projectContextToolbar)
+	{
+		m_projectContextToolbar->setLoading(true);
+	}
 }
 
 
@@ -1235,15 +1251,16 @@ void MainWindow::initializePluginCatalog()
 	// file-browser startup). Refresh it now that the complete LV2 catalog exists.
 	getPluginFactory()->refreshForLv2Catalog();
 	m_pluginBrowser->populatePlugins();
+	m_toolsMenu->clear();
 	for (const Plugin::Descriptor* desc : getPluginFactory()->descriptors(Plugin::Type::Tool))
 	{
 		m_toolsMenu->addAction(desc->logo->pixmap(), desc->displayName);
 		m_tools.push_back(ToolPlugin::instantiate(desc->name, nullptr)->createView(this));
 	}
-	if (!m_toolsMenu->isEmpty())
+	if (m_toolsMenu->isEmpty())
 	{
-		menuBar()->addMenu(m_toolsMenu)->setText(tr("&Tools"));
-		connect(m_toolsMenu, SIGNAL(triggered(QAction*)), this, SLOT(showTool(QAction*)));
+		QAction* noToolsAction = m_toolsMenu->addAction(tr("No tools available"));
+		noToolsAction->setEnabled(false);
 	}
 }
 
