@@ -295,7 +295,11 @@ QList<ConfigManager::ThemeOption> ConfigManager::availableThemes() const
 	const QString currentNormalized = ensureTrailingSlash(QDir::cleanPath(m_themeDir));
 	const bool currentIsDefault = currentNormalized == defaultThemeDir();
 
-	auto displayNameForId = [](const QString& id) {
+	auto displayNameForId = [this](const QString& id) {
+		if (id.compare(QStringLiteral("default"), Qt::CaseInsensitive) == 0)
+		{
+			return tr("Neomachina (Default)");
+		}
 		QString display;
 		bool capitalize = true;
 		for (const QChar ch : id)
@@ -327,7 +331,9 @@ QList<ConfigManager::ThemeOption> ConfigManager::availableThemes() const
 		}
 		const QString id = QFileInfo(cleaned).fileName();
 		const QString idKey = id.toLower();
-		if (id.isEmpty() || seenIds.contains(idKey))
+		// The legacy classic theme is kept on disk for compatibility but is not
+		// offered as a selectable theme.
+		if (id.isEmpty() || idKey == QStringLiteral("classic") || seenIds.contains(idKey))
 		{
 			return;
 		}
@@ -632,8 +638,10 @@ void ConfigManager::loadConfigFile(const QString & configFile)
 				bool badPath = false;
 #endif
 
+				const QString themeId = QFileInfo(QDir::cleanPath(m_themeDir)).fileName();
 				if(badPath || !QDir(m_themeDir).exists() ||
-						!QFile(m_themeDir + "/style.css").exists())
+						!QFile(m_themeDir + "/style.css").exists() ||
+						themeId.compare(QStringLiteral("classic"), Qt::CaseInsensitive) == 0)
 				{
 					m_themeDir = defaultThemeDir();
 				}

@@ -2792,9 +2792,18 @@ void MainWindow::reloadThemeUi(const QString& themeDirectory)
 	embed::refreshThemePixmaps();
 	setWindowIcon(embed::getIconPixmap("icon_small"));
 	const QFileInfo info(QDir(themeDirectory).absolutePath());
-	if (!info.fileName().isEmpty())
+	QString displayName = info.fileName();
+	for (const ConfigManager::ThemeOption& theme : ConfigManager::inst()->availableThemes())
 	{
-		statusBar()->showMessage(tr("Theme changed to %1").arg(info.fileName()), 3000);
+		if (QDir::cleanPath(theme.path) == QDir::cleanPath(themeDirectory))
+		{
+			displayName = theme.displayName;
+			break;
+		}
+	}
+	if (!displayName.isEmpty())
+	{
+		statusBar()->showMessage(tr("Theme changed to %1").arg(displayName), 3000);
 	}
 }
 
